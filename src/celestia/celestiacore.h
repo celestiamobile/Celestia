@@ -261,6 +261,14 @@ public:
     // Rotation is measured in clockwise radians.
     void rotateUpdate(float focusX, float focusY, float rotation, bool orbit);
     void panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin);
+    Eigen::Vector3f pickView(const Eigen::Vector3f);
+    std::string messageText() const;
+    void enableHudMessages(bool enabled);
+    void enableHudOverlayImage(bool enabled);
+    void pinchUpdate(const Eigen::Vector3f&, float scale);
+    void touchDown(const Eigen::Vector3f&);
+    void touchMove(const Eigen::Vector3f&, const Eigen::Vector3f&, const Eigen::Vector3f&);
+    void touchUp(const Eigen::Vector3f&);
     void resize(GLsizei w, GLsizei h);
     void draw();
     void draw(celestia::View*);
@@ -569,6 +577,7 @@ private:
 
     float oldFOV;
     float mouseMotion{ 0.0f };
+    float touchMotion{ 0.0f };
     double dollyMotion{ 0.0 };
     double dollyTime{ 0.0 };
     double zoomMotion{ 0.0 };

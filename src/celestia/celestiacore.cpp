@@ -119,6 +119,7 @@ std::locale CelestiaCore::loc = std::locale();
 
 namespace
 {
+static constexpr float dragAngleThreshold = celestia::math::degToRad(1.0f);
 
 bool ReadLeapSecondsFile(const std::filesystem::path& path, std::vector<astro::LeapSecondRecord> &leapSeconds)
 {
@@ -1127,6 +1128,37 @@ void CelestiaCore::interactionUpdate(InteractionPhase phase, double timestamp, d
     }
 }
 
+std::string CelestiaCore::messageText() const
+{
+    return hud->messageText();
+}
+
+void CelestiaCore::enableHudMessages(bool enabled)
+{
+    hud->hudSettings().showMessage = false;
+}
+
+void CelestiaCore::enableHudOverlayImage(bool enabled)
+{
+    hud->hudSettings().showOverlayImage = enabled;
+}
+
+
+Eigen::Vector3f CelestiaCore::pickView(const Eigen::Vector3f ray)
+{
+    float windowWidth = static_cast<float>(metrics.width);
+    float windowHeight = static_cast<float>(metrics.height);
+    float aspectRatio = windowWidth / windowHeight;
+
+    auto projectionMode = renderer->getProjectionMode();
+    projectionMode->setSize(windowWidth, windowHeight);
+    auto coordinate = projectionMode->getRayIntersection(ray, 1.0f);
+    float x = (coordinate.x() / aspectRatio + 1.0f) * 0.5f * windowWidth;
+    float y = (1.0f - coordinate.y()) * 0.5f * windowHeight;
+    viewManager->pickView(sim.get(), metrics, x, y);
+    return getPickRay(x, y, viewManager->activeView());
+}
+
 void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 {
     float deadZone = 0.25f;
@@ -1168,6 +1200,41 @@ void CelestiaCore::joystickButton(int button, bool down)
         joyButtonsPressed[button] = down;
 }
 
+void CelestiaCore::touchDown(const Eigen::Vector3f& focus)
+{
+    if (viewManager->views().size() > 1)
+        pickView(focus);
+
+    touchMotion = 0.0f;
+}
+
+void CelestiaCore::touchMove(const Eigen::Vector3f& focus, const Eigen::Vector3f& from, const Eigen::Vector3f& to)
+{
+    sim->getActiveObserver()->rotate(Eigen::Quaternionf::FromTwoVectors(from, to));
+
+    float angularChange = std::acos(to.dot(from));
+    touchMotion += angularChange;
+}
+
+void CelestiaCore::touchUp(const Eigen::Vector3f& focus)
+{
+    if (touchMotion < dragAngleThreshold)
+    {
+        auto pickRay = focus;
+        if (viewManager->views().size() > 1)
+            pickRay = pickView(focus);
+
+        float obsPickTolerance = sim->getActiveObserver()->getFOV() / static_cast<float>(metrics.height) * pickTolerance;
+        Selection oldSel = sim->getSelection();
+        Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+        addToHistory();
+        sim->setSelection(newSel);
+        if (!oldSel.empty() && oldSel == newSel)
+            sim->centerSelection();
+    }
+
+    touchMotion = 0.0f;
+}
 
 void CelestiaCore::pinchUpdate(float focusX, float focusY, float scale, bool zoomFOV)
 {
@@ -1215,6 +1282,16 @@ void CelestiaCore::panUpdate(float focusX, float focusY, float dx, float dy, boo
     viewManager->pickView(sim.get(), metrics, from.x(), from.y());
     dragUpdate(Eigen::Vector2f(dx, dy), from, orbit, panStartFromSurface);
 }
+
+void CelestiaCore::pinchUpdate(const Eigen::Vector3f& focus, float scale)
+{
+    auto pickRay = focus;
+    if (viewManager->views().size() > 1)
+        pickRay = pickView(focus);
+
+    sim->scaleOrbitDistance(scale, focus);
+}
+
 
 void CelestiaCore::keyDown(int key, int modifiers)
 {
