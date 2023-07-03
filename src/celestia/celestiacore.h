@@ -276,6 +276,14 @@ public:
     void resize(int w, int h);
     // Preserve scene depth in depth-equipped outputs even without annotations.
     void setSceneDepthRequired(bool required);
+    Eigen::Vector3f pickView(const Eigen::Vector3f);
+    std::string messageText() const;
+    void enableHudMessages(bool enabled);
+    void enableHudOverlayImage(bool enabled);
+    void pinchUpdate(const Eigen::Vector3f&, float scale);
+    void touchDown(const Eigen::Vector3f&);
+    void touchMove(const Eigen::Vector3f&, const Eigen::Vector3f&, const Eigen::Vector3f&);
+    void touchUp(const Eigen::Vector3f&);
     void draw();
     void draw(celestia::View*);
     // Resize to the target's pixel extent. Immediate backends leave it bound.
@@ -609,6 +617,7 @@ private:
 
     float oldFOV;
     float mouseMotion{ 0.0f };
+    float touchMotion{ 0.0f };
     double dollyMotion{ 0.0 };
     double dollyTime{ 0.0 };
     double zoomMotion{ 0.0 };

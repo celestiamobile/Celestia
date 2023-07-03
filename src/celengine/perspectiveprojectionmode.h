@@ -41,6 +41,7 @@ public:
     float getNormalizedDeviceZ(float nearZ, float farZ, float z) const override;
 
     Eigen::Vector3f getPickRay(float x, float y, float zoom) const override;
+    Eigen::Vector2f getRayIntersection(Eigen::Vector3f pickRay, float zoom) const override;
 };
 
 } // end namespace celestia::engine
