@@ -33,6 +33,7 @@
 #include <celmath/vecgl.h>
 #include <celutil/color.h>
 #include "linerenderer.h"
+#include "skylineprojection.h"
 
 using namespace std::string_view_literals;
 
@@ -479,8 +480,9 @@ SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
                         math::rotate((math::XRot90Conjugate<double> *
                                       grid.orientation.conjugate() *
                                       math::XRot90<double>).cast<float>()) *
-                        math::scale(1000.0f);
-    Matrices matrices = {&m_renderer.getProjectionMatrix(), &m};
+                        math::scale(SkyLineRadius);
+    auto projection = skyLineProjection(m_renderer, zoom);
+    Matrices matrices = {&projection, &m};
 
     Renderer::PipelineState ps;
     ps.blending = true;

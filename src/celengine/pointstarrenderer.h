@@ -118,6 +118,7 @@ public:
     float SolarSystemMaxDistance                { 1.0f };
     float labelResponseScale                    { 0.0f };
     float cosFOV                                { 1.0f };
+    bool clipBackgroundStarsBehindViewer        { false };
 
     StarStyle starStyle                         { StarStyle::FuzzyPointStars };
     PsfState  psf;

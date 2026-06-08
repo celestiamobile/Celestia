@@ -51,6 +51,7 @@
 #include <celastro/astro.h>
 #include <celastro/date.h>
 #include <celengine/observer.h>
+#include <celengine/perspectiveprojectionmode.h>
 #include <celephem/rotation.h>
 #include <celmath/frustum.h>
 #include <celmath/distance.h>
@@ -140,6 +141,14 @@ static constexpr std::uint32_t OrbitCacheRetireAge = 16;
 
 static constexpr unsigned int StarBufferCapacity = 2048;
 static constexpr unsigned int LegacyLargeStarCapacity = 512;
+
+static void setDepthInterval(int interval, float intervalSize)
+{
+    float rangeNear = static_cast<float>(interval) * intervalSize;
+    float rangeFar = static_cast<float>(interval + 1) * intervalSize;
+    glDepthRange(gl::reverseZ ? rangeNear : 1.0f - rangeFar,
+                 gl::reverseZ ? rangeFar : 1.0f - rangeNear);
+}
 
 
 // Some useful unit conversions
@@ -479,8 +488,27 @@ bool Renderer::init(int winWidth, int winHeight,
         detailOptions.useMesaPackInvert = false;
 #endif
 
-    // LEQUAL rather than LESS required for multipass rendering
-    glDepthFunc(GL_LEQUAL);
+    // Reverse-Z needs clip-control for ZERO_TO_ONE NDC; without it, fall back
+    // to standard partitioning rather than the precision-poor [-1, +1] variant.
+    if (gl::reverseZ && !(gl::ARB_clip_control || gl::EXT_clip_control))
+    {
+        gl::reverseZ = false;
+        GetLogger()->warn("ReverseZ requested but clip-control is unavailable; falling back to standard depth.\n");
+    }
+
+    if (gl::reverseZ)
+    {
+        gl::setClipControl(true);
+        glDepthFunc(GL_GEQUAL);
+        glClearDepth(0.0f);
+    }
+    else
+    {
+        if (gl::ARB_clip_control || gl::EXT_clip_control)
+            gl::setClipControl(false);
+        glDepthFunc(GL_LEQUAL);
+        glClearDepth(1.0f);
+    }
 
     resize(winWidth, winHeight);
 
@@ -1646,7 +1674,8 @@ void Renderer::renderAnnotations()
     // Background annotations belong behind all scene geometry, not at the
     // midpoint of the depth buffer used by their orthographic projection.
     // This preserves opaque occlusion, but not attenuation by transparent objects.
-    glDepthRange(1.0, 1.0);
+    double backgroundDepth = gl::reverseZ ? 0.0 : 1.0;
+    glDepthRange(backgroundDepth, backgroundDepth);
     for (const auto& batch : backgroundAnnotationBatches)
         renderAnnotations(std::span(backgroundAnnotations.cbegin() + batch.start,
                                     backgroundAnnotations.cbegin() + batch.end),
@@ -1657,8 +1686,7 @@ void Renderer::renderAnnotations()
     float intervalSize = 1.0f / static_cast<float>(std::max(1, nIntervals));
     for (int interval = 0; interval < nIntervals; ++interval)
     {
-        glDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                     1.0f - static_cast<float>(interval) * intervalSize);
+        setDepthInterval(interval, intervalSize);
         const auto& partition = depthPartitions[interval];
         annotations = renderSortedAnnotations(annotations,
                                               -partition.nearZ,
@@ -2721,7 +2749,8 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
         if (distance > radius * 1.1f)
         {
             glEnable(GL_POLYGON_OFFSET_FILL);
-            glPolygonOffset(-1.0f, -1.0f);
+            float offset = gl::reverseZ ? 1.0f : -1.0f;
+            glPolygonOffset(offset, offset);
         }
 
         if (lit)
@@ -4417,6 +4446,8 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.psf.proj              = &getCurrentProjectionMatrix();
     starRenderer.psf.modelView         = &getCurrentModelViewMatrix();
     starRenderer.cosFOV            = std::cos(math::degToRad(calcMaxFOV(fov, getAspectRatio())) / 2.0f);
+    starRenderer.clipBackgroundStarsBehindViewer =
+        gl::reverseZ && projectionMode->isFisheye();
 
     starRenderer.pixelSize         = pixelSize;
     starRenderer.distanceLimit     = distanceLimit;
@@ -4671,7 +4702,7 @@ void Renderer::renderSkyGrids(const Observer& observer)
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowEcliptic))
-        m_eclipticLineRenderer->render();
+        m_eclipticLineRenderer->render(observer.getZoom());
 }
 
 void Renderer::labelConstellations(const AsterismList& asterisms,
@@ -4912,8 +4943,8 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
     for (; iter != annotations.end() && iter->position.z() > nearDist; ++iter)
     {
         // Compute normalized device z
-        float z = getProjectionMode()->getNormalizedDeviceZ(nearDist, farDist, iter->position.z());
-        float ndc_z = std::clamp(z, -1.0f, 1.0f);
+        float ndc_z = getProjectionMode()->getClampedNormalizedDeviceZ(
+            nearDist, farDist, iter->position.z());
 
         if (iter->markerRep)
         {
@@ -6080,6 +6111,15 @@ Renderer::buildDepthPartitions()
 
     engine::detail::buildDepthPartitions(
         renderList, nearestAnnotationZ, farthestOrbitZ, depthSortedEntries, depthPartitions);
+    if (gl::reverseZ && dynamic_cast<PerspectiveProjectionMode*>(projectionMode.get()) != nullptr &&
+        !depthPartitions.empty())
+    {
+        // The helper orders partitions from far to near. Reverse-Z uses their
+        // full extent in one depth range, with a strictly positive near distance.
+        float nearZ = depthPartitions.back().nearZ;
+        depthPartitions.front().nearZ = nearZ < 0.0f && std::isfinite(nearZ) ? nearZ : -MinNearPlaneDistance;
+        depthPartitions.resize(1);
+    }
     return static_cast<int>(depthPartitions.size());
 }
 
@@ -6103,8 +6143,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 
         // Set the depth range for this interval--each interval is allocated an
         // equal section of the depth buffer.
-        glDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                     1.0f - static_cast<float>(interval) * intervalSize);
+        setDepthInterval(interval, intervalSize);
 
         // Set up a perspective projection using the current interval's near and
         // far clip planes.

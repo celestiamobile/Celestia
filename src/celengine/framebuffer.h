@@ -24,7 +24,7 @@ class FramebufferObject
     };
 
     FramebufferObject() = delete;
-    FramebufferObject(GLuint width, GLuint height, Attachment attachments, int samples = 1, bool useFloatColor = false);
+    FramebufferObject(GLuint width, GLuint height, Attachment attachments, int samples = 1, bool useFloatColor = false, bool useFloatDepth = false);
     FramebufferObject(const FramebufferObject&) = delete;
     FramebufferObject(FramebufferObject&&) noexcept;
     FramebufferObject& operator=(const FramebufferObject&) = delete;
@@ -68,6 +68,11 @@ class FramebufferObject
         return m_useFloatColor;
     }
 
+    bool useFloatDepth() const
+    {
+        return m_useFloatDepth;
+    }
+
     GLuint colorTexture() const;
     GLuint depthTexture() const;
 
@@ -103,6 +108,7 @@ class FramebufferObject
     int    m_samples;
     int    m_requestedSamples;
     bool   m_useFloatColor;
+    bool   m_useFloatDepth;
     GLenum m_status;
     bool   m_owned;
 };

@@ -26,7 +26,7 @@ public:
     EclipticLineRenderer(Renderer &renderer);
     ~EclipticLineRenderer() = default;
 
-    void render();
+    void render(float zoom);
 
 private:
     void init();

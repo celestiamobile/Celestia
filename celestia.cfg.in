@@ -574,4 +574,12 @@ StarTextures
 # ToneMappingExposure 1.0
 # ToneMappingMode     "Manual"
 
+#------------------------------------------------------------------------
+# ReverseZ uses FP32 depth and an infinite far plane for perspective views;
+# fisheye views retain depth partitioning.
+# Requires ARB_clip_control / EXT_clip_control (or GL 4.5+);
+# falls back to standard partitioning if unavailable.
+# The default value is false.
+#------------------------------------------------------------------------
+# ReverseZ true
 }

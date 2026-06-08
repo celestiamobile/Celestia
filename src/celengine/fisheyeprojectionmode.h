@@ -28,6 +28,7 @@ public:
     FisheyeProjectionMode &operator=(const FisheyeProjectionMode &) = default;
     FisheyeProjectionMode &operator=(FisheyeProjectionMode &&) = default;
     ~FisheyeProjectionMode() override = default;
+    bool isFisheye() const override { return true; }
 
     Eigen::Matrix4f getProjectionMatrix(float nearZ, float farZ, float zoom) const override;
     float getMinimumFOV() const override;

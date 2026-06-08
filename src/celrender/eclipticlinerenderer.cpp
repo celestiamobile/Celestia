@@ -14,13 +14,13 @@
 
 #include <celengine/render.h>
 #include <celmath/mathlib.h>
+#include "skylineprojection.h"
 
 namespace celestia::render
 {
 
 namespace
 {
-constexpr float kEclipticScale = 1000.0f;
 constexpr int kEclipticCount = 200;
 
 constexpr float PI = std::numbers::pi_v<float>;
@@ -41,12 +41,12 @@ EclipticLineRenderer::init()
         float s, c;
         float angle = static_cast<float>(2 * i) / static_cast<float>(kEclipticCount) * PI;
         math::sincos(angle, s, c);
-        m_lineRenderer.addVertex(c * kEclipticScale, 0.0f, s * kEclipticScale);
+        m_lineRenderer.addVertex(c * SkyLineRadius, 0.0f, s * SkyLineRadius);
     }
 }
 
 void
-EclipticLineRenderer::render()
+EclipticLineRenderer::render(float zoom)
 {
     if (!m_initialized)
         init();
@@ -57,7 +57,8 @@ EclipticLineRenderer::render()
     ps.smoothLines = true;
     m_renderer.setPipelineState(ps);
 
-    m_lineRenderer.render({&m_renderer.getProjectionMatrix(), &m_renderer.getModelViewMatrix()}, m_renderer.colors.Ecliptic, kEclipticCount);
+    auto projection = skyLineProjection(m_renderer, zoom);
+    m_lineRenderer.render({&projection, &m_renderer.getModelViewMatrix()}, m_renderer.colors.Ecliptic, kEclipticCount);
     m_lineRenderer.finish();
 }
 
