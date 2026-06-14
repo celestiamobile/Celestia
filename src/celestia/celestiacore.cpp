@@ -1227,7 +1227,6 @@ void CelestiaCore::touchUp(const Eigen::Vector3f& focus)
         float obsPickTolerance = sim->getActiveObserver()->getFOV() / static_cast<float>(metrics.height) * pickTolerance;
         Selection oldSel = sim->getSelection();
         Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
-        addToHistory();
         sim->setSelection(newSel);
         if (!oldSel.empty() && oldSel == newSel)
             sim->centerSelection();
@@ -2502,8 +2501,15 @@ void CelestiaCore::draw()
     for (const auto view : viewManager->views())
         draw(view);
 
+#if defined(GL_ES) && defined(__APPLE__)
+    GLboolean wasVrrEnabled = gl::supportsRasterizationRateMap && glIsEnabled(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+    bool renderRegionHasChanged = (wasVrrEnabled && isViewportEffectUsed) || viewManager->views().size() > 1;
+#else
+    bool renderRegionHasChanged = viewManager->views().size() > 1;
+#endif
+
     // Reset to render to the main window
-    if (viewManager->views().size() > 1)
+    if (renderRegionHasChanged)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
 
     bool toggleAA = renderer->isMSAAEnabled();
@@ -2581,6 +2587,12 @@ bool CelestiaCore::hasAnnotationDepthBuffer(GLuint framebuffer)
     return annotationDepthAvailable;
 }
 
+void CelestiaCore::setPhysicalSize(int w, int h)
+{
+    metrics.physicalWidth = w;
+    metrics.physicalHeight = h;
+}
+
 void CelestiaCore::draw(View* view)
 {
     if (view->type != View::ViewWindow) return;
@@ -2596,7 +2608,9 @@ void CelestiaCore::draw(View* view)
 
     auto screenFbo = FramebufferObject::wrapCurrentBinding();
     bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo.id());
-    if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
+    const int physicalWidth = metrics.physicalWidth == 0 ? metrics.width : metrics.physicalWidth;
+    const int physicalHeight = metrics.physicalHeight == 0 ? metrics.height : metrics.physicalHeight;
+    if (!view->updateFBOs(viewportEffects, physicalWidth, physicalHeight, needsComposition, sceneSamples))
         return;
 
     if (!presentationEffect->preprocess(renderer, view->getFBO(0)))
@@ -2610,6 +2624,10 @@ void CelestiaCore::draw(View* view)
     auto y = static_cast<int>(view->y * static_cast<float>(metrics.height));
     auto viewWidth = static_cast<int>(view->width * static_cast<float>(metrics.width));
     auto viewHeight = static_cast<int>(view->height * static_cast<float>(metrics.height));
+    const auto physicalX = static_cast<int>(view->x * static_cast<float>(physicalWidth));
+    const auto physicalY = static_cast<int>(view->y * static_cast<float>(physicalHeight));
+    const auto physicalViewWidth = static_cast<int>(view->width * static_cast<float>(physicalWidth));
+    const auto physicalViewHeight = static_cast<int>(view->height * static_cast<float>(physicalHeight));
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
 
     auto* sceneFbo = view->getFBO(0);
@@ -2625,22 +2643,41 @@ void CelestiaCore::draw(View* view)
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 
+    // Effects copy already-rasterized pixels; scene geometry and annotations use logical coordinates.
+#if defined(GL_ES) && defined(__APPLE__)
+    const bool wasVrrEnabled = gl::supportsRasterizationRateMap && glIsEnabled(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+    auto setVrrEnabled = [wasVrrEnabled](bool enabled)
+    {
+        if (!wasVrrEnabled)
+            return;
+        glFlush();
+        if (enabled)
+            glEnable(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+        else
+            glDisable(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+    };
+    setVrrEnabled(false);
+#endif
+    renderer->setRenderRegion(0, 0, physicalViewWidth, physicalViewHeight);
     bool ok = true;
     for (int i = 0; i < nEffects; i++)
     {
         bool toScreen = !needsComposition && i == nEffects - 1;
         if (toScreen)
-            renderer->setRenderRegion(x, y, viewWidth, viewHeight);
+            renderer->setRenderRegion(physicalX, physicalY, physicalViewWidth, physicalViewHeight);
         FramebufferObject* dst = toScreen ? &screenFbo : view->getFBO(i + 1);
         FramebufferObject* src = view->getFBO(i);
         if (!viewportEffects[i]->prerender(renderer, src, dst) ||
-            !viewportEffects[i]->render(renderer, src, viewWidth, viewHeight))
+            !viewportEffects[i]->render(renderer, src, physicalViewWidth, physicalViewHeight))
         {
             GetLogger()->error("Unable to render viewport effect.\n");
             ok = false;
             break;
         }
     }
+#if defined(GL_ES) && defined(__APPLE__)
+    setVrrEnabled(true);
+#endif
     if (!ok)
     {
         renderer->discardAnnotations();
@@ -2648,16 +2685,23 @@ void CelestiaCore::draw(View* view)
         return;
     }
 
+    renderer->setRenderRegion(needsComposition ? 0 : x, needsComposition ? 0 : y, viewWidth, viewHeight);
     renderer->renderAnnotations();
     if (needsComposition)
     {
+#if defined(GL_ES) && defined(__APPLE__)
+        setVrrEnabled(false);
+#endif
         auto* composition = view->getFBO(nEffects);
         screenFbo.bind();
-        renderer->setRenderRegion(x, y, viewWidth, viewHeight);
+        renderer->setRenderRegion(physicalX, physicalY, physicalViewWidth, physicalViewHeight);
         ok = presentationEffect->prerender(renderer, composition, &screenFbo) &&
-             presentationEffect->render(renderer, composition, viewWidth, viewHeight);
+             presentationEffect->render(renderer, composition, physicalViewWidth, physicalViewHeight);
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");
+#if defined(GL_ES) && defined(__APPLE__)
+        setVrrEnabled(true);
+#endif
     }
     screenFbo.bind();
     isViewportEffectUsed = ok;
