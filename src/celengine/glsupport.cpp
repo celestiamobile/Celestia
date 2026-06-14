@@ -17,6 +17,9 @@ namespace celestia::gl
 
 #ifdef GL_ES
 CELAPI bool OES_texture_border_clamp          = false; //NOSONAR
+#ifdef __APPLE__
+CELAPI bool supportsRasterizationRateMap      = false;
+#endif
 CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE = nullptr; //NOSONAR
 #else
 CELAPI bool ARB_invalidate_subdata             = false; //NOSONAR
@@ -70,6 +73,9 @@ bool init(std::span<const std::string> ignore) noexcept
 #endif
     OES_texture_border_clamp           = check_extension(ignore, "GL_OES_texture_border_clamp") || check_extension(ignore, "GL_EXT_texture_border_clamp");
     dualSourceBlending                 = check_extension(ignore, "GL_EXT_blend_func_extended");
+#ifdef __APPLE__
+    supportsRasterizationRateMap       = check_extension(ignore, "GL_ANGLE_variable_rasterization_rate_metal");
+#endif
     colorBufferHalfFloat               = checkVersion(GLES_3_2)
                                          || check_extension(ignore, "GL_EXT_color_buffer_half_float")
                                          || check_extension(ignore, "GL_EXT_color_buffer_float");

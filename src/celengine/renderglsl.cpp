@@ -31,6 +31,9 @@
 #include "body.h"
 #include "framebuffer.h"
 #include "geometry.h"
+#if defined(GL_ES) && defined(__APPLE__)
+#include "glsupport.h"
+#endif
 #include "lodspheremesh.h"
 #include "terrainrenderer.h"
 #include "rendcontext.h"
@@ -188,6 +191,9 @@ bool renderGeometryShadow_GLSL(RenderGeometry* geometry,
     }
 
     auto previousTarget = renderer->device().targets().current();
+#if defined(GL_ES) && defined(__APPLE__)
+    celestia::gl::ScopedPhysicalRasterization physicalRasterization;
+#endif
     // Disable scissor test while rendering to shadow FBO to prevent
     // multi-view scissor rectangles from clipping the shadow map.
     const bool scissorEnabled = gpu::scissorEnabled();

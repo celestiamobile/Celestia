@@ -50,6 +50,9 @@
 #include <celengine/resourcesystem.h>
 #include <celengine/framebuffer.h>
 #include <celengine/frametree.h>
+#if defined(GL_ES) && defined(__APPLE__)
+#include <celengine/glsupport.h>
+#endif
 #include <celengine/galaxy.h>
 #include <celengine/location.h>
 #include <celengine/overlay.h>
@@ -1266,7 +1269,8 @@ void CelestiaCore::touchUp(const Eigen::Vector3f& focus)
 
         float obsPickTolerance = sim->getActiveObserver()->getFOV() / static_cast<float>(metrics.height) * pickTolerance;
         Selection oldSel = sim->getSelection();
-        Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+        Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
+                                           renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
         addToHistory();
         sim->setSelection(newSel);
         if (!oldSel.empty() && oldSel == newSel)
@@ -2600,6 +2604,12 @@ void CelestiaCore::tick(double dt)
 }
 
 
+void CelestiaCore::setPhysicalSize(int w, int h)
+{
+    metrics.physicalWidth = w;
+    metrics.physicalHeight = h;
+}
+
 void CelestiaCore::setSceneDepthRequired(bool required)
 {
     sceneDepthRequired = required;
@@ -2631,7 +2641,7 @@ void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
 {
     // Keep the drawable free until every split view has finished its offscreen passes.
     const bool split = viewManager->views().size() > 1;
-    const bool defer = split && (output.source ||
+    const bool defer = split && metrics.physicalWidth == 0 && (output.source ||
         (!sceneDepthRequired && renderer->device().targets().deferPresentation(output.binding)));
     bool complete = true;
     resourceSystem->beginViewGroup();
@@ -2858,7 +2868,10 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     }
 
     auto [x, y, viewWidth, viewHeight] = view->pixelViewport(output.width, output.height);
-    if (viewWidth <= 0 || viewHeight <= 0)
+    const bool foveated = metrics.physicalWidth > 0 && metrics.physicalHeight > 0;
+    auto [px, py, pw, ph] = view->pixelViewport(foveated ? metrics.physicalWidth : output.width,
+                                                foveated ? metrics.physicalHeight : output.height);
+    if (viewWidth <= 0 || viewHeight <= 0 || pw <= 0 || ph <= 0)
         return true;
 
     auto screenFbo = output.binding;
@@ -2886,7 +2899,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     auto updateFBOs = [&]()
     {
         sceneDisplayEffect->setMetering(autoExposure);
-        return view->updateFBOs(renderer->device(), viewportEffects, viewWidth, viewHeight,
+        return view->updateFBOs(renderer->device(), viewportEffects, pw, ph,
                                needsComposition, sceneSamples, output.samples);
     };
     if (!updateFBOs())
@@ -2979,6 +2992,12 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
             .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
         });
     }
+    // Post-processing copies already rasterized pixels. Only geometry and annotations use the rate map.
+#if defined(GL_ES) && defined(__APPLE__)
+    std::optional<gl::ScopedPhysicalRasterization> physicalRasterization;
+    if (foveated)
+        physicalRasterization.emplace();
+#endif
     sceneDisplayEffect->setBloomSource(nullptr);
     if (ok && meterScene)
     {
@@ -3081,6 +3100,8 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         return ok;
     }
 
+    if (foveated)
+        renderer->setRenderRegion(0, 0, pw, ph, false);
     for (int i = 0; ok && i < nEffects; i++)
     {
         auto* src = view->getFBO(i);
@@ -3096,11 +3117,11 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         }
         bool toScreen = !needsComposition && i == nEffects - 1;
         if (toScreen)
-            renderer->setRenderRegion(x, y, viewWidth, viewHeight);
+            renderer->setRenderRegion(px, py, pw, ph);
         else if (i == 0 && (meterScene || bloom))
-            renderer->setViewport(0, 0, viewWidth, viewHeight);
+            renderer->setViewport(0, 0, pw, ph);
         auto dst = toScreen ? screenFbo : view->getFBO(i + 1)->binding();
-        ok = effect.beginPass(renderer, dst) && effect.render(renderer, src, viewWidth, viewHeight);
+        ok = effect.beginPass(renderer, dst) && effect.render(renderer, src, pw, ph);
     }
     if (!ok)
     {
@@ -3110,7 +3131,18 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         return false;
     }
 
+#if defined(GL_ES) && defined(__APPLE__)
+    physicalRasterization.reset();
+#endif
+    if (foveated)
+        renderer->setRenderRegion(needsComposition ? 0 : x, needsComposition ? 0 : y, viewWidth, viewHeight);
     renderer->renderAnnotations(sampleDepth ? sceneFbo : nullptr);
+#if defined(GL_ES) && defined(__APPLE__)
+    if (foveated && (needsComposition || restoreDepth))
+        physicalRasterization.emplace();
+#endif
+    if (foveated && (needsComposition || restoreDepth))
+        renderer->setRenderRegion(px, py, pw, ph);
     if (needsComposition)
     {
         auto* composition = view->getFBO(nEffects);
@@ -3118,14 +3150,16 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         ok = composition->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs });
         if (mode == ViewOutput::Defer)
             return ok;
-        renderer->setRenderRegion(x, y, viewWidth, viewHeight);
+        renderer->setRenderRegion(px, py, pw, ph);
         ok = ok && presentationEffect->beginPass(renderer, screenFbo) &&
-             presentationEffect->render(renderer, composition, viewWidth, viewHeight);
+             presentationEffect->render(renderer, composition, pw, ph);
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");
     }
     if (ok && restoreDepth)
         ok = sceneDisplayEffect->restoreDepth(*renderer, *sceneFbo);
+    if (foveated && (needsComposition || restoreDepth))
+        renderer->setRenderRegion(x, y, viewWidth, viewHeight);
     screenFbo.bind();
     return ok;
 }

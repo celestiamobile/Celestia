@@ -64,6 +64,36 @@ extern CELAPI bool EXT_texture_sRGB_R8; //NOSONAR
 extern CELAPI bool MESA_pack_invert; //NOSONAR
 #ifdef GL_ES
 extern CELAPI bool OES_texture_border_clamp; //NOSONAR
+#ifdef __APPLE__
+#ifndef GL_VARIABLE_RASTERIZATION_RATE_ANGLE
+#define GL_VARIABLE_RASTERIZATION_RATE_ANGLE 0x96BC
+#endif
+extern CELAPI bool supportsRasterizationRateMap;
+
+class ScopedPhysicalRasterization
+{
+    bool active = supportsRasterizationRateMap && glIsEnabled(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+
+public:
+    ScopedPhysicalRasterization()
+    {
+        if (active)
+        {
+            glFlush();
+            glDisable(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+        }
+    }
+
+    ~ScopedPhysicalRasterization()
+    {
+        if (active)
+        {
+            glFlush();
+            glEnable(GL_VARIABLE_RASTERIZATION_RATE_ANGLE);
+        }
+    }
+};
+#endif
 extern CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE; //NOSONAR
 #endif
 extern CELAPI GLint maxPointSize; //NOSONAR

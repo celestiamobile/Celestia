@@ -276,6 +276,7 @@ public:
     void resize(int w, int h);
     // Preserve scene depth in depth-equipped outputs even without annotations.
     void setSceneDepthRequired(bool required);
+    void setPhysicalSize(int w, int h);
     Eigen::Vector3f pickView(const Eigen::Vector3f);
     std::string messageText() const;
     void enableHudMessages(bool enabled);
