@@ -445,7 +445,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                  diffuse.toVector3(),
                                  specular.toVector3(),
                                  emissive.toVector3(),
-                                 m.opacity);
+                                 m.opacity,
+                                 true);
     }
     else
     {
@@ -453,7 +454,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         prog->setLightParameters(lightingState,
                                  Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
                                  Color(specular.toVector3()),
-                                 Color(emissive.toVector3()));
+                                 Color(emissive.toVector3()),
+                                 true);
     }
 
     if (shaderProps.hasEclipseShadows() != 0)
@@ -600,6 +602,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* baseTex = nullptr;
 
     shaderProps.lightModel = LightingModel::EmissiveModel;
+    shaderProps.effects = calibrated ? LightingEffects::CalibratedEmission : LightingEffects::None;
     shaderProps.texUsage = TexUsage::None;
 
     if (util::TextureHandle diffuseMap = m.getMap(cmod::TextureSemantic::DiffuseMap);
@@ -643,6 +646,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     prog->lights.diffuse[0] = convertMaterialColor(m.diffuse).toVector3();
+    prog->emissiveScale = emissiveScale;
     prog->opacity = m.opacity;
 
     if (usePointSize)
