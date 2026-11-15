@@ -27,6 +27,7 @@
 #include "geometry.h"
 #include "location.h"
 #include "meshmanager.h"
+#include "radiometry.h"
 #include "referencemark.h"
 #include "selection.h"
 #include "star.h"
@@ -895,16 +896,25 @@ Body::getApparentMagnitude(float sunLuminosity,
                            const Eigen::Vector3d& sunPosition,
                            const Eigen::Vector3d& viewerPosition) const
 {
-    return astro::irradianceToMag(getApparentIrradiance(sunLuminosity, sunPosition, viewerPosition));
+    return astro::irradianceToMag(getApparentIrradiance(sunLuminosity, sunPosition, viewerPosition, false));
 }
 
 float
 Body::getApparentIrradiance(float sunLuminosity,
                             const Eigen::Vector3d& sunPosition,
-                            const Eigen::Vector3d& viewerPosition) const
+                            const Eigen::Vector3d& viewerPosition,
+                            bool calibrated) const
 {
     double distanceToViewer = viewerPosition.norm();
     double distanceToSun = sunPosition.norm();
+    if (calibrated)
+    {
+        float phase = engine::detail::reflectedPhase(
+            (viewerPosition / distanceToViewer).dot(sunPosition / distanceToSun), surface.lunarLambert);
+        float luminosity = engine::detail::reflectedLuminosity(sunLuminosity, static_cast<float>(distanceToSun), radius, getGeomAlbedo()) * phase;
+        return astro::lumToIrradiance(luminosity, static_cast<float>(distanceToViewer));
+    }
+
     auto illuminatedFraction = static_cast<float>(1.0 + (viewerPosition / distanceToViewer).dot(sunPosition / distanceToSun))
                              * 0.5f;
 

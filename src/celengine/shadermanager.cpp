@@ -1607,6 +1607,8 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.applyCameraExposure)
         source += CameraExposureDefine;
     source += FragmentHeader;
+    if (props.effects == LightingEffects::CalibratedEmission)
+        source += DeclareUniform("emissiveScale", Shader_Float);
 
     std::string diffTexCoord("diffTexCoord");
     std::string specTexCoord;
@@ -2001,6 +2003,8 @@ buildFragmentShader(const ShaderProperties& props)
         source += "fragColor.a *= 1.0 - smoothstep(lineEdge - lineHalfPx, lineEdge + lineHalfPx, abs(lineU));\n";
     }
 
+    if (props.effects == LightingEffects::CalibratedEmission)
+        source += "fragColor.rgb *= emissiveScale;\n";
     source += CameraExposureOutput;
     source += "}\n";
 
@@ -2430,6 +2434,8 @@ buildEmissiveFragmentShader(const ShaderProperties& props)
     if (props.applyCameraExposure)
         source += CameraExposureDefine;
     source += FragmentHeader;
+    if (props.effects == LightingEffects::CalibratedEmission)
+        source += DeclareUniform("emissiveScale", Shader_Float);
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
         source += DeclareUniform("diffTex", Shader_Sampler2D);
@@ -2465,6 +2471,8 @@ buildEmissiveFragmentShader(const ShaderProperties& props)
         source += "    fragColor = " + colorSource + " ;\n";
     }
 
+    if (props.effects == LightingEffects::CalibratedEmission)
+        source += "    fragColor.rgb *= emissiveScale;\n";
     source += CameraExposureOutput;
     source += "}\n";
     // End of main()
@@ -3014,6 +3022,11 @@ CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program,
 {
     initParameters();
     initSamplers();
+    if (props.effects == LightingEffects::CalibratedEmission)
+    {
+        emissiveScale = floatParam("emissiveScale");
+        emissiveScale = 1.0f;
+    }
 }
 
 CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program) :
@@ -3301,13 +3314,15 @@ void
 CelestiaGLProgram::setLightParameters(const LightingState& ls,
                                       Color materialDiffuse,
                                       Color materialSpecular,
-                                      Color materialEmissive)
+                                      Color materialEmissive,
+                                      bool applySurfaceReflectance)
 {
     setLightParameters(ls,
                        materialDiffuse.toVector3(),
                        materialSpecular.toVector3(),
                        materialEmissive.toVector3(),
-                       materialDiffuse.alpha());
+                       materialDiffuse.alpha(),
+                       applySurfaceReflectance);
 }
 
 void
@@ -3315,19 +3330,27 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
                                       const Eigen::Vector3f& materialDiffuse,
                                       const Eigen::Vector3f& materialSpecular,
                                       const Eigen::Vector3f& materialEmissive,
-                                      float materialOpacity)
+                                      float materialOpacity,
+                                      bool applySurfaceReflectance)
 {
     unsigned int nLights = std::min(MaxShaderLights, ls.nLights);
+    float reflectanceScale = applySurfaceReflectance ? ls.surfaceReflectanceScale : 1.0f;
+    float totalIrradiance = 0.0f;
+    for (unsigned int i = 0; i < nLights; ++i)
+        totalIrradiance += ls.lights[i].irradiance;
 
     for (unsigned int i = 0; i < nLights; i++)
     {
         const DirectionalLight& light = ls.lights[i];
 
-        Eigen::Vector3f lightColor = light.color.toVector3() * light.irradiance;
-        lights.color[i] = light.color.toVector3();
+        Eigen::Vector3f lightColor = light.color.toVector3() * (light.irradiance * ls.radianceScale);
+        lights.color[i] = ls.calibrated ? lightColor : light.color.toVector3();
         lights.direction[i] = light.direction_obj;
-        lights.diffuse[i] = lightColor.cwiseProduct(materialDiffuse);
-        lights.brightness[i] = lightColor.maxCoeff();
+        lights.diffuse[i] = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
+        // Preserve relative illumination for night-texture blending.
+        lights.brightness[i] = ls.calibrated
+            ? (totalIrradiance > 0.0f ? light.color.toVector3().maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
+            : lightColor.maxCoeff();
         lights.specular[i] = lightColor.cwiseProduct(materialSpecular);
 
         Eigen::Vector3f halfAngle_obj = ls.eyeDir_obj + light.direction_obj;

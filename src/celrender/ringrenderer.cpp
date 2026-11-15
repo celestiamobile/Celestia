@@ -188,7 +188,7 @@ RingRenderer::renderRings(const RingSystem& rings,
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
     prog->ambientColor = ri.ambientColor.toVector3();
-    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black);
+    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false);
     prog->eyePosition = ri.eyePos_obj;
 
     prog->ringRadius = inner;
