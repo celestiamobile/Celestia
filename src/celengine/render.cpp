@@ -43,6 +43,7 @@
 #include "planetgrid.h"
 #include "pointstarvertexbuffer.h"
 #include "pointstarrenderer.h"
+#include "radiometry.h"
 #include "psfstarvertexbuffer.h"
 #include "starpipelineowner.h"
 #include "orbitsampler.h"
@@ -2016,7 +2017,13 @@ static void renderSphereUnlit(const RenderInfo& ri,
 
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->textureOffset = 0.0f;
-    prog->ambientColor = ri.color.toVector3();
+    Eigen::Vector3f emission = ri.color.toVector3() * ri.emissiveScale;
+    if (ri.isStar && r->getExposureMode() == ExposureMode::Manual)
+    {
+        for (int channel = 0; channel < 3; ++channel)
+            emission[channel] *= engine::detail::limbDarkeningNormalization(engine::detail::StarLimbDarkening[channel]);
+    }
+    prog->ambientColor = emission;
     prog->opacity = 1.0f;
     if (ri.isStar)
         prog->eyePosition = ri.eyePos_obj;
@@ -2229,8 +2236,11 @@ setupObjectLighting(const vector<LightSource>& suns,
                     const Vector3f& objScale,
                     const Vector3f& objPosition_eye,
                     bool isNormalized,
+                    float logicalPixelAngularWidth,
+                    bool calibrated,
                     LightingState& ls)
 {
+    ls.calibrated = calibrated;
     unsigned int nLights = min(MaxLights, (unsigned int) suns.size());
     if (nLights == 0)
         return;
@@ -2330,13 +2340,14 @@ setupObjectLighting(const vector<LightSource>& suns,
 
     Matrix3f m = objOrientation.toRotationMatrix();
 
-    if (gl::sRGBRendering)
+    if (ls.calibrated || gl::sRGBRendering)
     {
-        // Normalize light source irradiance so the brightest light is ~1.0.
+        ls.radianceScale = ls.calibrated ? engine::detail::reflectedRadianceScale(logicalPixelAngularWidth) : 1.0f;
         ls.nLights = 0;
         for (i = 0; i < nLights; i++)
         {
-            ls.lights[i].irradiance /= totalIrradiance;
+            if (!ls.calibrated)
+                ls.lights[i].irradiance /= totalIrradiance;
 
             // Compute the direction of the light in object space
             ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
@@ -2518,9 +2529,14 @@ void Renderer::renderObject(const Vector3f& pos,
     if (ri.baseTex == nullptr ||
         util::is_set(obj.surface->appearanceFlags, Surface::Flags::BlendTexture))
     {
-        ri.color = obj.surface->color.linearize(gl::sRGBRendering);
+        // Manual star tints are already linear, preserve the original conversion in Legacy.
+        ri.color = obj.isStar && exposureMode == ExposureMode::Manual
+            ? obj.surface->color
+            : obj.surface->color.linearize(gl::sRGBRendering);
     }
 
+    ri.emissiveScale = obj.emissiveScale;
+    ri.isStar = obj.isStar;
     ri.ambientColor = ambientColor;
     ri.specularColor = obj.surface->specularColor.linearize(gl::sRGBRendering);
     ri.specularPower = obj.surface->specularPower;
@@ -2600,7 +2616,6 @@ void Renderer::renderObject(const Vector3f& pos,
         }
         else
         {
-            ri.isStar = obj.isStar;
             renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get());
         }
     }
@@ -3173,9 +3188,14 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             scaleFactors,
                             pos,
                             isNormalized,
+                            pixelSize * static_cast<float>(screenDpi) / 96.0f,
+                            exposureMode == ExposureMode::Manual,
                             lights);
         assert(lights.nLights <= MaxLights);
 
+        if (lights.calibrated)
+            lights.surfaceReflectanceScale = engine::detail::geometricAlbedoScale(body.getGeomAlbedo(),
+                                                                                  rp.surface->lunarLambert);
         lights.ambientColor = ambientColor.toVector3();
 
         // Clear out the list of eclipse shadows
@@ -3324,6 +3344,9 @@ void Renderer::renderPlanet(Body& body,
     float altitude = static_cast<float>(distance - body.getRadius());
     float discSizeInPixels = body.getRadius() /
         (max(nearPlaneDistance, altitude) * pixelSize);
+    const auto surfaceColor = body.getSurface().color.linearize(gl::sRGBRendering);
+    float maxCoeff = surfaceColor.toVector3().maxCoeff();
+    bool visibleAsPoint = body.isVisibleAsPoint() && maxCoeff > 0.0f; // Black suppresses points in old addons.
 
     float maxDiscSize = (starStyle == StarStyle::ScaledDiscStars) ? MaxScaledDiscStarSize : 1.0f;
     if (discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry())
@@ -3335,6 +3358,23 @@ void Renderer::renderPlanet(Body& body,
         Quaterniond q;
         setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
                             rp, lights, q);
+
+        if (lights.calibrated && starStyle == StarStyle::PointSpreadFunction && visibleAsPoint)
+        {
+            float pointRadius = std::max(starPointRadius, 1.0e-3f);
+            float pointScale = static_cast<float>(screenDpi) / 96.0f;
+            float pointFade = engine::detail::psfPointFade(discSizeInPixels, pointRadius, pointScale);
+            if (pointFade > 0.0f)
+            {
+                float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, cameraExposure,
+                                                                       starAtmosphereBrightness);
+                float minimum = engine::detail::psfMinimumIrradiance(peakScale,
+                                                                     astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
+                float dimming = irradiance > 0.0f ? engine::detail::psfSoftClip(irradiance, minimum) / irradiance : 1.0f;
+                lights.radianceScale *= (1.0f - pointFade)
+                    * std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
+            }
+        }
 
         // Cache this lighting so the atmosphere entry can reuse it this frame;
         // only atmospheric bodies have such an entry. Copy the eclipse shadows
@@ -3375,17 +3415,13 @@ void Renderer::renderPlanet(Body& body,
         }
     }
 
-    if (body.isVisibleAsPoint())
+    if (visibleAsPoint)
     {
-        const auto surfaceColor = body.getSurface().color.linearize(gl::sRGBRendering);
-        if (float maxCoeff = surfaceColor.toVector3().maxCoeff(); maxCoeff > 0.0f) // ignore [ 0 0 0 ]; used by old addons to make objects not get rendered as point
-        {
-            renderObjectAsPoint(PointObjectInfo{pos, static_cast<float>(distance), body.getRadius()},
-                                irradiance,
-                                discSizeInPixels,
-                                surfaceColor * (1.0f / maxCoeff), // normalize point color; 'darkness' is handled by size of point determined by GeomAlbedo.
-                                false, false);
-        }
+        renderObjectAsPoint(PointObjectInfo{pos, static_cast<float>(distance), body.getRadius()},
+                            irradiance,
+                            discSizeInPixels,
+                            surfaceColor * (1.0f / maxCoeff), // normalize point color; 'darkness' is handled by size of point determined by GeomAlbedo.
+                            false, false);
     }
 }
 
@@ -3471,6 +3507,8 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                             scaleFactors,
                             pos,
                             isNormalized,
+                            pixelSize * static_cast<float>(screenDpi) / 96.0f,
+                            exposureMode == ExposureMode::Manual,
                             lights);
         assert(lights.nLights <= MaxLights);
         lights.ambientColor = ambientColor.toVector3();
@@ -3551,6 +3589,33 @@ void Renderer::renderStar(const Star& star,
             surface.baseTexture = util::TextureHandle::Invalid;
         surface.appearanceFlags |= Surface::Flags::ApplyBaseTexture;
         surface.appearanceFlags |= Surface::Flags::Emissive;
+
+        if (exposureMode == ExposureMode::Manual)
+        {
+            float greenScale = 1.0f;
+            surface.color = psfGreenNormalization(color, 0.1f, greenScale);
+            surface.appearanceFlags |= Surface::Flags::BlendTexture;
+            float pointScale = static_cast<float>(screenDpi) / 96.0f;
+            float discFraction = 1.0f;
+            float surfaceIrradiance = irradiance;
+            if (starStyle == StarStyle::PointSpreadFunction)
+            {
+                float pointRadius = std::max(starPointRadius, 1.0e-3f);
+                float pointFade = engine::detail::psfPointFade(discSizeInPixels, pointRadius, pointScale);
+                if (pointFade > 0.0f)
+                {
+                    float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, cameraExposure,
+                                                                          starAtmosphereBrightness);
+                    float minimum = engine::detail::psfMinimumIrradiance(peakScale,
+                                                                         astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
+                    float clipped = engine::detail::psfSoftClip(irradiance, minimum) * starAtmosphereBrightness;
+                    surfaceIrradiance = std::lerp(irradiance, clipped, pointFade);
+                    discFraction = 1.0f - pointFade;
+                }
+            }
+            rp.emissiveScale = engine::detail::discMeanRadiance(surfaceIrradiance, discSizeInPixels / pointScale)
+                              * greenScale * discFraction;
+        }
 
         rp.isStar = true;
         rp.surface = &surface;
@@ -4014,14 +4079,16 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             // Calculate the size of the planet/moon disc in pixels
             float discSize = (body->getCullingRadius() / (float) dist_v) / pixelSize;
 
-            // Compute the irradiance; instead of summing the reflected
-            // light from all nearby stars, we just consider the one with the
-            // highest apparent brightness.
+            // Manual calibration sums sources; Legacy uses the brightest source.
             float irradiance = 0.0f;
             for (const auto &lightSource : lightSourceList)
             {
                 Eigen::Vector3d sunPos = pos_v - lightSource.position;
-                irradiance = std::max(irradiance, body->getApparentIrradiance(lightSource.luminosity, sunPos, pos_v));
+                float reflected = body->getApparentIrradiance(lightSource.luminosity, sunPos, pos_v,
+                                                              exposureMode == ExposureMode::Manual);
+                irradiance = exposureMode == ExposureMode::Manual
+                    ? irradiance + reflected
+                    : std::max(irradiance, reflected);
             }
 
             bool visibleAsPoint = irradiance > minimumPlanetIrradiance && body->isVisibleAsPoint();
@@ -4077,7 +4144,9 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 for (const auto &lightSource : lightSourceList)
                 {
                     Eigen::Vector3d sunPos = pos_v - lightSource.position;
-                    lum += luminosityAtOpposition(lightSource.luminosity, (float) sunPos.norm(), (float) subtree->maxChildRadius());
+                    lum += exposureMode == ExposureMode::Manual
+                        ? engine::detail::reflectedLuminosity(lightSource.luminosity, static_cast<float>(sunPos.norm()), static_cast<float>(subtree->maxChildRadius()), 1.0f)
+                        : luminosityAtOpposition(lightSource.luminosity, static_cast<float>(sunPos.norm()), static_cast<float>(subtree->maxChildRadius()));
                 }
                 brightestPossible = astro::lumToIrradiance(lum, minPossibleDistance);
                 largestPossible = (float) subtree->maxChildRadius() / minPossibleDistance / pixelSize;
@@ -6564,6 +6633,8 @@ Renderer::renderDynamicModel(DynamicModelId id,
                         scaleFactors,
                         pos,
                         isNormalized,
+                        pixelSize * static_cast<float>(screenDpi) / 96.0f,
+                        exposureMode == ExposureMode::Manual,
                         lights);
     assert(lights.nLights <= MaxLights);
     lights.ambientColor = ambientColor.toVector3();

@@ -291,7 +291,8 @@ public:
     // Vega-normalized visual irradiance, including phase; positions are in km.
     float getApparentIrradiance(float sunLuminosity,
                                 const Eigen::Vector3d& sunPosition,
-                                const Eigen::Vector3d& viewerPosition) const;
+                                const Eigen::Vector3d& viewerPosition,
+                                bool calibrated) const;
 
     UniversalCoord getPosition(double tdb) const;
     Eigen::Quaterniond getOrientation(double tdb) const;

@@ -9,14 +9,35 @@
 
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include <doctest.h>
 
 #include <celastro/astro.h>
+#include <celengine/body.h>
 
 namespace astro = celestia::astro;
 
 TEST_SUITE_BEGIN("Irradiance");
+
+TEST_CASE("Reflected body irradiance retains legacy brightness unless calibration is requested")
+{
+    Body body(nullptr, "Reflector");
+    body.setSemiAxes(Eigen::Vector3f::Constant(1000.0f));
+    body.setGeomAlbedo(0.3f);
+    const Eigen::Vector3d sunPosition(10000.0, 0.0, 0.0);
+    const Eigen::Vector3d fullPhaseViewer(50000.0, 0.0, 0.0);
+    float legacy = body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, false);
+    CHECK(legacy == doctest::Approx(astro::lumToIrradiance(0.00075f, 50000.0f)));
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, true) / legacy
+          == doctest::Approx(4.0f));
+
+    const Eigen::Vector3d quarterPhaseViewer(0.0, 50000.0, 0.0);
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, false)
+          == doctest::Approx(legacy * 0.5f));
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, true) / legacy
+          == doctest::Approx(4.0f / std::numbers::pi_v<float>));
+}
 
 TEST_CASE("Distant irradiance follows inverse-square falloff without overflowing")
 {
