@@ -458,7 +458,15 @@ CelestiaActions::slotAdjustLimitingMagnitude()
         float change = act->data().toFloat();
 
         QString notification;
-        if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
+        if (renderer->getExposureMode() == ExposureMode::Manual)
+        {
+            float exposure = change > 0.0f ? renderer->getCameraExposure() * 1.1f
+                                           : renderer->getCameraExposure() / 1.1f;
+            renderer->setCameraExposure(exposure);
+
+            notification = QString(_("Camera exposure: %L1")).arg(renderer->getCameraExposure(), 0, 'g', 3);
+        }
+        else if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
         {
             float exposure = change > 0.0f ? renderer->getStarExposure() * 1.1f
                                            : renderer->getStarExposure() / 1.1f;

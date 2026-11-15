@@ -1954,7 +1954,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '[':
-        if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
+        if (renderer->getExposureMode() == ExposureMode::Manual)
+        {
+            renderer->setCameraExposure(renderer->getCameraExposure() / 1.1f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
+            flash(buf);
+        }
+        else if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
         {
             renderer->setStarExposure(renderer->getStarExposure() / 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Star exposure: {:.3f}")), renderer->getStarExposure());
@@ -1983,7 +1989,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case ']':
-        if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
+        if (renderer->getExposureMode() == ExposureMode::Manual)
+        {
+            renderer->setCameraExposure(renderer->getCameraExposure() * 1.1f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
+            flash(buf);
+        }
+        else if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
         {
             renderer->setStarExposure(renderer->getStarExposure() * 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Star exposure: {:.3f}")), renderer->getStarExposure());
@@ -3427,6 +3439,8 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     renderer->colors = renderer->colors.linearizeSceneColors(gl::sRGBRendering);
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
+    renderer->setCameraExposure(config->renderDetails.output.cameraExposure);
+    renderer->setExposureMode(config->renderDetails.output.exposureMode);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))
     {

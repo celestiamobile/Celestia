@@ -41,6 +41,7 @@
 #include <celengine/texmanager.h>
 #include <celestia/configfile.h>
 #include <celutil/gettext.h>
+#include <celutil/logger.h>
 #include "qtdraghandler.h"
 
 namespace celestia::qt
@@ -210,6 +211,14 @@ CelestiaGlWidget::initializeGL()
     appRenderer->setStarDimClipFactor(
         (float) settings.value("StarDimClipFactor",
                                appCore->getConfig()->renderDetails.stars.dimClipFactor).toDouble());
+    appRenderer->setCameraExposure(static_cast<float>(settings.value("CameraExposure", appCore->getConfig()->renderDetails.output.cameraExposure).toDouble()));
+    int exposureMode = settings.value(
+        "ExposureMode", static_cast<int>(appCore->getConfig()->renderDetails.output.exposureMode)).toInt();
+    if (exposureMode >= static_cast<int>(ExposureMode::Legacy) &&
+        exposureMode <= static_cast<int>(ExposureMode::Manual))
+        appRenderer->setExposureMode(static_cast<ExposureMode>(exposureMode));
+    else
+        util::GetLogger()->warn("Unknown exposure mode in saved preferences: {}.\n", exposureMode);
     appRenderer->setStarExposure(
         (float) settings.value("StarExposure",
                                appCore->getConfig()->renderDetails.stars.exposure).toDouble());

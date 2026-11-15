@@ -157,6 +157,7 @@ ArrowRenderer::ArrowRenderer(const Renderer& renderer) :
     ShaderProperties shaderProperties;
     shaderProperties.texUsage = TexUsage::VertexColors;
     shaderProperties.lightModel = LightingModel::UnlitModel;
+    shaderProperties.applyCameraExposure = false;
     m_prog = renderer.getShaderManager().getShader(shaderProperties);
 }
 

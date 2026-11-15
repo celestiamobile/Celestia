@@ -87,6 +87,7 @@ LineRenderer::setup_shader()
         ShaderProperties props;
         props.texUsage = TexUsage::VertexColors;
         props.lightModel = LightingModel::UnlitModel;
+        props.applyCameraExposure = false;
         if (m_useTriangles)
             props.texUsage |= TexUsage::LineAsTriangles;
         if ((m_hints & DISABLE_FISHEYE_TRANFORMATION) != 0)

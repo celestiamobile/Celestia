@@ -33,6 +33,12 @@ enum class RenderLabels : std::uint32_t
 
 ENUM_CLASS_BITWISE_OPS(RenderLabels);
 
+enum class ExposureMode : std::uint8_t
+{
+    Legacy = 0,
+    Manual = 1,
+};
+
 // Tone curve applied to HDR scene light before sRGB output conversion.
 enum class ToneMappingMode : std::uint8_t
 {

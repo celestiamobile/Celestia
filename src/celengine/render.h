@@ -349,6 +349,12 @@ class Renderer
     float getStarMaxIrradiance() const;
     void  setStarDimClipFactor(float v);
     float getStarDimClipFactor() const;
+    void  setCameraExposure(float e);
+    float getCameraExposure() const;
+    void  setExposureMode(ExposureMode mode);
+    ExposureMode getExposureMode() const;
+    float getEffectiveCameraExposure() const;
+    float getEffectiveStarExposure() const;
     void  setStarExposure(float e);
     float getStarExposure() const;
     void  setToneMappingExposure(float e);
@@ -798,6 +804,8 @@ class Renderer
     float starMaxIrradiance{ 100.0f };
     float starDimClipFactor{ 10.0f };
     float starExposure{ 10.0f };
+    float cameraExposure{ 1.0f };
+    ExposureMode exposureMode{ ExposureMode::Legacy };
     float toneMappingExposure{ 1.0f };
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };
 

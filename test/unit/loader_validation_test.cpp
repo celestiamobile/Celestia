@@ -339,6 +339,84 @@ TEST_CASE("MSAA configuration separates scene sampling from presentation")
     }
 }
 
+TEST_CASE("Exposure configuration keeps legacy and manual controls independent")
+{
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("exposure.cfg");
+    for (const auto& [settings, mode, starExposure, cameraExposure] : std::array{
+             std::tuple{ "", ExposureMode::Legacy, 20.0f, 1.0f },
+             std::tuple{ "StarExposure 40 CameraExposure 8", ExposureMode::Legacy, 40.0f, 8.0f },
+             std::tuple{ "ExposureMode \"mAnUaL\" StarExposure 40 CameraExposure 8",
+                         ExposureMode::Manual, 40.0f, 8.0f },
+             std::tuple{ "ExposureMode \"Legacy\" CameraExposure 0.25",
+                         ExposureMode::Legacy, 20.0f, 0.25f },
+             std::tuple{ "ExposureMode \"Auto\" StarExposure 30",
+                         ExposureMode::Legacy, 30.0f, 1.0f } })
+    {
+        CAPTURE(settings);
+        {
+            std::ofstream out(path);
+            out << "Configuration { " << settings << " }";
+            REQUIRE(out.good());
+        }
+        CelestiaConfig config;
+        celestia::engine::TexturePaths textures;
+        REQUIRE(ReadCelestiaConfig(path, config, textures));
+        CHECK(config.renderDetails.output.exposureMode == mode);
+        CHECK(config.renderDetails.stars.exposure == starExposure);
+        CHECK(config.renderDetails.output.cameraExposure == cameraExposure);
+    }
+
+    CelestiaConfig config;
+    celestia::engine::TexturePaths textures;
+    for (auto settings : { "ExposureMode \"Manual\" CameraExposure 16 StarExposure 35",
+                           "ExposureMode \"Legacy\"" })
+    {
+        {
+            std::ofstream out(path);
+            out << "Configuration { " << settings << " }";
+            REQUIRE(out.good());
+        }
+        REQUIRE(ReadCelestiaConfig(path, config, textures));
+    }
+    CHECK(config.renderDetails.output.exposureMode == ExposureMode::Legacy);
+    CHECK(config.renderDetails.output.cameraExposure == 16.0f);
+    CHECK(config.renderDetails.stars.exposure == 35.0f);
+}
+
+TEST_CASE("Exposure shortcuts adjust the active mode without changing the other exposure")
+{
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("exposure-shortcuts.cfg");
+    {
+        std::ofstream out(path);
+        out << "Configuration {}";
+        REQUIRE(out.good());
+    }
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(path));
+    auto* renderer = core.getRenderer();
+    renderer->setStarExposure(20.0f);
+    renderer->setCameraExposure(4.0f);
+    renderer->setExposureMode(ExposureMode::Manual);
+    for (auto style : { StarStyle::PointStars, StarStyle::PointSpreadFunction })
+    {
+        renderer->setStarStyle(style);
+        core.charEntered(']');
+        CHECK(renderer->getCameraExposure() == doctest::Approx(4.4f));
+        core.charEntered('[');
+        CHECK(renderer->getCameraExposure() == doctest::Approx(4.0f));
+        CHECK(renderer->getStarExposure() == 20.0f);
+    }
+    renderer->setExposureMode(ExposureMode::Legacy);
+    core.charEntered(']');
+    CHECK(renderer->getStarExposure() == doctest::Approx(22.0f));
+    core.charEntered('[');
+    CHECK(renderer->getStarExposure() == doctest::Approx(20.0f));
+    CHECK(renderer->getCameraExposure() == doctest::Approx(4.0f));
+}
+
 TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
 {
     celestia::util::CreateLogger();

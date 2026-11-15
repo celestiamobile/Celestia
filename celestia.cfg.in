@@ -587,6 +587,16 @@ StarTextures
 # available the setting is ignored.
 # The default value is false.
 #
+# ExposureMode selects how scene brightness is controlled:
+#   Legacy - Original brightness with independent StarExposure for PSF stars.
+#   Manual - Shared CameraExposure for the scene, including PSF stars.
+# Default: Legacy.
+#
+# CameraExposure multiplies scene brightness before framebuffer storage in
+# Manual mode. It also controls PSF visibility and glow. Labels and annotations
+# are unaffected. Valid range: 1e-12 to 1e12. Default: 1.0.
+# CameraExposure and StarExposure are stored independently when switching modes.
+#
 # ToneMappingExposure controls the exponential tone-mapping operator
 # (1 - exp(-ToneMappingExposure * L)) applied to the linear HDR scene
 # during the sRGB output post-process.  It softly rolls off highlights
@@ -602,6 +612,8 @@ StarTextures
 # Only takes effect when SRGBRendering is enabled. The default is Off.
 #------------------------------------------------------------------------
 # SRGBRendering       true
+# ExposureMode        "Legacy"
+# CameraExposure      1.0
 # ToneMappingExposure 1.0
 # ToneMappingMode     "Manual"
 

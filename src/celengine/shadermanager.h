@@ -199,6 +199,7 @@ struct ShaderProperties
 
     FisheyeOverrideMode fishEyeOverride { FisheyeOverrideMode::None };
     bool separateRayleighMieScaleHeights{ false };
+    bool applyCameraExposure{ true };
 };
 
 template<>
@@ -235,7 +236,8 @@ public:
     CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
     ~CelestiaGLProgram() = default;
 
-    void use() const { program.use(); }
+    void use() const;
+    void setCameraExposure(float exposure);
 
     void setLightParameters(const LightingState& ls,
                             Color materialDiffuse,
@@ -383,6 +385,9 @@ private:
 
     GLProgram program;
     const ShaderProperties props;
+    int cameraExposureLocation{ -1 };
+    float cameraExposure{ 1.0f };
+    mutable bool cameraExposureDirty{ true };
 };
 
 class ShaderManager
@@ -395,6 +400,7 @@ public:
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
     void setFisheyeEnabled(bool enabled);
+    void setCameraExposure(float exposure);
 
 private:
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
@@ -405,4 +411,5 @@ private:
 
     std::shared_ptr<CelestiaGLProgram> m_errorProgram;
     bool m_fisheyeEnabled { false };
+    float m_cameraExposure{ 1.0f };
 };

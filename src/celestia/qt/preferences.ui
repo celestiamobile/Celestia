@@ -1457,6 +1457,63 @@ Valid range: 1.0 to 100.0.</string>
            </layout>
           </widget>
          </item>
+         <item>
+          <widget class="QGroupBox" name="exposureGroupBox">
+           <property name="title">
+            <string>Exposure</string>
+           </property>
+           <layout class="QVBoxLayout" name="verticalLayout_exposure">
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_exposureMode">
+              <item>
+               <widget class="QLabel" name="exposureModeLabel">
+                <property name="text">
+                 <string>Exposure:</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QComboBox" name="exposureModeCombo">
+                <property name="toolTip">
+                 <string>Legacy preserves the original scene brightness and separate star exposure. Manual applies camera exposure to the scene.</string>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_cameraExposure">
+              <item>
+               <widget class="QLabel" name="cameraExposureLabel">
+                <property name="text">
+                 <string>Camera exposure (stops):</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QDoubleSpinBox" name="cameraExposureSpinBox">
+                <property name="toolTip">
+                 <string>Scene brightness before tone mapping. Each stop doubles the exposure. Labels and other annotations are unaffected.</string>
+                </property>
+                <property name="decimals">
+                 <number>2</number>
+                </property>
+                <property name="minimum">
+                 <double>-39.860000000000000</double>
+                </property>
+                <property name="maximum">
+                 <double>39.860000000000000</double>
+                </property>
+                <property name="singleStep">
+                 <double>1.000000000000000</double>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+           </layout>
+          </widget>
+         </item>
         </layout>
        </item>
       </layout>

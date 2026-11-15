@@ -214,6 +214,16 @@ VertexPosition(const ShaderProperties& props)
 
 constexpr std::string_view FragmentHeader = R"glsl(
 out vec4 fragColor;
+#ifdef CAMERA_EXPOSURE
+uniform highp float cameraExposure;
+#endif
+)glsl"sv;
+
+constexpr std::string_view CameraExposureDefine = "#define CAMERA_EXPOSURE\n"sv;
+constexpr std::string_view CameraExposureOutput = R"glsl(
+#ifdef CAMERA_EXPOSURE
+    fragColor.rgb *= cameraExposure;
+#endif
 )glsl"sv;
 
 constexpr std::string_view CommonAttribs = R"glsl(
@@ -1594,6 +1604,8 @@ buildFragmentShader(const ShaderProperties& props)
 
     std::string source(VersionHeader);
     source += CommonHeader;
+    if (props.applyCameraExposure)
+        source += CameraExposureDefine;
     source += FragmentHeader;
 
     std::string diffTexCoord("diffTexCoord");
@@ -1989,6 +2001,7 @@ buildFragmentShader(const ShaderProperties& props)
         source += "fragColor.a *= 1.0 - smoothstep(lineEdge - lineHalfPx, lineEdge + lineHalfPx, abs(lineU));\n";
     }
 
+    source += CameraExposureOutput;
     source += "}\n";
 
     DumpFSSource(source);
@@ -2065,6 +2078,8 @@ buildRingsFragmentShader(const ShaderProperties& props)
 {
     std::string source(VersionHeader);
     source += CommonHeader;
+    if (props.applyCameraExposure)
+        source += CameraExposureDefine;
     source += FragmentHeader;
 
     source += DeclareUniform("ambientColor", Shader_Vector3);
@@ -2205,6 +2220,7 @@ buildRingsFragmentShader(const ShaderProperties& props)
     source += "if (dropFragment) opticalDepth = 0.0;\n";
     source += "fragColor = vec4(color.rgb * diff.rgb, opticalDepth);\n";
 
+    source += CameraExposureOutput;
     source += "}\n";
 
     DumpFSSource(source);
@@ -2264,6 +2280,8 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
         source += "#extension GL_EXT_blend_func_extended : require\n";
 #endif
     source += CommonHeader;
+    if (!transmissionOnly && props.applyCameraExposure)
+        source += CameraExposureDefine;
     source += FragmentHeader;
     if (dualSource)
         source += DeclareOutput("atmosphereTransmission", Shader_Vector4);
@@ -2328,6 +2346,7 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
         if (dualSource)
             source += "    atmosphereTransmission = vec4(scatterEx, 1.0);\n";
     }
+    source += CameraExposureOutput;
     source += "}\n";
 
     DumpFSSource(source);
@@ -2408,6 +2427,8 @@ buildEmissiveFragmentShader(const ShaderProperties& props)
 {
     std::string source(VersionHeader);
     source += CommonHeader;
+    if (props.applyCameraExposure)
+        source += CameraExposureDefine;
     source += FragmentHeader;
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
@@ -2444,6 +2465,7 @@ buildEmissiveFragmentShader(const ShaderProperties& props)
         source += "    fragColor = " + colorSource + " ;\n";
     }
 
+    source += CameraExposureOutput;
     source += "}\n";
     // End of main()
 
@@ -2541,6 +2563,8 @@ buildParticleFragmentShader(const ShaderProperties& props)
 
     source += VersionHeader;
     source += CommonHeader;
+    if (props.applyCameraExposure)
+        source += CameraExposureDefine;
     source += FragmentHeader;
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
@@ -2580,6 +2604,7 @@ buildParticleFragmentShader(const ShaderProperties& props)
     else
         source += "    fragColor = v_Color;\n";
 
+    source += CameraExposureOutput;
     source += "}\n";
     // End of main()
 
@@ -2866,6 +2891,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.fishEyeOverride);
     boost::hash_combine(seed, props.lightModel);
     boost::hash_combine(seed, props.separateRayleighMieScaleHeights);
+    boost::hash_combine(seed, props.applyCameraExposure);
     return seed;
 }
 
@@ -2901,7 +2927,13 @@ ShaderManager::getShader(const ShaderProperties& props)
     {
         it->second = buildProgram(props, m_fisheyeEnabled);
         if (!it->second)
+        {
             it->second = getErrorProgram();
+        }
+        else
+        {
+            it->second->setCameraExposure(m_cameraExposure);
+        }
     }
 
     return it->second.get();
@@ -2932,6 +2964,8 @@ ShaderManager::loadShader(StaticShaderProperties props)
 
     std::shared_ptr<CelestiaGLProgram> result;
     result = buildProgram(vs, fs, m_fisheyeEnabled, props.options);
+    if (result)
+        result->setCameraExposure(m_cameraExposure);
 
     return result ? result : getErrorProgram();
 }
@@ -2955,6 +2989,24 @@ void ShaderManager::setFisheyeEnabled(bool enabled)
     m_fisheyeEnabled = enabled;
 }
 
+void ShaderManager::setCameraExposure(float exposure)
+{
+    if (m_cameraExposure == exposure)
+        return;
+
+    m_cameraExposure = exposure;
+    auto updateExposure = [exposure](const auto& shaders)
+    {
+        for (const auto& [props, shader] : shaders)
+        {
+            if (shader)
+                shader->setCameraExposure(exposure);
+        }
+    };
+    updateExposure(m_dynamicShaders);
+    updateExposure(m_staticShaders);
+}
+
 CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program,
                                      const ShaderProperties& _props) :
     program(std::move(_program)),
@@ -2968,6 +3020,26 @@ CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program) :
     program(std::move(_program))
 {
     initCommonParameters();
+}
+
+void CelestiaGLProgram::setCameraExposure(float exposure)
+{
+    if (cameraExposure != exposure)
+    {
+        cameraExposure = exposure;
+        cameraExposureDirty = true;
+    }
+}
+
+void CelestiaGLProgram::use() const
+{
+    program.use();
+    if (cameraExposureDirty)
+    {
+        if (cameraExposureLocation != -1)
+            glUniform1f(cameraExposureLocation, cameraExposure);
+        cameraExposureDirty = false;
+    }
 }
 
 FloatShaderParameter
@@ -3030,6 +3102,7 @@ CelestiaGLProgram::initCommonParameters()
     ModelViewMatrix = mat4Param("ModelViewMatrix");
     ProjectionMatrix = mat4Param("ProjectionMatrix");
     MVPMatrix = mat4Param("MVPMatrix");
+    cameraExposureLocation = glGetUniformLocation(program.getID(), "cameraExposure");
     lineWidthX = floatParam("lineWidthX");
     lineWidthY = floatParam("lineWidthY");
 }

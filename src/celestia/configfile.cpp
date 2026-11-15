@@ -61,6 +61,20 @@ applyString(std::string& target, const AssociativeArray& hash, std::string_view 
 }
 
 void
+applyExposureMode(ExposureMode& target, const AssociativeArray& hash)
+{
+    auto str = hash.getString("ExposureMode"sv);
+    if (str == nullptr)
+        return;
+    if (compareIgnoringCase(*str, "Legacy") == 0)
+        target = ExposureMode::Legacy;
+    else if (compareIgnoringCase(*str, "Manual") == 0)
+        target = ExposureMode::Manual;
+    else
+        GetLogger()->error("Unknown ExposureMode value '{}'.\n", *str);
+}
+
+void
 applyToneMappingMode(ToneMappingMode& target, const AssociativeArray& hash, std::string_view key)
 {
     auto str = hash.getString(key);
@@ -265,8 +279,11 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
         renderDetails.stars.maxIrradiance = std::clamp(renderDetails.stars.maxIrradiance, 1.0f, 1.0e6f);
     applyNumber(renderDetails.stars.dimClipFactor, hash, "StarDimClipFactor"sv);
     renderDetails.stars.dimClipFactor = std::clamp(renderDetails.stars.dimClipFactor, 1.0f, 100.0f);
+    applyExposureMode(renderDetails.output.exposureMode, hash);
     applyNumber(renderDetails.stars.exposure, hash, "StarExposure"sv);
     renderDetails.stars.exposure = std::clamp(renderDetails.stars.exposure, 1.0e-3f, 1.0e6f);
+    applyNumber(renderDetails.output.cameraExposure, hash, "CameraExposure"sv);
+    renderDetails.output.cameraExposure = std::clamp(renderDetails.output.cameraExposure, 1.0e-12f, 1.0e12f);
 }
 
 util::TextureHandle&

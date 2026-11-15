@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 
 #include <Qt>
@@ -265,6 +266,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     }
     ui.toneMappingExposureSpinBox->setValue(renderer->getToneMappingExposure());
     {
+        QSignalBlocker blocker(ui.exposureModeCombo);
+        ui.exposureModeCombo->addItem(_("Legacy Exposure"), static_cast<int>(ExposureMode::Legacy));
+        ui.exposureModeCombo->addItem(_("Manual Exposure"), static_cast<int>(ExposureMode::Manual));
+        SetComboBoxValue(ui.exposureModeCombo, static_cast<int>(renderer->getExposureMode()));
+    }
+    {
+        QSignalBlocker blocker(ui.cameraExposureSpinBox);
+        ui.cameraExposureSpinBox->setValue(std::log2(renderer->getCameraExposure()));
+    }
+    {
         bool toneMapping = ui.toneMappingCombo->currentIndex() > 0;
         ui.toneMappingExposureLabel->setVisible(toneMapping);
         ui.toneMappingExposureSpinBox->setVisible(toneMapping);
@@ -324,6 +335,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     ui.psfExposureSpinBox->setValue(renderer->getStarExposure());
 
     updatePsfControlsVisibility();
+    updateExposureControlsVisibility();
 
     {
         QSignalBlocker blocker(ui.starColorBox);
@@ -1033,9 +1045,34 @@ PreferencesDialog::on_psfDimClipFactorSpinBox_valueChanged(double value) const
 }
 
 void
+PreferencesDialog::updateExposureControlsVisibility() const
+{
+    bool manual = appCore->getRenderer()->getExposureMode() == ExposureMode::Manual;
+    ui.cameraExposureLabel->setVisible(manual);
+    ui.cameraExposureSpinBox->setVisible(manual);
+    ui.psfExposureLabel->setVisible(!manual);
+    ui.psfExposureSpinBox->setVisible(!manual);
+}
+
+void
+PreferencesDialog::on_exposureModeCombo_currentIndexChanged(int index) const
+{
+    if (index < 0)
+        return;
+    appCore->getRenderer()->setExposureMode(static_cast<ExposureMode>(ui.exposureModeCombo->itemData(index).toInt()));
+    updateExposureControlsVisibility();
+}
+
+void
 PreferencesDialog::on_psfExposureSpinBox_valueChanged(double value) const
 {
     appCore->getRenderer()->setStarExposure(static_cast<float>(value));
+}
+
+void
+PreferencesDialog::on_cameraExposureSpinBox_valueChanged(double value) const
+{
+    appCore->getRenderer()->setCameraExposure(static_cast<float>(std::exp2(value)));
 }
 
 void
