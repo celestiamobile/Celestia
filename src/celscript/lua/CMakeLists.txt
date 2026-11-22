@@ -31,3 +31,7 @@ set(CELX_SOURCES
 )
 
 add_library(celluascript OBJECT ${CELX_SOURCES})
+if(APPLE AND LUAJIT_FOUND)
+  # LuaJIT errors must unwind through native frames to reach protected Lua calls.
+  target_compile_options(celluascript PRIVATE -funwind-tables)
+endif()

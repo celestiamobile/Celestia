@@ -277,13 +277,19 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     if (!options.configFileName.isEmpty())
         configFileName = QStringToPath(options.configFileName);
 
-    // Prepend any Steam Workshop content directories the user has subscribed
-    // to. Putting Workshop dirs ahead of the command-line --extrasdir entries
-    // means user-provided extras take precedence on catalog conflicts, which
-    // limits the blast radius if a Workshop mod redefines stock objects.
-    std::vector<std::filesystem::path> extrasDirectories = getSteamWorkshopAddonDirs();
-    for (const auto& dir : options.extrasDirectories)
-        extrasDirectories.push_back(QStringToPath(dir));
+    auto toPaths = [](const QStringList& values)
+    {
+        std::vector<std::filesystem::path> paths;
+        paths.reserve(values.size());
+        for (const auto& value : values)
+            paths.push_back(QStringToPath(value));
+        return paths;
+    };
+
+    // Keep command-line extras after Workshop content so user overrides win.
+    auto extrasDirectories = getSteamWorkshopAddonDirs();
+    for (const auto& path : toPaths(options.extrasDirectories))
+        extrasDirectories.push_back(path);
 
     initAppDataDirectory();
 
@@ -292,11 +298,13 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     auto* progress = new AppProgressNotifier(this);
     alerter = new AppAlerter(this);
     m_appCore->setAlerter(alerter);
-    m_appCore->setScriptSystemAccessHandler([]
+    m_appCore->setScriptSystemAccessHandler([](const std::string& scriptPath)
     {
         QMessageBox msgBox;
         msgBox.setIcon(QMessageBox::Warning);
-        msgBox.setText(_("Script System Access"));
+        msgBox.setTextFormat(Qt::PlainText);
+        msgBox.setWindowTitle(_("Script System Access"));
+        msgBox.setText(QString::fromStdString(scriptPath));
         msgBox.setInformativeText(_("This script requests permission to read/write files "
                                  "and execute external programs. Allowing this can be "
                                  "dangerous.\n"
@@ -318,6 +326,7 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
 
     if (!m_appCore->initSimulation(configFileName,
                                    extrasDirectories,
+                                   toPaths(options.luaHooks),
                                    progress))
     {
          // Error message is shown by celestiacore so we silently exit here.
