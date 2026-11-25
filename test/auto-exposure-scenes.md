@@ -33,6 +33,19 @@ sky and Earth retain detail, night and Sun-free starfields recover, and a visibl
 Sun near 1 AU suppresses faint stars. Compare both history directions to distinguish
 settled behavior from adaptation lag.
 
+Automatic exposure can reach 65536x (+16 EV) for faint diffuse scenes such as
+galaxies. This is a camera exposure range, not a change to catalog luminosity.
+Bright scenes still meter downward, with the physical sensor range adjusted
+independently when highlights clip.
+
+Subject coverage fades smoothly to zero for very faint physical-meter samples
+(`smoothstep(0, 0.001, luminance)`), while retaining their light in the energy
+sum. The independent physical sensor range makes this a relative scene
+threshold, not a display-exposure threshold. This prevents negligible diffuse
+tails from counting as a fully occupied sky and driving excessive exposure.
+Samples at or above 0.001 retain full coverage, including bright sparse
+subjects near the highlight-rejection boundary.
+
 For centered-Sun views, verify geometry, finite luminance and stable exposure.
 Check the former 1.6-to-0.8 AU bloom inversion and the 0.095-to-0.094 AU percentile
 boundary. Do not require constant brightness at offsets measured in solar radii:
@@ -41,6 +54,119 @@ change affected images; a regression comparison is not a requirement for
 pixel-identical output.
 
 ## Production-shader GPU tests
+
+### Galaxy light
+
+The calibrated sRGB galaxy path replaces emitter billboards with a bounded
+emission/extinction model. Ellipticals use a smooth, analytically integrated
+three-Gaussian stellar distribution, scaled by the catalog ellipticity. This
+is a generic centrally concentrated profile, not a measured Sersic fit.
+Lenticulars have an old stellar disk and bulge. Spirals add broad, asymmetrically
+perturbed logarithmic arms, branches, optional bars, younger blue populations
+and compact qualitative H-II emission. Correlated structure at several scales
+varies the arm widths, stellar complexes and offset dust lanes. Exponential
+radial profiles and a gradual outer taper avoid a uniformly filled disk edge.
+Their thinner, separately modeled dust absorbs and reddens the stellar light.
+Irregulars use deterministic three-dimensional clumps with elongated axes.
+These are illustrative morphological models, not individual reconstructions.
+Custom grayscale templates still supply their own disk light distribution,
+except for the bundled Milky Way template described below; a black add-on
+template emits no light. Non-sRGB rendering and objects
+without a catalog magnitude retain the legacy renderer.
+
+The green emission volume integral is one before extinction. The catalog
+luminosity is irradiance at 10 pc multiplied by `(10 pc)^2`. For dusty objects,
+the model is normalized to its emergent green light along the catalog viewing
+direction, rather than normalizing every camera view. Moving around a galaxy
+therefore changes its observed light through genuine model extinction.
+Resolved pixels integrate emission and Beer-Lambert absorption together,
+using the exact homogeneous-segment solution. Dilution follows from the
+pixel solid angle and volume geometry, including interior observers; it is
+not another per-frame inverse-square multiplier on surface brightness.
+Solid angles support perspective and equidistant fisheye projection.
+As with stellar and globular light, values are per 96-DPI logical pixel.
+Display exposure and physical-meter exposure saturate independently.
+The existing galaxy light-gain control affects the display only.
+
+Small galaxies crossfade to a pixel-integrated Gaussian carrying the total
+catalog flux. Fully unresolved galaxies share an instanced draw rather than
+issuing a volume draw and uniform updates for every distant object.
+Dusty point representations use a lazily cached directional
+escape-color table; this is an approximation to the resolved integral, not
+a second light budget. Adaptive subpixel integration preserves concentrated
+and highly flattened galaxies through that transition. Rays for distant,
+highly zoomed views start near the galaxy to avoid floating-point cancellation.
+Sampling is deterministic, without animated jitter. The existing `Detail`
+control varies the ray-march cap from 64 to 128; omitted samples do not omit
+a separately budgeted population of stars.
+
+Built-in disks store 512x512 RGBA16F surface coefficients (2 MiB uploaded,
+4 MiB on the CPU): old, young and H-II luminosity columns plus dust optical
+depth. Separate normalized exponential vertical profiles and a smooth
+Gaussian bulge reconstruct the three-dimensional medium during ray marching.
+The bulge has smoothly tapered spherical support extending beyond the thin
+disk, rather than sharing its vertical cutoff. Nonuniform ray and reference
+quadrature keep samples concentrated near the disk plane within that larger
+volume.
+This keeps narrow dust and stellar structure out of a coarse 3D voxel grid;
+it is not a flat photographic billboard. The CPU reference integrator uses
+the same fields and vertical profiles.
+Other custom templates retain 96x48x96 RGBA16F volumes (3.375 MiB uploaded);
+the irregular volume uses 64x64x64 (2 MiB). Ellipticals need no volume texture. Models are
+shared by morphology/custom template and generated lazily. An LRU budget of
+96 MiB covers retained float CPU fields and their possible FP16 GPU copies.
+The first view of a model or escape-table direction incurs CPU generation
+and integration work. The projected box limits rasterization. No separate
+reduced-resolution volume framebuffer is allocated.
+
+The bundled `models/MilkyWay.png` template uses a procedural barred, four-arm
+disk instead of its old 128x128 drawn spiral in the calibrated path. Old,
+young and dusty populations have separate, thinner vertical scales of 600,
+200 and 100 ly at the catalog radius of 50000 ly. Its arm positions and bar
+are illustrative, not a reconstruction fitted to Milky Way survey data.
+Legacy rendering and independently supplied custom templates are unchanged.
+
+When catalog stars are enabled, only the Milky Way's modeled stellar emission
+is reduced statistically to approximate the unresolved population. A fixed
+representative V=11 completeness limit is combined with two broad Gaussian
+luminosity-weight distributions: 90% centered at absolute V=0 and 10% at V=5,
+both with a 1.5-magnitude dispersion. The fraction fainter than the limit at
+each observer distance remains diffuse. This avoids counting all nearby
+stellar light again as a bright foreground veil; H-II emission and dust
+remain in the model. This is an illustrative completeness approximation,
+not per-star catalog subtraction, a measured luminosity function, or an exact
+shared catalog/diffuse light budget. Distant observers recover the full
+model luminosity, and disabling catalog stars restores all modeled emission.
+
+Dust currently attenuates **the modeled galaxy's own diffuse emission**.
+It does not yet attenuate separately drawn catalog stars, planets, or other
+galaxies. No binary dust-depth mask or scene-depth snapshot is introduced.
+Scattering, measured stellar populations, resolved procedural star detail,
+and high-resolution Milky Way survey volumes remain outside this model.
+RGB colors and extinction coefficients are illustrative; catalog green
+normalization is not spectral radiative transfer.
+
+The unit tests check luminosity conservation, reference projections,
+inclination-dependent extinction/reddening and custom-template structure.
+Production-shader GPU tests cover analytical and voxel emission, interior
+views, fisheye/perspective rays, large camera distances, subpixel and E7-like
+flattening through LOD, low DPI, and independently saturated display/meter
+exposure. Native captures should additionally compare full-engine integrated
+flux for distant catalog views, custom templates, MSAA, FOV, DPI and detail.
+
+Morphology is guided by the Hubble optical composites of
+[M51](https://esahubble.org/images/heic0506a/) and
+[M74](https://esahubble.org/images/heic0719a/), including the distinction between
+broad stellar arms, offset dust lanes and compact star-forming regions.
+These processed, partly H-alpha-enhanced images are qualitative structural
+references, not brightness/color calibration data or fitted reconstructions.
+
+Rendering references: [Gaia Sky's volume-rendering discussion](https://tonisagrista.com/blog/2026/galaxy-rendering/),
+[Beltoforion's spiral morphology](https://beltoforion.de/en/spiral_galaxy_renderer/),
+[Galaxia's rendering experiments](https://dexyfex.com/2016/09/09/galaxy-rendering-revisited/),
+[SKIRT's dust radiative-transfer discussion](https://arxiv.org/abs/1410.1629),
+and [the upstream morphology requirements](https://github.com/CelestiaProject/Celestia/issues/544).
+No third-party implementation or galaxy assets are included.
 
 ### Globular-cluster light
 

@@ -51,6 +51,8 @@ set(CELENGINE_SOURCES
   galaxy.h
   galaxyform.cpp
   galaxyform.h
+  galaxylight.cpp
+  galaxylight.h
   geometry.cpp
   geometry.h
   geometrytraits.h

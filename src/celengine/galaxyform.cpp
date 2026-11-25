@@ -106,11 +106,18 @@ buildGalacticForm(const std::filesystem::path& filename)
 
     // reshuffle the galaxy points randomly...except the first kmin+1 in the center!
     // the higher that number the stronger the central "glow"
-    std::shuffle(galacticPoints.begin() + kmin, galacticPoints.end(), math::getRNG());
+    std::shuffle(galacticPoints.begin() + std::min<std::size_t>(kmin, galacticPoints.size()),
+                 galacticPoints.end(), math::getRNG());
 
     std::optional<celestia::engine::GalacticForm> galacticForm(std::in_place);
     galacticForm->blobs = std::move(galacticPoints);
     galacticForm->scale = Eigen::Vector3f::Ones();
+    galacticForm->surfaceWidth = width;
+    galacticForm->surfaceHeight = height;
+    galacticForm->isMilkyWay = filename.lexically_normal() == "models/MilkyWay.png";
+    galacticForm->surface.resize(width * height);
+    for (int i = 0; i < width * height; ++i)
+        galacticForm->surface[i] = static_cast<std::uint8_t>(img->getPixels()[rgb * i]);
 
     return galacticForm;
 }

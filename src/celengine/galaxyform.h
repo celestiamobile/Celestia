@@ -37,6 +37,10 @@ public:
 
     BlobVector      blobs;
     Eigen::Vector3f scale;
+    std::vector<std::uint8_t> surface;
+    int surfaceWidth{ 0 };
+    int surfaceHeight{ 0 };
+    bool isMilkyWay{ false };
 };
 
 class GalacticFormManager

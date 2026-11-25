@@ -49,6 +49,7 @@ enum class StaticShader
     CalibratedStar,
     BloomDownsample,
     BloomUpsample,
+    GalaxyVolume,
     _Count,
 };
 

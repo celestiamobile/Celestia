@@ -25,6 +25,8 @@ class Texture;
 namespace celestia::render
 {
 
+class GalaxyVolumeRenderer;
+
 class GalaxyRenderer
 {
 public:
@@ -54,6 +56,7 @@ private:
     void initializeGL(const CelestiaGLProgram *prog);
 
     std::vector<RenderData>  m_renderData;
+    std::unique_ptr<GalaxyVolumeRenderer> m_volumeRenderer;
 
     // global state
     std::unique_ptr<Texture> m_galaxyTex;

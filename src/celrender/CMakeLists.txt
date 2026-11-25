@@ -11,6 +11,8 @@ set(CELRENDER_SOURCES
   eclipticlinerenderer.h
   galaxyrenderer.cpp
   galaxyrenderer.h
+  galaxyvolumerenderer.cpp
+  galaxyvolumerenderer.h
   globularrenderer.cpp
   globularrenderer.h
   largestarrenderer.cpp

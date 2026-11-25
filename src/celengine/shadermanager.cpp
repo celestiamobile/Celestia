@@ -83,6 +83,7 @@ constexpr std::array StaticShaderBaseNames
     "calibratedstar"sv,
     "bloomdownsample"sv,
     "bloomupsample"sv,
+    "galaxyvolume"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
@@ -3053,6 +3054,7 @@ ShaderManager::loadShader(StaticShaderProperties props)
     // Display passes and annotations must not receive it a second time.
     bool cameraExposure = props.shader == StaticShader::Comet ||
                           props.shader == StaticShader::Galaxy ||
+                          props.shader == StaticShader::GalaxyVolume ||
                           props.shader == StaticShader::Globular ||
                           props.shader == StaticShader::LargeStar ||
                           props.shader == StaticShader::Star ||
@@ -3071,7 +3073,7 @@ ShaderManager::loadShader(StaticShaderProperties props)
         visualOnly ||
         props.shader == StaticShader::PsfStarGlow || props.shader == StaticShader::PsfStarGlowLarge)
         meterOutput = "meterColor = vec4(0.0);"sv;
-    else if (props.shader == StaticShader::Comet ||
+    else if (props.shader == StaticShader::Comet || props.shader == StaticShader::GalaxyVolume ||
              props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
     {
         // These shaders apply display and meter exposure before saturation.

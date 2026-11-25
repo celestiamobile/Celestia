@@ -18,6 +18,7 @@
 #include <celutil/stringutils.h>
 #include "galaxy.h"
 #include "galaxyform.h"
+#include "galaxylight.h"
 #include "render.h"
 
 using namespace std::string_view_literals;
@@ -127,6 +128,14 @@ bool Galaxy::pick(const Eigen::ParametrizedLine<double, 3>& ray,
     Eigen::Vector3d ellipsoidAxes(getRadius()*(galacticForm->scale.x() + kRadiusCorrection),
                                   getRadius()* yscale,
                                   getRadius()*(galacticForm->scale.z() + kRadiusCorrection));
+    if (celestia::gl::sRGBRendering && getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE)
+    {
+        bool custom = form > static_cast<int>(GalaxyType::E7);
+        Eigen::Vector3f axes = engine::galaxyLightAxes(type, custom);
+        if (custom && !galacticForm->isMilkyWay)
+            axes.y() *= .35f;
+        ellipsoidAxes = (getRadius() * (axes.array() + kRadiusCorrection)).cast<double>();
+    }
     Eigen::Matrix3d rotation = getOrientation().cast<double>().toRotationMatrix();
 
     return math::testIntersection(

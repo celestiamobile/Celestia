@@ -31,9 +31,9 @@ void main(void)
             // This attachment contains linear light, before PSF soft clipping
             // and decorative glow. Atmosphere contributes even at clear depth.
             float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
-            // Empty space must not brighten the objects surrounded by it.
+            // Faint diffuse tails must not turn the entire sky into subject coverage.
             if (luminance > 0.0)
-                statistics.rg += vec2(luminance, 1.0);
+                statistics.rg += vec2(luminance, smoothstep(0.0, 0.001, luminance));
         }
     }
     // Cover every source texel; normalize counts so large images still fit in FP16.

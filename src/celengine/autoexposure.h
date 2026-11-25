@@ -18,7 +18,7 @@ class Renderer;
 class AutoExposure
 {
 public:
-    static constexpr float MaximumExposure = 32.0f;
+    static constexpr float MaximumExposure = 65536.0f;
     static constexpr float MiddleGray      = 0.18f;
 
     explicit AutoExposure(float initialExposure);

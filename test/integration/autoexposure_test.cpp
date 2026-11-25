@@ -2,18 +2,14 @@
 // Licensed under the GNU General Public License, version 2 or later.
 
 #include <OpenGL/OpenGL.h>
-
 #include <algorithm>
 #include <array>
-#include <cmath>
-#include <numbers>
-#include <span>
-
-#include <doctest.h>
-
 #include <celengine/atmosphere.h>
 #include <celengine/autoexposure.h>
 #include <celengine/framebuffer.h>
+#include <celengine/galaxy.h>
+#include <celengine/galaxyform.h>
+#include <celengine/galaxylight.h>
 #include <celengine/glsupport.h>
 #include <celengine/lightenv.h>
 #include <celengine/pointstarvertexbuffer.h>
@@ -25,6 +21,10 @@
 #include <celrender/gl/vertexobject.h>
 #include <celrender/legacylargestarrenderer.h>
 #include <celutil/logger.h>
+#include <cmath>
+#include <doctest.h>
+#include <numbers>
+#include <span>
 
 namespace
 {
@@ -189,6 +189,424 @@ struct DustRayFixture : MeterFixture
 } // namespace
 
 TEST_SUITE_BEGIN("Automatic exposure GPU");
+
+TEST_CASE("Galaxy volumes integrate emission and extinction with independent physical exposure")
+{
+    MeterFixture      fixture(true);
+    constexpr int     size = 32;
+    FramebufferObject target(size, size, Attachments, 1, true);
+    REQUIRE(target.isValid());
+    fixture.renderer.setViewport(0, 0, size, size);
+    GLuint texture{};
+    glGenTextures(1, &texture);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_3D, texture);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    std::array<float, 4 * 4 * 4 * 4> volume{};
+    for (std::size_t index = 0; index < volume.size(); index += 4)
+    {
+        volume[index]     = .8f;
+        volume[index + 1] = 1;
+        volume[index + 2] = 1.3f;
+        volume[index + 3] = .5f;
+    }
+    glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA16F, 4, 4, 4, 0, GL_RGBA, GL_FLOAT, volume.data());
+    constexpr std::array vertices{ -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+    auto                 buffer = celestia::gl::Buffer::create(
+        celestia::gl::Buffer::TargetHint::Array,
+        std::as_bytes(std::span{ vertices }));
+    celestia::gl::VertexObject quad(celestia::gl::VertexObject::Primitive::TriangleStrip);
+    quad.addVertexBuffer(
+            buffer,
+            CelestiaGLProgram::VertexCoordAttributeIndex,
+            2,
+            celestia::gl::VertexObject::DataType::Float,
+            false)
+        .setCount(4);
+    auto &manager = fixture.renderer.getShaderManager();
+    auto *shader  = manager.getShader(StaticShader::GalaxyVolume);
+    REQUIRE(shader != nullptr);
+    shader->use();
+    shader->vec4Param("screenRect")        = Eigen::Vector4f(-1, -1, 1, 1);
+    shader->samplerParam("galaxyVolume")   = 0;
+    shader->samplerParam("galaxySurface")  = 1;
+    shader->mat3Param("eyeToGalaxy")       = Eigen::Matrix3f::Identity();
+    shader->vec3Param("volumeBounds")      = Eigen::Vector3f::Ones();
+    shader->vec3Param("volumeSize")        = Eigen::Vector3f::Constant(4);
+    shader->vec4Param("viewport")          = Eigen::Vector4f(0, 0, size, size);
+    shader->vec2Param("projectionOffset")  = Eigen::Vector2f::Zero();
+    shader->floatParam("logicalPixelArea") = 1;
+    shader->floatParam("volumeWeight")     = 1;
+    shader->intParam("samplingGrid")       = 1;
+    shader->vec2Param("rayCenter")         = Eigen::Vector2f::Zero();
+    shader->vec3Param("ellipticalSigma")   = Eigen::Map<const Eigen::Vector3f>(
+        celestia::engine::GalaxyLightModel::EllipticalSigma.data());
+    shader->vec3Param("ellipticalCoefficients")
+        = celestia::engine::GalaxyLightModel::ellipticalCoefficients();
+    shader->vec3Param("ellipticalColor") = Eigen::Vector3f::Ones();
+    celestia::engine::GalacticForm     form;
+    celestia::engine::GalaxyLightModel elliptical(form, GalaxyType::E0);
+    celestia::engine::GalaxyLightModel disk(form, GalaxyType::Sb);
+    GLuint                             surfaceTexture{};
+    glGenTextures(1, &surfaceTexture);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, surfaceTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(
+        GL_TEXTURE_2D,
+        0,
+        GL_RGBA16F,
+        disk.size().x(),
+        disk.size().z(),
+        0,
+        GL_RGBA,
+        GL_FLOAT,
+        disk.data().data());
+    glActiveTexture(GL_TEXTURE0);
+    shader->vec3Param("diskScaleHeights")      = disk.diskScaleHeights();
+    shader->vec2Param("diskBulgeCoefficients") = disk.diskBulgeCoefficients();
+
+    for (int model : { 0, 1, 2 })
+        for (float exposure : { .5f, 4.0f, 1e20f })
+            for (float gain : { 1.0f, 5.0f })
+                for (float distance : { 0.0f, 3.0f, 1e8f })
+                    for (bool fisheye : { false, true })
+                        for (int steps : { 16, 128 })
+                        {
+                            if (fisheye && distance > 1e7f)
+                                continue;
+                            bool analytic  = model == 1;
+                            bool separable = model == 2;
+                            CAPTURE(exposure);
+                            CAPTURE(analytic);
+                            CAPTURE(separable);
+                            CAPTURE(gain);
+                            CAPTURE(distance);
+                            CAPTURE(fisheye);
+                            CAPTURE(steps);
+                            float projection = distance > 1e7f ? 1e8f : 1;
+                            manager.setCameraExposure(exposure);
+                            manager.setPhysicalLightScale(.25f / exposure);
+                            REQUIRE(target.bind());
+                            fixture.renderer.setPipelineState({});
+                            shader->use();
+                            shader->vec3Param("cameraGalaxy")   = Eigen::Vector3f(0, 0, distance);
+                            shader->intParam("planeOrigin")     = distance > 1e7f ? 1 : 0;
+                            shader->floatParam("planeDistance") = distance;
+                            shader->vec2Param("projectionScale")
+                                = Eigen::Vector2f::Constant(projection);
+                            shader->intParam("fisheye")            = fisheye ? 1 : 0;
+                            shader->intParam("maxSteps")           = steps;
+                            shader->intParam("analyticElliptical") = analytic ? 1 : 0;
+                            shader->intParam("separableDisk")      = separable ? 1 : 0;
+                            shader->vec3Param("volumeBounds")
+                                = separable ? disk.bounds() : Eigen::Vector3f::Ones().eval();
+                            shader->vec3Param("volumeSize")
+                                = separable ?
+                                      Eigen::Vector3f(disk.size().x(), 96, disk.size().z()) :
+                                      Eigen::Vector3f::Constant(4).eval();
+                            shader->floatParam("radianceScale") = projection * projection;
+                            shader->floatParam("visualGain")    = gain;
+                            quad.draw();
+                            double plane = std::sqrt(2.0) / (size * projection);
+                            double angle
+                                = fisheye ? plane * std::numbers::pi / 2 : std::atan(plane);
+                            double length     = (distance == 0 ? 1 : 2) / std::cos(angle);
+                            double solidAngle = 4.0 / (size * size)
+                                                * (fisheye ? std::numbers::pi * std::numbers::pi / 4
+                                                                 * std::sin(angle) / angle :
+                                                             std::pow(1 + plane * plane, -1.5));
+                            double expected = -std::expm1(-.5 * length) / .5 * solidAngle;
+                            if (analytic || separable)
+                            {
+                                Eigen::Vector3f direction(
+                                    static_cast<float>(std::sin(angle) / std::sqrt(2.0)),
+                                    static_cast<float>(std::sin(angle) / std::sqrt(2.0)),
+                                    static_cast<float>(-std::cos(angle)));
+                                Eigen::Vector3f origin(0, 0, distance);
+                                if (distance > 1e7f)
+                                    origin = Eigen::Vector3f(1.0f / size, 1.0f / size, 2);
+                                expected = (separable ? disk.integrate(origin, direction, steps) :
+                                                        elliptical.integrate(origin, direction))
+                                               .y()
+                                           * solidAngle;
+                            }
+                            for (int attachment : { 0, 1 })
+                            {
+                                std::array<float, 4> pixel{};
+                                glReadBuffer(GL_COLOR_ATTACHMENT0 + attachment);
+                                glReadPixels(
+                                    size / 2,
+                                    size / 2,
+                                    1,
+                                    1,
+                                    GL_RGBA,
+                                    GL_FLOAT,
+                                    pixel.data());
+                                CHECK(std::isfinite(pixel[1]));
+                                CHECK(pixel[1] <= 65504);
+                                if (attachment == 0 && exposure > 1e10f)
+                                    CHECK(pixel[1] == 65504);
+                                else
+                                    CHECK(
+                                        pixel[1]
+                                        == doctest::Approx(
+                                               expected * (attachment == 0 ? exposure * gain : .25))
+                                               .epsilon(.002)
+                                               .scale(0));
+                            }
+                            REQUIRE(glGetError() == GL_NO_ERROR);
+                        }
+    manager.setCameraExposure(1);
+    manager.setPhysicalLightScale(1);
+    shader->use();
+    shader->intParam("planeOrigin")      = 0;
+    shader->intParam("fisheye")          = 0;
+    shader->floatParam("visualGain")     = 1;
+    shader->floatParam("radianceScale")  = 1e4f;
+    shader->vec2Param("projectionScale") = Eigen::Vector2f::Ones();
+    for (float height : { .349f, .351f, .5f })
+    {
+        CAPTURE(height);
+        Eigen::Vector3f origin(0, height, 3);
+        Eigen::Vector3f direction = Eigen::Vector3f(1.0f / size, 1.0f / size, -1).normalized();
+        shader->vec3Param("cameraGalaxy") = origin;
+        quad.draw();
+        double solidAngle = 4.0 / (size * size) * std::pow(1 + 2.0 / (size * size), -1.5);
+        double expected   = disk.integrate(origin, direction).y() * solidAngle * 1e4;
+        for (int attachment : { 0, 1 })
+        {
+            std::array<float, 4> pixel{};
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + attachment);
+            glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_FLOAT, pixel.data());
+            CHECK(pixel[1] > 0);
+            CHECK(pixel[1] == doctest::Approx(expected).epsilon(.002));
+        }
+        REQUIRE(glGetError() == GL_NO_ERROR);
+    }
+    shader->floatParam("stellarCompletenessDistance") = .1f;
+    for (float height : { 0.0f, .02f })
+    {
+        CAPTURE(height);
+        Eigen::Vector3f origin(.55f, height, 0);
+        Eigen::Vector3f direction = Eigen::Vector3f(1.0f / size, 1.0f / size, -1).normalized();
+        shader->vec3Param("cameraGalaxy") = origin;
+        quad.draw();
+        double solidAngle = 4.0 / (size * size) * std::pow(1 + 2.0 / (size * size), -1.5);
+        double expected   = disk.integrate(origin, direction, 128, .1f).y() * solidAngle * 1e4;
+        std::array<float, 4> pixel{};
+        glReadBuffer(GL_COLOR_ATTACHMENT1);
+        glReadPixels(size / 2, size / 2, 1, 1, GL_RGBA, GL_FLOAT, pixel.data());
+        CHECK(pixel[1] > 0);
+        CHECK(pixel[1] == doctest::Approx(expected).epsilon(.002));
+        REQUIRE(glGetError() == GL_NO_ERROR);
+    }
+    glDeleteTextures(1, &texture);
+    glDeleteTextures(1, &surfaceTexture);
+}
+
+TEST_CASE("Small elliptical galaxies retain their cores through the point-volume transition")
+{
+    MeterFixture      fixture(true);
+    constexpr int     size = 128;
+    FramebufferObject target(size, size, Attachments, 1, true);
+    REQUIRE(target.isValid());
+    fixture.renderer.setViewport(0, 0, size, size);
+    constexpr std::array vertices{ -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+    auto                 buffer = celestia::gl::Buffer::create(
+        celestia::gl::Buffer::TargetHint::Array,
+        std::as_bytes(std::span{ vertices }));
+    celestia::gl::VertexObject quad(celestia::gl::VertexObject::Primitive::TriangleStrip);
+    quad.addVertexBuffer(
+            buffer,
+            CelestiaGLProgram::VertexCoordAttributeIndex,
+            2,
+            celestia::gl::VertexObject::DataType::Float,
+            false)
+        .setCount(4);
+    auto &manager = fixture.renderer.getShaderManager();
+    manager.setCameraExposure(1);
+    manager.setPhysicalLightScale(1);
+    auto *shader = manager.getShader(StaticShader::GalaxyVolume);
+    REQUIRE(shader != nullptr);
+    shader->use();
+    shader->samplerParam("galaxySurface")  = 1;
+    shader->vec4Param("screenRect")        = Eigen::Vector4f(-1, -1, 1, 1);
+    shader->vec3Param("volumeBounds")      = Eigen::Vector3f::Ones();
+    shader->vec4Param("viewport")          = Eigen::Vector4f(0, 0, size, size);
+    shader->vec2Param("projectionOffset")  = Eigen::Vector2f::Zero();
+    shader->floatParam("logicalPixelArea") = 1;
+    shader->intParam("planeOrigin")        = 1;
+    shader->floatParam("planeDistance")    = 100;
+    shader->intParam("analyticElliptical") = 1;
+    shader->vec3Param("ellipticalSigma")   = Eigen::Map<const Eigen::Vector3f>(
+        celestia::engine::GalaxyLightModel::EllipticalSigma.data());
+    shader->vec3Param("ellipticalCoefficients")
+        = celestia::engine::GalaxyLightModel::ellipticalCoefficients();
+    shader->vec3Param("ellipticalColor") = Eigen::Vector3f::Ones();
+    shader->floatParam("visualGain")     = 1;
+    shader->floatParam("pointSigma")     = 1.2f;
+    shader->vec3Param("pointFlux")       = Eigen::Vector3f::Ones();
+    for (float axis : { 1.0f, .125f })
+        for (float radiusPixels : { 4.5f, 6.0f, 8.0f, 16.0f })
+            for (float phase : { 0.0f, .37f })
+            {
+                CAPTURE(axis);
+                CAPTURE(radiusPixels);
+                CAPTURE(phase);
+                float weight = std::clamp((radiusPixels - 4) / 4, 0.0f, 1.0f);
+                weight       = weight * weight * (3 - 2 * weight);
+                REQUIRE(target.bind());
+                fixture.renderer.setPipelineState({});
+                const float black[]{ 0, 0, 0, 0 };
+                glClearBufferfv(GL_COLOR, 0, black);
+                glClearBufferfv(GL_COLOR, 1, black);
+                shader->use();
+                float extent                    = std::max(radiusPixels, 4 * 1.2f) + 1;
+                shader->vec4Param("screenRect") = Eigen::Vector4f(
+                    2 * (phase - extent) / size,
+                    2 * (phase - extent) / size,
+                    2 * (phase + extent) / size,
+                    2 * (phase + extent) / size);
+                shader->mat3Param("eyeToGalaxy")
+                    = Eigen::Vector3f(1 / axis, 1 / axis, 1).asDiagonal();
+                shader->vec2Param("projectionScale")
+                    = Eigen::Vector2f::Constant(200 * radiusPixels / size);
+                shader->floatParam("radianceScale") = 10000 / (axis * axis);
+                shader->floatParam("volumeWeight")  = weight;
+                shader->vec2Param("rayCenter")      = Eigen::Vector2f::Constant(2 * phase / size);
+                shader->vec2Param("pointCenter")    = Eigen::Vector2f::Constant(size * .5f + phase);
+                shader->intParam("samplingGrid")    = static_cast<int>(
+                    std::clamp(std::ceil(.65f / (.045f * axis * radiusPixels)), 1.0f, 16.0f));
+                quad.draw();
+                std::vector<float> pixels(size * size * 4);
+                glReadBuffer(GL_COLOR_ATTACHMENT1);
+                glReadPixels(0, 0, size, size, GL_RGBA, GL_FLOAT, pixels.data());
+                double flux = 0;
+                for (std::size_t index = 1; index < pixels.size(); index += 4)
+                    flux += pixels[index];
+                CHECK(flux == doctest::Approx(1).epsilon(.003));
+                REQUIRE(glGetError() == GL_NO_ERROR);
+            }
+}
+
+TEST_CASE("Unresolved galaxies conserve pixel-integrated flux at subpixel positions and low DPI")
+{
+    MeterFixture      fixture(true);
+    constexpr int     size = 32;
+    FramebufferObject target(size, size, Attachments, 1, true);
+    REQUIRE(target.isValid());
+    fixture.renderer.setViewport(0, 0, size, size);
+    constexpr std::array vertices{ -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
+    auto                 buffer = celestia::gl::Buffer::create(
+        celestia::gl::Buffer::TargetHint::Array,
+        std::as_bytes(std::span{ vertices }));
+    celestia::gl::VertexObject quad(celestia::gl::VertexObject::Primitive::TriangleStrip);
+    quad.addVertexBuffer(
+            buffer,
+            CelestiaGLProgram::VertexCoordAttributeIndex,
+            2,
+            celestia::gl::VertexObject::DataType::Float,
+            false)
+        .setCount(4);
+    auto &manager = fixture.renderer.getShaderManager();
+    auto *shader  = manager.getShader(StaticShader::GalaxyVolume);
+    REQUIRE(shader != nullptr);
+    auto instances = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array);
+    shader->use();
+    shader->samplerParam("galaxySurface") = 1;
+    constexpr int stride                  = 9 * sizeof(float);
+    quad.addInstanceBuffer(
+        instances,
+        1,
+        4,
+        celestia::gl::VertexObject::DataType::Float,
+        false,
+        stride,
+        0);
+    quad.addInstanceBuffer(
+        instances,
+        2,
+        2,
+        celestia::gl::VertexObject::DataType::Float,
+        false,
+        stride,
+        4 * sizeof(float));
+    quad.addInstanceBuffer(
+        instances,
+        3,
+        3,
+        celestia::gl::VertexObject::DataType::Float,
+        false,
+        stride,
+        6 * sizeof(float));
+    for (bool batch : { false, true })
+        for (float phase : { 0.0f, .37f })
+            for (float dpi : { .5f, 1.0f, 2.0f })
+                for (float exposure : { .5f, 4.0f, 1e20f })
+                {
+                    CAPTURE(phase);
+                    CAPTURE(dpi);
+                    CAPTURE(exposure);
+                    CAPTURE(batch);
+                    manager.setCameraExposure(exposure);
+                    manager.setPhysicalLightScale(.25f / exposure);
+                    REQUIRE(target.bind());
+                    Renderer::PipelineState state;
+                    state.blending  = true;
+                    state.blendFunc = { GL_ONE, GL_ONE };
+                    fixture.renderer.setPipelineState(state);
+                    const float black[]{ 0, 0, 0, 0 };
+                    glClearBufferfv(GL_COLOR, 0, black);
+                    glClearBufferfv(GL_COLOR, 1, black);
+                    std::array<float, 18> data;
+                    for (int index : { 0, 9 })
+                    {
+                        data[index] = data[index + 1] = -1;
+                        data[index + 2] = data[index + 3] = 1;
+                        data[index + 4] = data[index + 5] = size * .5f + phase;
+                        data[index + 6] = data[index + 7] = data[index + 8] = 2.5f * dpi * dpi;
+                    }
+                    instances->setData(std::as_bytes(std::span{ data }));
+                    shader->use();
+                    shader->intParam("pointBatch")     = batch ? 1 : 0;
+                    shader->vec4Param("screenRect")    = Eigen::Vector4f(-1, -1, 1, 1);
+                    shader->floatParam("volumeWeight") = 0;
+                    shader->floatParam("visualGain")   = 1;
+                    shader->floatParam("pointSigma")   = 1.2f * std::max(1.0f, dpi);
+                    shader->vec2Param("pointCenter")
+                        = Eigen::Vector2f::Constant(size * .5f + phase);
+                    shader->vec3Param("pointFlux") = Eigen::Vector3f::Constant(5 * dpi * dpi);
+                    if (batch)
+                        quad.drawInstances(2);
+                    else
+                        quad.draw();
+                    for (int attachment : { 0, 1 })
+                    {
+                        std::vector<float> pixels(size * size * 4);
+                        glReadBuffer(GL_COLOR_ATTACHMENT0 + attachment);
+                        glReadPixels(0, 0, size, size, GL_RGBA, GL_FLOAT, pixels.data());
+                        double flux = 0;
+                        for (std::size_t index = 1; index < pixels.size(); index += 4)
+                            flux += pixels[index];
+                        if (attachment != 0 || exposure < 1e10f)
+                            CHECK(
+                                flux
+                                == doctest::Approx(
+                                       5 * dpi * dpi * (attachment == 0 ? exposure : .25f))
+                                       .epsilon(.002)
+                                       .scale(0));
+                        REQUIRE(glGetError() == GL_NO_ERROR);
+                    }
+                }
+}
 
 TEST_CASE("Globular glow and stars conserve flux with independent physical exposure")
 {
@@ -959,7 +1377,7 @@ TEST_CASE("Clipped sparse light recovers sensor range without adapting to censor
     MeterFixture fixture;
     FramebufferObject source(321, 193, Attachments, 1, true);
     REQUIRE(source.isValid());
-    for (float initial : { 1.0f, 32.0f })
+    for (float initial : { 1.0f, 32.0f, AutoExposure::MaximumExposure })
     {
         CAPTURE(initial);
         AutoExposure meter(initial);
@@ -978,9 +1396,56 @@ TEST_CASE("Clipped sparse light recovers sensor range without adapting to censor
     }
 }
 
+TEST_CASE("Faint diffuse light receives long automatic exposure and recovers in bright scenes")
+{
+    MeterFixture      fixture;
+    FramebufferObject source(64, 64, Attachments, 1, true);
+    REQUIRE(source.isValid());
+    for (float luminance : { 4e-6f, 1e-7f })
+    {
+        CAPTURE(luminance);
+        AutoExposure meter(1);
+        for (int frame = 0; frame <= 32; ++frame)
+        {
+            fixture.clear(source);
+            fixture.light(0, 0, 64, 64, luminance * meter.meterExposure());
+            fixture.measure(meter, source, frame * .25);
+        }
+        double expected = std::min(0.18 / (luminance * .9901), 65536.0);
+        CHECK(std::abs(std::log2(meter.exposure() / expected)) < .025);
+        for (int frame = 33; frame <= 64; ++frame)
+        {
+            fixture.clear(source);
+            fixture.light(0, 0, 64, 64, meter.meterExposure());
+            fixture.measure(meter, source, frame * .25);
+        }
+        CHECK(std::abs(std::log2(meter.exposure() / (0.18 / .9901))) < .025);
+    }
+}
+
+TEST_CASE("Faint sky backgrounds do not dominate automatic exposure coverage")
+{
+    MeterFixture      fixture;
+    FramebufferObject source(256, 256, Attachments, 1, true);
+    REQUIRE(source.isValid());
+    float reference = 0;
+    for (float background : { 0.0f, 1e-7f })
+    {
+        fixture.clear(source);
+        fixture.light(0, 0, 256, 256, background);
+        fixture.light(0, 0, 32, 32, 4);
+        AutoExposure meter(1);
+        fixture.measure(meter, source);
+        if (reference == 0)
+            reference = meter.exposure();
+        else
+            CHECK(std::abs(std::log2(meter.exposure() / reference)) < .05f);
+    }
+}
+
 TEST_CASE("Physical measurements do not depend on display exposure")
 {
-    MeterFixture fixture;
+    MeterFixture      fixture;
     FramebufferObject source(321, 193, Attachments, 1, true);
     REQUIRE(source.isValid());
     fixture.clear(source);

@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "galaxyrenderer.h"
+#include "galaxyvolumerenderer.h"
 
 #include <cassert>
 #include <cstddef>
@@ -86,6 +87,7 @@ struct GalaxyRenderer::Object
 };
 
 GalaxyRenderer::GalaxyRenderer(Renderer &renderer) :
+    m_volumeRenderer(std::make_unique<GalaxyVolumeRenderer>(renderer)),
     m_renderer(renderer)
 {
     m_objects.reserve(1024);
@@ -114,6 +116,24 @@ GalaxyRenderer::render()
 {
     if (m_objects.empty())
         return;
+
+    if (gl::sRGBRendering)
+    {
+        std::erase_if(m_objects, [&](const Object& obj) {
+            if (obj.galaxy->getAbsoluteMagnitude() == DSO_DEFAULT_ABS_MAGNITUDE)
+                return false;
+            Eigen::Matrix4f projection;
+            if (obj.nearZ != 0 && obj.farZ != 0)
+                m_renderer.buildProjectionMatrix(projection, obj.nearZ, obj.farZ, m_zoom);
+            else
+                projection = m_renderer.getProjectionMatrix();
+            m_volumeRenderer->render(*obj.galaxy, obj.offset, projection, m_pixelSize);
+            return true;
+        });
+        m_volumeRenderer->flush();
+        if (m_objects.empty())
+            return;
+    }
 
     CelestiaGLProgram *prog =  m_renderer.getShaderManager().getShader(StaticShader::Galaxy);
     if (prog == nullptr)
