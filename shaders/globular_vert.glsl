@@ -7,6 +7,10 @@ uniform vec3 offset;
 uniform float brightness;
 uniform float pixelWeight;
 uniform float scale;
+uniform bool calibratedGlobular;
+uniform float pointSize;
+uniform float luminosityPerWeight;
+uniform float pointNormalization;
 
 const float clipDistance = 100.0; // observer distance [ly] from globular, where we
                                   // start "morphing" the star-sprite sizes towards
@@ -31,5 +35,13 @@ void main(void)
     gl_PointSize = s * min(obsDistanceToStarRatio, 1.0);
 
     color = vec4(texture(colorTex, vec2(colorIndex, 0.0)).rgb, min(1.0, br * (1.0 - pixelWeight * relStarDensity)));
+    if (calibratedGlobular)
+    {
+        float weight = starSize * starSize * (1.0 - pixelWeight * relStarDensity);
+        color.rgb /= max(color.g, 1.0e-6);
+        color.a = luminosityPerWeight * weight * pointNormalization /
+                  max(dot(p + offset, p + offset), 1.0e-16);
+        gl_PointSize = pointSize;
+    }
     set_vp(vec4(p, 1.0));
 }

@@ -22,6 +22,7 @@
 
 #include <celengine/globular.h>
 #include <celengine/glsupport.h>
+#include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>
@@ -31,6 +32,7 @@
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/vertexobject.h>
 #include <celutil/color.h>
+#include <celutil/logger.h>
 
 namespace gl = celestia::gl;
 namespace util = celestia::util;
@@ -55,6 +57,7 @@ constexpr float kLumiShape = 3.0f;
 constexpr float P1 = 65.0f, P2 = 0.75f;
 
 constexpr float kSpriteScaleFactor = 1.0f/1.25f;
+constexpr int CalibratedStarTextureSize = 8;
 
 float RRatio, XI; // TODO: get rid of these global variables
 
@@ -69,6 +72,8 @@ struct Blob
 struct GlobularForm
 {
     std::vector<Blob> gblobs;
+    mutable std::vector<double> weights;
+    mutable std::vector<double> densityWeights;
     mutable gl::VertexObject vo;
     mutable bool GLDataInitialized{ false };
 };
@@ -100,8 +105,8 @@ relStarDensity(float eta)
     return ((std::log(rho2) + 4.0f * (1.0f - std::sqrt(rho2)) * Xi) / (rho2 - 1.0f) + XI2) / (1.0f - 2.0f * Xi + XI2);
 }
 
-void
-centerCloudTexEval(float u, float v, std::byte *pixel)
+float
+centerCloudProfile(float u, float v)
 {
     /*! For reasons of speed, calculate central "cloud" texture only for
      *  8 bins of King_1962 concentration, c = CBin, XI(CBin), RRatio(CBin).
@@ -125,7 +130,13 @@ centerCloudTexEval(float u, float v, std::byte *pixel)
     float profile_2d = (1.0f / std::sqrt(rho2) - 1.0f)/c2d + 1.0f;
     profile_2d = profile_2d * profile_2d;
 
-    *pixel = static_cast<std::byte>(relStarDensity(eta) * profile_2d * 255.99f);
+    return relStarDensity(eta) * profile_2d;
+}
+
+void
+centerCloudTexEval(float u, float v, std::byte *pixel)
+{
+    *pixel = static_cast<std::byte>(centerCloudProfile(u, v) * 255.99f);
 }
 
 void
@@ -175,8 +186,12 @@ colorTextureEval(float u, float /*v*/, std::byte *pixel)
 }
 
 void
-initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
+initGlobularData(const GlobularForm& form)
 {
+    auto& vo = form.vo;
+    const auto& points = form.gblobs;
+    form.weights.assign(1, 0.0);
+    form.densityWeights.assign(1, 0.0);
     struct GlobularVtx
     {
         Eigen::Matrix<short, 3, 1> position;
@@ -229,6 +244,9 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
 
         vtx.texCoord[2] = (pow2 < 256) ? 255 : b.colorIndex;
 
+        double weight = math::square(static_cast<double>(vtx.texCoord[0]) / 255.0);
+        form.weights.push_back(form.weights.back() + weight);
+        form.densityWeights.push_back(form.densityWeights.back() + weight * vtx.texCoord[1] / 255.0);
         globularVtx.push_back(vtx);
     }
 
@@ -347,16 +365,48 @@ buildGlobularForm(GlobularForm& globularForm, float c)
     globularForm.gblobs = std::move(globularPoints);
 }
 
-void
-globularTextureEval(float u, float v, std::byte *pixel)
+float
+globularTextureProfile(float u, float v)
 {
     // use an exponential luminosity shape for the individual stars
     // giving sort of a halo for the brighter (i.e.bigger) stars.
 
     static const float Lumi0 = std::exp(-kLumiShape);
-    float lumi = std::max(0.0f, std::exp(-kLumiShape * std::hypot(u, v)) - Lumi0);
+    return std::max(0.0f, std::exp(-kLumiShape * std::hypot(u, v)) - Lumi0);
+}
 
-    *pixel = static_cast<std::byte>(lumi * 255.99f);
+void
+globularTextureEval(float u, float v, std::byte *pixel)
+{
+    *pixel = static_cast<std::byte>(globularTextureProfile(u, v) * 255.99f);
+}
+
+template<typename F>
+GLuint
+createNormalizedProfile(int size, F evaluate)
+{
+    std::vector<float> profile(size * size);
+    double sum = 0;
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+        {
+            float value = evaluate((x + .5f) * 4 / size - 2, (y + .5f) * 4 / size - 2);
+            profile[y * size + x] = value;
+            sum += value;
+        }
+    // Padding keeps bilinear filtering inside the sprite; a mean of 1/4 fits FP16.
+    for (auto& value : profile)
+        value *= static_cast<float>(profile.size() * .25 / sum);
+    GLuint texture;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, size, size, 0, GL_RED, GL_FLOAT, profile.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    return texture;
 }
 
 float
@@ -408,19 +458,50 @@ public:
         initializeForms();
     }
 
+    ~FormManager()
+    {
+        glDeleteTextures(static_cast<GLsizei>(calibratedCenterTex.size()), calibratedCenterTex.data());
+        glDeleteTextures(1, &calibratedStarTex);
+    }
+
     const GlobularForm* getForm(int) const;
     Texture* getCenterTex(int);
     Texture* getGlobularTex();
     Texture* getColorTex();
+    void bindCalibratedCenterTex(int form);
+    void bindCalibratedStarTex();
 
 private:
     void initializeForms();
 
     std::array<GlobularForm, Globular::GlobularBuckets> globularForms;
     std::array<std::unique_ptr<Texture>, Globular::GlobularBuckets> centerTex;
+    std::array<GLuint, Globular::GlobularBuckets> calibratedCenterTex{};
     std::unique_ptr<Texture> globularTex;
     std::unique_ptr<Texture> colorTex;
+    GLuint calibratedStarTex{};
 };
+
+void
+GlobularRenderer::FormManager::bindCalibratedCenterTex(int form)
+{
+    auto& texture = calibratedCenterTex[form];
+    if (texture != 0)
+    {
+        glBindTexture(GL_TEXTURE_2D, texture);
+        return;
+    }
+    texture = createNormalizedProfile(cntrTexWidth, &centerCloudProfile);
+}
+
+void
+GlobularRenderer::FormManager::bindCalibratedStarTex()
+{
+    if (calibratedStarTex == 0)
+        calibratedStarTex = createNormalizedProfile(CalibratedStarTextureSize, &globularTextureProfile);
+    else
+        glBindTexture(GL_TEXTURE_2D, calibratedStarTex);
+}
 
 const GlobularForm*
 GlobularRenderer::FormManager::getForm(int form) const
@@ -572,9 +653,34 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     if (form == nullptr)
         return;
 
-    float radius = globular->getRadius();
+    bool calibrated = gl::sRGBRendering &&
+                      globular->getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE;
+    float luminosity = 0;
+    if (calibrated)
+    {
+        auto value = engine::detail::globularLuminosity(globular->getLogReferenceIrradiance());
+        if (!value.has_value())
+        {
+            util::GetLogger()->error("Nonfinite or unrepresentable globular luminosity\n");
+            return;
+        }
+        luminosity = *value;
+    }
+    Renderer::PipelineState ps;
+    ps.blending = true;
+    ps.blendFunc.src = calibrated ? GL_ONE : GL_SRC_ALPHA;
+    ps.blendFunc.dst = calibrated ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA;
+    ps.smoothLines = true;
+    m_renderer.setPipelineState(ps);
+    float radius = calibrated ? globular->getBoundingSphereRadius() : globular->getRadius();
+    if (calibrated && (!std::isfinite(radius) || radius <= 0))
+    {
+        util::GetLogger()->error("Invalid globular tidal radius for calibrated rendering\n");
+        return;
+    }
     float distanceToDSO = std::max(0.0f, obj.offset.norm() - radius);
-    float minimumFeatureSize = 0.5f * m_pixelSize * distanceToDSO;
+    float pixelSize = m_pixelSize * (calibrated ? m_renderer.getScaleFactor() : 1.0f);
+    float minimumFeatureSize = 0.5f * pixelSize * distanceToDSO;
     float diskSizeInPixels = radius / minimumFeatureSize;
 
     /*
@@ -584,7 +690,7 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
      * GL state changes:
      */
 
-    if (diskSizeInPixels < 1.0f)
+    if (!calibrated && diskSizeInPixels < 1.0f)
         return;
 
     /*
@@ -618,12 +724,15 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
 
     if (!form->GLDataInitialized)
     {
-        initGlobularData(vo, form->gblobs);
+        initGlobularData(*form);
         form->GLDataInitialized = true;
     }
 
     glActiveTexture(GL_TEXTURE1);
-    m_formManager->getCenterTex(obj.globular->getFormId())->bind();
+    if (calibrated)
+        m_formManager->bindCalibratedCenterTex(globular->getFormId());
+    else
+        m_formManager->getCenterTex(globular->getFormId())->bind();
 
     Eigen::Matrix4f mv = math::translate(m_renderer.getModelViewMatrix(), obj.offset);
     Eigen::Matrix4f pr;
@@ -632,6 +741,29 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     else
         pr = m_renderer.getProjectionMatrix();
 
+    int pointCount = CalculateSpriteCount(form, globular->getDetail(),
+                                         calibrated ? .5f : obj.brightness, minimumFeatureSize);
+    int width, height;
+    m_renderer.getViewport(nullptr, nullptr, &width, &height);
+    float dpiScale = m_renderer.getScaleFactor();
+    float coreSize = 1;
+    float coreRadiance = 0;
+    if (calibrated)
+    {
+        float distance = std::max(obj.offset.norm(), radius);
+        coreSize = engine::detail::globularCorePixelSize(
+            CalculateSpriteSize(width, height, pr, mv, m_viewMat,
+                                m_renderer.getProjectionMode().get()) * (2 * radius), dpiScale);
+        double starWeight = (form->weights[pointCount] - pixelWeight * form->densityWeights[pointCount]) /
+                            form->weights.back();
+        coreRadiance = static_cast<float>(luminosity / (static_cast<double>(distance) * distance) *
+            std::clamp(1.0 - starWeight, 0.0, 1.0) * 4 * dpiScale * dpiScale / (coreSize * coreSize));
+        if (!std::isfinite(coreRadiance) || !std::isfinite(coreSize))
+        {
+            util::GetLogger()->error("Nonfinite globular core radiance or projected size\n");
+            return;
+        }
+    }
     tidalProg->use();
     tidalProg->setMVPMatrices(pr, mv);
     tidalProg->mat3Param("viewMat")      = m_viewMat;
@@ -640,8 +772,15 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     tidalProg->floatParam("tidalSize")   = tidalSize;
     tidalProg->samplerParam("colorTex")  = 0;
     tidalProg->samplerParam("tidalTex")  = 1;
+    tidalProg->intParam("calibratedGlobular") = calibrated ? 1 : 0;
+    tidalProg->floatParam("coreSize") = coreSize;
+    tidalProg->floatParam("coreRadiance") = coreRadiance;
+    tidalProg->floatParam("profileLOD") = std::clamp(std::log2(cntrTexWidth / coreSize) + 1.5f,
+            0.0f, std::log2(cntrTexWidth / engine::detail::GlobularCoreMinimumPixels));
+    tidalProg->vec2Param("viewportRcp") = Eigen::Vector2f(1.0f / width, 1.0f / height);
 
-    vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
+    if (!calibrated)
+        vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
 
     /*! Next, render globular cluster via distinct "star" sprites (globularTex)
      * for sufficiently large resolution and distance from center of globular.
@@ -650,7 +789,10 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
      * or when distance from globular center decreases.
      */
     glActiveTexture(GL_TEXTURE2);
-    m_formManager->getGlobularTex()->bind();
+    if (calibrated)
+        m_formManager->bindCalibratedStarTex();
+    else
+        m_formManager->getGlobularTex()->bind();
 
     Eigen::Matrix3f mx = obj.globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
 
@@ -667,8 +809,26 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     globProg->floatParam("scale")       = size * static_cast<float>(m_renderer.getScreenDpi()) / 96.0f;
     globProg->samplerParam("colorTex")  = 0;
     globProg->samplerParam("starTex")   = 2;
+    globProg->intParam("calibratedGlobular") = calibrated ? 1 : 0;
+    if (calibrated)
+    {
+        float pointSize = std::clamp(std::round(8.0f * dpiScale), 1.0f,
+                                     static_cast<float>(gl::maxPointSize));
+        globProg->floatParam("pointSize") = pointSize;
+        globProg->floatParam("luminosityPerWeight") = luminosity / static_cast<float>(form->weights.back());
+        globProg->floatParam("pointNormalization") =
+            4 * dpiScale * dpiScale / (pointSize * pointSize);
+        globProg->intParam("profileLevel") =
+            static_cast<int>(std::max(0.0f, std::ceil(std::log2(CalibratedStarTextureSize / pointSize))));
+    }
 
-    vo.draw(gl::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 4);
+    vo.draw(gl::VertexObject::Primitive::Points, pointCount, 4);
+    if (calibrated)
+    {
+        // Add the core last so faint stars are not repeatedly rounded into its FP16 background.
+        tidalProg->use();
+        vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
+    }
 }
 
 } // namespace celestia::render

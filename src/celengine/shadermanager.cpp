@@ -3040,6 +3040,14 @@ ShaderManager::loadShader(StaticShaderProperties props)
     if (fs.empty())
         return requiresValidShader ? nullptr : getErrorProgram();
 
+    if (props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
+    {
+        auto profile = ReadShaderFile(ShaderDirectory / "globular_profile.glsl");
+        if (profile.empty())
+            return getErrorProgram();
+        fs = profile + fs;
+    }
+
     std::shared_ptr<CelestiaGLProgram> result;
     // PSFs already use camera exposure for their nonlinear shape and cutoff.
     // Display passes and annotations must not receive it a second time.
@@ -3063,9 +3071,10 @@ ShaderManager::loadShader(StaticShaderProperties props)
         visualOnly ||
         props.shader == StaticShader::PsfStarGlow || props.shader == StaticShader::PsfStarGlowLarge)
         meterOutput = "meterColor = vec4(0.0);"sv;
-    else if (props.shader == StaticShader::Comet)
+    else if (props.shader == StaticShader::Comet ||
+             props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
     {
-        // Dust applies display and meter exposure before saturation.
+        // These shaders apply display and meter exposure before saturation.
         meterOutput = ""sv;
     }
     result = buildProgram(vs, fs, m_fisheyeEnabled, props.options, cameraExposure, meterOutput);

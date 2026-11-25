@@ -190,6 +190,138 @@ struct DustRayFixture : MeterFixture
 
 TEST_SUITE_BEGIN("Automatic exposure GPU");
 
+TEST_CASE("Globular glow and stars conserve flux with independent physical exposure")
+{
+    MeterFixture fixture(true);
+    constexpr int size = 128;
+    FramebufferObject target(size, size, Attachments, 1, true);
+    REQUIRE(target.isValid());
+    fixture.renderer.setViewport(0, 0, size, size);
+    GLuint textures[2]{};
+    glGenTextures(2, textures);
+    const unsigned char color[]{ 204, 102, 51 };
+    std::array<float, 64> profile{};
+    for (int y : { 3, 4 })
+        for (int x : { 3, 4 })
+            profile[y * 8 + x] = 4;
+    for (int unit = 0; unit < 2; ++unit)
+    {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, textures[unit]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        if (unit == 0)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, color);
+        else
+        {
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, 8, 8, 0, GL_RED, GL_FLOAT, profile.data());
+            glGenerateMipmap(GL_TEXTURE_2D);
+        }
+    }
+    constexpr std::array vertices{
+        -1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+         1.0f, -1.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+         1.0f,  1.0f, 0.0f, 1.0f, 1.0f, 0.0f,
+        -1.0f,  1.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+    };
+    auto buffer = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array,
+        std::as_bytes(std::span{ vertices }), celestia::gl::Buffer::BufferUsage::StaticDraw);
+    celestia::gl::VertexObject quad(celestia::gl::VertexObject::Primitive::TriangleFan);
+    quad.addVertexBuffer(buffer, CelestiaGLProgram::VertexCoordAttributeIndex, 3,
+        celestia::gl::VertexObject::DataType::Float, false, 6 * sizeof(float), 0);
+    quad.addVertexBuffer(buffer, CelestiaGLProgram::TextureCoord0AttributeIndex, 3,
+        celestia::gl::VertexObject::DataType::Float, false, 6 * sizeof(float), 3 * sizeof(float));
+    constexpr std::array position{ 0.0f, 0.0f, 0.0f };
+    auto pointBuffer = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array,
+        std::as_bytes(std::span{ position }), celestia::gl::Buffer::BufferUsage::StaticDraw);
+    celestia::gl::VertexObject point(celestia::gl::VertexObject::Primitive::Points);
+    point.addVertexBuffer(pointBuffer, CelestiaGLProgram::VertexCoordAttributeIndex, 3,
+        celestia::gl::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
+    auto& manager = fixture.renderer.getShaderManager();
+    auto* core = manager.getShader(StaticShader::Tidal);
+    auto* stars = manager.getShader(StaticShader::Globular);
+    REQUIRE(core != nullptr);
+    REQUIRE(stars != nullptr);
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    for (float exposure : { .5f, 4.0f, 1e20f })
+    for (float blend : { 0.0f, .5f, 1.0f })
+    for (float phase : { 0.0f, .37f })
+    for (int dpi : { 48, 72, 96, 192 })
+    for (float projectedSize : { 0.0f, 32.0f })
+    {
+        CAPTURE(exposure);
+        CAPTURE(blend);
+        CAPTURE(phase);
+        CAPTURE(dpi);
+        CAPTURE(projectedSize);
+        float dpiScale = dpi / 96.0f;
+        float pixelArea = dpiScale * dpiScale;
+        float coreSize = celestia::engine::detail::globularCorePixelSize(projectedSize, dpiScale);
+        manager.setCameraExposure(exposure);
+        manager.setPhysicalLightScale(.25f / exposure);
+        REQUIRE(target.bind());
+        Renderer::PipelineState state;
+        state.blending = true;
+        state.blendFunc = { GL_ONE, GL_ONE };
+        fixture.renderer.setPipelineState(state);
+        const float black[]{ 0, 0, 0, 0 };
+        glClearBufferfv(GL_COLOR, 0, black);
+        glClearBufferfv(GL_COLOR, 1, black);
+        core->use();
+        Eigen::Matrix4f projection = Eigen::Matrix4f::Identity();
+        projection(0, 3) = 2 * phase / size;
+        core->setMVPMatrices(projection);
+        core->intParam("calibratedGlobular") = 1;
+        core->samplerParam("colorTex") = 0;
+        core->samplerParam("tidalTex") = 1;
+        core->floatParam("coreSize") = coreSize;
+        core->floatParam("coreRadiance") = 4 * 5 * blend * pixelArea / (coreSize * coreSize);
+        core->floatParam("profileLOD") = .4f;
+        core->vec2Param("viewportRcp") = Eigen::Vector2f::Constant(1.0f / size);
+        quad.draw(4);
+        stars->use();
+        stars->setMVPMatrices(projection);
+        stars->intParam("calibratedGlobular") = 1;
+        stars->samplerParam("colorTex") = 0;
+        stars->samplerParam("starTex") = 1;
+        stars->mat3Param("m") = Eigen::Matrix3f::Identity();
+        stars->vec3Param("offset") = Eigen::Vector3f(0, 0, -10);
+        stars->floatParam("pixelWeight") = blend;
+        stars->floatParam("pointSize") = 6;
+        stars->intParam("profileLevel") = 1;
+        stars->floatParam("luminosityPerWeight") = 1000;
+        stars->floatParam("pointNormalization") = 4.0f * pixelArea / 36;
+        glVertexAttrib3f(CelestiaGLProgram::TextureCoord0AttributeIndex, 1, .5f, 0);
+        point.draw(1);
+        for (int attachment : { 0, 1 })
+        {
+            std::vector<float> pixels(size * size * 4);
+            glReadBuffer(GL_COLOR_ATTACHMENT0 + attachment);
+            glReadPixels(0, 0, size, size, GL_RGBA, GL_FLOAT, pixels.data());
+            double flux = 0;
+            bool finite = true;
+            float peak = 0;
+            for (std::size_t index = 1; index < pixels.size(); index += 4)
+            {
+                finite = finite && std::isfinite(pixels[index]);
+                peak = std::max(peak, pixels[index]);
+                flux += pixels[index];
+            }
+            CHECK(finite);
+            CHECK(peak <= 65504);
+            if (attachment == 0 && exposure > 1e10f)
+                CHECK(flux > 0);
+            else
+                CHECK(flux == doctest::Approx(
+                    10 * pixelArea * (attachment == 0 ? exposure : .25f)).epsilon(.002).scale(0));
+        }
+        REQUIRE(glGetError() == GL_NO_ERROR);
+    }
+    glDisable(GL_PROGRAM_POINT_SIZE);
+    glDeleteTextures(2, textures);
+    glActiveTexture(GL_TEXTURE0);
+}
+
 TEST_CASE("Dust columns survive near-plane clipping without double scattering")
 {
     DustRayFixture fixture;

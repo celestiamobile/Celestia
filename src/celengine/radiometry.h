@@ -22,6 +22,14 @@ namespace celestia::engine::detail
 {
 
 inline constexpr std::array<float, 3> StarLimbDarkening{ 0.56f, 0.61f, 0.72f };
+inline constexpr float GlobularCoreMinimumPixels = 8.0f;
+
+inline float
+globularCorePixelSize(float projectedSize, float dpiScale)
+{
+    // The coarsest core mip is eight texels wide; pixel integration needs span <= 1.
+    return std::max(projectedSize, GlobularCoreMinimumPixels * std::max(1.0f, dpiScale));
+}
 
 // The PSF integrates Vega-normalized irradiance over 96-DPI logical pixels.
 // Resolved reference surfaces use the same units, not SI radiance. Textures
@@ -109,6 +117,18 @@ inline double
 cometDustActivity(double distanceAU, float exponent)
 {
     return std::pow(distanceAU, -exponent);
+}
+
+inline std::optional<float>
+globularLuminosity(double logReferenceIrradiance)
+{
+    if (!std::isfinite(logReferenceIrradiance))
+        return std::nullopt;
+    double luminosity = std::exp(logReferenceIrradiance) *
+                        astro::LY_PER_10PARSEC * astro::LY_PER_10PARSEC;
+    if (!std::isfinite(luminosity) || luminosity > std::numeric_limits<float>::max())
+        return std::nullopt;
+    return static_cast<float>(luminosity);
 }
 
 inline std::optional<float>

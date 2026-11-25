@@ -42,6 +42,39 @@ pixel-identical output.
 
 ## Production-shader GPU tests
 
+### Globular-cluster light
+
+In sRGB rendering, globular clusters with a catalog absolute magnitude share a
+single V-band light budget between the diffuse King-profile core and procedural
+stars. Total luminosity is the catalog irradiance at 10 pc multiplied by
+`(10 pc)^2`. Stellar weights come from the squared, packed sprite sizes; their
+individual distances supply inverse-square dilution. Stars omitted by detail/LOD
+and light hidden by the unresolved-core transition are assigned to the core
+instead of disappearing or making the remaining stars brighter.
+
+Floating, normalized profiles preserve faint concentrated cores. Pixel-integrated
+bilinear profiles conserve flux across subpixel placement, viewport size and DPI.
+Scene values remain irradiance per 96-DPI logical pixel: divide integrated physical
+framebuffer values by `(DPI / 96)^2` when comparing with catalog flux and camera
+exposure. Additive stellar light is drawn before the diffuse core to reduce FP16
+blending loss. Display and physical-meter exposure are applied independently,
+before their respective sensor saturation.
+
+Colors retain the existing generic stellar population and use the renderer's
+green-channel V-band convention. These are not measured individual cluster stars.
+The core uses the cluster-center distance, softened to the tidal radius for
+interior observers; this is a finite unresolved-core approximation, not an
+interior radiative-transfer solution. Catalog inverse-square total-flux checks
+apply to distant views containing the entire cluster, not partially clipped or
+interior views. Non-sRGB rendering and objects without a catalog magnitude retain
+the legacy appearance and blending.
+
+The GPU regression checks summed core/star light, subpixel placement, fractional
+profile mip levels, and independent physical exposure with a saturated display.
+Catalog-luminosity unit tests cover inverse-square scaling and invalid/overflowing
+inputs. Native full-renderer captures additionally exercise concentration, detail,
+distance, field of view, framebuffer resolution, DPI and MSAA.
+
 ### Dust-tail scattering
 
 sRGB comet tails use optically thin single scattering of calibrated visual

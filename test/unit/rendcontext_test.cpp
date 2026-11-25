@@ -5,6 +5,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <limits>
 #include <numbers>
 
 #include <doctest.h>
@@ -191,4 +192,25 @@ TEST_CASE("Dust scattering conserves its phase integral and separates activity f
     CHECK(std::isfinite(detail::cometDustActivity(1000.0 / 149597870.7, 8.0f)));
     CHECK(detail::cometDustColumnScale(0, 1000.0 / 149597870.7, 8, 1e7f, 0.001) == 0.0f);
     CHECK_FALSE(detail::cometDustColumnScale(1e12f, 10.0 / 149597870.7, 8, 1e7f, 0.001).has_value());
+}
+
+TEST_CASE("Globular luminosity reproduces catalog flux and rejects unrepresentable values")
+{
+    namespace astro = celestia::astro;
+    using celestia::engine::detail::globularLuminosity;
+    for (float magnitude : { -12.0f, -8.0f, 0.0f, 10.0f })
+    {
+        auto luminosity = globularLuminosity(-magnitude / astro::LN_MAG);
+        REQUIRE(luminosity.has_value());
+        for (double distance : { astro::LY_PER_10PARSEC, 1000.0, 20000.0 })
+            CHECK(*luminosity / (distance * distance) ==
+                  doctest::Approx(astro::absMagToIrradiance(
+                      magnitude, astro::lightYearsToKilometers(distance))).epsilon(1e-5).scale(0));
+    }
+    CHECK_FALSE(globularLuminosity(std::numeric_limits<double>::quiet_NaN()).has_value());
+    CHECK_FALSE(globularLuminosity(std::numeric_limits<double>::infinity()).has_value());
+    CHECK_FALSE(globularLuminosity(-std::numeric_limits<double>::infinity()).has_value());
+    CHECK_FALSE(globularLuminosity(100).has_value());
+    CHECK_FALSE(globularLuminosity(1000).has_value());
+    CHECK(globularLuminosity(-1000) == 0.0f);
 }
