@@ -475,6 +475,7 @@ Observer::Observer(const std::shared_ptr<celestia::engine::ObserverSettings>& se
 /*! Copy constructor. */
 Observer::Observer(const Observer& o) :
     simTime(o.simTime),
+    simTimeCompensation(o.simTimeCompensation),
     position(o.position),
     originalOrientation(o.originalOrientation),
     transformedOrientation(o.transformedOrientation),
@@ -507,6 +508,7 @@ Observer::Observer(const Observer& o) :
 Observer& Observer::operator=(const Observer& o)
 {
     simTime = o.simTime;
+    simTimeCompensation = o.simTimeCompensation;
     position = o.position;
     originalOrientation = o.originalOrientation;
     devicePoseQuaternion = o.devicePoseQuaternion;
@@ -563,6 +565,7 @@ void
 Observer::setTime(double jd)
 {
     simTime = jd;
+    simTimeCompensation = 0.0;
     updateUniversal();
 }
 
@@ -727,9 +730,18 @@ void
 Observer::update(double dt, double timeScale)
 {
     realTime += dt;
-    simTime += (dt / 86400.0) * timeScale;
+    // Kahan summation preserves frame steps smaller than the spacing of
+    // representable Julian dates far from J2000.
+    const double step = (dt / 86400.0) * timeScale - simTimeCompensation;
+    const double nextTime = simTime + step;
+    simTimeCompensation = (nextTime - simTime) - step;
+    simTime = nextTime;
 
-    simTime = std::clamp(simTime, MinimumSimTime, MaximumSimTime);
+    if (simTime < MinimumSimTime || simTime > MaximumSimTime)
+    {
+        simTime = std::clamp(simTime, MinimumSimTime, MaximumSimTime);
+        simTimeCompensation = 0.0;
+    }
 
     bool wasTravelling = observerMode == ObserverMode::Travelling;
     if (wasTravelling)
