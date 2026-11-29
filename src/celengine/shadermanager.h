@@ -97,6 +97,7 @@ enum class TexUsage : std::uint32_t
     LineAsTriangles         = 0x20000,
     TextureCoordTransform   = 0x40000,
     ClipFarPlane            = 0x80000,
+    ScreenRing              = 0x100000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -290,6 +291,8 @@ public:
     FloatShaderParameter ringHalf;
     FloatShaderParameter ringAtmosphereRadius;
     Vec4ShaderParameter ringFarClipPlane;
+    FloatShaderParameter ringPass;
+    Mat3ShaderParameter ringFromPixel;
     Vec4ShaderParameter ringPlane;
     Vec3ShaderParameter ringCenter;
     Vec3ShaderParameter ringScale;

@@ -219,6 +219,9 @@ class Renderer
     bool isMSAAEnabled() const noexcept;
 
     void setPipelineState(const PipelineState &ps) noexcept;
+    // Nonzero only while the scene pass owns stencil bit 0 of this draw target.
+    void setRingStencilTarget(GLuint fbo);
+    GLuint getRingStencilTarget() const { return ringStencilTarget; }
 
     celestia::engine::PixelFormat getPreferredCaptureFormat() const noexcept;
 
@@ -722,6 +725,7 @@ class Renderer
 
     std::shared_ptr<celestia::engine::ProjectionMode> projectionMode;
     int renderMode;
+    GLuint ringStencilTarget{ 0 };
     RenderLabels labelMode{ RenderLabels::NoLabels };
     bool rtl{ false };
     bool showSelectionPointer{ true };

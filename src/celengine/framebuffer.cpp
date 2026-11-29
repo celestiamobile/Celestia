@@ -198,7 +198,7 @@ FramebufferObject::generateColorTexture()
 
 
 void
-FramebufferObject::generateDepthTexture()
+FramebufferObject::generateDepthTexture(bool stencil)
 {
     // Create and bind the texture
     glGenTextures(1, &m_depthTexId);
@@ -219,11 +219,12 @@ FramebufferObject::generateDepthTexture()
     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     // Set the texture dimensions
-    GLint internalFormat = GL_DEPTH_COMPONENT24;
+    GLint internalFormat = stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24;
     if (hasTextureStorage())
         glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, m_width, m_height);
     else
-        glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, m_width, m_height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, m_width, m_height, 0,
+                     stencil ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT, stencil ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT, nullptr);
 
     // Unbind the texture
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -268,8 +269,10 @@ FramebufferObject::generateFbo(Attachment attachments)
 
     if (celestia::util::is_set(attachments, Attachment::Depth))
     {
-        generateDepthTexture();
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_depthTexId, 0);
+        const bool stencil = celestia::util::is_set(attachments, Attachment::Stencil);
+        generateDepthTexture(stencil);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                               GL_TEXTURE_2D, m_depthTexId, 0);
 
         m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         if (m_status != GL_FRAMEBUFFER_COMPLETE)
@@ -322,8 +325,11 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
     {
         glGenRenderbuffers(1, &m_depthRboId);
         glBindRenderbuffer(GL_RENDERBUFFER, m_depthRboId);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, GL_DEPTH_COMPONENT24, m_width, m_height);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthRboId);
+        const bool stencil = celestia::util::is_set(attachments, Attachment::Stencil);
+        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24,
+                                         m_width, m_height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, m_depthRboId);
     }
 
     m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);

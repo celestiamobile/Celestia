@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "ringrenderer.h"
+#include "ringslice.h"
 
 #include <algorithm>
 #include <cmath>
@@ -157,15 +158,24 @@ RingRenderer::renderRings(const RingSystem& rings,
                           bool inside,
                           RingRenderHalf renderHalf,
                           float atmosphereRadius,
-                          float farPlaneDistance)
+                          float nearPlaneDistance,
+                          float farPlaneDistance,
+                          bool excludeFar)
 {
     float inner = rings.innerRadius / planetRadius;
     float outer = rings.outerRadius / planetRadius;
     Texture* ringsTex = renderer.getTextureManager()->find(rings.texture);
 
+    std::optional<Eigen::Matrix3d> screen;
+    if (!inside && outer > inner && (*m.projection)(3, 2) == -1.0f &&
+        farPlaneDistance > 0.0f && renderer.getRingStencilTarget() != 0)
+        screen = detail::ringFromNdc(*m.projection, *m.modelview);
+
     // A tiny orbit near plane can round a finite perspective far plane away.
-    bool clipFarPlane = (*m.projection)(2, 2) == -1.0f && (*m.projection)(3, 2) == -1.0f;
+    bool clipFarPlane = !screen && (*m.projection)(2, 2) == -1.0f && (*m.projection)(3, 2) == -1.0f;
     ShaderProperties shadprop = createShaderProperties(ls, ringsTex, renderShadow);
+    if (screen)
+        shadprop.texUsage |= TexUsage::ScreenRing;
     if (clipFarPlane)
         shadprop.texUsage |= TexUsage::ClipFarPlane;
 
@@ -229,7 +239,119 @@ RingRenderer::renderRings(const RingSystem& rings,
     ps.depthMask = inside;
     renderer.setPipelineState(ps);
 
+    if (screen)
+    {
+        renderScreenRing(*prog, level, nSections, m, *screen, inner, outer,
+                         nearPlaneDistance, farPlaneDistance, excludeFar);
+        return;
+    }
+
     renderLOD(level, nSections);
+}
+
+int
+RingRenderer::uploadSlice(const Eigen::Matrix3d& fromNdc, const Matrices& m, float outer,
+                          float nearDistance, float farDistance, bool excludeFar)
+{
+    using detail::RingSlicePart;
+    std::array<std::array<float, 3>, 36> triangles;
+    std::size_t count = 0;
+    for (auto part : {RingSlicePart::Surface, RingSlicePart::NearFringe, RingSlicePart::FarFringe})
+    {
+        const auto slice = detail::makeRingSlice(fromNdc, *m.modelview, *m.projection, nearDistance, farDistance,
+                                                 excludeFar, outer, part);
+        for (std::size_t j = 2; j < slice.count; ++j)
+        {
+            triangles[count++] = slice.vertices[0];
+            triangles[count++] = slice.vertices[j - 1];
+            triangles[count++] = slice.vertices[j];
+        }
+    }
+    if (count == 0)
+        return 0;
+
+    if (!sliceBuffer)
+    {
+        sliceBuffer = gl::Buffer::create(gl::Buffer::TargetHint::Array);
+        sliceObject = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
+        sliceObject.addVertexBuffer(sliceBuffer, CelestiaGLProgram::VertexCoordAttributeIndex, 3,
+                                    gl::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
+    }
+    sliceBuffer->bind().setData(std::as_bytes(std::span{triangles}.first(count)),
+                                gl::Buffer::BufferUsage::StreamDraw).unbind();
+    return static_cast<int>(count);
+}
+
+void
+RingRenderer::stampSilhouette(CelestiaGLProgram& prog, unsigned int level, std::uint32_t nSections)
+{
+    // Overlapping fragments set the same bit; neither color nor scene depth is touched.
+    glStencilMask(1);
+    constexpr GLint zero = 0;
+    glClearBufferiv(GL_STENCIL, 0, &zero);
+    glStencilFunc(GL_ALWAYS, 1, 1);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glDisable(GL_DEPTH_TEST);
+    GLboolean colorMask[4];
+    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    prog.ringPass = 0.f;
+    renderLOD(level, nSections);
+    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+    glEnable(GL_DEPTH_TEST);
+}
+
+void
+RingRenderer::renderScreenRing(CelestiaGLProgram& prog, unsigned int level, std::uint32_t nSections, const Matrices& m,
+                               const Eigen::Matrix3d& fromNdc, float inner, float outer,
+                               float nearDistance, float farDistance, bool excludeFar)
+{
+    std::array<int, 4> vp;
+    renderer.getViewport(vp);
+    if (vp[2] <= 0 || vp[3] <= 0)
+        return;
+    int count = uploadSlice(fromNdc, m, outer, nearDistance, farDistance, excludeFar);
+    if (count == 0)
+        return;
+
+    Eigen::Matrix3d ndc;
+    ndc << 2.0 / vp[2], 0, -1.0 - 2.0 * vp[0] / vp[2],
+           0, 2.0 / vp[3], -1.0 - 2.0 * vp[1] / vp[3],
+           0, 0, 1;
+    prog.ringFromPixel = (fromNdc * ndc).cast<float>().eval();
+    glEnable(GL_STENCIL_TEST);
+    bool reusable = !glIsEnabled(GL_SCISSOR_TEST);
+#ifndef GL_ES
+    GLint polygonMode[2];
+    glGetIntegerv(GL_POLYGON_MODE, polygonMode);
+    reusable = reusable && polygonMode[0] == GL_FILL;
+#endif
+    Coverage stamp{*m.projection * *m.modelview, vp, inner, outer, level};
+    // The stencil vertex shader replaces clip Z, so depth partitions can share the silhouette.
+    stamp.mvp.row(2).setZero();
+    if (!reusable || coverage != stamp)
+    {
+        stampSilhouette(prog, level, nSections);
+        coverage = reusable ? std::optional{stamp} : std::nullopt;
+    }
+    // Rasterization, not a per-pixel discard, decides which samples belong to this interval.
+    glStencilFunc(GL_EQUAL, 1, 1);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    prog.ringPass = 1.f;
+#ifndef GL_ES
+    if (polygonMode[0] != GL_FILL)
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+#endif
+    glDisable(GL_CULL_FACE);
+    sliceObject.draw(count);
+    glEnable(GL_CULL_FACE);
+#ifndef GL_ES
+    if (polygonMode[0] != GL_FILL)
+        glPolygonMode(GL_FRONT_AND_BACK, polygonMode[0]);
+#endif
+    glDisable(GL_STENCIL_TEST);
+    glStencilMask(~GLuint{0});
+    glStencilFunc(GL_ALWAYS, 0, ~GLuint{0});
 }
 
 void

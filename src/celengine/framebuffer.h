@@ -21,6 +21,7 @@ class FramebufferObject
         None  = 0,
         Color = 0x1,
         Depth = 0x2,
+        Stencil = 0x4, // Request packed depth/stencil on a depth attachment.
     };
 
     FramebufferObject() = delete;
@@ -86,7 +87,7 @@ class FramebufferObject
     explicit FramebufferObject(GLuint fboId); // non-owning wrapper; only id() and bind() are valid
 
     void generateColorTexture();
-    void generateDepthTexture();
+    void generateDepthTexture(bool stencil);
     void generateFbo(Attachment attachments);
     void generateMSAAFbo(Attachment attachments);
     void cleanup();

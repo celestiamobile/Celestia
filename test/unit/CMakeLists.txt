@@ -14,6 +14,7 @@ set(UNIT_TEST_SOURCES
   psf_test.cpp
   r128_test.cpp
   rendcontext_test.cpp
+  ringslice_test.cpp
   resourcesystem_test.cpp
   scriptrunner_test.cpp
   stellarclass_test.cpp
