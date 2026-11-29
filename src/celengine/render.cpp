@@ -2626,7 +2626,7 @@ void Renderer::renderObject(const Vector3f& pos,
                                     ringsMVP, distance <= obj.rings->innerRadius,
                                     celestia::render::RingRenderHalf::Both,
                                     0.0f,
-                                    farPlaneDistance);
+                                    nearPlaneDistance, farPlaneDistance);
     }
 }
 
@@ -3350,6 +3350,12 @@ void Renderer::renderPlanet(Body& body,
 }
 
 
+void Renderer::setRingStencilTarget(GLuint fbo)
+{
+    ringStencilTarget = fbo;
+    m_ringRenderer->invalidateCoverage();
+}
+
 void Renderer::renderRingSystem(const RenderListEntry& rle,
                                 const Observer& observer,
                                 float nearPlaneDistance,
@@ -3454,7 +3460,11 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
     bool lit = !util::is_set(surface->appearanceFlags, Surface::Flags::Emissive);
     bool renderShadow = lit && util::is_set(renderFlags, RenderFlags::ShowRingShadows);
 
-    float segmentSizeInPixels = 2.0f * rings->outerRadius / (max(nearPlaneDistance, altitude) * pixelSize);
+    const bool sharedFar = currentIntervalIndex > 0 && rle.farZ < -farPlaneDistance;
+
+    // Adjacent draws must use the same ring mesh for complementary coverage.
+    float lodNear = (*m.projection)(3, 2) == -1.0f ? MinNearPlaneDistance : nearPlaneDistance;
+    float segmentSizeInPixels = 2.0f * rings->outerRadius / (max(lodNear, altitude) * pixelSize);
 
     const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(&body);
     float atmosphereRadius =
@@ -3468,7 +3478,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                                 false,
                                 renderHalf,
                                 atmosphereRadius,
-                                farPlaneDistance);
+                                nearPlaneDistance, farPlaneDistance, sharedFar);
 }
 
 

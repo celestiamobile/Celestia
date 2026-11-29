@@ -2120,10 +2120,13 @@ void CelestiaCore::draw(View* view)
     auto viewHeight = static_cast<int>(view->height * static_cast<float>(metrics.height));
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
 
+    auto* sceneFbo = view->getFBO(0);
+    renderer->setRingStencilTarget(sceneFbo != nullptr ? sceneFbo->id() : 0);
     if (view->isRootView())
         sim->renderScene(*renderer);
     else
         sim->renderScene(*renderer, *view->observer);
+    renderer->setRingStencilTarget(0);
 
     bool preserveDepth = renderer->annotationsRequireDepth();
     sceneDisplayEffect->setPreserveDepth(preserveDepth);

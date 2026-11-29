@@ -31,6 +31,7 @@ set(CELRENDER_SOURCES
   referencemarkrenderer.h
   ringrenderer.cpp
   ringrenderer.h
+  ringslice.h
   skygridrenderer.cpp
   skygridrenderer.h
   gl/binder.cpp
