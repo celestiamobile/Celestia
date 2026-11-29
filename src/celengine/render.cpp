@@ -2454,7 +2454,8 @@ void Renderer::renderObject(const Vector3f& pos,
     {
         geometryScale = obj.geometryScale;
         scaleFactors = Vector3f::Constant(geometryScale);
-        ringsScaleFactor = geometryScale;
+        // Ring vertices are normalized by the body radius, not by MeshScale.
+        ringsScaleFactor = radius;
         ri.pointScale = 2.0f * geometryScale / pixelSize;
         // Compute the inverse model/view matrix
         Affine3f invModelView = obj.orientation *
@@ -2617,6 +2618,7 @@ void Renderer::renderObject(const Vector3f& pos,
     {
         // calculate ring segment size in pixels, actual size is segmentSizeInPixels * tan(segmentAngle)
         float segmentSizeInPixels = 2.0f * obj.rings->outerRadius / (max(nearPlaneDistance, altitude) * pixelSize);
+        ri.eyePos_obj = geometry != nullptr && !geometry->isNormalized() ? Vector3f(obj.orientation * -pos / radius) : ls.eyePos_obj;
         m_ringRenderer->renderRings(*obj.rings, ri, ls,
                                     radius, 1.0f - obj.semiAxes.y(),
                                     util::is_set(renderFlags, RenderFlags::ShowRingShadows) && lit,
@@ -3406,7 +3408,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
     {
         float geometryScale = body.getGeometryScale();
         scaleFactors = Vector3f::Constant(geometryScale);
-        ringsScaleFactor = geometryScale;
+        ringsScaleFactor = radius;
     }
 
     // Reuse frame-local ring lighting across halves and depth intervals.
@@ -3435,9 +3437,10 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
     Matrices ringsMVP = { m.projection, &ringsMV };
 
     // Populate only the RenderInfo fields read by RingRenderer::renderRings:
-    // color, ambientColor, specularColor. Mirror renderObject's color rule so
+    // eye position and material colors. Mirror renderObject's color rule so
     // the ring tint stays consistent for textured vs untextured bodies.
     RenderInfo ri;
+    ri.eyePos_obj = isNormalized ? lights.eyePos_obj : Vector3f(bodyOrientation * -pos / radius);
     const Texture* baseTex = nullptr;
     if (surface->baseTexture != util::TextureHandle::Invalid)
         baseTex = m_textureManager->find(surface->baseTexture);
