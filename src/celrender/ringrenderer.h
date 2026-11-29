@@ -12,10 +12,14 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
+
+#include <Eigen/Core>
 
 #include "gl/buffer.h"
 #include "gl/vertexobject.h"
 
+class CelestiaGLProgram;
 class LightingState;
 struct Matrices;
 class Renderer;
@@ -37,6 +41,7 @@ class RingRenderer
 public:
     explicit RingRenderer(Renderer&);
     ~RingRenderer() = default;
+    void invalidateCoverage() { coverage.reset(); }
 
     void renderRings(const RingSystem& rings,
                      const RenderInfo& ri,
@@ -49,16 +54,35 @@ public:
                      bool inside,
                      RingRenderHalf renderHalf,
                      float atmosphereRadius,
-                     float farPlaneDistance);
+                     float nearPlaneDistance,
+                     float farPlaneDistance,
+                     bool excludeFar = false);
 
 private:
     void initializeLOD(unsigned int, std::uint32_t);
     void renderLOD(unsigned int, std::uint32_t);
+    void renderScreenRing(CelestiaGLProgram&, unsigned int level, std::uint32_t nSections, const Matrices&,
+                          const Eigen::Matrix3d& fromNdc, float inner, float outer,
+                          float nearDistance, float farDistance, bool excludeFar);
+    int uploadSlice(const Eigen::Matrix3d& fromNdc, const Matrices&, float outer,
+                    float nearDistance, float farDistance, bool excludeFar);
+    void stampSilhouette(CelestiaGLProgram&, unsigned int level, std::uint32_t nSections);
 
     static constexpr unsigned int nLODs = 4;
 
     std::array<float, nLODs - 1> sectionScales;
     std::array<gl::VertexObject, nLODs> vertexObjects;
+    gl::Buffer::SharedPtr sliceBuffer;
+    gl::VertexObject sliceObject;
+    struct Coverage
+    {
+        Eigen::Matrix4f mvp;
+        std::array<int, 4> viewport;
+        float inner, outer;
+        unsigned int level;
+        bool operator==(const Coverage&) const = default;
+    };
+    std::optional<Coverage> coverage;
     Renderer& renderer;
 };
 

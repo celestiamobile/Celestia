@@ -1980,6 +1980,9 @@ buildRingsVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
     source += DeclareUniform("ringWidth", Shader_Float);
     source += DeclareUniform("ringRadius", Shader_Float);
 
+    const bool screenRing = util::is_set(props.texUsage, TexUsage::ScreenRing);
+    if (screenRing)
+        source += DeclareUniform("ringPass", Shader_Float);
     source += DeclareLights(props);
 
     source += DeclareOutput("position", Shader_Vector3);
@@ -1995,6 +1998,9 @@ buildRingsVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
 
     source += "\nvoid main(void)\n{\n";
 
+    if (screenRing)
+        source += "if (ringPass > 0.5) { gl_Position = vec4(in_Position.xyz, 1.0); return; }\n";
+
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
         source += "diffTexCoord = " + TexCoord2D(0, false) + ";\n";
 
@@ -2009,6 +2015,8 @@ buildRingsVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
     }
 
     source += "set_vp(vec4(position.xyz, 1.0));\n";
+    if (screenRing)
+        source += "gl_Position.z = 0.0;\n";
     source += "}\n";
 
     DumpVSSource(source);
@@ -2031,23 +2039,29 @@ buildRingsFragmentShader(const ShaderProperties& props)
     source += DeclareUniform("ambientColor", Shader_Vector3);
     source += DeclareUniform("ringHalf", Shader_Float);
     source += DeclareUniform("ringAtmosphereRadius", Shader_Float);
+    const bool screenRing = util::is_set(props.texUsage, TexUsage::ScreenRing);
+    if (screenRing)
+        source += "uniform float ringPass, ringRadius, ringWidth;\nuniform mat3 ringFromPixel;\n";
     if (util::is_set(props.texUsage, TexUsage::ClipFarPlane))
         source += DeclareUniform("ringFarClipPlane", Shader_Vector4);
 
     source += DeclareLights(props);
 
     source += DeclareUniform("eyePosition", Shader_Vector3);
-    source += DeclareInput("position", Shader_Vector3);
+    if (!screenRing)
+        source += DeclareInput("position", Shader_Vector3);
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {
-        source += DeclareInput("diffTexCoord", Shader_Vector2);
+        if (!screenRing)
+            source += DeclareInput("diffTexCoord", Shader_Vector2);
         source += DeclareUniform("diffTex", Shader_Sampler2D);
     }
 
     if (props.hasEclipseShadows())
     {
-        source += DeclareInput("shadowDepths", Shader_Vector4);
+        if (!screenRing)
+            source += DeclareInput("shadowDepths", Shader_Vector4);
 
         for (unsigned int i = 0; i < props.nLights; i++)
         {
@@ -2071,6 +2085,21 @@ buildRingsFragmentShader(const ShaderProperties& props)
     // or divide: b < 0 and a + b > 0 place the near root in (0, 1), b*b >= a*c
     // makes the roots real. The drop uses alpha 0, not discard, so every lane
     // stays alive and texture derivatives match an unsplit draw (no mip seam).
+    if (screenRing)
+    {
+        source += "if (ringPass < 0.5) { fragColor = vec4(0.0); return; }\n"
+                  "vec3 h = ringFromPixel * vec3(floor(gl_FragCoord.xy) + 0.5, 1.0);\n"
+                  // A covered sample can be in front of the horizon while its pixel center is not.
+                  "if (h.z <= 0.0) h += 0.5 * (sign(ringFromPixel[0].z) * ringFromPixel[0] + "
+                  "sign(ringFromPixel[1].z) * ringFromPixel[1]);\n"
+                  "vec2 xy = h.xy / (h.z != 0.0 ? h.z : 1.0);\nvec3 position = vec3(xy.x, 0.0, xy.y);\n";
+        if (props.hasEclipseShadows())
+        {
+            source += "vec4 shadowDepths = vec4(0.0);\n";
+            for (unsigned i = 0; i < props.nLights; ++i)
+                source += ShadowDepth(i) + " = dot(position, " + LightProperty(i, "direction") + ");\n";
+        }
+    }
     source += "bool dropFragment = false;\n"
               "if (ringHalf != 0.0)\n{\n"
               "    vec3 ringDir = position - eyePosition;\n"
@@ -2087,7 +2116,8 @@ buildRingsFragmentShader(const ShaderProperties& props)
 
     source += DeclareLocal("color", Shader_Vector4);
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
-        source += "color = texture(diffTex, diffTexCoord.st);\n";
+        source += screenRing ? "color = texture(diffTex, vec2((length(xy)-ringRadius)/ringWidth, 0.0));\n"
+                             : "color = texture(diffTex, diffTexCoord.st);\n";
     else
         source += "color = vec4(1.0);\n";
     source += DeclareLocal("opticalDepth", Shader_Float, "color.a");
@@ -3003,6 +3033,11 @@ CelestiaGLProgram::initRingParameters()
         ringRadius           = floatParam("ringRadius");
         ringHalf             = floatParam("ringHalf");
         ringAtmosphereRadius = floatParam("ringAtmosphereRadius");
+        if (util::is_set(props.texUsage, TexUsage::ScreenRing))
+        {
+            ringPass = floatParam("ringPass");
+            ringFromPixel = mat3Param("ringFromPixel");
+        }
         if (util::is_set(props.texUsage, TexUsage::ClipFarPlane))
             ringFarClipPlane = vec4Param("ringFarClipPlane");
     }

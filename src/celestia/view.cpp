@@ -308,8 +308,11 @@ View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, in
             && fbo->useFloatColor()    == useFloat)
             continue;
 
+        auto attachments = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
+        if (i == 0)
+            attachments |= FramebufferObject::Attachment::Stencil;
         fbo = std::make_unique<FramebufferObject>(newWidth, newHeight,
-                                                  FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth,
+                                                  attachments,
                                                   samples,
                                                   useFloat);
         if (!fbo->isValid())
