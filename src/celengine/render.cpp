@@ -6162,8 +6162,22 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         }
 
         // Render transparent objects in their original back-to-front order.
-        for (const auto* entry : intervalEntries[interval])
+        const auto& entries = intervalEntries[interval];
+        for (std::size_t i = 0; i < entries.size(); ++i)
         {
+            const auto* entry = entries[i];
+            // Only split the ring when another draw separates its two halves.
+            if (entry->renderableType == RenderListEntry::RenderableRingSystemFar && i + 1 < entries.size())
+            {
+                const auto* next = entries[i + 1];
+                if (next->renderableType == RenderListEntry::RenderableRingSystemNear && next->body == entry->body)
+                {
+                    renderRingSystem(*entry, observer, nearPlaneDistance, farPlaneDistance, m,
+                                     celestia::render::RingRenderHalf::Both);
+                    ++i;
+                    continue;
+                }
+            }
             if (!entry->isOpaque || entry->discSizeInPixels <= 1.0f)
                 renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
         }
