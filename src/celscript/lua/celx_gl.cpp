@@ -9,6 +9,13 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <utility>
+
 #include "celx.h"
 #include "celx_internal.h"
 #include "celx_object.h"
@@ -17,6 +24,128 @@
 
 
 // ==================== OpenGL ====================
+
+class LuaOverlayClipStack
+{
+public:
+    using Box = std::array<GLint, 4>;
+
+    explicit LuaOverlayClipStack(LuaState&);
+    ~LuaOverlayClipStack();
+    LuaOverlayClipStack(const LuaOverlayClipStack&) = delete;
+    LuaOverlayClipStack& operator=(const LuaOverlayClipStack&) = delete;
+
+    static LuaOverlayClipStack* current(const LuaState& state) { return state.m_overlayClipStack; }
+    bool push(Box);
+    bool pop();
+
+private:
+    struct ScissorState
+    {
+        Box box;
+        bool enabled;
+    };
+    LuaState& owner;
+    LuaOverlayClipStack* previous;
+    std::array<ScissorState, 64> states;
+    std::size_t depth{ 0 };
+};
+
+LuaOverlayClipStack::LuaOverlayClipStack(LuaState& state) :
+    owner(state), previous(std::exchange(owner.m_overlayClipStack, this))
+{
+}
+
+bool LuaOverlayClipStack::push(Box box)
+{
+    if (depth == states.size())
+        return false;
+
+    auto& saved = states[depth++];
+    saved.enabled = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_SCISSOR_BOX, saved.box.data());
+    if (saved.enabled)
+    {
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            // Endpoints can exceed GLint even when both GL rectangles are valid.
+            auto end = std::min(std::int64_t{box[axis]} + box[axis + 2],
+                                std::int64_t{saved.box[axis]} + saved.box[axis + 2]);
+            box[axis] = std::max(box[axis], saved.box[axis]);
+            box[axis + 2] = static_cast<GLint>(std::max<std::int64_t>(0, end - box[axis]));
+        }
+    }
+    else
+    {
+        orig_glEnable(GL_SCISSOR_TEST);
+    }
+    glScissor(box[0], box[1], box[2], box[3]);
+    return true;
+}
+
+bool LuaOverlayClipStack::pop()
+{
+    if (depth == 0)
+        return false;
+
+    const auto& saved = states[--depth];
+    glScissor(saved.box[0], saved.box[1], saved.box[2], saved.box[3]);
+    if (saved.enabled)
+        orig_glEnable(GL_SCISSOR_TEST);
+    else
+        orig_glDisable(GL_SCISSOR_TEST);
+    return true;
+}
+
+LuaOverlayClipStack::~LuaOverlayClipStack()
+{
+    owner.m_overlayClipStack = previous;
+    if (depth != 0)
+    {
+        depth = 1;
+        pop();
+    }
+}
+
+int LuaState::callOverlayHook()
+{
+    LuaOverlayClipStack clips(*this);
+    return callWithTimeslice(1, 1);
+}
+
+static int gl_PushClip(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(4, 4, "Four arguments expected for gl.PushClip()");
+    auto* clips = LuaOverlayClipStack::current(*celx.getLuaStateObject());
+    if (clips == nullptr)
+        return luaL_error(l, "gl.PushClip() requires a renderoverlay callback");
+
+    LuaOverlayClipStack::Box box;
+    for (int i = 0; i < 4; ++i)
+    {
+        double value = luaL_checknumber(l, i + 1);
+        if (i >= 2 && value < 0)
+            return luaL_error(l, "gl.PushClip() requires nonnegative dimensions");
+        value = std::round(value);
+        if (!(value >= std::numeric_limits<GLint>::min() && value <= std::numeric_limits<GLint>::max()))
+            return luaL_error(l, "gl.PushClip() coordinate out of range");
+        box[i] = static_cast<GLint>(value);
+    }
+    if (!clips->push(box))
+        return luaL_error(l, "gl.PushClip() nesting limit reached");
+    return 0;
+}
+
+static int gl_PopClip(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(0, 0, "No arguments expected for gl.PopClip()");
+    auto* clips = LuaOverlayClipStack::current(*celx.getLuaStateObject());
+    if (clips == nullptr || !clips->pop())
+        return luaL_error(l, "gl.PopClip() without a matching gl.PushClip()");
+    return 0;
+}
 
 static int glu_LookAt(lua_State* l)
 {
@@ -250,6 +379,8 @@ void LoadLuaGraphicsLibrary(lua_State* l)
     celx.registerMethod("PopMatrix", gl_PopMatrix);
     celx.registerMethod("LoadIdentity", gl_LoadIdentity);
     celx.registerMethod("PushMatrix", gl_PushMatrix);
+    celx.registerMethod("PushClip", gl_PushClip);
+    celx.registerMethod("PopClip", gl_PopClip);
 
     celx.registerValue("QUADS", GL_QUADS);
     celx.registerValue("LIGHTING", GL_LIGHTING);
