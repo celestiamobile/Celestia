@@ -32,6 +32,7 @@ int lua_isinteger(lua_State *L, int index);
 #endif
 
 class CelestiaCore;
+class LuaOverlayClipStack;
 
 namespace celestia
 {
@@ -97,8 +98,11 @@ public:
     };
 
 private:
+    friend class LuaOverlayClipStack;
+    LuaOverlayClipStack* m_overlayClipStack{ nullptr };
     class Timeslice;
     int callWithTimeslice(int nargs, int nresults);
+    int callOverlayHook();
     lua_State* state;
     std::string m_scriptPath;
     std::shared_ptr<celestia::ephem::ScriptedObjectVM> m_catalogContext;
