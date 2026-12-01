@@ -32,6 +32,6 @@ set(CELX_SOURCES
 
 add_library(celluascript OBJECT ${CELX_SOURCES})
 if(APPLE AND LUAJIT_FOUND)
-  # LuaJIT must unwind through checkTimeslice to reach the protected Lua call.
-  set_property(SOURCE celx.cpp APPEND PROPERTY COMPILE_OPTIONS -funwind-tables)
+  # LuaJIT errors must unwind through native frames to reach protected Lua calls.
+  set_property(SOURCE celx.cpp celx_gl.cpp APPEND PROPERTY COMPILE_OPTIONS -funwind-tables)
 endif()

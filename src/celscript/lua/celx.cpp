@@ -1213,7 +1213,8 @@ bool LuaState::callLuaHook(void* obj, const char* method)
         lua_pushvalue(costate, -2);          // push the Lua object the stack
         lua_remove(costate, -3);        // remove the Lua object from the stack
 
-        if (callWithTimeslice(1, 1) != 0)
+        const int status = method == "renderoverlay"sv ? callOverlayHook() : callWithTimeslice(1, 1);
+        if (status != 0)
         {
             logHookError(costate);
         }
