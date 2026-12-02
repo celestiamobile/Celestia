@@ -3623,6 +3623,21 @@ std::optional<CelestiaCore::ScriptSystemAccessHandler> CelestiaCore::getScriptSy
     return scriptSystemAccessHandler;
 }
 
+void
+CelestiaCore::setHttpRequestHandler(celestia::scripts::HttpRequestHandler handler)
+{
+    m_httpRequestHandler
+        = handler ? std::make_shared<celestia::scripts::HttpRequestHandler>(std::move(handler)) :
+                    nullptr;
+}
+
+std::unique_ptr<celestia::scripts::HttpRequest>
+CelestiaCore::createHttpRequest(const celestia::scripts::HttpRequestOptions &options) const
+{
+    auto handler = m_httpRequestHandler;
+    return handler ? (*handler)(options) : nullptr;
+}
+
 celestia::LayoutDirection CelestiaCore::getLayoutDirection() const
 {
     return metrics.layoutDirection;

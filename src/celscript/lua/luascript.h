@@ -34,6 +34,7 @@ class LuaScript : public IScript
     bool handleKeyEvent(const char* key) override;
     bool handleTickEvent(double dt) override;
     bool tick(double) override;
+    void processAsyncCallbacks(const std::function<bool()>& running) override;
     bool wantsKeyboard() const override;
     void markCanceled() override;
 

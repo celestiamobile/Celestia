@@ -10,6 +10,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 class CelestiaCore;
@@ -27,6 +28,7 @@ class IScript
     virtual bool handleKeyEvent(const char* key);
     virtual bool handleTickEvent(double dt);
     virtual bool tick(double) = 0;
+    virtual void processAsyncCallbacks(const std::function<bool()>&) {}
     virtual bool wantsKeyboard() const;
     virtual void markCanceled()
     {

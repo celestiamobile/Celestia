@@ -7,6 +7,8 @@ set(CELX_SOURCES
   celx_frame.cpp
   celx_frame.h
   celx.h
+  celx_http.cpp
+  celx_http.h
   celx_internal.h
   celx_misc.cpp
   celx_misc.h

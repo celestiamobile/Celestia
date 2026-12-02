@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <iosfwd>
 #include <memory>
@@ -20,6 +22,7 @@
 #include <lua.hpp>
 
 #include <celephem/scriptobject.h>
+#include <celscript/common/httprequest.h>
 #include <celutil/timer.h>
 #include <celengine/observer.h>
 
@@ -57,9 +60,10 @@ public:
     bool createThread();
     int resume();
     bool tick(double);
+    void processHttpResponses(const std::function<bool()>& running = {});
     void cleanup();
     bool isAlive() const;
-    bool timesliceExpired();
+    bool timesliceExpired(lua_State*);
     void chargeIOTime(double start, double cost = 0.1);
     void requestIO();
 
@@ -68,6 +72,10 @@ public:
     void markCanceled();
     bool isCanceled() const { return m_canceled; }
     bool hasSystemAccess() const { return ioMode == IOMode::Allowed; }
+    const char* httpRequestAdmissionError() const;
+    int startHttpRequest(CelestiaCore&, const celestia::scripts::HttpRequestOptions&,
+                         int callback, const char*& error);
+    bool cancelHttpRequest(int id);
     bool wantsKeyboard() const { return !m_keyboardCapture.expired(); }
     double getTime() const;
     int screenshotCount;
@@ -102,7 +110,23 @@ private:
     LuaOverlayClipStack* m_overlayClipStack{ nullptr };
     class Timeslice;
     int callWithTimeslice(int nargs, int nresults);
+    int callHttpResponseWithTimeslice(int results = 0);
     int callOverlayHook();
+    void closeHttpRequests();
+    struct PendingHttpRequest
+    {
+        int id;
+        int callback;
+        std::size_t maxResponseBytes;
+        std::string saveTo;
+        std::chrono::steady_clock::time_point deadline;
+        std::unique_ptr<celestia::scripts::HttpRequest> request;
+        std::optional<celestia::scripts::HttpResponse> deferred;
+    };
+    std::vector<PendingHttpRequest> m_httpRequests;
+    int m_nextHttpRequestId{ 1 };
+    bool m_httpRequestsClosed{ false };
+    bool m_processingHttpResponses{ false };
     lua_State* state;
     std::string m_scriptPath;
     std::shared_ptr<celestia::ephem::ScriptedObjectVM> m_catalogContext;
