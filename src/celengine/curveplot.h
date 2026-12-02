@@ -54,6 +54,7 @@ public:
 
 private:
     unsigned int currentStripLength { 0 };
+    Eigen::Vector3f lastPosition;
     std::vector<unsigned int> stripLengths;
     std::unique_ptr<celestia::render::LineRenderer> lr;
     const Renderer *renderer { nullptr };

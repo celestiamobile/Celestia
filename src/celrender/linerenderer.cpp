@@ -618,9 +618,15 @@ LineRenderer::addSegment(const Eigen::Vector3f &pos1, const Eigen::Vector3f &pos
 void
 LineRenderer::dropLast()
 {
-    if ((m_hints & PREFER_SIMPLE_TRIANGLES) == 0 && m_primType != PrimType::Lines)
+    if (m_primType == PrimType::Lines)
+        return;
+
+    if (!m_verticesTriangulated)
     {
         m_vertices.pop_back();
+    }
+    else
+    {
         m_verticesTr.pop_back();
         m_verticesTr.pop_back();
     }

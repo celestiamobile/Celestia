@@ -286,7 +286,13 @@ void
 CurvePlotVertexBuffer::vertex(const Eigen::Vector4d& v, float opacity)
 {
     Eigen::Vector3f pos = v.head(3).cast<float>();
+    // Distinct curve samples can round to the same GPU position. A zero-length
+    // tangent there also prevents the preceding wide-line segment from drawing.
+    if (currentStripLength != 0 && pos == lastPosition)
+        return;
+
     lr->addVertex(pos, {color, color.alpha() * opacity});
+    lastPosition = pos;
     ++currentStripLength;
 }
 
