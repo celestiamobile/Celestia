@@ -111,6 +111,10 @@ ScriptRunner::tickEntry(const std::shared_ptr<Entry> &entry, double dt)
     if (entry->canceled || entry->state != State::Running)
         return;
 
+    entry->script->processAsyncCallbacks([&entry] { return entry->state == State::Running; });
+    if (entry->canceled || entry->state != State::Running)
+        return;
+
     if (entry->script->tick(dt) && !entry->canceled)
         m_scripts.erase(entry->position);
 }

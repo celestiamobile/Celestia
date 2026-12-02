@@ -48,6 +48,7 @@
 #include <celscript/lua/celx.h>
 #include <celscript/lua/luascript.h>
 #endif
+#include <celscript/common/httprequest.h>
 #include <celscript/common/script.h>
 #include <celscript/common/scriptrunner.h>
 #include <celscript/legacy/legacyscript.h>
@@ -446,6 +447,10 @@ public:
     void setScriptSystemAccessHandler(const std::optional<ScriptSystemAccessHandler>&);
     std::optional<ScriptSystemAccessHandler> getScriptSystemAccessHandler() const;
 
+    void setHttpRequestHandler(celestia::scripts::HttpRequestHandler);
+    std::unique_ptr<celestia::scripts::HttpRequest>
+    createHttpRequest(const celestia::scripts::HttpRequestOptions &) const;
+
     celestia::LayoutDirection getLayoutDirection() const;
     void setLayoutDirection(celestia::LayoutDirection);
 
@@ -538,6 +543,7 @@ private:
     CursorShape defaultCursorShape{ CelestiaCore::CrossCursor };
     ContextMenuHandler* contextMenuHandler{ nullptr };
     std::optional<ScriptSystemAccessHandler> scriptSystemAccessHandler{ std::nullopt };
+    std::shared_ptr<celestia::scripts::HttpRequestHandler> m_httpRequestHandler;
 
     std::string startURL;
 

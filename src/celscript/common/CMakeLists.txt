@@ -1,4 +1,6 @@
 set(SCRIPT_COMMON_SOURCES
+  httpdownload.h
+  httprequest.h
   script.cpp
   script.h
   scriptrunner.cpp

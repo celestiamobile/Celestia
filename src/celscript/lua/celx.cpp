@@ -224,6 +224,7 @@ LuaState::LuaState() :
 
 LuaState::~LuaState()
 {
+    closeHttpRequests();
     if (m_catalogContext)
         m_catalogContext->state = nullptr;
     if (state != nullptr)
@@ -264,7 +265,7 @@ static void checkTimeslice(lua_State* l, lua_Debug* /*ar*/)
         return;
     }
 
-    if (luastate->timesliceExpired())
+    if (luastate->timesliceExpired(l))
     {
         const char* errormsg = "Timeout: script hasn't returned control to celestia (forgot to call wait()?)";
         GetLogger()->error("{}\n", errormsg);
@@ -320,6 +321,24 @@ int LuaState::callWithTimeslice(int nargs, int nresults)
     return lua_pcall(costate, nargs, nresults, 0);
 }
 
+int
+LuaState::callHttpResponseWithTimeslice(int results)
+{
+    Timeslice slice(*this, 1.0);
+    // The main stack is not yielded. LuaJIT already shares the script hook;
+    // runtimes with per-thread hooks need a deadline hook here as well.
+    const auto hook = lua_gethook(state);
+    const int mask = lua_gethookmask(state);
+    const int count = lua_gethookcount(state);
+    if (hook != checkTimeslice)
+        lua_sethook(state, checkTimeslice, LUA_MASKCOUNT, 1000);
+    const int status = lua_pcall(state, 1, results, 0);
+    // A timeout tightens the count interval to one for the remainder of that call.
+    if (lua_gethook(state) != hook || lua_gethookmask(state) != mask || lua_gethookcount(state) != count)
+        lua_sethook(state, hook, mask, count);
+    return status;
+}
+
 celestia::ephem::ScriptedObjectContext LuaState::catalogContext()
 {
     if (!m_catalogContext)
@@ -340,6 +359,7 @@ celestia::ephem::ScriptedObjectContext LuaState::catalogContext()
 // allow the script to perform cleanup
 void LuaState::cleanup()
 {
+    closeHttpRequests();
     if (!costate)
         return;
 
@@ -386,12 +406,12 @@ string LuaState::getErrorMessage()
 }
 
 
-bool LuaState::timesliceExpired()
+bool LuaState::timesliceExpired(lua_State* running)
 {
     if (m_timesliceActive && timeout < getTime())
     {
         // timeslice expired, make every instruction (including pcall) fail:
-        lua_sethook(costate, checkTimeslice, LUA_MASKCOUNT, 1);
+        lua_sethook(running, checkTimeslice, LUA_MASKCOUNT, 1);
         return true;
     }
 
@@ -488,6 +508,7 @@ void LuaState::markCanceled()
 {
     m_canceled = true;
     m_keyboardCapture.reset();
+    closeHttpRequests();
 }
 
 // Callback for CelestiaCore::charEntered.
@@ -780,7 +801,7 @@ bool LuaState::tick(double dt)
 
     // better Solution: defer showing the error-alerter to CelestiaCore, using
     // getErrorMessage()
-    if (!isAlive())
+    if (!isAlive() || m_canceled || m_timesliceActive || m_processingHttpResponses)
         return false;
 
     if (dt == 0 || scriptAwakenTime > getTime())
@@ -810,8 +831,8 @@ bool LuaState::tick(double dt)
 
 bool LuaState::runHookInitialization()
 {
-    while (!tick(0.1)) ;
-    return lua_status(costate) == 0;
+    while (!m_canceled && !tick(0.1));
+    return !m_canceled && lua_status(costate) == 0;
 }
 
 void LuaState::requestIO()
@@ -1368,7 +1389,9 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
 
 bool LuaState::callLuaHook(void* obj, const char* method, double dt)
 {
-    if (!eventHandlerEnabled)
+    if (method == "tick"sv)
+        processHttpResponses();
+    if (!eventHandlerEnabled || m_canceled || m_processingHttpResponses)
         return false;
 
     lua_pushlightuserdata(costate, obj);

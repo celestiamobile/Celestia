@@ -1,0 +1,49 @@
+-- Asynchronous HTTP requires a host-provided HttpRequestHandler.
+-- No transport is installed by default; no Qt or lua-https backend is included.
+-- Hooks must return from initialization before HTTP callbacks are delivered.
+-- Ordinary scripts must stay alive until their callback runs.
+-- celestia:cancelhttprequest(id) cancels a request and suppresses its callback.
+-- response.headers is an array of {name = ..., value = ...} pairs.
+-- response.body is binary-safe; response.error is nil for HTTP responses,
+-- including 4xx/5xx, or a string on failure (including response allocation failure).
+-- A transport may fail an authentication challenge rather than replay the request.
+-- Limits: 8 pending requests per VM, 1 MiB for in-memory body and error text combined, 15 seconds,
+-- and 5 HTTP(S) redirects; HTTPS cannot redirect to HTTP.
+-- Cross-origin redirects must drop all script-supplied headers or be rejected.
+-- The transport must enforce the body limit, deadline, and redirect limit during I/O.
+-- For POST or other methods, use:
+-- celestia:httprequest({
+--     url = "https://example.com/api",
+--     method = "POST",
+--     headers = {["Content-Type"] = "application/json"},
+--     body = '{"message":"Hello"}',
+--     timeout = 10, -- seconds, from 0.001 to 15; defaults to 15
+-- }, function(response) ... end)
+-- For a file, pass saveTo = "/absolute/path/clouds.png" (parent directory must exist).
+-- The host streams up to 64 MiB to a temporary file beside the destination.
+-- On complete 2xx delivery, the file is replaced atomically; response.path and
+-- response.bytes are set instead of response.body. Cancellation, HTTP errors,
+-- and write failures leave the destination untouched. Non-2xx bodies are discarded.
+-- GET is the default method; method tokens are case-sensitive.
+-- The URL, method and body together may use up to 1 MiB, counting the default GET.
+-- Request headers map names to string values, with a combined 64 KiB limit on names and values.
+-- Response headers have the same byte limit and may contain up to 256 name/value pairs.
+-- These limits apply to the fields exposed by the platform; it may combine repeated names.
+-- Callbacks must return without yielding; do not call wait() inside one.
+-- Celestia uses the Lua debug hook to enforce callback deadlines. Do not
+-- install or clear debugger hooks inside an HTTP callback.
+celestia:requestsystemaccess()
+
+local done = false
+celestia:httprequest({url = "https://example.com/"}, function(response)
+    if response.error then
+        celestia:print("HTTP failed: " .. response.error, 5)
+    else
+        celestia:print("HTTP " .. response.status .. ": " .. #response.body .. " bytes", 5)
+    end
+    done = true
+end)
+
+while not done do
+    wait(0)
+end

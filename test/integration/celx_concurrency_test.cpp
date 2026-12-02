@@ -11,17 +11,22 @@
 #include <celestia/configfile.h>
 #include <celengine/texmanager.h>
 #include <celephem/scriptobject.h>
+#include <celscript/common/httpdownload.h>
 #include <celutil/flag.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
+#include <chrono>
 #include <doctest.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <optional>
 #include <random>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -53,7 +58,8 @@ public:
     explicit ScriptFixture(std::string_view configuration = "Configuration {}",
                            const HookFiles& hooks = {},
                            bool singleHook = false,
-                           const HookFiles& additionalHooks = {}) :
+                           const HookFiles& additionalHooks = {},
+                           celestia::scripts::HttpRequestHandler http = {}) :
         directory(testDirectoryPath())
     {
         REQUIRE(std::filesystem::create_directory(directory));
@@ -80,6 +86,8 @@ public:
         std::vector<std::filesystem::path> luaHooks;
         for (const auto& [name, text] : additionalHooks)
             luaHooks.push_back(write(name, text));
+        if (http)
+            core.setHttpRequestHandler(std::move(http));
         REQUIRE(core.initSimulation(config, {}, luaHooks));
     }
 
@@ -118,7 +126,106 @@ public:
     CelestiaCore core;
 };
 
+struct FakeHttpState
+{
+    std::optional<celestia::scripts::HttpResponse> response;
+    std::function<void()> onPoll;
+    int polls{ 0 };
+    int cancellations{ 0 };
+    bool destroyed{ false };
+};
+
+class FakeHttpRequest : public celestia::scripts::HttpRequest
+{
+public:
+    explicit FakeHttpRequest(std::shared_ptr<FakeHttpState> value) : m_state(std::move(value))
+    {
+    }
+    ~FakeHttpRequest() override
+    {
+        m_state->destroyed = true;
+    }
+    std::optional<celestia::scripts::HttpResponse> takeResponse() override
+    {
+        ++m_state->polls;
+        auto response = std::exchange(m_state->response, std::nullopt);
+        if (m_state->onPoll)
+            m_state->onPoll();
+        return response;
+    }
+    void cancel() override
+    {
+        ++m_state->cancellations;
+        m_state->response.reset();
+    }
+
+private:
+    std::shared_ptr<FakeHttpState> m_state;
+};
+
+class FakeHttpBackend
+{
+public:
+    celestia::scripts::HttpRequestHandler handler()
+    {
+        return [this](const celestia::scripts::HttpRequestOptions &value)
+        {
+            options.push_back(value);
+            auto state = std::make_shared<FakeHttpState>();
+            state->response = response;
+            requests.push_back(state);
+            return std::make_unique<FakeHttpRequest>(std::move(state));
+        };
+    }
+    std::optional<celestia::scripts::HttpResponse> response;
+    std::vector<celestia::scripts::HttpRequestOptions> options;
+    std::vector<std::shared_ptr<FakeHttpState>> requests;
+};
+
+struct LuaAllocationFailure
+{
+    lua_State *state;
+    lua_Alloc allocate;
+    void *context;
+    std::size_t minimumSize;
+    bool enabled{ false };
+    bool rejected{ false };
+
+    explicit LuaAllocationFailure(lua_State *l, std::size_t minimum = 1) :
+        state(l), minimumSize(minimum)
+    {
+        allocate = lua_getallocf(state, &context);
+        lua_setallocf(
+            state,
+            +[](void *data, void *pointer, std::size_t oldSize, std::size_t newSize) -> void *
+            {
+                auto *self = static_cast<LuaAllocationFailure *>(data);
+                if (self->enabled && newSize >= self->minimumSize && newSize > oldSize)
+                {
+                    self->rejected = true;
+                    return nullptr;
+                }
+                return self->allocate(self->context, pointer, oldSize, newSize);
+            },
+            this);
+    }
+
+    ~LuaAllocationFailure()
+    {
+        lua_setallocf(state, allocate, context);
+    }
+};
+
 } // namespace
+
+// Tests build without exceptions, so a failed REQUIRE does not stop before indexing.
+#define REQUIRE_SIZE(container, expected)          \
+    do                                             \
+    {                                              \
+        REQUIRE((container).size() == (expected)); \
+        if ((container).size() != (expected))      \
+            return;                                \
+    } while (false)
 
 TEST_SUITE_BEGIN("Concurrent CELX scripts");
 
@@ -935,6 +1042,1176 @@ TEST_CASE("A failed script or failed concurrent load leaves other scripts runnin
     fixture.tick();
     CHECK(fixture.value() == 3);
     CHECK(fixture.errors.size() == 2);
+}
+
+TEST_CASE("HTTP requires system access and a host-provided transport")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    std::string prelude;
+    std::string expected = "requestsystemaccess";
+    SUBCASE("Permission has not been requested")
+    {
+        fixture.core.setHttpRequestHandler(backend.handler());
+    }
+    SUBCASE("Permission is denied")
+    {
+        fixture.core.setHttpRequestHandler(backend.handler());
+        fixture.core.setScriptSystemAccessPolicy(CelestiaCore::ScriptSystemAccessPolicy::Deny);
+        prelude = "celestia:requestsystemaccess()\n";
+    }
+    SUBCASE("No host transport is installed")
+    {
+        fixture.core.setScriptSystemAccessPolicy(CelestiaCore::ScriptSystemAccessPolicy::Allow);
+        prelude = "celestia:requestsystemaccess()\n";
+        expected = "could not start HTTP request";
+    }
+    prelude += "local expected='" + expected + "'\n";
+    fixture.core.runScript(fixture.write("http.celx", prelude + R"(
+        local ok,err=pcall(function()
+            celestia:httprequest({url="https://example.com/"},function() error("unexpected callback") end)
+        end)
+        assert(not ok and type(err)=="string" and string.find(err,expected,1,true))
+        if expected=="requestsystemaccess" then
+            ok,err=pcall(celestia.httprequest,celestia,{url=false},function() end)
+            assert(not ok and string.find(err,expected,1,true))
+        end
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+    CHECK(backend.requests.empty());
+}
+
+TEST_CASE("HTTP GET delivery is deferred, binary safe, and runs while scripts sleep")
+{
+    FakeHttpBackend backend;
+    backend.response
+        = celestia::scripts::HttpResponse{ 503,
+                                           { { "X-Value", "first" }, { "X-Value", "second" } },
+                                           std::string("A\0B", 3),
+                                           "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("http.celx", R"(
+        celestia:requestsystemaccess()
+        local scriptThread=coroutine.running()
+        celestia:httprequest({url="https://example.com/"},function(response)
+            assert(coroutine.running()~=scriptThread and coroutine.status(scriptThread)=="suspended")
+            assert(response.status==503 and response.error==nil)
+            assert(response.body=="A\0B" and #response.body==3)
+            assert(#response.headers==2)
+            assert(response.headers[1].name=="X-Value" and response.headers[1].value=="first")
+            assert(response.headers[2].name=="X-Value" and response.headers[2].value=="second")
+            celestia:settimescale(42)
+        end)
+        assert(celestia:gettimescale()==1)
+        wait(1000)
+        error("sleeping script resumed early")
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.options, 1);
+    CHECK(backend.options[0].method == "GET");
+    CHECK(backend.options[0].url == "https://example.com/");
+    CHECK(backend.options[0].body.empty());
+    CHECK(backend.options[0].headers.empty());
+    CHECK(backend.options[0].timeout == std::chrono::seconds(15));
+    CHECK(backend.options[0].maxResponseBytes == 1024 * 1024);
+    CHECK(backend.options[0].maxRedirects == 5);
+    CHECK(fixture.value() == 1);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->polls == 1);
+    CHECK(backend.requests[0]->destroyed);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP request tables carry POST bodies and headers to the host")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 201, {}, "created", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    std::string headers;
+    SUBCASE("With headers")
+    {
+        headers = R"(headers={["Content-Type"]="application/octet-stream"},)";
+    }
+    SUBCASE("Without headers")
+    {
+    }
+    fixture.core.runScript(fixture.write("post.celx", R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/upload",method="POST",body="A\0B",timeout=1.2505,
+    )" + headers + R"(},function(response)
+            assert(response.status==201 and response.body=="created")
+            celestia:settimescale(42)
+        end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.options, 1);
+    const auto &request = backend.options[0];
+    CHECK(request.url == "https://example.com/upload");
+    CHECK(request.method == "POST");
+    CHECK(request.body == std::string("A\0B", 3));
+    CHECK(request.timeout == std::chrono::milliseconds(1251));
+    if (!headers.empty())
+    {
+        REQUIRE_SIZE(request.headers, 1);
+        CHECK(request.headers[0].first == "Content-Type");
+        CHECK(request.headers[0].second == "application/octet-stream");
+    }
+    else
+        CHECK(request.headers.empty());
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP file downloads publish only on successful delivery")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    const auto path = fixture.write("clouds.png", "old").generic_string();
+    const auto read = [&]() {
+        std::ifstream input(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const std::string payload(2 * 1024 * 1024, '\0');
+    bool success = false, cancel = false;
+    celestia::scripts::HttpResponse response{ 200, {}, {}, {} };
+    SUBCASE("Streamed binary body replaces the destination") { success = true; }
+    SUBCASE("Cancel after completion but before delivery") { cancel = true; }
+    SUBCASE("HTTP error discards the staged file") { response.status = 404; }
+    SUBCASE("Unsupported transport cannot report a successful download") { response.body = "not streamed"; }
+    if (response.body.empty())
+    {
+        response.download = celestia::scripts::HttpDownload::create(path);
+        REQUIRE(response.download);
+        REQUIRE(response.download->write(payload.data(), payload.size()));
+        REQUIRE(response.download->finish());
+    }
+    backend.response = std::move(response);
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("large.celx", "local path=[[" + path + "]]\n" + R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/",saveTo=path},function(response)
+            if response.path then
+                assert(response.path==path and response.bytes==2*1024*1024 and response.body==nil)
+                assert(response.status==200 and not response.error)
+            else
+                assert(response.body=="" and response.bytes==nil)
+                assert((response.status==404 and not response.error) or (response.status==0 and response.error))
+            end
+            celestia:settimescale(3)
+        end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.options, 1);
+    CHECK(backend.options[0].saveTo == path);
+    CHECK(read() == "old");
+    if (cancel)
+        fixture.core.cancelScript();
+    fixture.tick();
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == (cancel ? 1 : 3));
+    CHECK(read() == (success ? payload : "old"));
+}
+
+TEST_CASE("HTTP rejects malformed requests before invoking the transport")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("invalid.celx", R"(
+        celestia:requestsystemaccess()
+        local callback=function() error("unexpected callback") end
+        local urls={"file:///tmp/test","/relative",
+                    "https://example.com/\n","https://example.com/\0",
+                    "https://example.com\\path","http://host/a%zz",
+                    "http://host/?x=%","http://bad%xy/",""}
+        for _,url in ipairs(urls) do
+            assert(not pcall(celestia.httprequest,celestia,{url=url},callback))
+        end
+        local options={{url=false},{url="https://example.com/",body=false},
+            {url="https://example.com/",body=string.rep("x",1024*1024)},
+            {url="https://example.com/",method="PO ST"},
+            {url="https://example.com/",method=""},
+            {url="https://example.com/",method=1},
+            {url="https://example.com/",boddy="bad"},
+            {url="https://example.com/",["method\0ignored"]="POST"},
+            {url="https://example.com/",timeout=0/0},
+            {url="https://example.com/",timeout=16},
+            {url="https://example.com/",timeout="1"},
+            {url="https://example.com/",headers={["Bad\r\nHeader"]="value"}},
+            {url="https://example.com/",headers={["Good"]="value\r\nInjected: true"}},
+            {url="https://example.com/",headers={["Content-Length"]="10"}},
+            {url="https://example.com/",headers={["TRANSFER-ENCODING"]="chunked"}},
+            {url="https://example.com/",headers={["Good"]=1}},
+            {url="https://example.com/",headers="bad"}}
+        for _,request in ipairs(options) do
+            assert(not pcall(celestia.httprequest,celestia,request,callback))
+        end
+        for _,path in ipairs({"","relative/file","/tmp/\0x",false,123}) do
+            assert(not pcall(celestia.httprequest,celestia,{url="https://example.com/",saveTo=path},callback))
+        end
+        assert(not pcall(celestia.httprequest,celestia,{url="https://example.com/"},false))
+        assert(not pcall(celestia.httprequest,celestia,false,callback))
+        assert(not pcall(celestia.httprequest,nil,{url="https://example.com/"},callback))
+        assert(not pcall(celestia.cancelhttprequest,nil,1))
+        for _,id in ipairs({0,-1,0.5,math.huge,0/0,"1",false}) do
+            assert(not pcall(celestia.cancelhttprequest,celestia,id))
+        end
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+    CHECK(backend.requests.empty());
+}
+
+TEST_CASE("HTTP lets the transport reject an invalid port")
+{
+    std::string received;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler([&](const celestia::scripts::HttpRequestOptions &options)
+    {
+        received = options.url;
+        return std::unique_ptr<celestia::scripts::HttpRequest>{};
+    });
+    fixture.core.runScript(fixture.write("port.celx", R"(
+        celestia:requestsystemaccess()
+        local ok, err = pcall(celestia.httprequest, celestia,
+                              {url="https://example.com:bad/"}, function() end)
+        assert(not ok and string.find(err, "could not start HTTP request", 1, true))
+    )"));
+    fixture.tick();
+    CHECK(received == "https://example.com:bad/");
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP cancellation frees bounded slots and script cancellation closes every request")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("limit.celx", R"(
+        celestia:requestsystemaccess()
+        local ids={}
+        local callback=function() error("canceled request delivered") end
+        for i=1,8 do ids[i]=celestia:httprequest({url="https://example.com/"},callback) end
+        local ok,err=pcall(celestia.httprequest,celestia,{url=false},callback)
+        assert(not ok and string.find(err,"Too many pending",1,true))
+        assert(celestia:cancelhttprequest(ids[4]))
+        assert(not celestia:cancelhttprequest(ids[4]))
+        assert(celestia:httprequest({url="https://example.com/"},callback)>ids[8])
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 9);
+    CHECK(backend.requests[3]->cancellations == 1);
+    CHECK(backend.requests[3]->destroyed);
+    fixture.core.cancelScript();
+    for (const auto &request : backend.requests)
+    {
+        CHECK(request->cancellations == 1);
+        CHECK(request->destroyed);
+    }
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP bounds the total request header names and values before transport startup")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("header-limit.celx", R"(
+        celestia:requestsystemaccess()
+        local headers={A=string.rep("x",32767),B=string.rep("y",32767)}
+        local options={url="https://example.com/",headers=headers}
+        local function callback() end
+        assert(celestia:httprequest(options,callback))
+        headers.C=""
+        local ok,err=pcall(celestia.httprequest,celestia,options,callback)
+        assert(not ok and string.find(err,"headers",1,true))
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+    CHECK(backend.requests.size() == 1);
+}
+
+TEST_CASE("HTTP callbacks may start a request while seven others are pending")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(
+        [&](const auto &options) -> std::unique_ptr<celestia::scripts::HttpRequest>
+        {
+            if (std::ranges::count_if(backend.requests, [](const auto &r) { return !r->destroyed; })
+                >= 8)
+                return nullptr;
+            return backend.handler()(options);
+        });
+    fixture.core.runScript(fixture.write("refill.celx", R"(
+        celestia:requestsystemaccess()
+        local callback=function()
+            assert(celestia:httprequest({url="https://example.com/refill"},function() end))
+            celestia:settimescale(42)
+        end
+        for i=1,8 do celestia:httprequest({url="https://example.com/"},callback) end
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 8);
+    backend.requests[0]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 9);
+    CHECK(fixture.value() == 42);
+    fixture.core.cancelScript();
+    for (std::size_t i = 1; i < backend.requests.size(); ++i)
+        CHECK(backend.requests[i]->cancellations == 1);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("A finalizer can reuse the callback slot of a refused HTTP request")
+{
+    for (const bool finalizerErrors : { false, true })
+    {
+        INFO("Finalizer raises an error: ", finalizerErrors);
+        ScriptFixture fixture;
+        FakeHttpBackend backend;
+        LuaState state;
+        REQUIRE(state.init(&fixture.core));
+        state.allowSystemAccess();
+        fixture.core.setHttpRequestHandler(
+            [&, handler = backend.handler()](const celestia::scripts::HttpRequestOptions &options)
+                -> std::unique_ptr<celestia::scripts::HttpRequest>
+            {
+                if (options.url != "https://example.com/refused")
+                    return handler(options);
+                // Let the failure path's next GC check run the pending finalizer.
+                lua_gc(state.getState(), LUA_GCRESTART, 0);
+                return nullptr;
+            });
+        lua_pushboolean(state.getState(), finalizerErrors);
+        lua_setglobal(state.getState(), "finalizerErrors");
+        REQUIRE(state.loadScript(R"(
+            local started
+            local function noop() end
+            local function finalized() celestia:settimescale(99) end
+            local refused={url="https://example.com/refused"}
+            local function deliver()
+                collectgarbage("setstepmul",1000000)
+                collectgarbage("collect")
+                collectgarbage("stop")
+                local mt={__gc=function()
+                    started=celestia:httprequest({url="https://example.com/finalizer"},finalized)
+                    if finalizerErrors then error("finalizer") end
+                end}
+                local marker
+                if newproxy then
+                    marker=newproxy(true)
+                    getmetatable(marker).__gc=mt.__gc
+                else
+                    marker=setmetatable({},mt)
+                end
+                marker=nil
+                local ok=xpcall(function()
+                    celestia:httprequest(refused,noop)
+                end,function(err)
+                    collectgarbage("restart")
+                    pcall(collectgarbage,"collect")
+                    return err
+                end)
+                collectgarbage("setstepmul",200)
+                assert(not ok)
+                celestia:settimescale(started and 42 or 7)
+            end
+            for i=1,8 do celestia:httprequest({url="https://example.com/"},deliver) end
+            wait(1000)
+        )") == 0);
+        REQUIRE(state.createThread());
+        state.resume();
+        REQUIRE_SIZE(backend.requests, 8);
+        backend.requests[0]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+        state.processHttpResponses();
+        CHECK(fixture.value() == 42);
+        REQUIRE_SIZE(backend.requests, 9);
+        backend.requests[8]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+        state.processHttpResponses();
+        CHECK(fixture.value() == 99);
+        state.markCanceled();
+        fixture.core.setHttpRequestHandler({});
+        CHECK(fixture.errors.empty());
+    }
+}
+
+TEST_CASE("HTTP callbacks may cancel queued responses and defer new requests to the next tick")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("callbacks.celx", R"(
+        celestia:requestsystemaccess()
+        local second
+        celestia:httprequest({url="https://example.com/first"},function()
+            assert(celestia:cancelhttprequest(second))
+            celestia:httprequest({url="https://example.com/third"},function() celestia:settimescale(42) end)
+        end)
+        second=celestia:httprequest({url="https://example.com/second"},function() error("canceled callback") end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 3);
+    CHECK(backend.requests[1]->cancellations == 1);
+    CHECK(backend.requests[1]->polls == 0);
+    CHECK(backend.requests[2]->polls == 0);
+    CHECK(fixture.value() == 1);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP callback errors and timeouts do not prevent other responses")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    std::string callback;
+    bool slow = false;
+    SUBCASE("Lua error")
+    {
+        callback = "error({})";
+    }
+    SUBCASE("Native binding error")
+    {
+        callback = "celestia:newvector(1,2,3):length(false)";
+    }
+    SUBCASE("Execution timeout")
+    {
+        slow = true;
+        callback = "originalCount=select(3,debug.gethook()); celestia:settimeslice(0.05); while "
+                   "true do end";
+    }
+    fixture.core.runScript(fixture.write("errors.celx", R"(
+        local originalCount
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/first"},function()
+    )" + callback + R"(
+        end)
+        celestia:httprequest({url="https://example.com/second"},function()
+            local _,_,count=debug.gethook()
+            assert(not originalCount or count==originalCount)
+            celestia:settimescale(42)
+        end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.tick();
+    if (slow)
+        CHECK(backend.requests.at(1)->polls == 0);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP cancellation during a callback suppresses later responses")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    struct Watcher : RendererWatcher
+    {
+        void notifyRenderSettingsChanged(const Renderer *) override
+        {
+            core->cancelScript();
+        }
+        CelestiaCore *core;
+    } watcher;
+    watcher.core = &fixture.core;
+    fixture.core.runScript(fixture.write("cancel.celx", R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/first"},function()
+            celestia:hide("stars")
+            assert(not pcall(celestia.httprequest,celestia,{url="https://example.com/third"},function() end))
+        end)
+        celestia:httprequest({url="https://example.com/second"},function() celestia:settimescale(99) end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.core.getRenderer()->addWatcher(&watcher);
+    fixture.tick();
+    fixture.core.getRenderer()->removeWatcher(&watcher);
+    REQUIRE_SIZE(backend.requests, 2);
+    CHECK(backend.requests[1]->cancellations == 1);
+    CHECK(backend.requests[0]->destroyed);
+    CHECK(backend.requests[1]->destroyed);
+    CHECK(fixture.value() == 1);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("Pausing during HTTP polling does not resume a waiting script")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("pause.celx", R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/"},function()
+            delivered=true
+            celestia:settimescale(7)
+            debug.sethook()
+        end)
+        wait(0)
+        assert(delivered and debug.gethook() ~= nil)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    auto &request = *backend.requests.front();
+    request.response = celestia::scripts::HttpResponse{};
+    request.onPoll = [&] { fixture.core.charEntered(' '); };
+    fixture.tick();
+    CHECK(fixture.value() == 1);
+    fixture.core.charEntered(' ');
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
+TEST_CASE("HTTP completion, failure, and cleanup release pending requests")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    SUBCASE("Normal script completion cancels pending requests before cleanup")
+    {
+        fixture.core.runScript(fixture.write("complete.celx", R"(
+            celestia:requestsystemaccess()
+            celestia_cleanup_callback=function()
+                assert(not pcall(celestia.httprequest,celestia,{url="https://example.com/"},function() end))
+            end
+            celestia:httprequest({url="https://example.com/"},function() error("late callback") end)
+        )"));
+    }
+    SUBCASE("A failed script cancels pending requests")
+    {
+        fixture.core.runScript(fixture.write("failed.celx", R"(
+            celestia:requestsystemaccess()
+            celestia:httprequest({url="https://example.com/"},function() error("late callback") end)
+            error("expected failure")
+        )"));
+    }
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->cancellations == 1);
+    CHECK(backend.requests[0]->destroyed);
+}
+
+TEST_CASE("HTTP response size and request deadlines yield explicit errors")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    std::string expected;
+    SUBCASE("Body limit")
+    {
+        backend.response
+            = celestia::scripts::HttpResponse{ 200, {}, std::string(1024 * 1024 + 1, 'x'), "" };
+        expected = "HTTP response body exceeds size limit";
+    }
+    SUBCASE("Transport error text counts toward the response limit")
+    {
+        backend.response
+            = celestia::scripts::HttpResponse{ 0, {}, "x", std::string(1024 * 1024, 'y') };
+        expected = "HTTP transport error exceeds size limit";
+    }
+    SUBCASE("Response header count limit")
+    {
+        backend.response.emplace();
+        backend.response->headers.resize(257, { "X", "" });
+        expected = "HTTP response headers exceed size limit";
+    }
+    SUBCASE("Response header byte limit")
+    {
+        backend.response.emplace();
+        backend.response->headers.resize(2, { "X", std::string(32768, 'y') });
+        expected = "HTTP response headers exceed size limit";
+    }
+    SUBCASE("Transport failure")
+    {
+        backend.response = celestia::scripts::HttpResponse{ 200, {{"X-Test", "partial"}}, "partial", "connection failed" };
+        expected = "connection failed";
+    }
+    SUBCASE("Deadline expires while awaiting the transport")
+    {
+        expected = "HTTP request timed out";
+    }
+    const std::string timeout = backend.response ? "15" : "0.001";
+    fixture.core.runScript(fixture.write(
+        "bounds.celx",
+        "local expected='" + expected + "'\nlocal timeout=" + timeout + R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://example.com/",timeout=timeout},function(response)
+            assert(response.status==0 and response.body=="" and response.error==expected)
+            assert(type(response.headers)=="table" and next(response.headers)==nil)
+            celestia:settimescale(42)
+        end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    if (!backend.response)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->destroyed);
+    CHECK(backend.requests[0]->cancellations == (backend.response ? 0 : 1));
+}
+
+TEST_CASE("HTTP hook delivery survives initialization without an event handler and isolates VMs")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState first;
+    LuaState second;
+    for (auto *state : { &first, &second })
+    {
+        REQUIRE(state->init(&fixture.core));
+        state->allowSystemAccess();
+        REQUIRE(state->loadScript(R"(
+            id=celestia:httprequest({url="https://example.com/"},function()
+                celestia:settimescale(celestia:gettimescale()+10)
+            end)
+            wait(0)
+        )") == 0);
+        REQUIRE(state->createThread());
+        REQUIRE(state->runHookInitialization());
+    }
+    REQUIRE_SIZE(backend.requests, 2);
+    CHECK(fixture.value() == 1);
+    first.markCanceled();
+    first.callLuaHook(&fixture.core, "tick", 0.1);
+    second.callLuaHook(&fixture.core, "tick", 0.1);
+    second.callLuaHook(&fixture.core, "tick", 0.1);
+    CHECK(fixture.value() == 11);
+    CHECK(backend.requests[0]->cancellations == 1);
+    CHECK(backend.requests[1]->polls == 1);
+}
+
+TEST_CASE("Configured hook HTTP requests are delivered on core ticks and canceled at shutdown")
+{
+    FakeHttpBackend backend;
+    {
+        ScriptFixture fixture("Configuration {}", {{"hook.lua", R"(
+            celestia:httprequest({url="https://example.com/ready"},function() celestia:settimescale(42) end)
+            celestia:httprequest({url="https://example.com/pending"},function() error("unexpected") end)
+        )"}}, false, {}, backend.handler());
+        REQUIRE_SIZE(backend.requests, 2);
+        backend.requests.front()->response = celestia::scripts::HttpResponse{};
+        fixture.tick();
+        CHECK(fixture.value() == 42);
+    }
+    CHECK(backend.requests.back()->cancellations == 1);
+    CHECK(backend.requests.back()->destroyed);
+}
+
+TEST_CASE("HTTP request creation handles synchronous frontend cancellation")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(
+        [&](const celestia::scripts::HttpRequestOptions &options)
+        {
+            auto request = backend.handler()(options);
+            fixture.core.cancelScript();
+            return request;
+        });
+    fixture.core.runScript(fixture.write("start.celx", R"(
+        celestia:requestsystemaccess()
+        assert(not pcall(celestia.httprequest,celestia,{url="https://example.com/"},function() error("late callback") end))
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->cancellations == 1);
+    CHECK(backend.requests[0]->destroyed);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP polling and timeouts handle synchronous frontend cancellation")
+{
+    class CancelingRequest : public celestia::scripts::HttpRequest
+    {
+    public:
+        CancelingRequest(CelestiaCore &core, std::shared_ptr<FakeHttpState> value, bool onPoll) :
+            m_core(core), m_state(std::move(value)), m_onPoll(onPoll)
+        {
+        }
+        ~CancelingRequest() override
+        {
+            m_state->destroyed = true;
+        }
+        std::optional<celestia::scripts::HttpResponse> takeResponse() override
+        {
+            ++m_state->polls;
+            if (m_onPoll)
+                m_core.cancelScript();
+            return std::nullopt;
+        }
+        void cancel() override
+        {
+            if (++m_state->cancellations == 1 && !m_onPoll)
+                m_core.cancelScript();
+        }
+
+    private:
+        CelestiaCore &m_core;
+        std::shared_ptr<FakeHttpState> m_state;
+        bool m_onPoll;
+    };
+
+    bool onPoll = true;
+    SUBCASE("Polling cancels the script")
+    {
+    }
+    SUBCASE("Timeout cancellation cancels the script")
+    {
+        onPoll = false;
+    }
+    std::vector<std::shared_ptr<FakeHttpState>> requests;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(
+        [&](const celestia::scripts::HttpRequestOptions &)
+        {
+            requests.push_back(std::make_shared<FakeHttpState>());
+            return std::make_unique<CancelingRequest>(fixture.core, requests.back(), onPoll);
+        });
+    fixture.core.runScript(fixture.write("cancel.celx", R"(
+        celestia:requestsystemaccess()
+        for i=1,2 do
+            celestia:httprequest({url="https://example.com/",timeout=0.001},function()
+                celestia:settimescale(99)
+            end)
+        end
+        wait(1000)
+    )"));
+    fixture.tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    fixture.tick();
+    REQUIRE_SIZE(requests, 2);
+    for (const auto &request : requests)
+    {
+        CHECK(request->destroyed);
+        CHECK(request->cancellations >= 1);
+    }
+    CHECK(requests[0]->polls == 1);
+    CHECK(requests[1]->polls == 0);
+    CHECK(fixture.value() == 1);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("Canceling the HTTP request being polled discards its result without closing the VM")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    REQUIRE(state.loadScript(R"(
+        canceledCalls=0
+        currentId=celestia:httprequest({url="https://example.com/current"},function()
+            canceledCalls=canceledCalls+1
+        end)
+        celestia:httprequest({url="https://example.com/next"},function()
+            celestia:settimescale(42)
+        end)
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    REQUIRE_SIZE(backend.requests, 2);
+    lua_getglobal(state.getState(), "currentId");
+    const int id = static_cast<int>(lua_tointeger(state.getState(), -1));
+    lua_pop(state.getState(), 1);
+    REQUIRE(id > 0);
+
+    auto &current = *backend.requests[0];
+    SUBCASE("The poll has a response ready")
+    {
+        current.response = celestia::scripts::HttpResponse{ 200, {}, "discard", "" };
+    }
+    SUBCASE("The poll is still pending")
+    {
+    }
+    current.onPoll = [&]
+    {
+        CHECK(state.cancelHttpRequest(id));
+        CHECK_FALSE(state.cancelHttpRequest(id));
+        CHECK_FALSE(current.destroyed);
+    };
+    backend.requests[1]->response = celestia::scripts::HttpResponse{ 200, {}, "ok", "" };
+    state.callLuaHook(&fixture.core, "tick", 0.1);
+    CHECK(current.destroyed);
+    CHECK(current.cancellations == 1);
+    CHECK_FALSE(state.cancelHttpRequest(id));
+    state.callLuaHook(&fixture.core, "tick", 0.1);
+    CHECK(current.polls == 1);
+    lua_getglobal(state.getState(), "canceledCalls");
+    CHECK(lua_tointeger(state.getState(), -1) == 0);
+    lua_pop(state.getState(), 1);
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP hook teardown cancels requests and canceled initialization terminates")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    {
+        LuaState state;
+        REQUIRE(state.init(&fixture.core));
+        state.allowSystemAccess();
+        bool cancelDuringStart = false;
+        SUBCASE("Pending requests are canceled when the hook VM closes")
+        {
+        }
+        SUBCASE("Hook initialization stops when request creation cancels the VM")
+        {
+            cancelDuringStart = true;
+        }
+        fixture.core.setHttpRequestHandler(
+            [&](const celestia::scripts::HttpRequestOptions &options)
+            {
+                auto request = backend.handler()(options);
+                if (cancelDuringStart)
+                    state.markCanceled();
+                return request;
+            });
+        REQUIRE(state.loadScript(R"(
+            pcall(celestia.httprequest,celestia,{url="https://example.com/"},function() error("late callback") end)
+            wait(0)
+        )") == 0);
+        REQUIRE(state.createThread());
+        CHECK(state.runHookInitialization() == !cancelDuringStart);
+        fixture.core.setHttpRequestHandler({});
+    }
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->cancellations == 1);
+    CHECK(backend.requests[0]->destroyed);
+}
+
+TEST_CASE("HTTP transport handlers retain mutable state across requests and survive replacement")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    std::vector<int> sequence;
+    fixture.core.setHttpRequestHandler(
+        [count = 0, &sequence, &fixture, handler = backend.handler()](
+            const celestia::scripts::HttpRequestOptions &options) mutable
+        {
+            sequence.push_back(++count);
+            if (count == 2)
+            {
+                fixture.core.setHttpRequestHandler({});
+                sequence.push_back(++count);
+            }
+            return handler(options);
+        });
+    celestia::scripts::HttpRequestOptions options;
+    options.url = "https://example.com/";
+    auto first = fixture.core.createHttpRequest(options);
+    auto second = fixture.core.createHttpRequest(options);
+    CHECK(first != nullptr);
+    CHECK(second != nullptr);
+    REQUIRE_SIZE(sequence, 3);
+    CHECK(sequence[0] == 1);
+    CHECK(sequence[1] == 2);
+    CHECK(sequence[2] == 3);
+    CHECK(fixture.core.createHttpRequest(options) == nullptr);
+}
+
+TEST_CASE("HTTP custom methods preserve their case-sensitive spelling")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.runScript(fixture.write("method.celx", R"(
+        celestia:requestsystemaccess()
+        celestia:httprequest({url="https://[::1]:/",method="MyMethod"},function() end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE_SIZE(backend.options, 1);
+    CHECK(backend.options[0].method == "MyMethod");
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP response allocation failures deliver a terminal error and do not block later responses")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    REQUIRE(state.loadScript(R"(
+        largeCallbackRan=false
+        celestia:httprequest({url="https://example.com/large"},function(response)
+            assert(response.status==0 and response.body=="" and next(response.headers)==nil)
+            assert(response.error=="Could not construct HTTP response")
+            largeCallbackRan=true
+        end)
+        celestia:httprequest({url="https://example.com/small"},function(response)
+            assert(response.body=="ok")
+            celestia:settimescale(42)
+        end)
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    REQUIRE_SIZE(backend.requests, 2);
+    backend.requests[0]->response
+        = celestia::scripts::HttpResponse{ 200, {}, std::string(8192, 'x'), "" };
+    backend.requests[1]->response = celestia::scripts::HttpResponse{ 200, {}, "ok", "" };
+    {
+        LuaAllocationFailure failure(state.getState(), 8192);
+        failure.enabled = true;
+        state.callLuaHook(&fixture.core, "tick", 0.1);
+        CHECK(failure.rejected);
+    }
+    lua_getglobal(state.getState(), "largeCallbackRan");
+    CHECK(lua_toboolean(state.getState(), -1));
+    lua_pop(state.getState(), 1);
+    state.processHttpResponses();
+    CHECK(fixture.value() == 42);
+    CHECK(backend.requests[0]->destroyed);
+    CHECK(backend.requests[1]->destroyed);
+    CHECK(fixture.errors.empty());
+}
+
+#if LUA_VERSION_NUM == 503
+TEST_CASE("HTTP response construction survives a throwing Lua 5.3 finalizer")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, std::string(8192, 'x'), "" };
+    backend.response->headers.resize(256, { "X-Test", "value" });
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    REQUIRE(state.loadScript(R"(
+        collectgarbage("stop")
+        celestia:httprequest({url="https://example.com/"},function(response)
+            assert(response.status==0 and response.error=="Could not construct HTTP response")
+            completions=completions+1
+        end)
+        completions=0
+        local victim=setmetatable({},{__gc=function() error("finalizer") end})
+        victim=nil
+        collectgarbage("setpause",0)
+        collectgarbage("setstepmul",1000000)
+        collectgarbage("restart")
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    state.processHttpResponses();
+    state.processHttpResponses();
+    lua_getglobal(state.getState(), "completions");
+    CHECK(lua_tointeger(state.getState(), -1) == 1);
+    lua_pop(state.getState(), 1);
+}
+#endif
+
+TEST_CASE("HTTP delivery stops if response allocation runs a finalizer that cancels the VM")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, std::string(8192, 'x'), "" };
+    backend.response->headers.resize(256, { "X-Test", "value" });
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    REQUIRE(state.loadScript(R"(
+        collectgarbage("stop")
+        local mt={__gc=function() celestia:hide("stars") end}
+        local victim
+        if newproxy then
+            victim=newproxy(true)
+            getmetatable(victim).__gc=mt.__gc
+        else
+            victim=setmetatable({},mt)
+        end
+        victim=nil
+        celestia:httprequest({url="https://example.com/"},function()
+            celestia:settimescale(99)
+        end)
+        collectgarbage("setpause",0)
+        collectgarbage("setstepmul",1000000)
+        collectgarbage("restart")
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    struct Watcher : RendererWatcher
+    {
+        LuaState *state;
+        bool canceled{ false };
+        void notifyRenderSettingsChanged(const Renderer *) override
+        {
+            canceled = true;
+            state->markCanceled();
+        }
+    } watcher;
+    watcher.state = &state;
+    fixture.core.getRenderer()->addWatcher(&watcher);
+    state.callLuaHook(&fixture.core, "tick", 0.1);
+    fixture.core.getRenderer()->removeWatcher(&watcher);
+    CHECK(watcher.canceled);
+    CHECK(fixture.value() == 1);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP request startup keeps transport ownership across Lua allocation failures")
+{
+    ScriptFixture fixture;
+    for (int references = 0; references < 64; ++references)
+    {
+        INFO("Existing registry references: ", references);
+        FakeHttpBackend backend;
+        LuaState state;
+        REQUIRE(state.init(&fixture.core));
+        state.allowSystemAccess();
+        for (int i = 0; i < references; ++i)
+        {
+            lua_pushboolean(state.getState(), 1);
+            luaL_ref(state.getState(), LUA_REGISTRYINDEX);
+        }
+        REQUIRE(state.loadScript(R"(
+            local ok,id=pcall(celestia.httprequest, celestia,
+                {url="https://example.com/"}, function() end)
+            assert(ok and id > 0 and celestia:cancelhttprequest(id))
+        )") == 0);
+        REQUIRE(state.createThread());
+        LuaAllocationFailure failure(state.getState());
+        fixture.core.setHttpRequestHandler(
+            [&, handler = backend.handler()](const celestia::scripts::HttpRequestOptions &options)
+            {
+                auto request = handler(options);
+                failure.enabled = true;
+                return request;
+            });
+        const bool initialized = state.runHookInitialization();
+        failure.enabled = false;
+        REQUIRE(initialized);
+        REQUIRE_SIZE(backend.requests, 1);
+        CHECK(backend.requests[0]->cancellations == 1);
+        CHECK(backend.requests[0]->destroyed);
+        fixture.core.setHttpRequestHandler({});
+    }
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP cancellation keeps transport ownership across Lua allocation failures")
+{
+    ScriptFixture fixture;
+    for (int references = 0; references < 64; ++references)
+    {
+        INFO("Existing registry references: ", references);
+        FakeHttpBackend backend;
+        fixture.core.setHttpRequestHandler(backend.handler());
+        LuaState state;
+        REQUIRE(state.init(&fixture.core));
+        state.allowSystemAccess();
+        for (int i = 0; i < references; ++i)
+        {
+            lua_pushboolean(state.getState(), 1);
+            luaL_ref(state.getState(), LUA_REGISTRYINDEX);
+        }
+        LuaAllocationFailure failure(state.getState());
+        lua_pushlightuserdata(state.getState(), &failure);
+        lua_pushcclosure(
+            state.getState(),
+            +[](lua_State *l)
+            {
+                static_cast<LuaAllocationFailure *>(lua_touserdata(l, lua_upvalueindex(1)))->enabled
+                    = lua_toboolean(l, 1) != 0;
+                return 0;
+            },
+            1);
+        lua_setglobal(state.getState(), "failAllocations");
+        REQUIRE(state.loadScript(R"(
+            local id=celestia:httprequest({url="https://example.com/"},function() end)
+            failAllocations(true)
+            local ok,canceled=pcall(celestia.cancelhttprequest,celestia,id)
+            failAllocations(false)
+            assert(ok and canceled)
+            assert(not celestia:cancelhttprequest(id))
+        )") == 0);
+        REQUIRE(state.createThread());
+        REQUIRE(state.runHookInitialization());
+        REQUIRE_SIZE(backend.requests, 1);
+        CHECK(backend.requests[0]->cancellations == 1);
+        CHECK(backend.requests[0]->destroyed);
+        state.markCanceled();
+        fixture.core.setHttpRequestHandler({});
+    }
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP numeric callback errors cannot panic during allocation failure")
+{
+    FakeHttpBackend backend;
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    LuaAllocationFailure failure(state.getState());
+    lua_pushlightuserdata(state.getState(), &failure);
+    lua_pushcclosure(
+        state.getState(),
+        +[](lua_State *l)
+        {
+            static_cast<LuaAllocationFailure *>(lua_touserdata(l, lua_upvalueindex(1)))->enabled
+                = true;
+            return 0;
+        },
+        1);
+    lua_setglobal(state.getState(), "failAllocations");
+    REQUIRE(state.loadScript(R"(
+        celestia:httprequest({url="https://example.com/first"},function()
+            failAllocations()
+            error(314159.26535,0)
+        end)
+        celestia:httprequest({url="https://example.com/next"},function()
+            celestia:settimescale(42)
+        end)
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    REQUIRE_SIZE(backend.requests, 2);
+    backend.requests[0]->response = celestia::scripts::HttpResponse{ 200, {}, "ok", "" };
+    state.callLuaHook(&fixture.core, "tick", 0.1);
+    failure.enabled = false;
+    CHECK(backend.requests[0]->destroyed);
+    backend.requests[1]->response = celestia::scripts::HttpResponse{ 200, {}, "next", "" };
+    state.callLuaHook(&fixture.core, "tick", 0.1);
+    CHECK(backend.requests[1]->destroyed);
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
 }
 
 TEST_SUITE_END();
