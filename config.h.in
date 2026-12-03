@@ -1,3 +1,5 @@
+#define CELESTIA_API_VERSION 0
+
 #cmakedefine HAVE_BYTESWAP_H
 #cmakedefine HAVE_CHARCONV
 #cmakedefine HAVE_WORDEXP
