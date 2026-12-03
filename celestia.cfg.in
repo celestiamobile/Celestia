@@ -363,8 +363,9 @@ StarTextures
 # LuaHook loads trusted Lua files with unrestricted system access.
 # A single filename or an array of filenames is accepted. Each file has
 # its own Lua state and registers callbacks with celestia:setluahook.
-# Hooks run in configuration order. Input dispatch stops when a hook
-# consumes the event; tick and renderoverlay callbacks run for all hooks.
+# Tick and renderoverlay run for all hooks in configuration order, so the
+# last overlay draws on top. Keyboard and mouse input visit hooks in reverse
+# order and stop at the first hook that consumes the event.
 # When scripted orbits and rotations share a hook context, they use the
 # first loaded hook's state.
 #------------------------------------------------------------------------

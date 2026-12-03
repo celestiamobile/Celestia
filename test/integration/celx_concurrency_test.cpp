@@ -355,15 +355,14 @@ TEST_CASE("An empty configured hook leaves the shared context to the additional 
     CHECK(fixture.errors.empty());
 }
 
-TEST_CASE("Configured Lua hooks dispatch input in order until consumed and isolate callback errors")
+TEST_CASE("Configured Lua hooks dispatch input front to back until consumed and isolate callback errors")
 {
     ScriptFixture fixture("Configuration {}", {
         { "first.lua", R"(
             celestia:setluahook({
                 charentered = function(self, key)
-                    if key == "e" then error({reason = "expected hook callback failure"}) end
                     celestia:settimescale(celestia:gettimescale() * 10 + 1)
-                    return key == "y"
+                    return true
                 end
             })
         )" },
@@ -371,26 +370,65 @@ TEST_CASE("Configured Lua hooks dispatch input in order until consumed and isola
             celestia:setluahook({
                 charentered = function(self, key)
                     celestia:settimescale(celestia:gettimescale() * 10 + 2)
-                    return true
+                    return key ~= "x"
                 end
             })
         )" },
         { "third.lua", R"(
             celestia:setluahook({
                 charentered = function(self, key)
-                    celestia:settimescale(999)
+                    if key == "e" then error({reason = "expected hook callback failure"}) end
+                    celestia:settimescale(celestia:gettimescale() * 10 + 3)
+                    return key == "s"
+                end
+            })
+        )" }
+    });
+    for (char key : { 'x', 'y', 'e', 's' })
+    {
+        fixture.core.getSimulation()->setTimeScale(0);
+        fixture.core.charEntered(key);
+        CHECK(fixture.value() == (key == 'x' ? 321 : key == 'y' ? 32 : key == 'e' ? 2 : 3));
+    }
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("Overlapping hook buttons deliver the tap to the front button only")
+{
+    ScriptFixture fixture("Configuration {}", {
+        { "back.lua", R"(
+            celestia:setluahook({
+                mousebuttondown = function() celestia:settimescale(celestia:gettimescale()+1); return true end,
+                mousebuttonup = function() celestia:settimescale(celestia:gettimescale()+10); return true end
+            })
+        )" },
+        { "front.lua", R"(
+            local pressed = false
+            celestia:setluahook({
+                mousebuttondown = function(self, x)
+                    pressed = x < 50
+                    return pressed
+                end,
+                mousebuttonup = function()
+                    if not pressed then return false end
+                    pressed = false
+                    celestia:settimescale(celestia:gettimescale()+100)
                     return true
                 end
             })
         )" }
     });
-    for (char key : { 'x', 'y', 'e' })
+
+    fixture.core.getSimulation()->setTimeScale(0);
+    auto tap = [&](float x)
     {
-        fixture.core.getSimulation()->setTimeScale(0);
-        fixture.core.charEntered(key);
-        CHECK(fixture.value() == (key == 'x' ? 12 : key == 'y' ? 1 : 2));
-    }
-    CHECK(fixture.errors.empty());
+        fixture.core.mouseButtonDown(x, 10, CelestiaCore::LeftButton);
+        fixture.core.mouseButtonUp(x, 10, CelestiaCore::LeftButton);
+    };
+    tap(10);
+    CHECK(fixture.value() == 100);
+    tap(60);
+    CHECK(fixture.value() == 111);
 }
 
 TEST_CASE("A failed configured Lua hook load does not prevent later hooks from running")

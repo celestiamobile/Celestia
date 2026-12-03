@@ -12,6 +12,8 @@
 #include <string>
 #include <filesystem>
 #include <fstream>
+#include <ranges>
+#include <string_view>
 
 #include <fmt/ostream.h>
 
@@ -145,44 +147,52 @@ bool LuaHook::wantsKeyboard() const
 }
 
 template<typename... Args>
-bool LuaHook::dispatch(const char* method, bool stopOnHandled, Args... args) const
+bool LuaHook::dispatch(const char* method, Dispatch mode, Args... args) const
 {
+    auto callHook = [&](const auto& state) { return state->callLuaHook(appCore(), method, args...); };
+    if (mode == Dispatch::Input)
+    {
+        for (const auto& state : std::views::reverse(m_states))
+            if (callHook(state))
+                return true;
+        return false;
+    }
+
     bool handled = false;
     for (const auto& state : m_states)
     {
-        if (state->callLuaHook(appCore(), method, args...))
-        {
-            handled = true;
-            if (stopOnHandled)
-                break;
-        }
+        if (!callHook(state))
+            continue;
+        if (mode == Dispatch::Resize)
+            return true;
+        handled = true;
     }
     return handled;
 }
 
 bool LuaHook::call(const char *method) const
 {
-    return dispatch(method, false);
+    return dispatch(method, Dispatch::Broadcast);
 }
 
 bool LuaHook::call(const char *method, const char *keyName) const
 {
-    return dispatch(method, true, keyName);
+    return dispatch(method, Dispatch::Input, keyName);
 }
 
 bool LuaHook::call(const char *method, float x, float y) const
 {
-    return dispatch(method, true, x, y);
+    return dispatch(method, std::string_view(method) == "resize" ? Dispatch::Resize : Dispatch::Input, x, y);
 }
 
 bool LuaHook::call(const char *method, float x, float y, int b) const
 {
-    return dispatch(method, true, x, y, b);
+    return dispatch(method, Dispatch::Input, x, y, b);
 }
 
 bool LuaHook::call(const char *method, double dt) const
 {
-    return dispatch(method, false, dt);
+    return dispatch(method, Dispatch::Broadcast, dt);
 }
 
 class LuaPathFinder

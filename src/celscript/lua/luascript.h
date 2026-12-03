@@ -80,8 +80,9 @@ class LuaHook : public IScriptHook
 
  private:
     bool createPrivateContext(const std::string&);
+    enum class Dispatch { Broadcast, Input, Resize };
     template<typename... Args>
-    bool dispatch(const char* method, bool stopOnHandled, Args... args) const;
+    bool dispatch(const char* method, Dispatch mode, Args... args) const;
 
     std::vector<std::unique_ptr<LuaState>> m_states;
     // Catalog objects keep their original VM even if startup policy changes.
