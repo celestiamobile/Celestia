@@ -1114,6 +1114,11 @@ bool LuaState::init(CelestiaCore* appCore)
 
     loadLuaLibs(state);
 
+    lua_register(state, "celestia_api_version", [](lua_State* l) {
+        lua_pushinteger(l, CelestiaCore::apiVersion());
+        return 1;
+    });
+
     // Create the celestia object
     celestia_new(state, appCore);
     lua_setglobal(state, "celestia");

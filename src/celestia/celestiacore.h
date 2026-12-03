@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <config.h>
+
 #include <array>
 #include <bitset>
 #include <fstream>
@@ -197,6 +199,7 @@ public:
     CelestiaCore();
     ~CelestiaCore();
 
+    static constexpr int apiVersion() noexcept { return CELESTIA_API_VERSION; }
     static void initLocale();
     bool initSimulation(const std::filesystem::path& configFileName = std::filesystem::path(),
                         const std::vector<std::filesystem::path>& extrasDirs = {},
