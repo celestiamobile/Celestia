@@ -73,29 +73,28 @@ OverlayManager::seekVideo(VideoOverlay::Id id, double seconds) const
 {
     if (auto* v = m_videos.find(id); v != nullptr)
     {
-        v->seek(seconds);
+        return v->seek(seconds);
+    }
+    return false;
+}
+
+bool
+OverlayManager::pauseVideo(VideoOverlay::Id id, double currentTime) const
+{
+    if (auto* v = m_videos.find(id); v != nullptr)
+    {
+        v->pause(currentTime);
         return true;
     }
     return false;
 }
 
 bool
-OverlayManager::pauseVideo(VideoOverlay::Id id) const
+OverlayManager::resumeVideo(VideoOverlay::Id id, double currentTime) const
 {
     if (auto* v = m_videos.find(id); v != nullptr)
     {
-        v->pause();
-        return true;
-    }
-    return false;
-}
-
-bool
-OverlayManager::resumeVideo(VideoOverlay::Id id) const
-{
-    if (auto* v = m_videos.find(id); v != nullptr)
-    {
-        v->resume();
+        v->resume(currentTime);
         return true;
     }
     return false;

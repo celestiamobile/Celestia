@@ -14,13 +14,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 class Renderer;
 
 // VideoOverlay plays a video file as a 2D screen overlay using FFmpeg for
-// decoding. Frames are decoded synchronously on demand during render() and
-// uploaded to a GL texture via glTexSubImage2D. The video loops automatically
-// when it reaches EOF. Audio is not handled here.
+// decoding. A worker decodes frames and the render thread uploads them to a
+// GL texture. Looping is optional. Audio is not handled here.
 class VideoOverlay
 {
 public:
@@ -49,9 +49,10 @@ public:
     // the decoder thread; the next frame to be displayed will be at or just
     // before the requested time, and the playback clock is then realigned so
     // playback continues from that point. Negative values clamp to 0.
-    void seek(double seconds);
+    // Returns false if the target cannot be represented in stream ticks.
+    bool seek(double seconds);
 
-    // When true (the default) the video loops back to the beginning on EOF.
+    // When true the video loops back to the beginning on EOF.
     // When false, decoding stops at EOF and the last decoded frame remains
     // on screen until the overlay is removed or seek() is called.
     void setLoop(bool b);
@@ -62,11 +63,22 @@ public:
     // and lands on the seeked-to frame without resuming playback.
     void pause();
     void resume();
+    void pause(double currentTime)
+    {
+        pause();
+        advanceClock(currentTime);
+    }
+    void resume(double currentTime)
+    {
+        if (!m_paused) return;
+        advanceClock(currentTime);
+        resume();
+    }
     bool isPaused() const { return m_paused; }
 
     // True once a non-looping video has played all the way through and the
     // last frame has been displayed.  Hud uses this to auto-remove the
-    // overlay after EOF.  Always false while looping is enabled.
+    // overlay after EOF. A pass that produces no frames also ends playback.
     bool isFinished() const { return m_finished; }
 
     void setId(Id id) { m_id = id; }
@@ -86,7 +98,7 @@ private:
     float  m_offsetY       { 0.0f };
     float  m_displayWidth  { 0.0f };
     float  m_displayHeight { 0.0f };
-    double m_startTime     { -1.0 };  // currentTime of first render() call
+    std::optional<double> m_startTime; // Clock origin can be negative after a forward seek.
     // Frozen elapsed value while paused.  -1 means "not currently paused or
     // pause hasn't been observed by render() yet."
     double m_pauseElapsed  { -1.0 };

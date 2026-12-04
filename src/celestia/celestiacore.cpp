@@ -2427,12 +2427,12 @@ bool CelestiaCore::seekVideoOverlay(VideoOverlay::Id id, double seconds) const
 
 bool CelestiaCore::pauseVideoOverlay(VideoOverlay::Id id) const
 {
-    return hud->overlayManager().pauseVideo(id);
+    return hud->overlayManager().pauseVideo(id, timeInfo.currentTime);
 }
 
 bool CelestiaCore::resumeVideoOverlay(VideoOverlay::Id id) const
 {
-    return hud->overlayManager().resumeVideo(id);
+    return hud->overlayManager().resumeVideo(id, timeInfo.currentTime);
 }
 
 bool CelestiaCore::setVideoOverlaySize(VideoOverlay::Id id, float width, float height) const
