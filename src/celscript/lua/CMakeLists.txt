@@ -34,6 +34,10 @@ set(CELX_SOURCES
   celx_gl.h
 )
 
+if(ENABLE_FFMPEG)
+  list(APPEND CELX_SOURCES celx_video.cpp celx_video.h)
+endif()
+
 add_library(celluascript OBJECT ${CELX_SOURCES})
 if(APPLE AND LUAJIT_FOUND)
   # LuaJIT errors must unwind through native frames to reach protected Lua calls.

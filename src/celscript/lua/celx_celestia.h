@@ -11,8 +11,11 @@
 
 #pragma once
 
+#include <filesystem>
+
 struct lua_State;
 
+std::filesystem::path GetScriptPath(lua_State*);
 int celestia_new(lua_State*, CelestiaCore*);
 CelestiaCore* to_celestia(lua_State*, int);
 CelestiaCore* this_celestia(lua_State*);

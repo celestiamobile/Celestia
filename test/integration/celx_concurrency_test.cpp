@@ -317,6 +317,42 @@ TEST_CASE("CELX exposes the HUD date format and observer zoom")
     CHECK(fixture.value() == 42);
 }
 
+TEST_CASE("CELX drawable video handles own independent playback")
+{
+    ScriptFixture fixture;
+#ifdef USE_FFMPEG
+    REQUIRE(std::filesystem::copy_file("video-fixture.webm", fixture.directory / "frame.webm"));
+    const char* script = R"(
+        assert(not celestia:loadvideo("missing.mkv"))
+        assert(not pcall(celestia.loadvideo, celestia, "frame.webm\0ignored"))
+        local a = assert(celestia:loadvideo("frame.webm"))
+        local b = assert(celestia:loadvideo("frame.webm"))
+        local supportsCEntry, co = pcall(coroutine.create, celestia.loadvideo)
+        if supportsCEntry then
+            local resumed, missing = coroutine.resume(co, celestia, "missing.mkv")
+            assert(resumed and missing == nil)
+        end
+        assert(a:getwidth() == 16 and a:getheight() == 16)
+        a:pause()
+        assert(a:ispaused() and not b:ispaused())
+        assert(not pcall(a.seek, a, 1e300))
+        a:seek(0)
+        a:setloop(true)
+        a:play()
+        assert(not a:ispaused())
+        assert(not pcall(a.bind, a))
+        a:close()
+        a:close()
+        assert(not pcall(a.play, a) and not b:isfinished())
+    )";
+#else
+    const char* script = "assert(celestia.loadvideo == nil)";
+#endif
+    fixture.core.runScript(fixture.write("video.celx", std::string(script) + "\ncelestia:settimescale(42)"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
 TEST_CASE("CELX exposes current observer speed, travel time remaining and catalog semiaxes")
 {
     ScriptFixture fixture(R"(Configuration { StarCatalogs [ "hud.stc" ] SolarSystemCatalogs [ "hud.ssc" ] })");

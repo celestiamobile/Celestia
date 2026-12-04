@@ -397,6 +397,8 @@ public:
 
 #ifdef USE_FFMPEG
     VideoOverlay::Id addVideoOverlay(std::unique_ptr<VideoOverlay>&&);
+    void retainVideoTexture(const std::shared_ptr<VideoOverlay>& video)
+    { hud->overlayManager().retainVideoTexture(video); }
     bool removeVideoOverlay(VideoOverlay::Id);
     bool seekVideoOverlay(VideoOverlay::Id, double seconds) const;
     bool pauseVideoOverlay(VideoOverlay::Id) const;

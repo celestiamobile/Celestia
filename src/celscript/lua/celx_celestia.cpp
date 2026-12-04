@@ -21,6 +21,7 @@
 #include <celengine/texture.h>
 #ifdef USE_FFMPEG
 #include <celengine/videooverlay.h>
+#include "celx_video.h"
 #endif
 #include <celestia/audiosession.h>
 #include <celestia/configfile.h>
@@ -71,7 +72,7 @@ void PushClass(lua_State*, int);
 void setTable(lua_State*, const char*, lua_Number);
 ObserverFrame::CoordinateSystem parseCoordSys(std::string_view);
 
-static std::filesystem::path GetScriptPath(lua_State* l)
+std::filesystem::path GetScriptPath(lua_State* l)
 {
     lua_Debug ar;
     lua_getstack(l, 1, &ar);
@@ -3073,6 +3074,7 @@ void CreateCelestiaMetaTable(lua_State* l)
     Celx_RegisterMethod(l, "setimageoverlaysize", celestia_setimageoverlaysize);
     Celx_RegisterMethod(l, "setimageoverlayoffset", celestia_setimageoverlayoffset);
 #ifdef USE_FFMPEG
+    Celx_RegisterMethod(l, "loadvideo", LoadVideo);
     Celx_RegisterMethod(l, "addvideooverlay", celestia_addvideooverlay);
     Celx_RegisterMethod(l, "removevideooverlay", celestia_removevideooverlay);
     Celx_RegisterMethod(l, "clearvideooverlays", celestia_clearvideooverlays);
