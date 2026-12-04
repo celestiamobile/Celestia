@@ -107,8 +107,8 @@ public:
     VideoOverlay::Id addVideo(std::unique_ptr<VideoOverlay>&&);
     bool removeVideo(VideoOverlay::Id);
     bool seekVideo(VideoOverlay::Id, double seconds) const;
-    bool pauseVideo(VideoOverlay::Id) const;
-    bool resumeVideo(VideoOverlay::Id) const;
+    bool pauseVideo(VideoOverlay::Id, double currentTime) const;
+    bool resumeVideo(VideoOverlay::Id, double currentTime) const;
     bool setVideoSize(VideoOverlay::Id, float width, float height) const;
     bool setVideoOffset(VideoOverlay::Id, float x, float y) const;
     void clearVideos() noexcept;

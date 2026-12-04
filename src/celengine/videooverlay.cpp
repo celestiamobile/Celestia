@@ -11,8 +11,12 @@
 
 #ifdef USE_FFMPEG
 
+#include "videoplayback.h"
+
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
@@ -91,6 +95,7 @@ struct DecodedFrame
 {
     std::vector<uint8_t> pixels;
     double pts    { -1.0 };
+    double duration { 0.0 };
     bool   ready  { false };
     // Set on the first frame decoded after seeking back to the start so the
     // render thread knows to reset its playback clock.
@@ -114,7 +119,8 @@ public:
     int        videoStream { -1 };
     int        videoWidth  { 0 };
     int        videoHeight { 0 };
-    AVRational timeBase    {};
+    celestia::engine::VideoTimeline timeline;
+    AVPixelFormat pixelFormat { AV_PIX_FMT_NONE };
 
     FFmpegContext() = default;
     ~FFmpegContext();
@@ -165,30 +171,27 @@ struct VideoOverlay::Impl
     // render thread writes, the decoder thread reads-and-clears with
     // exchange(). Wake the decoder via slotFree after a write.
     std::atomic<double> seekRequest { -1.0 };
-    // When false (the default), the decoder stops on EOF instead of looping
-    // back to the start.  Writable from any thread; the decoder reads it on
-    // each EOF.
-    std::atomic<bool>   loop { false };
-    // True once a non-looping video has reached EOF and the decoder is
-    // parked.  Cleared by a seek.  The render thread polls this to decide
-    // when playback has actually ended.
-    std::atomic<bool>   atEof { false };
+    // Render-thread only: wait for the displayed frame to expire before looping.
+    bool loop { false };
+    std::optional<double> frameEnd;
+    // Zero while decoding, AVERROR_EOF on clean EOF, otherwise a decoder error.
+    std::atomic<int> endStatus { 0 };
 
     ~Impl();
 
     bool open(const std::filesystem::path& path);
     void startDecoder();
     void decoderLoop();
-    // Decode one video frame into rgbaFrame; returns false at EOF/error.
+    // Decode one video frame into rgbaFrame; returns an FFmpeg status code.
     // Called from the decoder thread only.
-    bool decodeOneFrame(double& outPts);
+    int decodeOneFrame(double& outPts);
 
     // decoderLoop() helpers, called only by the decoder thread.
-    bool processPendingSeek(bool& afterSeek, double& lastPts);
+    bool processPendingSeek(std::optional<double>& seekTarget, double& lastPts);
     void parkAtEof();
     DecodedFrame* acquireFreeSlot();
-    void handleDecodeFailure(bool& afterSeek, double& lastPts);
-    void publishFrame(DecodedFrame* slot, double pts, bool afterSeek);
+    void publishFrame(DecodedFrame* slot, double pts, double endPts, bool afterSeek,
+                      const uint8_t* pixels);
 
     // Render thread helpers.
     void ensureTexture();
@@ -205,7 +208,10 @@ VideoOverlay::Impl::~Impl()
     // before FFmpeg state is destroyed (so the decoder isn't using any of
     // it) — explicit join here, then ~FFmpegContext runs as `ff` is
     // destroyed at the end of this scope.
-    stop.store(true, std::memory_order_relaxed);
+    {
+        std::scoped_lock lock(mutex);
+        stop.store(true, std::memory_order_relaxed);
+    }
     slotFree.notify_all();
     if (decoderThread.joinable())
         decoderThread.join();
@@ -237,7 +243,13 @@ bool VideoOverlay::Impl::open(const std::filesystem::path& path)
     }
 
     const AVStream* stream = ff.fmtCtx->streams[ff.videoStream];
-    ff.timeBase = stream->time_base;
+    if (stream->time_base.num <= 0 || stream->time_base.den <= 0)
+    {
+        GetLogger()->error("VideoOverlay: invalid stream time base in '{}'\n", path);
+        return false;
+    }
+    ff.timeline = {stream->time_base, stream->avg_frame_rate,
+                   stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time};
 
     const AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
     if (!codec)
@@ -260,6 +272,7 @@ bool VideoOverlay::Impl::open(const std::filesystem::path& path)
 
     ff.videoWidth  = ff.codecCtx->width;
     ff.videoHeight = ff.codecCtx->height;
+    ff.pixelFormat = ff.codecCtx->pix_fmt;
 
     ff.frame     = av_frame_alloc();
     ff.rgbaFrame = av_frame_alloc();
@@ -267,6 +280,11 @@ bool VideoOverlay::Impl::open(const std::filesystem::path& path)
     if (!ff.frame || !ff.rgbaFrame || !ff.packet) return false;
 
     int bufSize = av_image_get_buffer_size(AV_PIX_FMT_RGBA, ff.videoWidth, ff.videoHeight, 1);
+    if (bufSize <= 0)
+    {
+        GetLogger()->error("VideoOverlay: invalid video dimensions in '{}'\n", path);
+        return false;
+    }
     auto* buf = static_cast<uint8_t*>(av_malloc(static_cast<size_t>(bufSize))); // NOSONAR S5350: av_image_fill_arrays takes uint8_t* (non-const)
     if (!buf) return false;
 
@@ -284,7 +302,7 @@ bool VideoOverlay::Impl::open(const std::filesystem::path& path)
 
     // Pre-allocate ring-buffer pixel storage and the render-thread upload
     // buffer now that we know the ff.frame size.
-    auto frameBytes = static_cast<std::size_t>(ff.videoWidth * ff.videoHeight * 4);
+    auto frameBytes = static_cast<std::size_t>(bufSize);
     for (auto& f : ring)
         f.pixels.resize(frameBytes);
     uploadBuffer.resize(frameBytes);
@@ -301,72 +319,62 @@ void VideoOverlay::Impl::startDecoder()
 // Decoder thread
 // ---------------------------------------------------------------------------
 
-bool VideoOverlay::Impl::decodeOneFrame(double& outPts)
+int VideoOverlay::Impl::decodeOneFrame(double& outPts)
 {
     while (true)
     {
-        int ret = av_read_frame(ff.fmtCtx, ff.packet);
-        if (ret < 0)
-            return false;  // EOF or read error
-
-        if (ff.packet->stream_index != ff.videoStream)
+        int ret = avcodec_receive_frame(ff.codecCtx, ff.frame);
+        if (ret == AVERROR(EAGAIN))
         {
-            av_packet_unref(ff.packet);
+            if (stop.load() || seekRequest.load() >= 0.0) return AVERROR_EXIT;
+            ret = celestia::engine::FeedVideoDecoder(ff.fmtCtx, ff.videoStream, ff.codecCtx, ff.packet);
+            if (ret < 0) return ret;
             continue;
         }
+        if (ret < 0) return ret;
 
-        ret = avcodec_send_packet(ff.codecCtx, ff.packet);
-        av_packet_unref(ff.packet);
-        if (ret < 0) continue;
+        if (ff.frame->width != ff.videoWidth || ff.frame->height != ff.videoHeight ||
+            ff.frame->format != ff.pixelFormat)
+        {
+            return AVERROR_INPUT_CHANGED;
+        }
+        if (sws_scale(ff.swsCtx, ff.frame->data, ff.frame->linesize, 0, ff.videoHeight,
+                      ff.rgbaFrame->data, ff.rgbaFrame->linesize) != ff.videoHeight)
+            return AVERROR_INVALIDDATA;
 
-        ret = avcodec_receive_frame(ff.codecCtx, ff.frame);
-        if (ret == AVERROR(EAGAIN)) continue;
-        if (ret < 0) return false;
+        const auto pts = ff.frame->best_effort_timestamp;
+        if (pts != AV_NOPTS_VALUE) outPts = ff.timeline.seconds(pts);
 
-        sws_scale(ff.swsCtx,
-                  ff.frame->data, ff.frame->linesize, 0, ff.videoHeight,
-                  ff.rgbaFrame->data, ff.rgbaFrame->linesize);
-
-        outPts = (ff.frame->pts != AV_NOPTS_VALUE)
-            ? static_cast<double>(ff.frame->pts) * av_q2d(ff.timeBase)
-            : outPts + av_q2d(ff.timeBase);  // fallback: advance by one time-base unit
-
-        return true;
+        return 0;
     }
 }
 
-bool VideoOverlay::Impl::processPendingSeek(bool& afterSeek, double& lastPts)
+bool VideoOverlay::Impl::processPendingSeek(std::optional<double>& seekTarget, double& lastPts)
 {
     double pending = seekRequest.exchange(-1.0, std::memory_order_acq_rel); // NOSONAR S6004: used after the if
     if (pending < 0.0) return false;
 
-    int64_t ts = av_q2d(ff.timeBase) > 0.0
-        ? static_cast<int64_t>(pending / av_q2d(ff.timeBase))
-        : 0;
-    av_seek_frame(ff.fmtCtx, ff.videoStream, ts, AVSEEK_FLAG_BACKWARD);
-    avcodec_flush_buffers(ff.codecCtx);
-    // Invalidate any frames already in the ring — they belong to the
-    // old timeline.  Holding the lock here lets the render thread see
-    // a consistent post-seek state on its next pass.
+    auto ts = ff.timeline.seekTick(pending);
+    int status = ts ? av_seek_frame(ff.fmtCtx, ff.videoStream, *ts, AVSEEK_FLAG_BACKWARD) : AVERROR(EINVAL);
+    if (status < 0)
     {
         std::scoped_lock lock(mutex);
-        for (auto& f : ring) f.ready = false;
+        if (seekRequest.load() < 0.0) endStatus.store(status == AVERROR_EOF ? AVERROR(EIO) : status);
+        return false;
     }
+    avcodec_flush_buffers(ff.codecCtx);
     lastPts   = pending;
-    afterSeek = true;
-    atEof.store(false, std::memory_order_release);
+    seekTarget = pending;
+    endStatus.store(0, std::memory_order_release);
     return true;
 }
 
 void VideoOverlay::Impl::parkAtEof()
 {
-    // Non-looping video that's hit EOF: park here until a seek arrives or
-    // the overlay is being torn down.  No CPU spin, no extra slots consumed.
     std::unique_lock lock(mutex);
     slotFree.wait(lock, [this]
     {
-        return stop.load() ||
-               seekRequest.load(std::memory_order_acquire) >= 0.0;
+        return stop.load() || seekRequest.load() >= 0.0;
     });
 }
 
@@ -387,46 +395,30 @@ DecodedFrame* VideoOverlay::Impl::acquireFreeSlot()
     return slot;
 }
 
-void VideoOverlay::Impl::handleDecodeFailure(bool& afterSeek, double& lastPts)
-{
-    if (loop.load(std::memory_order_acquire))
-    {
-        // EOF — seek back to the beginning and flag the next ff.frame.
-        av_seek_frame(ff.fmtCtx, ff.videoStream, 0, AVSEEK_FLAG_BACKWARD);
-        avcodec_flush_buffers(ff.codecCtx);
-        lastPts   = 0.0;
-        afterSeek = true;
-    }
-    else
-    {
-        // Non-looping: stop producing frames.  The render thread keeps
-        // drawing the last uploaded ff.frame until it observes this flag and
-        // marks the overlay finished for auto-remove.
-        atEof.store(true, std::memory_order_release);
-    }
-}
-
-void VideoOverlay::Impl::publishFrame(DecodedFrame* slot, double pts, bool afterSeek)
+void VideoOverlay::Impl::publishFrame(DecodedFrame* slot, double pts, double endPts, bool afterSeek,
+                                      const uint8_t* pixels)
 {
     std::scoped_lock lock(mutex);
-    std::memcpy(slot->pixels.data(), ff.rgbaFrame->data[0], slot->pixels.size());
+    if (seekRequest.load() >= 0.0) return;
+    std::memcpy(slot->pixels.data(), pixels, slot->pixels.size());
     slot->pts    = pts;
+    slot->duration = endPts - pts;
     slot->looped = afterSeek;
     slot->ready  = true;
 }
 
 void VideoOverlay::Impl::decoderLoop()
 {
-    // The very first ff.frame is not considered a "loop" — the render thread
-    // initialises its clock on the first render() call independently.
-    bool afterSeek = false;
+    std::optional<double> seekTarget;
+    std::vector<uint8_t> preroll;
     double lastPts = 0.0;
 
     while (!stop.load(std::memory_order_relaxed))
     {
-        processPendingSeek(afterSeek, lastPts);
+        if (processPendingSeek(seekTarget, lastPts))
+            preroll.clear();
 
-        if (atEof.load(std::memory_order_acquire))
+        if (endStatus.load(std::memory_order_acquire) < 0)
         {
             parkAtEof();
             continue;
@@ -439,20 +431,35 @@ void VideoOverlay::Impl::decoderLoop()
         // Decode one ff.frame outside the lock — all FFmpeg resources are
         // exclusively owned by this thread.
         double pts = lastPts;
-        if (!decodeOneFrame(pts))
+        if (int status = decodeOneFrame(pts); status < 0)
         {
-            handleDecodeFailure(afterSeek, lastPts);
+            if (status == AVERROR_EOF && !preroll.empty())
+                publishFrame(slot, std::min(*seekTarget, lastPts), lastPts, true, preroll.data());
+            std::scoped_lock lock(mutex);
+            if (seekRequest.load() < 0.0)
+                endStatus.store(status, std::memory_order_release);
             continue;
         }
-        lastPts = pts;
+        lastPts = pts + ff.timeline.duration(*ff.frame);
 
-        // Drop the just-decoded ff.frame if a seek arrived during decode —
-        // the next loop iteration will service the seek.
-        if (seekRequest.load(std::memory_order_acquire) < 0.0)
+        // A variable-rate image stays on screen until the next timestamp, even
+        // when its nominal frame duration is shorter. Keep the last preroll image.
+        if (seekTarget && pts < *seekTarget)
         {
-            publishFrame(slot, pts, afterSeek);
-            afterSeek = false;
+            preroll.assign(ff.rgbaFrame->data[0], ff.rgbaFrame->data[0] + slot->pixels.size());
+            continue;
         }
+        if (seekTarget && pts > *seekTarget && !preroll.empty())
+        {
+            publishFrame(slot, *seekTarget, pts, true, preroll.data());
+            seekTarget.reset();
+            preroll.clear();
+            slot = acquireFreeSlot();
+            if (!slot) continue;
+        }
+        publishFrame(slot, seekTarget.value_or(pts), lastPts, seekTarget.has_value(), ff.rgbaFrame->data[0]);
+        seekTarget.reset();
+        preroll.clear();
     }
 }
 
@@ -494,26 +501,33 @@ VideoOverlay::VideoOverlay(const std::filesystem::path& path, Renderer* renderer
 
 VideoOverlay::~VideoOverlay() = default;
 
-void VideoOverlay::seek(double seconds)
+bool VideoOverlay::seek(double seconds)
 {
-    if (!m_valid) return;
+    if (!m_valid || !std::isfinite(seconds)) return false;
     if (seconds < 0.0) seconds = 0.0;
-    m_impl->seekRequest.store(seconds, std::memory_order_release);
+    if (!m_impl->ff.timeline.seekTick(seconds)) return false;
+    {
+        std::scoped_lock lock(m_impl->mutex);
+        m_impl->endStatus.store(0, std::memory_order_release);
+        for (auto& frame : m_impl->ring) frame.ready = false;
+        m_impl->seekRequest.store(seconds, std::memory_order_release);
+    }
     m_impl->slotFree.notify_all();
     // Force the render thread to realign its playback clock on the next
     // frame even if decode finishes before that frame arrives.  Seeking
     // also revives a previously-finished overlay.
-    m_startTime = -1.0;
+    m_startTime.reset();
+    m_impl->frameEnd.reset();
     m_finished  = false;
+    return true;
 }
 
 void VideoOverlay::setLoop(bool b)
 {
     if (!m_valid) return;
-    m_impl->loop.store(b, std::memory_order_release);
-    // If we just turned looping back on while parked at EOF, the decoder
-    // needs a wake — issue a seek-to-0 which also flushes the EOF state.
-    if (b)
+    if (m_impl->loop == b) return;
+    m_impl->loop = b;
+    if (b && m_finished)
         seek(0.0);
 }
 
@@ -532,7 +546,7 @@ void VideoOverlay::resume()
 
 void VideoOverlay::advanceClock(double currentTime)
 {
-    if (m_startTime < 0.0)
+    if (!m_startTime)
         m_startTime = currentTime;
 
     // While paused, hold the playback clock at the elapsed value it had
@@ -541,7 +555,7 @@ void VideoOverlay::advanceClock(double currentTime)
     // frozen no untouched-by-seek future frames will match.
     if (m_paused)
     {
-        if (m_pauseElapsed < 0.0) m_pauseElapsed = currentTime - m_startTime;
+        if (m_pauseElapsed < 0.0) m_pauseElapsed = currentTime - *m_startTime;
         m_startTime = currentTime - m_pauseElapsed;
     }
     else
@@ -563,12 +577,19 @@ bool VideoOverlay::pickFrame(double currentTime, double elapsed, bool& ringEmpty
     {
         if (!f.ready) continue;
         ringEmpty = false;
-        if (f.pts > elapsed && !f.looped) continue;
+        if (f.looped)
+        {
+            // The old clock cannot be used to select frames on the new pass.
+            best = &f;
+            break;
+        }
+        if (f.pts > elapsed) continue;
         if (best == nullptr || f.pts > best->pts)
             best = &f;
     }
 
     if (best == nullptr) return false;
+    m_impl->frameEnd = best->pts + best->duration;
 
     if (best->looped)
     {
@@ -613,25 +634,25 @@ void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
     if (!m_valid || m_renderer == nullptr) return;
 
     advanceClock(currentTime);
-    double elapsed = currentTime - m_startTime;
+    double elapsed = m_paused ? m_pauseElapsed : currentTime - *m_startTime;
 
+    // Once EOF is observed no more frames can arrive on this pass.
+    const int endStatus = m_impl->endStatus.load();
     bool ringEmpty = true;
     if (pickFrame(currentTime, elapsed, ringEmpty))
     {
         m_impl->slotFree.notify_all();
-        m_impl->ensureTexture();
         m_impl->uploadToGL();
     }
 
-    // A non-looping video is "finished" once the decoder has parked at EOF,
-    // the ring is empty, and we've at least uploaded one frame.  Hud uses
-    // this to schedule auto-removal of the overlay after EOF.
-    if (!m_paused
-        && m_impl->atEof.load(std::memory_order_acquire)
-        && ringEmpty
-        && m_impl->texture != nullptr)
+    if (!m_finished && !m_paused && endStatus < 0 && ringEmpty &&
+        (!m_impl->frameEnd || elapsed >= *m_impl->frameEnd))
     {
-        m_finished = true;
+        if (endStatus != AVERROR_EOF)
+            GetLogger()->warn("VideoOverlay: playback stopped (FFmpeg error {})\n", endStatus);
+        // A pass with no decodable frames must not spin retrying a failed rewind.
+        if (endStatus != AVERROR_EOF || !m_impl->loop || !m_impl->frameEnd || !seek(0.0))
+            m_finished = true;
     }
 
     if (m_impl->texture == nullptr) return;

@@ -24,6 +24,10 @@ set(UNIT_TEST_SOURCES
 
 list(APPEND UNIT_TEST_SOURCES unicode_test.cpp)
 
+if(ENABLE_FFMPEG)
+  list(APPEND UNIT_TEST_SOURCES videoplayback_test.cpp)
+endif()
+
 if(WIN32)
   list(APPEND UNIT_TEST_SOURCES winutil_test.cpp)
 endif()
