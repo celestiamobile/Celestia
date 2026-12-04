@@ -127,6 +127,8 @@ class Observer
 {
 public:
     static constexpr std::uint64_t DefaultLocationFilter = ~UINT64_C(0);
+    static constexpr double MaximumSimTime = 730486721060.00073; // 2000000000 Jan 01 12:00:00 UTC
+    static constexpr double MinimumSimTime = -730498278941.99951; // -2000000000 Jan 01 12:00:00 UTC
 
     static constexpr const double JourneyDuration    = 5.0;
     static constexpr const double StartInterpolation = 0.25;

@@ -4,6 +4,8 @@ set(INTEGRATION_TEST_SOURCES
 
 if(ENABLE_CELX)
   list(APPEND INTEGRATION_TEST_SOURCES celx_concurrency_test.cpp)
+  file(COPY "${CMAKE_SOURCE_DIR}/test/data/hud.stc" "${CMAKE_SOURCE_DIR}/test/data/hud.ssc"
+       DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 test_case(integration "${INTEGRATION_TEST_SOURCES}")

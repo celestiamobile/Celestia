@@ -129,6 +129,10 @@ public:
     int detail() const;
     void detail(int);
     astro::Date::Format dateFormat() const;
+    std::string formatDate(double tdb, bool local) const;
+    std::string formatDistance(double km) const;
+    std::string formatSpeed(float kmPerSecond) const;
+    std::string formatAngle(double degrees) const;
     void dateFormat(astro::Date::Format);
     TextInput& textInput();
     TextEnterMode textEnterMode() const;
@@ -164,6 +168,7 @@ public:
 
 private:
     void renderTimeInfo(const WindowMetrics&, const Simulation*, const TimeInfo&);
+    MeasurementSystem effectiveMeasurementSystem() const;
     void renderFrameInfo(const WindowMetrics&, const Simulation*);
     void renderSelectionInfo(const WindowMetrics&, const Simulation*, Selection, const Eigen::Vector3d&);
     void renderTextMessages(const WindowMetrics&, double);

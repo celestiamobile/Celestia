@@ -9,6 +9,8 @@ set(CELX_SOURCES
   celx.h
   celx_http.cpp
   celx_http.h
+  celx_hud.cpp
+  celx_hud.h
   celx_internal.h
   celx_misc.cpp
   celx_misc.h

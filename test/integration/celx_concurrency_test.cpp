@@ -287,6 +287,94 @@ TEST_CASE("Renderer notifications during script execution")
     }
 }
 
+TEST_CASE("CELX can format an explicit date before the simulation starts")
+{
+    ScriptFixture fixture("Configuration {}", {{"date.lua", R"(
+        assert(not pcall(celestia.formatdate, celestia))
+        assert(#celestia:formatdate(2451545) > 0)
+        celestia:setluahook({tick = function() celestia:settimescale(42) end})
+    )"}});
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
+TEST_CASE("CELX exposes the HUD date format and observer zoom")
+{
+    ScriptFixture fixture;
+    fixture.core.setTimeZoneBias(0);
+    fixture.core.setDateFormat(celestia::astro::Date::ISO8601);
+    fixture.core.getSimulation()->getActiveObserver()->setZoom(2.5f);
+    auto expected = fixture.core.getHud().formatDate(2451545, false);
+    REQUIRE_FALSE(expected.empty());
+    fixture.core.runScript(fixture.write("hud.celx", "local expected = [[" + expected + "]]\n" + R"(
+        assert(celestia:formatdate(2451545) == expected)
+        assert(celestia:formatdate() == celestia:formatdate(celestia:gettime()))
+        assert(not pcall(celestia.formatdate, celestia, 0/0))
+        assert(celestia:getobserver():getzoom() == 2.5)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
+TEST_CASE("CELX exposes current observer speed, travel time remaining and catalog semiaxes")
+{
+    ScriptFixture fixture(R"(Configuration { StarCatalogs [ "hud.stc" ] SolarSystemCatalogs [ "hud.ssc" ] })");
+    fixture.core.getSimulation()->getActiveObserver()->setVelocity(Eigen::Vector3d(3, 4, 0));
+    fixture.core.runScript(fixture.write("telemetry.celx", R"(
+        local obs = celestia:getobserver()
+        assert(obs:getspeed() == 0 and obs:getcurrentspeed() == 5)
+        obs:setspeed(0.25)
+        assert(math.abs(obs:getspeed()-0.25) < 1e-6 and obs:getcurrentspeed() == 5)
+        assert(not obs:travelling() and obs:gettraveltimeremaining() == 0)
+        obs:gotolocation(celestia:newposition(1, 2, 3), 10)
+        assert(obs:travelling() and obs:gettraveltimeremaining() == 10)
+        obs:cancelgoto()
+        assert(obs:gettraveltimeremaining() == 0)
+        local info = celestia:find("HUD Star/Triaxial"):getinfo()
+        assert(info.isEllipsoid == true)
+        local mesh = celestia:find("HUD Star/Mesh"):getinfo()
+        assert(mesh.isEllipsoid == false and mesh.semiaxes.z == 3)
+        assert(info.radius == 7 and math.abs(info.oblateness - 4/7) < 1e-6)
+        local axes = info.semiaxes
+        assert(axes.x == 7 and axes.y == 5 and axes.z == 3)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
+TEST_CASE("CELX formats cockpit quantities with the selected measurement system")
+{
+    ScriptFixture fixture;
+    std::string checks;
+    SUBCASE("Metric")
+    {
+        fixture.core.setMeasurementSystem(celestia::MeasurementSystem::Metric);
+        checks = R"(
+            assert(celestia:formatdistance(-2):match("^%-2.* km$"))
+            assert(celestia:formatspeed(0.5):match("^500 m/s$"))
+        )";
+    }
+    SUBCASE("Imperial")
+    {
+        fixture.core.setMeasurementSystem(celestia::MeasurementSystem::Imperial);
+        checks = R"(
+            assert(celestia:formatdistance(3.218688):match("^2.* mi$"))
+            assert(celestia:formatspeed(0.0003048):match("^1.* ft/s$"))
+        )";
+    }
+    fixture.core.runScript(fixture.write("quantities.celx", checks + R"(
+        assert(celestia:formatangle(0.5):match("^30′"))
+        assert(not pcall(celestia.formatangle, celestia, 0/0))
+        assert(not pcall(celestia.formatspeed, celestia, -1))
+        assert(not pcall(celestia.formatdistance, celestia, math.huge))
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
 TEST_CASE("Loading a Lua hook distinguishes a failed read from an empty script")
 {
     LuaState state;
