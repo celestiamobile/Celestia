@@ -112,6 +112,7 @@ public:
     bool setVideoSize(VideoOverlay::Id, float width, float height) const;
     bool setVideoOffset(VideoOverlay::Id, float x, float y) const;
     void clearVideos() noexcept;
+    void retainVideoTexture(const std::shared_ptr<VideoOverlay>& video) { m_videoTextures.push_back(video); }
 #endif
 
     // Drive the image + video stacks for one frame. When `enabled` is
@@ -124,6 +125,7 @@ private:
     IdentifiedList<ImageOverlay> m_images;
 #ifdef USE_FFMPEG
     IdentifiedList<VideoOverlay> m_videos;
+    std::vector<std::shared_ptr<VideoOverlay>> m_videoTextures;
 #endif
 };
 

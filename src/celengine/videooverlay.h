@@ -17,6 +17,7 @@
 #include <optional>
 
 class Renderer;
+class Texture;
 
 // VideoOverlay plays a video file as a 2D screen overlay using FFmpeg for
 // decoding. A worker decodes frames and the render thread uploads them to a
@@ -39,6 +40,10 @@ public:
     // is Celestia's real-time clock (seconds), matching what ImageOverlay
     // receives.
     void render(double currentTime, int vpWidth, int vpHeight);
+    // Render-thread only. Null until the decoder supplies its first frame.
+    Texture* updateFrame(double currentTime);
+    int width() const;
+    int height() const;
 
     void setOffset(float x, float y) { m_offsetX = x; m_offsetY = y; }
     // Override the drawn size in pixels. 0 on either axis uses the video's

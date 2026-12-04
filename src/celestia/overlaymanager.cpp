@@ -154,6 +154,9 @@ OverlayManager::render(int viewportWidth, int viewportHeight, double currentTime
     }
 
 #ifdef USE_FFMPEG
+    // Lua can release a handle outside a draw callback. Drop the final
+    // reference (and its GL texture) here with the render context current.
+    std::erase_if(m_videoTextures, [](const auto& video) { return video.use_count() == 1; });
     if (!m_videos.empty())
     {
         if (!enabled)

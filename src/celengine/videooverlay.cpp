@@ -629,9 +629,12 @@ void VideoOverlay::drawRect(int vpWidth, int vpHeight) const
                               m_renderer->getOrthoProjectionMatrix());
 }
 
-void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
+int VideoOverlay::width() const { return m_impl->ff.videoWidth; }
+int VideoOverlay::height() const { return m_impl->ff.videoHeight; }
+
+Texture* VideoOverlay::updateFrame(double currentTime)
 {
-    if (!m_valid || m_renderer == nullptr) return;
+    if (!m_valid) return nullptr;
 
     advanceClock(currentTime);
     double elapsed = m_paused ? m_pauseElapsed : currentTime - *m_startTime;
@@ -655,8 +658,13 @@ void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
             m_finished = true;
     }
 
-    if (m_impl->texture == nullptr) return;
-    drawRect(vpWidth, vpHeight);
+    return m_impl->texture.get();
+}
+
+void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
+{
+    if (m_renderer != nullptr && updateFrame(currentTime) != nullptr)
+        drawRect(vpWidth, vpHeight);
 }
 
 #endif // USE_FFMPEG

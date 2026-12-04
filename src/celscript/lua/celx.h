@@ -78,6 +78,7 @@ public:
     bool cancelHttpRequest(int id);
     bool wantsKeyboard() const { return !m_keyboardCapture.expired(); }
     double getTime() const;
+    bool inOverlayCallback() const { return m_overlayClipStack != nullptr; }
     int screenshotCount;
     double timeout;
 
