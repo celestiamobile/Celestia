@@ -292,6 +292,7 @@ public:
     const Color& getTextColor() const;
     void setTextColor(const Color&);
     celestia::astro::Date::Format getDateFormat() const;
+    const celestia::Hud& getHud() const { return *hud; }
     void setDateFormat(celestia::astro::Date::Format format);
     celestia::HudElements getOverlayElements() const;
     void setOverlayElements(celestia::HudElements);

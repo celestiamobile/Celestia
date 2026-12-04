@@ -46,6 +46,7 @@
 #include "celx_vector.h"
 #include "celx_category.h"
 #include "celx_http.h"
+#include "celx_hud.h"
 
 using namespace std;
 using namespace std::string_view_literals;
@@ -3387,6 +3388,7 @@ void ExtendCelestiaMetaTable(lua_State* l)
     celx.registerMethod("settimeslice", celestia_settimeslice);
     celx.registerMethod("setluahook", celestia_setluahook);
     RegisterCelestiaHttpMethods(l);
+    RegisterCelestiaHudMethods(l);
     celx.registerMethod("getparamstring", celestia_getparamstring);
     celx.registerMethod("getfont", celestia_getfont);
     celx.registerMethod("gettitlefont", celestia_gettitlefont);

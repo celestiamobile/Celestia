@@ -1,0 +1,2 @@
+"Triaxial" "HUD Star" { SemiAxes [ 7 5 3 ] FixedPosition [ 1 0 0 ] }
+"Mesh" "HUD Star" { Mesh "testmodel.cmod" SemiAxes [ 7 5 3 ] FixedPosition [ 2 0 0 ] }

@@ -203,8 +203,8 @@ displayMass(const util::NumberFormatter& formatter, Overlay& overlay, float mass
                       formatter.format(mass, 4, SigDigitNum));
 }
 
-void
-displaySpeed(const util::NumberFormatter& formatter, Overlay& overlay, float speed, MeasurementSystem measurement)
+std::pair<float, const char*>
+speedWithUnit(float speed, MeasurementSystem measurement)
 {
     float unitValue;
     const char *unitStr;
@@ -250,7 +250,7 @@ displaySpeed(const util::NumberFormatter& formatter, Overlay& overlay, float spe
             unitStr = _("m/s");
         }
     }
-    overlay.print(fmt::runtime(_("Speed: {} {}\n")), formatter.format(unitValue, 3, SigDigitNum), unitStr);
+    return {unitValue, unitStr};
 }
 
 // Split a non-negative value in degrees or hours into whole units, minutes and seconds,
@@ -784,6 +784,12 @@ Hud::dateFormat() const
     return m_dateFormat;
 }
 
+std::string
+Hud::formatDate(double tdb, bool local) const
+{
+    return m_dateFormatter->formatDate(tdb, local, m_dateFormat);
+}
+
 void
 Hud::dateFormat(astro::Date::Format format)
 {
@@ -903,6 +909,32 @@ defaultMeasurementSystem()
     }
 }
 
+MeasurementSystem
+Hud::effectiveMeasurementSystem() const
+{
+    auto system = m_hudSettings.measurementSystem;
+    return system == MeasurementSystem::System ? defaultMeasurementSystem() : system;
+}
+
+std::string
+Hud::formatDistance(double km) const
+{
+    return DistanceKmToStr(*m_numberFormatter, km, 5, effectiveMeasurementSystem());
+}
+
+std::string
+Hud::formatSpeed(float kmPerSecond) const
+{
+    auto [value, unit] = speedWithUnit(kmPerSecond, effectiveMeasurementSystem());
+    return fmt::format("{} {}", m_numberFormatter->format(value, 3, SigDigitNum), unit);
+}
+
+std::string
+Hud::formatAngle(double degrees) const
+{
+    return angleToStr(degrees, loc);
+}
+
 void
 Hud::renderOverlay(const WindowMetrics& metrics,
                    const Simulation* sim,
@@ -944,7 +976,8 @@ Hud::renderOverlay(const WindowMetrics& metrics,
         else
             m_overlay->print("\n");
 
-        displaySpeed(*m_numberFormatter, *m_overlay, static_cast<float>(sim->getObserver().getVelocity().norm()), m_hudSettings.measurementSystem);
+        auto [speed, unit] = speedWithUnit(static_cast<float>(sim->getObserver().getVelocity().norm()), m_hudSettings.measurementSystem);
+        m_overlay->print(fmt::runtime(_("Speed: {} {}\n")), m_numberFormatter->format(speed, 3, SigDigitNum), unit);
 
         m_overlay->endText();
         m_overlay->restorePos();
@@ -999,7 +1032,7 @@ Hud::renderTimeInfo(const WindowMetrics& metrics, const Simulation* sim, const T
     }
 
     double tdb = sim->getTime() + lt;
-    auto dateStr = m_dateFormatter->formatDate(tdb, timeInfo.timeZoneBias != 0, m_dateFormat);
+    auto dateStr = formatDate(tdb, timeInfo.timeZoneBias != 0);
     auto fullDateStr = timeInfo.lightTravelFlag ? dateStr + _("  LT") : dateStr;
 
     m_dateStrWidth = std::max(m_dateStrWidth, engine::TextLayout::getTextWidth(fullDateStr, m_hudFonts.font().get()) + 2 * m_hudFonts.emWidth());

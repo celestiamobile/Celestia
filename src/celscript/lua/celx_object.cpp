@@ -659,8 +659,12 @@ static int object_getinfo(lua_State* l)
         celx.setTable("infoURL", celx.appCore()->getSimulation()->getUniverse()->getInfoURL(body));
         celx.setTable("radius", (lua_Number)body->getRadius());
 
-        // TODO: add method to return semiaxes
+        lua_pushboolean(l, body->isEllipsoid());
+        lua_setfield(l, -2, "isEllipsoid");
         Vector3f semiAxes = body->getSemiAxes();
+        // Kilometers in SSC order: two equatorial axes, then the polar axis.
+        celx.newVector(Vector3d(semiAxes.x(), semiAxes.z(), semiAxes.y()));
+        lua_setfield(l, -2, "semiaxes");
         // Note: oblateness is an obsolete field, replaced by semiaxes;
         // it's only here for backward compatibility.
         float polarRadius = semiAxes.y();

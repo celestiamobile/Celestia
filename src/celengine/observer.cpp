@@ -36,9 +36,6 @@ namespace math = celestia::math;
 namespace
 {
 
-constexpr double maximumSimTime = 730486721060.00073; // 2000000000 Jan 01 12:00:00 UTC
-constexpr double minimumSimTime = -730498278941.99951; // -2000000000 Jan 01 12:00:00 UTC
-
 constexpr float VELOCITY_CHANGE_TIME = 0.25f;
 
 Eigen::Vector3d
@@ -659,7 +656,7 @@ Observer::update(double dt, double timeScale)
     realTime += dt;
     simTime += (dt / 86400.0) * timeScale;
 
-    simTime = std::clamp(simTime, minimumSimTime, maximumSimTime);
+    simTime = std::clamp(simTime, MinimumSimTime, MaximumSimTime);
 
     bool wasTravelling = observerMode == ObserverMode::Travelling;
     if (wasTravelling)

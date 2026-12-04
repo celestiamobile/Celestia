@@ -20,6 +20,7 @@
 #include "celx.h"
 #include "celx_internal.h"
 #include "celx_observer.h"
+#include "celx_hud.h"
 
 using namespace std;
 using namespace Eigen;
@@ -1063,6 +1064,7 @@ void CreateObserverMetaTable(lua_State* l)
     celx.registerMethod("getlocationflags", observer_getlocationflags);
     celx.registerMethod("setlocationflags", observer_setlocationflags);
     celx.registerMethod("__eq", observer_equal);
+    RegisterObserverHudMethods(l);
 
     lua_pop(l, 1); // remove metatable from stack
 }
