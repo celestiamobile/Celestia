@@ -66,8 +66,9 @@ if(ENABLE_WEBGPU_GPU_TESTS)
   enable_testing()
   add_executable(webgpu_test
     ../../../test/integration/webgpu_test.cpp
+    ../../../test/integration/webgpu_virtualtexture_test.cpp
   )
-  target_include_directories(webgpu_test PRIVATE ../../../test/doctest)
+  target_include_directories(webgpu_test PRIVATE ../../../test/doctest "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(webgpu_test PRIVATE
     DOCTEST_CONFIG_USE_STD_HEADERS
   )

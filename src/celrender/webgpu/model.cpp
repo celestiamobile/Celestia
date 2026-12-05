@@ -18,6 +18,7 @@
 #include <celutil/filetype.h>
 
 #include "engineuploads.h"
+#include "context.h"
 #include "rendertarget.h"
 #include "texture.h"
 #include "texturecache.h"
@@ -155,9 +156,10 @@ Model::draw(const wgpu::RenderPassEncoder& pass, const RenderTarget& target, Tex
             auto parameters = base;
             parameters.raster[0] = static_cast<float>(target.width());
             parameters.raster[1] = static_cast<float>(target.height());
-            const auto color = material.diffuse.linearize(linearMaterialOverride == nullptr);
-            const auto specular = material.specular.linearize(linearMaterialOverride == nullptr);
-            const auto emissive = material.emissive.linearize(linearMaterialOverride == nullptr);
+            const bool linearize = impl.context.linearRendering() && linearMaterialOverride == nullptr;
+            const auto color = material.diffuse.linearize(linearize);
+            const auto specular = material.specular.linearize(linearize);
+            const auto emissive = material.emissive.linearize(linearize);
             parameters.diffuseColor = { color.red(), color.green(), color.blue(), material.opacity };
             parameters.specularColor = { specular.red(), specular.green(), specular.blue() };
             parameters.specularPower = material.specularPower;

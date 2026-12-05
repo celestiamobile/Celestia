@@ -96,7 +96,8 @@ bool WebGPUContext::render(ImDrawData* drawData, std::string& error)
         !impl.output->resize(metrics.width, metrics.height, impl.samples, error, wgpu::TextureFormat::RGBA8UnormSrgb))
         return false;
     auto encoder = impl.context->device().CreateCommandEncoder();
-    if (!impl.blitter->encode(encoder, impl.renderer->output().colorView(), *impl.output, {}, error))
+    if (!impl.blitter->encode(encoder, impl.renderer->output().colorView(), *impl.output,
+                              impl.renderer->outputMapping(), error))
         return false;
     auto pass = impl.output->beginPass(encoder, {}, false, false, false);
     ImGui_ImplWGPU_RenderDrawData(drawData, pass.Get());

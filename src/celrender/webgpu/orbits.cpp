@@ -25,6 +25,7 @@
 #include <celmath/geomutil.h>
 
 #include "lines.h"
+#include "context.h"
 #include "rendertarget.h"
 
 namespace celestia::render::webgpu
@@ -36,9 +37,10 @@ namespace
 class OrbitSink final : public CurvePlotSink
 {
 public:
+    explicit OrbitSink(Context& value) : context(value) {}
     void setup(const Color& value) override
     {
-        auto rgb = value.linearize(true).toVector3();
+        auto rgb = value.linearize(context.linearRendering()).toVector3();
         color = { rgb.x(), rgb.y(), rgb.z(), value.alpha() };
         active = false;
     }
@@ -61,6 +63,7 @@ public:
     std::vector<LineSegment> lines;
 
 private:
+    Context& context;
     std::array<float, 4> color{};
     Eigen::Vector3f previous;
     float previousOpacity{ 1 };
@@ -86,7 +89,7 @@ struct OrbitRenderer::Impl
         std::uint32_t lastUsed;
     };
 
-    explicit Impl(Context& context) : pipeline(context) {}
+    explicit Impl(Context& context) : sink(context), pipeline(context) {}
 
     void add(const Body* body, const Star* star, const Eigen::Vector3d& origin,
               double distance, const Observer& observer, double pixelSize, const Options& options)

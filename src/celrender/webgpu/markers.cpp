@@ -85,7 +85,7 @@ MarkerRenderer::render(std::span<const ScreenMarker> markers, int screenDpi, dou
         if (batches.empty() || batches.back().occludable != marker.occludable || batches.back().hollow != hollow)
             batches.push_back({ marker.occludable, hollow, {}, {}, {} });
         auto& batch = batches.back();
-        auto rgba = marker.color.linearize(true).toVector4();
+        auto rgba = marker.color.linearize(impl.context.linearRendering()).toVector4();
         std::array<float, 4> color{ rgba.x(), rgba.y(), rgba.z(), rgba.w() };
         auto position = [&](float x, float y) -> std::array<float, 3>
         {

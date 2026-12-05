@@ -24,7 +24,7 @@ namespace celestia::render::webgpu
 class BodyPoints
 {
 public:
-    explicit BodyPoints(Context& context) : m_field(context), m_legacy(context) {}
+    explicit BodyPoints(Context& context) : m_context(context), m_field(context), m_legacy(context) {}
     bool draw(const Observer&, const Body&, float irradiance, const CatalogStars::Options&,
               float distanceToScreen, const RenderTarget&, const EllipsoidRenderer::DepthInterval&,
               const wgpu::RenderPassEncoder&, std::string& error);
@@ -37,6 +37,7 @@ private:
                    float irradiance, bool emissive, bool useHalos, const CatalogStars::Options&, float distanceToScreen,
                    const RenderTarget&, const EllipsoidRenderer::DepthInterval&,
                    const wgpu::RenderPassEncoder&, std::string& error);
+    Context& m_context;
     StarField m_field;
     LegacyStars m_legacy;
     ColorTemperatureTable m_colors{ ColorTableType::SunWhite };

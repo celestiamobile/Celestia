@@ -113,7 +113,10 @@ struct DeepSky::Impl : engine::DSOHandler
                 std::array<std::byte, 4> rgba;
                 galaxyColorTextureEval(2.0f * (i + 0.5f) / 256 - 1, 0, rgba.data());
                 for (unsigned int channel = 0; channel < 3; ++channel)
-                    colors[i][channel] = Color::linearizeScalar(std::to_integer<unsigned int>(rgba[channel]) / 255.0f);
+                {
+                    float value = std::to_integer<unsigned int>(rgba[channel]) / 255.0f;
+                    colors[i][channel] = context.linearRendering() ? Color::linearizeScalar(value) : value;
+                }
             }
         }
         if (samples != target.samples() || format != target.format())
@@ -183,7 +186,10 @@ struct DeepSky::Impl : engine::DSOHandler
                 std::array<std::byte, 4> rgba;
                 globularColorTextureEval(2.0f * (i + 0.5f) / 256 - 1, 0, rgba.data());
                 for (unsigned int channel = 0; channel < 3; ++channel)
-                    globularColors[i][channel] = Color::linearizeScalar(std::to_integer<unsigned int>(rgba[channel]) / 255.0f);
+                {
+                    float value = std::to_integer<unsigned int>(rgba[channel]) / 255.0f;
+                    globularColors[i][channel] = context.linearRendering() ? Color::linearizeScalar(value) : value;
+                }
             }
         }
         auto result = std::make_unique<GlobularResources>();
@@ -403,7 +409,7 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         float brightness = engine::detail::dsoDisplayBrightness(galaxy.getLogReferenceIrradiance(),
             engine::detail::dsoIrradianceScale(object.surfaceDistance), 19.04 / astro::LN_MAG,
             -static_cast<double>(options.faintestMagnitude) / astro::LN_MAG, correction);
-        brightness *= galaxy.getBrightnessCorrection(object.relative, true);
+        brightness *= galaxy.getBrightnessCorrection(object.relative, impl.context.linearRendering());
         SpritePipeline::Parameters parameters;
         std::copy_n(projection.data(), 16, parameters.clipFromView.begin());
         std::copy_n(viewModel.data(), 16, parameters.viewFromModel.begin());

@@ -9,7 +9,7 @@ struct VirtualTextureNode {
     children: vec4u,
     rectangle: vec4f,
     atlas: vec4f,
-    storage: vec4u,
+    storage: vec4u, // Layer, tile width/height; metadata node w holds the anisotropy limit.
 }
 
 @group(0) @binding(21) var<storage, read> ringTiles: array<VirtualTextureNode>;
@@ -50,6 +50,39 @@ fn sampleVirtualNode(image: texture_2d_array<f32>, imageFiltering: sampler, resi
     let local = clamp(localUV, halfTexel, 1.0 - halfTexel);
     return textureSampleLevel(image, imageFiltering, resident.atlas.xy + local * tileScale,
                               i32(resident.storage.x), lod);
+}
+
+struct VirtualFootprint {
+    axis: vec2f,
+    dx: vec2f,
+    dy: vec2f,
+    taps: u32,
+}
+
+fn virtualFootprint(resident: VirtualTextureNode, dx: vec2f, dy: vec2f, limit: u32) -> VirtualFootprint {
+    let density = vec2f(resident.storage.yz) / resident.rectangle.zw;
+    let x = dx * density;
+    let y = dy * density;
+    // Principal axes of the texel-space footprint, including sheared/parallel derivatives.
+    let a = x.x * x.x + y.x * y.x;
+    let b = x.x * x.y + y.x * y.y;
+    let c = x.y * x.y + y.y * y.y;
+    let discriminant = length(vec2f(a - c, 2.0 * b));
+    let majorSquared = max(0.5 * (a + c + discriminant), 0.0);
+    let major = sqrt(majorSquared);
+    let determinant = x.x * y.y - x.y * y.x;
+    let minor = sqrt(max(determinant * determinant / max(majorSquared, 1e-20), 0.0));
+    let filteredMinor = max(max(minor, major / f32(limit)), 1.0);
+    let taps = u32(clamp(ceil(major / filteredMinor), 1.0, f32(limit)));
+    var axis = vec2f(1, 0);
+    if b != 0.0 {
+        axis = normalize(vec2f(b, majorSquared - a));
+    } else if c > a {
+        axis = vec2f(0, 1);
+    }
+    return VirtualFootprint(axis * major / density,
+                            axis * (major / f32(taps)) / density,
+                            vec2f(-axis.y, axis.x) * minor / density, taps);
 }
 
 fn sampleRingTexture(image: texture_2d_array<f32>, imageFiltering: sampler, uv: vec2f, footprint: f32) -> vec4f {

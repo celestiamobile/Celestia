@@ -137,15 +137,17 @@ double threadMilliseconds()
 int main(int argc, const char* argv[])
 {
     unsigned int size = 512, samples = 4, frames = 0, warmup = 180, inFlight = 1;
-    if (argc < 5 || argc > 10 || (std::string_view(argv[1]) != "gl" && std::string_view(argv[1]) != "webgpu") ||
+    bool linearRendering = argc <= 10 || std::string_view(argv[10]) == "linear";
+    if (argc < 5 || argc > 11 || (std::string_view(argv[1]) != "gl" && std::string_view(argv[1]) != "webgpu") ||
         (argc > 5 && !integer(argv[5], 64, 4096, size)) ||
         (argc > 6 && (!integer(argv[6], 1, 4, samples) || (samples != 1 && samples != 4))) ||
         (argc > 7 && !integer(argv[7], 0, 100000, frames)) ||
         (argc > 8 && !integer(argv[8], 1, 10000, warmup)) ||
-        (argc > 9 && !integer(argv[9], 1, 8, inFlight)))
+        (argc > 9 && !integer(argv[9], 1, 8, inFlight)) ||
+        (argc > 10 && !linearRendering && std::string_view(argv[10]) != "legacy"))
     {
         std::fprintf(stderr, "Usage: %s gl|webgpu data-dir scene output-prefix [size=512] [scene-samples=4] "
-                     "[measured-frames=0] [warmup-frames=180] [frames-in-flight=1]\n", argv[0]);
+                     "[measured-frames=0] [warmup-frames=180] [frames-in-flight=1] [linear|legacy]\n", argv[0]);
         return 1;
     }
     auto scene = std::ranges::find(Scenes, std::string_view(argv[3]), &Scene::name);
@@ -198,12 +200,12 @@ int main(int argc, const char* argv[])
     if (webgpu)
     {
         renderer = std::make_unique<gpu::CoreRenderer>(*context, core);
-        if (!renderer->initialize(celestia::engine::TextureResolution::medres, error))
+        if (!renderer->initialize(celestia::engine::TextureResolution::medres, error, linearRendering))
             return failure(error);
     }
     else
     {
-        if (!core.initRenderer(celestia::engine::TextureResolution::medres, true, samples, false))
+        if (!core.initRenderer(celestia::engine::TextureResolution::medres, linearRendering, samples, false))
             return failure("Could not initialize the GL renderer.");
         output = std::make_unique<FramebufferObject>(size, size,
             FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth,
@@ -443,6 +445,7 @@ int main(int argc, const char* argv[])
     std::ofstream metadata(prefix.string() + ".json");
     metadata << "{\n  \"backend\": " << std::quoted(argv[1]) << ",\n  \"adapter\": " << std::quoted(adapter)
              << ",\n  \"scene\": " << std::quoted(std::string(scene->name))
+             << ",\n  \"linear_rendering\": " << (linearRendering ? "true" : "false")
              << ",\n  \"size\": " << size << ",\n  \"scene_samples\": " << core.getSceneMSAASamples()
              << ",\n  \"presentation_samples\": " << (details.output.presentAaSamples >= 4 ? 4 : 1)
              << ",\n  \"time\": " << std::setprecision(16) << scene->time

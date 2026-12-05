@@ -72,7 +72,8 @@ CoreRenderer::~CoreRenderer()
     m_impl->core.getRenderer()->setTexturePreloader({});
 }
 
-bool CoreRenderer::initialize(engine::TextureResolution resolution, std::string& error)
+bool CoreRenderer::initialize(engine::TextureResolution resolution, std::string& error,
+                               std::optional<bool> linearRendering)
 {
     error.clear();
     auto& impl = *m_impl;
@@ -94,13 +95,14 @@ bool CoreRenderer::initialize(engine::TextureResolution resolution, std::string&
             impl.warpVertices.push_back({ { vertex.x, vertex.y }, { vertex.u, vertex.v }, vertex.i });
         impl.warpIndices = mesh->indices();
     }
+    impl.context.setLinearRendering(linearRendering.value_or(config->renderDetails.output.sRGB));
     auto overlay = std::make_unique<OverlayRenderer>(impl.context);
     auto* overlayPointer = overlay.get();
     impl.dpi = impl.core.getScreenDpi();
     impl.textScale = impl.core.getTextScaleFactor();
     if (!overlay->setMetrics(impl.dpi, impl.textScale, error))
         return false;
-    if (!impl.core.initRenderer(std::move(overlay), resolution, true, std::nullopt, false) ||
+    if (!impl.core.initRenderer(std::move(overlay), resolution, impl.context.linearRendering(), std::nullopt, false) ||
         impl.core.getHud().font() == nullptr)
     {
         error = "Could not initialize the WebGPU core settings or HUD font.";
@@ -147,25 +149,27 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
     impl.core.beginDraw();
     auto* simulation = impl.core.getSimulation();
     const auto& details = impl.core.getConfig()->renderDetails;
+    const auto sceneFormat = impl.context.linearRendering()
+        ? wgpu::TextureFormat::RGBA16Float : wgpu::TextureFormat::RGBA8Unorm;
     auto sceneSamples = impl.core.getSceneMSAASamples();
     auto presentationSamples = details.output.presentAaSamples >= 4 ? 4u : 1u;
     if (impl.samples != sceneSamples)
     {
-        if (!impl.mapping.initialize(wgpu::TextureFormat::RGBA16Float, error, sceneSamples))
+        if (!impl.mapping.initialize(sceneFormat, error, sceneSamples))
             return false;
         impl.samples = sceneSamples;
     }
     if (impl.presentationSamples != presentationSamples)
     {
         bool initialized = impl.warpIndices.empty()
-            ? impl.presentation.initialize(wgpu::TextureFormat::RGBA16Float, error, presentationSamples)
-            : impl.presentation.initializeWarped(wgpu::TextureFormat::RGBA16Float, impl.warpVertices,
+            ? impl.presentation.initialize(sceneFormat, error, presentationSamples)
+            : impl.presentation.initializeWarped(sceneFormat, impl.warpVertices,
                                                  impl.warpIndices, error, presentationSamples);
         if (!initialized)
             return false;
         impl.presentationSamples = presentationSamples;
     }
-    if (!impl.output.resize(metrics.width, metrics.height, presentationSamples, error, wgpu::TextureFormat::RGBA16Float) ||
+    if (!impl.output.resize(metrics.width, metrics.height, presentationSamples, error, sceneFormat) ||
         !impl.overlay->setMetrics(metrics.screenDpi, metrics.textScaleFactor, error))
         return false;
     impl.core.setScreenDpi(metrics.screenDpi);
@@ -194,6 +198,8 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
     case ToneMappingMode::ACES: display.curve = DisplayMapping::Curve::ACES; break;
     case ToneMappingMode::Reinhard: display.curve = DisplayMapping::Curve::Reinhard; break;
     }
+    if (!impl.context.linearRendering())
+        display.curve = DisplayMapping::Curve::None;
     auto encoder = impl.context.device().CreateCommandEncoder();
     auto pass = impl.output.beginPass(encoder, { 0, 0, 0, 1 });
     pass.End();
@@ -213,7 +219,7 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
         if (targets == nullptr)
             targets = std::make_unique<Impl::ViewTargets>(impl.context);
         targets->used = true;
-        if (!targets->scene.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float))
+        if (!targets->scene.resize(width, height, sceneSamples, error, sceneFormat))
             return false;
         const auto* observer = view->getObserver();
         float faintest = simulation->getFaintestVisible();
@@ -233,7 +239,7 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
         bool direct = display.curve == DisplayMapping::Curve::None && !impl.scene.hasAnnotations();
         if (!direct)
         {
-            if (!targets->display.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float))
+            if (!targets->display.resize(width, height, sceneSamples, error, sceneFormat))
                 return false;
             auto mappingEncoder = impl.context.device().CreateCommandEncoder();
             if (!impl.mapping.encode(mappingEncoder, targets->scene.colorView(), targets->display, display, error))
@@ -290,7 +296,9 @@ bool CoreRenderer::Impl::capture(std::byte* buffer, std::span<const int, 4> view
         return false;
     }
     auto encoder = context.device().CreateCommandEncoder();
-    if (!blitter.encode(encoder, output.colorView(), target.colorView(), error))
+    DisplayMapping mapping;
+    mapping.decodeSRGB = !context.linearRendering();
+    if (!blitter.encode(encoder, output.colorView(), target.colorView(), mapping, error))
     {
         util::GetLogger()->error("WebGPU capture: {}\n", error);
         return false;
@@ -325,6 +333,12 @@ bool CoreRenderer::Impl::capture(std::byte* buffer, std::span<const int, 4> view
 }
 
 const RenderTarget& CoreRenderer::output() const { return m_impl->output; }
+DisplayMapping CoreRenderer::outputMapping() const
+{
+    DisplayMapping mapping;
+    mapping.decodeSRGB = !m_impl->context.linearRendering();
+    return mapping;
+}
 const CoreRenderer::Statistics& CoreRenderer::statistics() const { return m_impl->statistics; }
 void CoreRenderer::setSelectionAnnotationsEnabled(bool enabled) { m_impl->selectionAnnotations = enabled; }
 

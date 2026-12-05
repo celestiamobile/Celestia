@@ -49,7 +49,7 @@ struct BodyPosition
 
 BodyLighting bodyLighting(const Observer&, const Body&, std::span<const Star* const>,
                           std::span<const BodyPosition>, const ColorTemperatureTable&,
-                          float tintSaturation, bool planetshine, bool eclipses);
+                          float tintSaturation, bool planetshine, bool eclipses, bool linearRendering = true);
 bool bodyParameters(const Observer&, const Body&, bool normalizedGeometry,
                      const EllipsoidRenderer::DepthInterval&, float aspectRatio,
                      LitMeshPipeline::Parameters&, std::string& error, const BodyLighting* = nullptr);

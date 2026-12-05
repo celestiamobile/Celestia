@@ -258,15 +258,23 @@ Ordinary texture decoding, compressed-format fallback and bump-to-normal
 conversion also run on workers in the native preview, with the same per-frame
 upload budget and resource coordinator as geometry. Pending material maps are disabled until ready; decode and upload
 failures remain explicit renderer errors.
-Ordinary material textures use the configured anisotropic filtering level, capped
-at WebGPU's 16x limit. Sparse atlas sampling currently uses explicit isotropic mips.
+Ordinary and sparse virtual material textures use the configured anisotropic
+filtering level, from 1x (isotropic) to WebGPU's 16x limit. Sparse filtering resolves
+each footprint tap independently, preserving wrap/clamp addressing, resident
+ancestor fallback and atlas-safe rectangular mip tails. Ring-shadow filtering
+remains isotropic, using its scalar finite-light footprint.
 
 The opt-in Qt backend uses a native Metal layer without a GL context. Its shared
 core bridge preserves live renderer settings, split views, per-observer scene
 depth and annotations, HUD/console composition, frame accounting, texture
 preloading, screenshots and FFmpeg capture. Resource uploads are budgeted once
-per window frame, including split views. It currently requires calibrated linear
-lighting; the legacy nonlinear option is unavailable. WebGPU scene MSAA supports
+per window frame, including split views. It supports calibrated linear and legacy
+nonlinear lighting, selected by `SRGBRendering` and the Qt saved override.
+Legacy mode samples authored colors without sRGB decoding, uses the shared legacy
+light response and PSF thresholds, and blends into normalized nonlinear targets.
+The completed scene and HUD are decoded only at the output boundary so sRGB
+presentation and capture preserve legacy values. Tone mapping remains linear-only,
+matching GL. WebGPU scene MSAA supports
 1x and 4x.
 Atmospheric depth reconstruction uses per-sample rays at silhouettes and depth
 discontinuities at 4x MSAA, with pixel-rate integration in coherent interiors.
@@ -428,6 +436,8 @@ By default this only captures images; it does not measure performance. Scenes
 include Earth exterior/close/night, Saturn, stars, M 31, M 13, Sun, ISS and Cassini
 (the spacecraft require the standard extras). Each run writes a PNG, settings
 JSON and log. Inspect representative images before benchmarking.
+The runner defaults to calibrated linear lighting; use `--lighting legacy` to
+compare the nonlinear path with matching GL settings.
 Explicit diagnostic scenes `earth-surface`, `earth-no-clouds`,
 `earth-close-surface` and `earth-close-no-clouds` isolate material,
 atmospheric and cloud costs; they are not included in the default scene set.

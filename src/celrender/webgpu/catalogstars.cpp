@@ -171,12 +171,13 @@ detail::LegacyStarResponse CatalogStars::Options::legacyResponse(float fovRadian
                                       style == StarStyle::ScaledDiscStars);
 }
 
-float CatalogStars::Options::minimumIrradiance() const
+float CatalogStars::Options::minimumIrradiance(bool linearRendering) const
 {
     if (style != StarStyle::PointSpreadFunction)
         return astro::magToIrradiance(faintestMagnitude);
     auto scale = detail::psfPeakRadianceScale(pointRadius, exposure, atmosphereBrightness);
-    return detail::psfMinimumIrradiance(scale, astro::LOWEST_IRRADIATION_SRGB * dimClipFactor);
+    return detail::psfMinimumIrradiance(scale,
+        (linearRendering ? astro::LOWEST_IRRADIATION_SRGB : astro::LOWEST_IRRADIATION) * dimClipFactor);
 }
 
 bool
@@ -219,13 +220,14 @@ CatalogStars::render(const Observer& observer, const StarDatabase& catalog, cons
     std::ranges::sort(impl.excluded, std::less<const Star*>{});
     impl.peakScale = detail::psfPeakRadianceScale(options.pointRadius, options.exposure, options.atmosphereBrightness);
     impl.minimumIrradiance = detail::psfMinimumIrradiance(
-        impl.peakScale, astro::LOWEST_IRRADIATION_SRGB * options.dimClipFactor);
+        impl.peakScale, (impl.context.linearRendering() ? astro::LOWEST_IRRADIATION_SRGB :
+                                                        astro::LOWEST_IRRADIATION) * options.dimClipFactor);
     float aspect = static_cast<float>(target.width()) / static_cast<float>(target.height());
     catalog.findVisibleStars(impl, impl.observerPosition.cast<float>(), observer.getOrientationf(),
                              fov, aspect,
                              options.style == StarStyle::PointSpreadFunction
                                 ? std::min(astro::magToIrradiance(options.faintestMagnitude), impl.minimumIrradiance)
-                                : options.minimumIrradiance());
+                                : options.minimumIrradiance(impl.context.linearRendering()));
     Eigen::Matrix4f view = Eigen::Matrix4f::Identity();
     view.topLeftCorner<3, 3>() = observer.getOrientationf().toRotationMatrix();
     Eigen::Matrix4f matrix = math::Perspective(math::radToDeg(fov), aspect, 0.1f, 1000.0f) * view;
@@ -235,7 +237,8 @@ CatalogStars::render(const Observer& observer, const StarDatabase& catalog, cons
     parameters.pointRadius = options.pointRadius;
     parameters.pointScale = options.pointScale;
     parameters.optimization = options.optimization;
-    parameters.minimumRadiance = astro::LOWEST_IRRADIATION_SRGB;
+    parameters.minimumRadiance = impl.context.linearRendering() ? astro::LOWEST_IRRADIATION_SRGB :
+                                                                 astro::LOWEST_IRRADIATION;
     // Resolved nearby objects use the depth-partitioned geometry pass.
     parameters.shellRadius = 100.0f;
     auto encoder = passOverride == nullptr ? impl.context.device().CreateCommandEncoder() : nullptr;

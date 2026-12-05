@@ -45,7 +45,7 @@ public:
         float saturationMagnitude{ 1.0f };
         float distanceLimit{ StarDistanceLimit };
         engine::detail::LegacyStarResponse legacyResponse(float fovRadians) const;
-        float minimumIrradiance() const;
+        float minimumIrradiance(bool linearRendering = true) const;
         bool valid() const;
     };
 

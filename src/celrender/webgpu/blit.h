@@ -25,6 +25,7 @@ struct DisplayMapping
     enum class Curve { None, Exponential, ACES, Reinhard };
     Curve curve{ Curve::None };
     float exposure{ 1.0f };
+    bool decodeSRGB{ false };
 };
 
 class TextureBlitter

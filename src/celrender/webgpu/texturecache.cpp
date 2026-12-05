@@ -210,7 +210,7 @@ TextureCache::find(const engine::TexturePaths& paths, util::TextureHandle handle
     }
     Texture2D::Options options;
     options.anisotropy = static_cast<std::uint16_t>(impl.anisotropy);
-    options.sRGB = info.bumpHeight == 0.0f &&
+    options.sRGB = impl.context.linearRendering() && info.bumpHeight == 0.0f &&
                    !util::is_set(info.flags, engine::TextureFlags::LinearColorspace);
     options.addressV = clampV ? wgpu::AddressMode::ClampToEdge : wgpu::AddressMode::Repeat;
     options.addressU = clampU ? wgpu::AddressMode::ClampToEdge : wgpu::AddressMode::Repeat;

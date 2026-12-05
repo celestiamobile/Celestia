@@ -35,7 +35,8 @@ struct WebGpuWidgetRenderer::Impl
 WebGpuWidgetRenderer::WebGpuWidgetRenderer(CelestiaCore& core) : m_impl(std::make_unique<Impl>(core)) {}
 WebGpuWidgetRenderer::~WebGpuWidgetRenderer() = default;
 
-bool WebGpuWidgetRenderer::initialize(WId nativeView, engine::TextureResolution resolution, std::string& error)
+bool WebGpuWidgetRenderer::initialize(WId nativeView, engine::TextureResolution resolution, std::string& error,
+                                      std::optional<bool> linearRendering)
 {
     auto& impl = *m_impl;
     impl.context = gpu::Context::create({}, error);
@@ -53,7 +54,7 @@ bool WebGpuWidgetRenderer::initialize(WId nativeView, engine::TextureResolution 
     if (!impl.surface->initialize(descriptor, error))
         return false;
     impl.renderer = std::make_unique<gpu::CoreRenderer>(*impl.context, impl.core);
-    return impl.renderer->initialize(resolution, error);
+    return impl.renderer->initialize(resolution, error, linearRendering);
 }
 
 bool WebGpuWidgetRenderer::render(const WindowMetrics& metrics, double scale, std::string& error)
@@ -63,7 +64,8 @@ bool WebGpuWidgetRenderer::render(const WindowMetrics& metrics, double scale, st
     if (!impl.surface->resize(metrics.width, metrics.height, error) ||
         !impl.renderer->render(metrics, error))
         return false;
-    return impl.surface->present(impl.renderer->output().colorView(), error) != gpu::Surface::PresentResult::Error;
+    return impl.surface->present(impl.renderer->output().colorView(), impl.renderer->outputMapping(), error) !=
+        gpu::Surface::PresentResult::Error;
 }
 
 QImage WebGpuWidgetRenderer::grabFramebuffer(std::string& error)

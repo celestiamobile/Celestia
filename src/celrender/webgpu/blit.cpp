@@ -33,7 +33,7 @@ struct Mapping {
     curve: u32,
     exposure: f32,
     screenRatio: f32,
-    warped: u32,
+    flags: u32,
 }
 @group(0) @binding(2) var<uniform> mapping: Mapping;
 
@@ -79,8 +79,13 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
             default: {}
         }
     }
-    if mapping.warped != 0u {
-        return vec4f(color.rgb * vertex.intensity, 1);
+    if (mapping.flags & 1u) != 0u {
+        color = vec4f(color.rgb * vertex.intensity, 1);
+    }
+    if (mapping.flags & 2u) != 0u {
+        let value = clamp(color.rgb, vec3f(0), vec3f(1));
+        color = vec4f(select(pow((value + 0.055) / 1.055, vec3f(2.4)),
+                             value / 12.92, value <= vec3f(0.04045)), color.a);
     }
     return color;
 }
@@ -267,8 +272,9 @@ TextureBlitter::encodeAttachments(const wgpu::CommandEncoder& encoder, const wgp
         std::uint32_t curve;
         float exposure;
         float screenRatio;
-        std::uint32_t warped;
-    } uniforms{ static_cast<std::uint32_t>(mapping.curve), mapping.exposure, screenRatio, m_indexCount != 0 };
+        std::uint32_t flags;
+    } uniforms{ static_cast<std::uint32_t>(mapping.curve), mapping.exposure, screenRatio,
+                (m_indexCount != 0 ? 1u : 0u) | (mapping.decodeSRGB ? 2u : 0u) };
     auto buffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
                                wgpu::BufferUsage::Uniform, error);
     if (buffer == nullptr)

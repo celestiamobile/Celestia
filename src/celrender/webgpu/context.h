@@ -50,6 +50,9 @@ public:
     wgpu::BackendType backend() const { return m_backend; }
     const wgpu::Limits& limits() const { return m_limits; }
     UniformArena* uniformArena() const { return m_uniformArena; }
+    bool linearRendering() const { return m_linearRendering; }
+    // Select before creating scene, material, or overlay resources.
+    void setLinearRendering(bool linear) { m_linearRendering = linear; }
 
     bool wait(wgpu::Future, std::string& error) const;
     bool healthy() const;
@@ -69,6 +72,7 @@ private:
     std::string m_adapterName;
     wgpu::BackendType m_backend{ wgpu::BackendType::Undefined };
     UniformArena* m_uniformArena{ nullptr };
+    bool m_linearRendering{ true };
     std::vector<std::pair<wgpu::Buffer, std::vector<std::byte>>> m_uploadBuffers;
 };
 

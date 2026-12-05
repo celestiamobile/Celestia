@@ -1974,7 +1974,7 @@ TEST_CASE("Core renderer initialization selects WebGPU fonts and settings withou
     {
         std::ofstream config(configPath);
         config << "Configuration { Font \"" << fontPath.string() << "\" TitleFont \""
-               << fontPath.string() << "\" PresentAntialiasingSamples 4 }";
+               << fontPath.string() << "\" SRGBRendering true PresentAntialiasingSamples 4 }";
         REQUIRE(config.good());
     }
     std::string error;
@@ -2304,20 +2304,24 @@ TEST_CASE("Lua graphics use WebGPU with isolated VM state ordered HUD commands a
     std::string error;
     auto context = gpu::Context::create({}, error);
     REQUIRE(context != nullptr);
+    for (bool linearRendering : { true, false })
     for (auto samples : { 1u, 4u })
     {
         CAPTURE(samples);
+        CAPTURE(linearRendering);
         {
             std::ofstream settings(config);
             settings << "Configuration { Font \"" << font.string() << "\" TitleFont \"" << font.string()
                      << "\" LuaHook [ \"" << first.string() << "\" \"" << second.string()
-                     << "\" ] PresentAntialiasingSamples " << samples << " }";
+                     << "\" ] SRGBRendering false PresentAntialiasingSamples " << samples << " }";
             REQUIRE(settings.good());
         }
         CelestiaCore core;
         REQUIRE(core.initSimulation(config));
         gpu::CoreRenderer renderer(*context, core);
-        REQUIRE(renderer.initialize(celestia::engine::TextureResolution::lores, error));
+        REQUIRE(renderer.initialize(celestia::engine::TextureResolution::lores, error,
+                                    linearRendering ? std::optional<bool>(true) : std::nullopt));
+        CHECK(context->linearRendering() == linearRendering);
         core.getHud().detail(0);
         core.getRenderer()->setRenderFlags(RenderFlags{});
         core.setSceneMSAASamples(samples);
@@ -2332,6 +2336,18 @@ TEST_CASE("Lua graphics use WebGPU with isolated VM state ordered HUD commands a
             std::vector<std::byte> pixels(128 * 96 * 4);
             REQUIRE(core.captureImage(pixels.data(), std::array<int, 4>{ 0, 0, 128, 96 },
                                       celestia::engine::PixelFormat::RGBA));
+            gpu::RenderTarget presented(*context);
+            gpu::TextureBlitter presentation(*context);
+            REQUIRE(presented.resize(128, 96, 1, error, wgpu::TextureFormat::RGBA8UnormSrgb));
+            REQUIRE(presentation.initialize(presented.format(), error));
+            auto encoder = context->device().CreateCommandEncoder();
+            REQUIRE(presentation.encode(encoder, renderer.output().colorView(), presented,
+                                         renderer.outputMapping(), error));
+            auto commands = encoder.Finish();
+            context->queue().Submit(1, &commands);
+            std::vector<std::byte> presentationPixels;
+            REQUIRE(presented.readPixels(presentationPixels, error));
+            CHECK(presentationPixels == pixels);
             auto at = [&](int x, int y, int channel)
             {
                 return std::to_integer<int>(pixels[((95 - y) * 128 + x) * 4 + channel]);
@@ -2344,7 +2360,7 @@ TEST_CASE("Lua graphics use WebGPU with isolated VM state ordered HUD commands a
                 CHECK(empty);
                 continue;
             }
-            CHECK(at(24,16,0) == doctest::Approx(188).epsilon(0.02));
+            CHECK(at(24,16,0) == doctest::Approx(linearRendering ? 188 : 128).epsilon(0.02));
             CHECK(at(24,16,1) == 0);
             CHECK(at(24,16,3) == 255);
             CHECK(at(8,16,0) == 0);
@@ -2360,7 +2376,7 @@ TEST_CASE("Lua graphics use WebGPU with isolated VM state ordered HUD commands a
             CHECK(at(32,36,1) == 255);
             CHECK(at(32,40,1) == 0);
             for (int channel = 0; channel < 3; ++channel)
-                CHECK(at(8,80,channel) > 60);
+                CHECK(at(8,80,channel) > (linearRendering ? 60 : 50));
             CHECK(at(24,92,0) == 0);
             CHECK(at(48,85,0) > 100);
             CHECK(at(48,85,1) > 100);
@@ -3024,57 +3040,68 @@ TEST_CASE("WebGPU galaxy catalog preserves detail visibility and sky across the 
     observer.setOrientation(Eigen::Quaterniond::Identity());
     observer.setFOV(std::numbers::pi_v<float> / 4);
     std::string error;
-    auto context = gpu::Context::create({}, error);
-    INFO(error);
-    REQUIRE(context != nullptr);
-    gpu::Scene scene(*context);
-    gpu::Scene::Options options;
-    options.showStars = options.showBodies = false;
-    gpu::RenderTarget target(*context);
-    for (auto samples : { 1u, 4u })
+    std::array<double, 2> energy{};
+    for (bool linearRendering : { true, false })
     {
-        CAPTURE(samples);
-        REQUIRE(target.resize(65, 65, samples, error, wgpu::TextureFormat::RGBA16Float));
-        std::vector<std::byte> reference;
-        for (auto scenario : { 0, 1, 2, 3, 4, 5 })
+        CAPTURE(linearRendering);
+        auto context = gpu::Context::create({}, error);
+        INFO(error);
+        REQUIRE(context != nullptr);
+        context->setLinearRendering(linearRendering);
+        gpu::Scene scene(*context);
+        gpu::Scene::Options options;
+        options.showStars = options.showBodies = false;
+        gpu::RenderTarget target(*context);
+        for (auto samples : { 1u, 4u })
         {
-            CAPTURE(scenario);
-            options.deepSky.showGalaxies = scenario != 1;
-            options.deepSky.distanceLimit = scenario == 3 ? 10000 : 1.0e11f;
-            galaxy->setDetail(scenario == 2 ? 0.0f : 1.0f);
-            galaxy->setVisible(scenario != 4);
-            observer.setOrientation(scenario == 5
-                ? Eigen::Quaterniond(Eigen::AngleAxisd(std::numbers::pi, Eigen::Vector3d::UnitY()))
-                : Eigen::Quaterniond::Identity());
+            CAPTURE(samples);
+            REQUIRE(target.resize(65, 65, samples, error, wgpu::TextureFormat::RGBA16Float));
+            std::vector<std::byte> reference;
+            for (auto scenario : { 0, 1, 2, 3, 4, 5 })
+            {
+                CAPTURE(scenario);
+                options.deepSky.showGalaxies = scenario != 1;
+                options.deepSky.distanceLimit = scenario == 3 ? 10000 : 1.0e11f;
+                galaxy->setDetail(scenario == 2 ? 0.0f : 1.0f);
+                galaxy->setVisible(scenario != 4);
+                observer.setOrientation(scenario == 5
+                    ? Eigen::Quaterniond(Eigen::AngleAxisd(std::numbers::pi, Eigen::Vector3d::UnitY()))
+                    : Eigen::Quaterniond::Identity());
+                REQUIRE(scene.render(observer, universe, textures, options, target, error));
+                CHECK(scene.visibleGalaxyCount() == (scenario == 0 ? 1 : 0));
+                std::vector<std::byte> pixels;
+                REQUIRE(target.readPixels(pixels, error));
+                auto litPixels = [&]
+                {
+                    unsigned int count = 0;
+                    for (std::size_t i = 0; i < pixels.size(); i += 8)
+                        count += pixels[i] != std::byte{ 0 } || pixels[i + 1] != std::byte{ 0 };
+                    return count;
+                }();
+                if (scenario == 0)
+                {
+                    CHECK(litPixels > 4);
+                    reference = pixels;
+                    if (samples == 1)
+                        for (std::size_t i = 0; i < pixels.size(); i += 8)
+                            energy[linearRendering ? 0 : 1] += static_cast<float>(
+                                std::bit_cast<Eigen::half>(std::array{ pixels[i], pixels[i + 1] }));
+                }
+                else
+                    CHECK(litPixels == 0);
+            }
+            observer.setOrientation(Eigen::Quaterniond::Identity());
+            options.showStars = true;
             REQUIRE(scene.render(observer, universe, textures, options, target, error));
-            CHECK(scene.visibleGalaxyCount() == (scenario == 0 ? 1 : 0));
             std::vector<std::byte> pixels;
             REQUIRE(target.readPixels(pixels, error));
-            auto litPixels = [&]
-            {
-                unsigned int count = 0;
-                for (std::size_t i = 0; i < pixels.size(); i += 8)
-                    count += pixels[i] != std::byte{ 0 } || pixels[i + 1] != std::byte{ 0 };
-                return count;
-            }();
-            if (scenario == 0)
-            {
-                CHECK(litPixels > 4);
-                reference = pixels;
-            }
-            else
-                CHECK(litPixels == 0);
+            CHECK(pixels == reference);
+            options.showStars = false;
         }
-        observer.setOrientation(Eigen::Quaterniond::Identity());
-        options.showStars = true;
-        REQUIRE(scene.render(observer, universe, textures, options, target, error));
-        std::vector<std::byte> pixels;
-        REQUIRE(target.readPixels(pixels, error));
-        CHECK(pixels == reference);
-        options.showStars = false;
+        CHECK(context->healthy());
+        CHECK(context->takeErrors().empty());
     }
-    CHECK(context->healthy());
-    CHECK(context->takeErrors().empty());
+    CHECK(energy[1] > energy[0] * 3);
 }
 
 TEST_CASE("WebGPU constellation lines retain visibility colors observer transforms and fading")
@@ -3494,6 +3521,53 @@ TEST_CASE("WebGPU scene lighting retains a colored companion star when stars are
     CHECK(context->takeErrors().empty());
 }
 
+TEST_CASE("WebGPU legacy lighting preserves authored surface and texture values")
+{
+    PlanetFixture fixture;
+    TextureFixture assets;
+    auto* body = fixture.universe.findPath("Fixture/Planet", {}).body();
+    REQUIRE(body != nullptr);
+    auto& surface = body->getSurface();
+    surface.color = Color(0.5f, 0.5f, 0.5f);
+    surface.baseTexture = assets.create(fixture.textures,
+        { std::byte{ 128 }, std::byte{ 128 }, std::byte{ 128 }, std::byte{ 255 } });
+    Observer observer(std::make_shared<celestia::engine::ObserverSettings>());
+    observer.setPosition(body->getPosition(observer.getTime()).offsetKm(Eigen::Vector3d(0, 0, 4000)));
+    observer.setOrientation(Eigen::Quaterniond::Identity());
+    observer.setFOV(std::numbers::pi_v<float> / 4);
+    std::string error;
+    for (bool linearRendering : { true, false })
+    {
+        CAPTURE(linearRendering);
+        auto context = gpu::Context::create({}, error);
+        REQUIRE(context != nullptr);
+        context->setLinearRendering(linearRendering);
+        gpu::Scene scene(*context);
+        gpu::Scene::Options options;
+        options.showStars = false;
+        options.showPlanetPoints = false;
+        gpu::RenderTarget target(*context);
+        for (auto samples : { 1u, 4u })
+        for (bool textured : { false, true })
+        {
+            CAPTURE(samples);
+            CAPTURE(textured);
+            surface.appearanceFlags = Surface::Flags::Emissive;
+            if (textured)
+                surface.appearanceFlags |= Surface::Flags::ApplyBaseTexture;
+            REQUIRE(target.resize(65, 65, samples, error, wgpu::TextureFormat::RGBA8Unorm));
+            REQUIRE(scene.render(observer, fixture.universe, fixture.textures, options, target, error));
+            std::vector<std::byte> pixels;
+            REQUIRE(target.readPixels(pixels, error));
+            for (int channel = 0; channel < 3; ++channel)
+                CHECK(std::to_integer<int>(pixels[(32 * 65 + 32) * 4 + channel]) ==
+                      doctest::Approx(linearRendering ? 55 : 128).epsilon(0.03));
+        }
+        CHECK(context->healthy());
+        CHECK(context->takeErrors().empty());
+    }
+}
+
 TEST_CASE("WebGPU planetshine lights the night side from an offscreen reflector")
 {
     PlanetFixture fixture;
@@ -3532,6 +3606,11 @@ TEST_CASE("WebGPU planetshine lights the night side from an offscreen reflector"
         gpu::BodyPosition{ reflector, reflector->getPosition(observer.getTime()) }
     };
     ColorTemperatureTable colors(ColorTableType::Enhanced);
+    auto linear = gpu::bodyLighting(observer, *body, stars, reflectors, colors, 1, true, true, true);
+    auto legacy = gpu::bodyLighting(observer, *body, stars, reflectors, colors, 1, true, true, false);
+    REQUIRE(linear.count == 2);
+    REQUIRE(legacy.count == 2);
+    CHECK(legacy.lights[1].color[0] > linear.lights[1].color[0]);
     for (bool eligible : { true, false, true })
     {
         reflectors[0].illuminatesView = eligible;

@@ -239,9 +239,9 @@ struct Scene::Impl
         if (surface.baseTexture != util::TextureHandle::Invalid)
         {
             auto color = util::is_set(surface.appearanceFlags, ::Surface::Flags::BlendTexture)
-                ? surface.color.linearize(true) : Color(1.0f, 1.0f, 1.0f);
+                ? surface.color.linearize(context.linearRendering()) : Color(1.0f, 1.0f, 1.0f);
             material.diffuse = cmod::Color(color);
-            material.specular = cmod::Color(surface.specularColor.linearize(true));
+            material.specular = cmod::Color(surface.specularColor.linearize(context.linearRendering()));
             material.specularPower = surface.specularPower;
             material.setMap(cmod::TextureSemantic::DiffuseMap, surface.baseTexture);
             overrideMaterial = &material;
@@ -385,7 +385,7 @@ struct Scene::Impl
             return;
         double pixels = radius / (std::max(distance, radius) * pixelSize);
         float irradiance = star.getApparentIrradiance(astro::kilometersToLightYears(static_cast<float>(distance)));
-        float minimum = options.stars.minimumIrradiance();
+        float minimum = options.stars.minimumIrradiance(context.linearRendering());
         if (pixels <= 1 && irradiance <= minimum)
             return;
         RenderListEntry entry{};
@@ -509,7 +509,7 @@ struct Scene::Impl
                         star->getLuminosity(), sun, relative));
                 }
             }
-            float minimum = options.stars.minimumIrradiance();
+            float minimum = options.stars.minimumIrradiance(context.linearRendering());
             if (pixels <= 1 && irradiance <= minimum)
                 continue;
             RenderListEntry entry{};
@@ -756,7 +756,8 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
         {
             impl.bodyLights.emplace(entry.body,
                 bodyLighting(observer, *entry.body, impl.nearStars, impl.casters, impl.lightColors,
-                              options.tintSaturation, options.showPlanetshine, options.showEclipseShadows));
+                              options.tintSaturation, options.showPlanetshine, options.showEclipseShadows,
+                              impl.context.linearRendering()));
             impl.bodyLights.at(entry.body).ambientLight = options.ambientLight;
         }
     }

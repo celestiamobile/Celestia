@@ -23,6 +23,7 @@
 #include <celmath/geomutil.h>
 
 #include "rendertarget.h"
+#include "context.h"
 
 namespace celestia::render::webgpu
 {
@@ -43,7 +44,7 @@ BodyPoints::draw(const Observer& observer, const Body& body, float irradiance,
     }
     if (!body.isVisibleAsPoint())
         return true;
-    auto color = body.getSurface().color.linearize(true);
+    auto color = body.getSurface().color.linearize(m_context.linearRendering());
     float maxColor = color.toVector3().maxCoeff();
     if (maxColor <= 0)
         return true;
@@ -133,7 +134,8 @@ BodyPoints::drawPoint(const Observer& observer, const Eigen::Vector3f& position,
         return m_legacy.draw(pass, points, glows, projection, options.style == StarStyle::PointStars, target, error);
     }
     float scale = detail::psfPeakRadianceScale(options.pointRadius, options.exposure, options.atmosphereBrightness);
-    float minimum = detail::psfMinimumIrradiance(scale, astro::LOWEST_IRRADIATION_SRGB * options.dimClipFactor);
+    float minimum = detail::psfMinimumIrradiance(scale,
+        (m_context.linearRendering() ? astro::LOWEST_IRRADIATION_SRGB : astro::LOWEST_IRRADIATION) * options.dimClipFactor);
     float dimmed = detail::psfSoftClip(irradiance, minimum);
     if (dimmed <= 0)
         return true;
@@ -156,7 +158,8 @@ BodyPoints::drawPoint(const Observer& observer, const Eigen::Vector3f& position,
     parameters.pointRadius = options.pointRadius;
     parameters.pointScale = options.pointScale;
     parameters.optimization = options.optimization;
-    parameters.minimumRadiance = astro::LOWEST_IRRADIATION_SRGB;
+    parameters.minimumRadiance = m_context.linearRendering() ? astro::LOWEST_IRRADIATION_SRGB :
+                                                             astro::LOWEST_IRRADIATION;
     float fade = detail::psfPointFade(discSize, options.pointRadius, options.pointScale);
     instance.peakRadiance *= fade;
     if (fade > 0 && !m_field.draw(pass, std::span(&instance, 1), parameters, StarField::Mode::Point, error))

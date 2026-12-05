@@ -371,6 +371,7 @@ VirtualTexture::create(Context& context, engine::ResourceSystem& system,
     impl->nodes[0].atlas[2] = 1;
     impl->nodes[0].rectangle[0] = options.addressU == wgpu::AddressMode::ClampToEdge ? 1.0f : 0.0f;
     impl->nodes[0].rectangle[1] = options.addressV == wgpu::AddressMode::ClampToEdge ? 1.0f : 0.0f;
+    impl->nodes[0].storage[3] = options.anisotropy;
     impl->entries.resize(3);
     impl->entries[1].address = { 0, 0, 0 };
     impl->entries[2].address = { 0, 1, 0 };

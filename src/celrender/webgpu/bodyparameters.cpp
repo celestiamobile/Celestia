@@ -199,11 +199,11 @@ eclipseParameters(const Observer& observer, const Body& receiver, std::span<cons
 BodyLighting
 bodyLighting(const Observer& observer, const Body& body, std::span<const Star* const> stars,
               std::span<const BodyPosition> bodies, const ColorTemperatureTable& colors,
-              float saturation, bool planetshine, bool eclipses)
+              float saturation, bool planetshine, bool eclipses, bool linearRendering)
 {
     auto origin = body.getPosition(observer.getTime());
     std::vector<LightSource> sources;
-    engine::setupLightSources(stars, origin, observer.getTime(), sources, saturation, colors, true);
+    engine::setupLightSources(stars, origin, observer.getTime(), sources, saturation, colors, linearRendering);
     std::vector<SecondaryIlluminator> secondary;
     if (planetshine)
     {
@@ -219,7 +219,7 @@ bodyLighting(const Observer& observer, const Body& body, std::span<const Star* c
     }
     LightingState state;
     engine::setupObjectLighting(sources, secondary, Eigen::Quaternionf::Identity(), Eigen::Vector3f::Ones(),
-                                 Eigen::Vector3f::Zero(), true, state, true);
+                                 Eigen::Vector3f::Zero(), true, state, linearRendering);
     BodyLighting result;
     result.count = state.nLights;
     for (unsigned int i = 0; i < state.nLights; ++i)

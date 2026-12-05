@@ -291,7 +291,7 @@ Annotations::render(const Observer& observer, std::span<const engine::DepthBuffe
             x = std::round(x);
         if (std::abs(std::round(y) - y) < 0.001f)
             y = std::round(y);
-        auto rgba = label.color.linearize(true).toVector4();
+        auto rgba = label.color.linearize(impl.context.linearRendering()).toVector4();
         if (item.marker.has_value())
         {
             if (!flushText())

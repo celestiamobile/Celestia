@@ -37,7 +37,7 @@ struct SkyLines::Impl
     void addChain(std::span<const Eigen::Vector3f> chain, const Eigen::Vector3f& eye,
                    const Color& color, float opacity, bool closed = false)
     {
-        auto rgb = color.linearize(true).toVector3();
+        auto rgb = color.linearize(context.linearRendering()).toVector3();
         for (std::size_t i = 1; i < chain.size() + (closed ? 1 : 0); ++i)
         {
             Eigen::Vector3f a = chain[i - 1] - eye;
@@ -106,7 +106,7 @@ struct SkyLines::Impl
                 y -= text->height() * 0.5f;
             else if (label.vertical == engine::LabelVerticalAlignment::Top)
                 y -= text->height();
-            auto rgb = label.color.linearize(true).toVector3();
+            auto rgb = label.color.linearize(context.linearRendering()).toVector3();
             runs.push_back({ label.text, { x + offset, y },
                              { rgb.x(), rgb.y(), rgb.z(), label.color.alpha() }, alignment });
         }

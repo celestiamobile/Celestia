@@ -294,7 +294,7 @@ struct OverlayRenderer::Impl
         };
         if (rect.type == Rect::Type::BorderOnly)
         {
-            auto color = rect.colors[0].linearize(true).toVector4();
+            auto color = rect.colors[0].linearize(context.linearRendering()).toVector4();
             std::array<LineSegment, 4> lines;
             for (std::size_t i = 0; i < lines.size(); ++i)
             {
@@ -332,7 +332,7 @@ struct OverlayRenderer::Impl
                 auto color = command.color;
                 if (rect.hasColors)
                 {
-                    auto rgba = rect.colors[i].linearize(true).toVector4();
+                    auto rgba = rect.colors[i].linearize(context.linearRendering()).toVector4();
                     std::copy_n(rgba.data(), 4, color.begin());
                 }
                 vertices[i] = { { positions[i].x(), positions[i].y(), 0 }, { 0, 0, 1 }, uv[i], color };
@@ -404,6 +404,7 @@ OverlayRenderer::loadTexture(const std::filesystem::path& path, Texture::Address
     }
     Texture2D::Options options;
     options.mipmaps = mipmaps == Texture::DefaultMipMaps;
+    options.sRGB = m_impl->context.linearRendering();
     options.addressU = options.addressV = address == Texture::Wrap ? wgpu::AddressMode::Repeat : wgpu::AddressMode::ClampToEdge;
     auto texture = uploadImage(m_impl->context, *image, options, error);
     if (texture == nullptr)
@@ -430,6 +431,7 @@ OverlayRenderer::createImageOverlay(const std::filesystem::path& filename) const
     {
         Texture2D::Options options;
         options.mipmaps = false;
+        options.sRGB = m_impl->context.linearRendering();
         options.addressU = options.addressV = wgpu::AddressMode::ClampToEdge;
         texture = uploadImage(m_impl->context, *image, options, error);
     }
@@ -573,7 +575,7 @@ OverlayRenderer::setColor(float r, float g, float b, float a)
         m_impl->fail("Invalid WebGPU overlay color.");
         return;
     }
-    auto linear = Color(r, g, b, a).linearize(true).toVector4();
+    auto linear = Color(r, g, b, a).linearize(m_impl->context.linearRendering()).toVector4();
     std::copy_n(linear.data(), 4, m_impl->color.begin());
 }
 

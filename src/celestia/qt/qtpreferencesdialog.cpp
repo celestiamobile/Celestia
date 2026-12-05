@@ -258,10 +258,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
             ui.sRGBRenderingCombo->setCurrentIndex(0);
         else
             ui.sRGBRenderingCombo->setCurrentIndex(settings.value("sRGBRendering").toBool() ? 1 : 2);
-#ifdef CELESTIA_WEBGPU_QT
-        ui.sRGBRenderingCombo->setCurrentIndex(1);
-        ui.sRGBRenderingCombo->setEnabled(false);
-#endif
     }
     {
         QSignalBlocker blocker(ui.toneMappingCombo);

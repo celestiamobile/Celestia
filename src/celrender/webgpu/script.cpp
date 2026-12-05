@@ -154,7 +154,7 @@ bool ScriptPipeline::draw(Graphics::Primitive primitive, std::span<const Graphic
             return false;
         }
         std::ranges::transform(rgba, rgba.begin(), [](float v) { return std::clamp(v, 0.0f, 1.0f); });
-        auto linear = Color(rgba[0], rgba[1], rgba[2], rgba[3]).linearize(true).toVector4();
+        auto linear = Color(rgba[0], rgba[1], rgba[2], rgba[3]).linearize(m_context.linearRendering()).toVector4();
         std::copy_n(linear.data(), 4, rgba.begin());
         Eigen::Vector4f position = parameters.transform * Eigen::Vector4f(value.x, value.y, 0, 1);
         if (!position.allFinite())

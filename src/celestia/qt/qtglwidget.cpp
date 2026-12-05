@@ -229,7 +229,7 @@ CelestiaGlWidget::initializeGL()
 #ifdef CELESTIA_WEBGPU_QT
     webgpu = std::make_unique<WebGpuWidgetRenderer>(*appCore);
     std::string error;
-    if (!webgpu->initialize(winId(), static_cast<engine::TextureResolution>(textureResolution), error))
+    if (!webgpu->initialize(winId(), static_cast<engine::TextureResolution>(textureResolution), error, sRGBOverride))
     {
         renderFailed = true;
         QMessageBox::critical(this, "Celestia WebGPU", QString::fromStdString(error));

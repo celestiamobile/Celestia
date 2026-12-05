@@ -221,7 +221,8 @@ public:
     metrics.textScaleFactor = _core->getTextScaleFactor();
     metrics.layoutDirection = _core->getLayoutDirection();
     if (!_renderer->render(metrics, _failure) ||
-        _surface->present(_renderer->output().colorView(), _failure) == gpu::Surface::PresentResult::Error)
+        _surface->present(_renderer->output().colorView(), _renderer->outputMapping(), _failure) ==
+            gpu::Surface::PresentResult::Error)
     {
         [self reportFailure];
         return;

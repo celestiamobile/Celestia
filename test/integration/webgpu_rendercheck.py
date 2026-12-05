@@ -84,6 +84,7 @@ def main():
     parser.add_argument("--scenes", nargs="+", choices=SCENES + DIAGNOSTIC_SCENES, default=SCENES)
     parser.add_argument("--sizes", nargs="+", type=int, default=[512])
     parser.add_argument("--samples", nargs="+", type=int, choices=[1, 4], default=[4])
+    parser.add_argument("--lighting", choices=["linear", "legacy"], default="linear")
     parser.add_argument("--frames", type=int, default=0,
                         help="Measured frames per run; zero captures without benchmarking.")
     parser.add_argument("--warmup", type=int, default=180)
@@ -133,7 +134,8 @@ def main():
                     for backend in order:
                         prefix = output / f"{backend}-{scene}-{size}-{samples}x-run{run + 1}"
                         command = [str(binary), backend, str(data), scene, str(prefix),
-                                   str(size), str(samples), str(args.frames), str(args.warmup), str(args.in_flight)]
+                                   str(size), str(samples), str(args.frames), str(args.warmup), str(args.in_flight),
+                                   args.lighting]
                         with prefix.with_suffix(".log").open("w") as log:
                             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                                                     check=False)

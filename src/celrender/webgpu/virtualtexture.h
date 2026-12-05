@@ -27,6 +27,7 @@ struct VirtualTextureNode
     std::array<std::uint32_t, 4> children{};
     std::array<float, 4> rectangle{};
     std::array<float, 4> atlas{};
+    // Layer, tile width/height; node 0 uses the last component for configured anisotropy.
     std::array<std::uint32_t, 4> storage{};
 };
 

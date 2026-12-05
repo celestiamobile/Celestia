@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <optional>
 
 #include <celengine/texmanager.h>
 
@@ -21,6 +22,7 @@ namespace celestia::render::webgpu
 
 class Context;
 class RenderTarget;
+struct DisplayMapping;
 
 class CoreRenderer
 {
@@ -40,10 +42,12 @@ public:
     CoreRenderer(const CoreRenderer&) = delete;
     CoreRenderer& operator=(const CoreRenderer&) = delete;
 
-    bool initialize(engine::TextureResolution, std::string& error);
+    bool initialize(engine::TextureResolution, std::string& error,
+                    std::optional<bool> linearRendering = std::nullopt);
     bool render(const WindowMetrics&, std::string& error);
     void setSelectionAnnotationsEnabled(bool);
     const RenderTarget& output() const;
+    DisplayMapping outputMapping() const;
     const Statistics& statistics() const;
 
 private:

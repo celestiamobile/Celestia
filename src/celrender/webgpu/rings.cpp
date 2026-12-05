@@ -19,6 +19,7 @@
 #include <celengine/observer.h>
 
 #include "bodyparameters.h"
+#include "context.h"
 #include "mesh.h"
 #include "rendertarget.h"
 #include "texturecache.h"
@@ -143,7 +144,7 @@ RingRenderer::draw(const Observer& observer, const Body& body, const engine::Tex
                              static_cast<float>(rings->outerRadius / radius) };
     parameters.ringHalf = half == Half::All ? 0.0f : half == Half::Near ? 1.0f : -1.0f;
     parameters.ringSplitRadius = half == Half::All ? 1.0f : static_cast<float>(splitRadiusKm / radius);
-    const auto color = rings->color.linearize(true);
+    const auto color = rings->color.linearize(impl.context.linearRendering());
     parameters.diffuseColor = { color.red(), color.green(), color.blue(), color.alpha() };
     const auto* texture = impl.textures->find(paths, rings->texture, true, error, true);
     if (texture != nullptr && texture->pending())

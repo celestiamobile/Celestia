@@ -10,6 +10,7 @@
 #include <memory>
 #include <map>
 #include <string>
+#include <optional>
 
 #include <QImage>
 #include <QtGui/qwindowdefs.h>
@@ -27,7 +28,8 @@ class WebGpuWidgetRenderer
 public:
     explicit WebGpuWidgetRenderer(CelestiaCore&);
     ~WebGpuWidgetRenderer();
-    bool initialize(WId, engine::TextureResolution, std::string& error);
+    bool initialize(WId, engine::TextureResolution, std::string& error,
+                    std::optional<bool> linearRendering = std::nullopt);
     bool render(const WindowMetrics&, double devicePixelRatio, std::string& error);
     QImage grabFramebuffer(std::string& error);
     void getInfo(std::map<std::string, std::string>&) const;

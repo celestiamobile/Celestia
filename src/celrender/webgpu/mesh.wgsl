@@ -90,11 +90,7 @@ fn virtualNode(map: u32, index: u32) -> VirtualTextureNode {
     }
 }
 
-fn sampleMapped(image: texture_2d_array<f32>, imageFiltering: sampler, map: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-    if (meshVirtualMaps() & (1u << map)) == 0u {
-        return textureSampleGrad(image, imageFiltering, uv, 0, dx, dy);
-    }
-    let coordinate = virtualCoordinate(uv, virtualNode(map, 0u));
+fn virtualResident(map: u32, coordinate: vec2f) -> VirtualTextureNode {
     var index = 1u + u32(coordinate.x >= 0.5);
     var resident = VirtualTextureNode(vec4u(0), vec4f(0), vec4f(0), vec4u(0));
     for (var level = 0u; level < 31u; level++) {
@@ -109,7 +105,30 @@ fn sampleMapped(image: texture_2d_array<f32>, imageFiltering: sampler, map: u32,
         }
         index = child;
     }
-    return sampleVirtualNode(image, imageFiltering, resident, coordinate, dx, dy);
+    return resident;
+}
+
+fn sampleMapped(image: texture_2d_array<f32>, imageFiltering: sampler, map: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
+    if (meshVirtualMaps() & (1u << map)) == 0u {
+        return textureSampleGrad(image, imageFiltering, uv, 0, dx, dy);
+    }
+    let metadata = virtualNode(map, 0u);
+    let coordinate = virtualCoordinate(uv, metadata);
+    let resident = virtualResident(map, coordinate);
+    let limit = clamp(metadata.storage.w, 1u, 16u);
+    if limit == 1u || resident.atlas.z == 0.0 {
+        return sampleVirtualNode(image, imageFiltering, resident, coordinate, dx, dy);
+    }
+    let footprint = virtualFootprint(resident, dx, dy, limit);
+    var color = vec4f(0);
+    for (var tap = 0u; tap < footprint.taps; tap++) {
+        let offset = (f32(tap) + 0.5) / f32(footprint.taps) - 0.5;
+        let location = virtualCoordinate(uv + footprint.axis * offset, metadata);
+        // Resolve every tap: clamping the footprint to its center tile loses neighbors and fallback.
+        color += sampleVirtualNode(image, imageFiltering, virtualResident(map, location),
+                                   location, footprint.dx, footprint.dy);
+    }
+    return color / f32(footprint.taps);
 }
 
 fn direction(value: vec3f) -> vec3f {

@@ -147,7 +147,7 @@ EllipsoidRenderer::drawStar(const Observer& observer, const Star& star, const en
     if (star.getTexture() == util::TextureHandle::Invalid || texture->pending())
     {
         ColorTemperatureTable colors(ColorTableType::SunWhite);
-        auto color = colors.lookupColor(star.getTemperature()).linearize(true);
+        auto color = colors.lookupColor(star.getTemperature()).linearize(impl.context.linearRendering());
         parameters.diffuseColor = { color.red(), color.green(), color.blue(), 1 };
     }
     parameters.lighting = LitMeshPipeline::Parameters::Lighting::Star;
@@ -191,7 +191,7 @@ EllipsoidRenderer::draw(const Observer& observer, const Body& body, const engine
         return false;
     if (!textured || texture->pending() || util::is_set(surface.appearanceFlags, ::Surface::Flags::BlendTexture))
     {
-        const auto color = surface.color.linearize(true);
+        const auto color = surface.color.linearize(impl.context.linearRendering());
         parameters.diffuseColor = { color.red(), color.green(), color.blue(), 1 };
     }
     parameters.lunarLambert = surface.lunarLambert;
@@ -242,7 +242,7 @@ EllipsoidRenderer::draw(const Observer& observer, const Body& body, const engine
     }
     if (util::is_set(surface.appearanceFlags, ::Surface::Flags::SpecularReflection))
     {
-        const auto color = surface.specularColor.linearize(true);
+        const auto color = surface.specularColor.linearize(impl.context.linearRendering());
         parameters.specularColor = { color.red(), color.green(), color.blue() };
         parameters.specularPower = surface.specularPower;
         maps.specularInDiffuseAlpha = textured && maps.specular == nullptr &&
@@ -359,7 +359,7 @@ EllipsoidRenderer::drawLegacyAtmosphere(const Observer& observer, const Body& bo
     Eigen::Vector3f light = observer.getOrientationf().conjugate() * lightView;
     bool lit = !util::is_set(body.getSurface().appearanceFlags, ::Surface::Flags::Emissive);
     impl.legacyGeometry.compute(normalized, true, (relative / radius).cast<float>(), orientation,
-        body.getSemiAxes() / radius, light, std::min(thickness, 1000.0f), lit, true);
+        body.getSemiAxes() / radius, light, std::min(thickness, 1000.0f), lit, impl.context.linearRendering());
     const auto& source = impl.legacyGeometry;
     std::vector<MeshVertex> vertices;
     vertices.reserve(source.vertices.size());
