@@ -2835,11 +2835,17 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     return true;
 }
 
+void CelestiaCore::setFontProvider(std::shared_ptr<celestia::font::Provider> provider)
+{
+    renderer->setFontProvider(std::move(provider));
+}
+
 static std::shared_ptr<TextureFont>
 LoadFontHelper(const Renderer* renderer,
                const std::filesystem::path& configPath,
                const char* defaultKey,
-               const std::filesystem::path& defaultPath)
+               const std::filesystem::path& defaultPath,
+               bool bold = false)
 {
     if (!configPath.empty())
     {
@@ -2850,6 +2856,14 @@ LoadFontHelper(const Renderer* renderer,
         {
             return font;
         }
+    }
+
+    if (renderer->getFontProvider())
+    {
+        int index = 0;
+        int size = TextureFont::kDefaultSize;
+        ParseFontName(defaultPath, index, size);
+        return LoadSystemTextureFont(renderer, size, bold);
     }
 
     // Reading default font as fallback
@@ -2954,7 +2968,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     else
         std::cout << _("Error loading font; text will not be visible.\n");
 
-    if (auto titleFont = LoadFontHelper(renderer, config->fonts.titleFont, N_("DEFAULT_TITLE_FONT"), "NotoSans-Bold.ttf,15");
+    if (auto titleFont = LoadFontHelper(renderer, config->fonts.titleFont, N_("DEFAULT_TITLE_FONT"), "NotoSans-Bold.ttf,15", true);
         titleFont != nullptr)
     {
         hud->titleFont(titleFont);

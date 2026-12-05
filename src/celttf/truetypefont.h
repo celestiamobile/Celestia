@@ -23,6 +23,11 @@ class TextureFont;
 std::shared_ptr<TextureFont>
 LoadTextureFont(const Renderer*, const std::filesystem::path&, std::optional<int> index = std::nullopt, std::optional<int> size = std::nullopt);
 
+std::shared_ptr<TextureFont>
+LoadSystemTextureFont(const Renderer*, int size, bool bold = false);
+
+std::filesystem::path ParseFontName(const std::filesystem::path&, int& index, int& size);
+
 struct TextureFontPrivate;
 class TextureFont
 {
@@ -54,10 +59,12 @@ public:
     void unbind();
     void flush();
     bool update();
+    bool expectsLogicalText() const;
 
 private:
     std::unique_ptr<TextureFontPrivate> impl;
 
     friend std::shared_ptr<TextureFont>
     LoadTextureFont(const Renderer*, const std::filesystem::path&, std::optional<int>, std::optional<int>);
+    friend std::shared_ptr<TextureFont> LoadSystemTextureFont(const Renderer*, int, bool);
 };
