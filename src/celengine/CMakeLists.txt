@@ -6,9 +6,14 @@ set(CELENGINE_SOURCES
   atmosphere.cpp
   atmosphere.h
   axisarrow.cpp
+  axisarrowgeometry.cpp
   axisarrow.h
   body.cpp
   body.h
+  bodylabels.cpp
+  bodylabels.h
+  bodyvisibility.cpp
+  bodyvisibility.h
   boundaries.cpp
   boundaries.h
   category.cpp
@@ -21,6 +26,7 @@ set(CELENGINE_SOURCES
   constellation.h
   curveplot.cpp
   curveplot.h
+  curveplotgl.cpp
   deepskyobj.cpp
   deepskyobj.h
   depthpartition.cpp
@@ -35,6 +41,7 @@ set(CELENGINE_SOURCES
   dsooctree.h
   dsorenderer.cpp
   dsorenderer.h
+  dsophotometry.h
   fisheyeprojectionmode.cpp
   fisheyeprojectionmode.h
   frame.cpp
@@ -57,6 +64,8 @@ set(CELENGINE_SOURCES
   glshader.h
   glsupport.cpp
   glsupport.h
+  labelalignment.h
+  lightenv.cpp
   lightenv.h
   location.cpp
   location.h
@@ -64,6 +73,8 @@ set(CELENGINE_SOURCES
   lodspheremesh.h
   marker.cpp
   marker.h
+  markergeometry.cpp
+  markergeometry.h
   meshmanager.cpp
   meshmanager.h
   modelgeometry.cpp
@@ -80,6 +91,8 @@ set(CELENGINE_SOURCES
   opencluster.cpp
   opencluster.h
   orbitsampler.h
+  orbitplot.cpp
+  orbitplot.h
   overlay.cpp
   overlay.h
   imageoverlay.cpp
@@ -101,6 +114,8 @@ set(CELENGINE_SOURCES
   projectionmode.h
   rectangle.h
   referencemark.h
+  referencemarkgeometry.cpp
+  referencemarkgeometry.h
   rendcontext.cpp
   rendcontext.h
   render.cpp
@@ -117,6 +132,7 @@ set(CELENGINE_SOURCES
   rotationmanager.cpp
   rotationmanager.h
   selection.cpp
+  scriptgraphics.h
   selection.h
   shadermanager.cpp
   shadermanager.h
@@ -124,6 +140,8 @@ set(CELENGINE_SOURCES
   simulation.cpp
   simulation.h
   skygrid.h
+  skylabels.cpp
+  skylabels.h
   solarsys.cpp
   solarsys.h
   spheremesh.cpp
@@ -132,6 +150,8 @@ set(CELENGINE_SOURCES
   starbrowser.h
   starcolors.cpp
   starcolors.h
+  startexture.cpp
+  startexture.h
   star.cpp
   star.h
   stardb.cpp
@@ -168,9 +188,12 @@ set(CELENGINE_SOURCES
   viewporteffect.cpp
   virtualtex.cpp
   virtualtex.h
+  virtualtexturelayout.cpp
+  virtualtexturelayout.h
   visibleregion.cpp
   visibleregion.h
   warpmesh.cpp
+  warpmeshgl.cpp
   warpmesh.h
 )
 

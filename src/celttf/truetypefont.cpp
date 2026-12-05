@@ -8,6 +8,7 @@
 // of the License, or (at your option) any later version.
 
 #include "truetypefont.h"
+#include "fontatlas.h"
 
 #include <algorithm>
 #include <array>
@@ -32,8 +33,6 @@
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
 #include <celutil/utf8.h>
-#include <ft2build.h>
-#include FT_FREETYPE_H
 
 #define DUMP_TEXTURE 0
 
@@ -51,29 +50,6 @@ namespace util = celestia::util;
 namespace
 {
 
-struct Glyph
-{
-    FT_ULong ch;
-
-    int ax; // advance.x
-    int ay; // advance.y
-
-    unsigned int bw; // bitmap.width;
-    unsigned int bh; // bitmap.height;
-
-    int bl; // bitmap_left;
-    int bt; // bitmap_top;
-
-    float tx; // x offset of glyph in texture coordinates
-    float ty; // y offset of glyph in texture coordinates
-};
-
-struct UnicodeBlock
-{
-    FT_ULong first;
-    FT_ULong last;
-};
-
 struct FontDescriptor
 {
     std::filesystem::path path;
@@ -89,12 +65,6 @@ struct FontMetrics
     int maxDescent;
 };
 
-constexpr Glyph g_badGlyph = { 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f };
-constexpr auto INVALID_POS = static_cast<std::size_t>(-1);
-
-FT_Face
-LoadFontFace(FT_Library ft, const std::filesystem::path &path, int index, int size, int dpi);
-
 } // end unnamed namespace
 
 struct TextureFontPrivate
@@ -107,13 +77,7 @@ struct TextureFontPrivate
     static constexpr GLuint TexCoordLocation = 3;
     static constexpr GLuint TexSizeLocation = 4;
 
-    struct FontInstance
-    {
-        Eigen::Vector2f position;
-        Eigen::Vector2f size;
-        Eigen::Vector2f texCoord;
-        Eigen::Vector2f texSize;
-    };
+    using FontInstance = celestia::ttf::GlyphInstance;
 
     static_assert(std::is_standard_layout_v<FontInstance>);
 
@@ -128,41 +92,19 @@ struct TextureFontPrivate
     std::pair<float, float> render(std::u16string_view line, float x, float y);
 
     bool                       loadFont(const std::filesystem::path &filename, int index, int size);
-    void                       buildAtlas();
-    void                       computeTextureSize();
-    bool                       loadGlyphInfo(FT_ULong /*ch*/, Glyph & /*c*/) const;
-    void                       initCommonGlyphs();
-    int                        getCommonGlyphsCount();
-    const Glyph &              getGlyph(std::int32_t /*ch*/, char16_t /*fallback*/);
-    const Glyph &              getGlyph(FT_ULong /* ch */);
-    [[nodiscard]] std::size_t  toPos(FT_ULong /*ch*/) const;
-    void                       optimize();
+    bool                       prepareGlyphs(std::u16string_view);
     CelestiaGLProgram         *getProgram();
     void                       flush();
 
     const Renderer    *m_renderer;
     CelestiaGLProgram *m_prog{ nullptr };
 
-    FT_Face m_face{ nullptr }; // font face
-
     FontDescriptor m_descriptor;
     FontMetrics m_metrics;
 
-    int m_texWidth{ 0 };
-    int m_texHeight{ 0 };
-
-    std::unique_ptr<ImageTexture> m_tex; // texture object
-
-    std::vector<Glyph> m_glyphs; // character information
-
-    static constexpr std::array<UnicodeBlock, 2> s_unicodeBlocks
-    {
-        UnicodeBlock{ 0x0020, 0x007e }, // Basic Latin
-        UnicodeBlock{ 0x03b1, 0x03cf }, // Lowercase Greek
-    };
-
-    int m_commonGlyphsCount{ 0 };
-    int m_inserted{ 0 };
+    std::unique_ptr<ImageTexture> m_tex;
+    std::unique_ptr<celestia::ttf::FontAtlas> m_atlas;
+    std::uint64_t m_revision{ 0 };
 
     Eigen::Matrix4f m_projection;
     Eigen::Matrix4f m_modelView;
@@ -230,313 +172,65 @@ TextureFontPrivate::TextureFontPrivate(const Renderer *renderer) : m_renderer(re
         offsetof(FontInstance, texSize));
 }
 
-TextureFontPrivate::~TextureFontPrivate()
+TextureFontPrivate::~TextureFontPrivate() = default;
+
+bool
+TextureFontPrivate::loadFont(const std::filesystem::path& filename, int index, int size)
 {
-    if (m_face != nullptr)
-        FT_Done_Face(m_face);
+    std::string error;
+    float scale = m_renderer->getTextScaleFactor();
+    int dpi = m_renderer->getScreenDpi();
+    m_atlas = celestia::ttf::FontAtlas::create(filename, index, size, dpi, scale, gl::maxTextureSize, error);
+    if (m_atlas == nullptr)
+    {
+        GetLogger()->error("{}\n", error);
+        return false;
+    }
+    m_descriptor = { filename, index, size, scale, dpi };
+    m_metrics = { m_atlas->ascent(), m_atlas->descent() };
+    return prepareGlyphs({});
 }
 
 bool
-TextureFontPrivate::loadGlyphInfo(FT_ULong ch, Glyph &c) const
+TextureFontPrivate::prepareGlyphs(std::u16string_view text)
 {
-    FT_GlyphSlot g = m_face->glyph;
-    if (FT_Load_Char(m_face, ch, FT_LOAD_RENDER) != 0)
+    std::string error;
+    if (!m_atlas->prepare(text, error))
     {
-        c.ch = 0;
+        GetLogger()->error("{}\n", error);
         return false;
     }
-
-    c.ch = ch;
-    c.ax = g->advance.x >> 6;
-    c.ay = g->advance.y >> 6;
-    c.bw = g->bitmap.width;
-    c.bh = g->bitmap.rows;
-    c.bl = g->bitmap_left;
-    c.bt = g->bitmap_top;
+    if (m_revision != m_atlas->revision())
+    {
+        flush();
+        m_tex = std::make_unique<ImageTexture>(m_atlas->image(), Texture::EdgeClamp, Texture::NoMipMaps);
+        m_tex->bind();
+        m_revision = m_atlas->revision();
+    }
     return true;
 }
 
-void
-TextureFontPrivate::initCommonGlyphs()
-{
-    if (!m_glyphs.empty())
-        return;
-
-    m_glyphs.reserve(256);
-
-    for (auto const &block : s_unicodeBlocks)
-    {
-        for (FT_ULong ch = block.first, e = block.last; ch <= e; ch++)
-        {
-            Glyph c;
-            if (!loadGlyphInfo(ch, c))
-                GetLogger()->warn("Loading character {:x} failed!\n", static_cast<unsigned>(ch));
-            m_glyphs.push_back(c); // still pushing empty
-        }
-    }
-}
-
-void
-TextureFontPrivate::computeTextureSize()
-{
-    int roww = 0;
-    int rowh = 0;
-    int w    = 0;
-    int h    = 0;
-
-    // Find minimum size for a texture holding all visible ASCII characters
-    for (const auto &c : m_glyphs)
-    {
-        if (c.ch == 0) continue; // skip bad glyphs
-
-        if (roww + static_cast<int>(c.bw) + 1 >= celestia::gl::maxTextureSize)
-        {
-            w = std::max(w, roww);
-            h += rowh;
-            roww = 0;
-            rowh = 0;
-        }
-        roww += c.bw + 1;
-        rowh = std::max(rowh, static_cast<int>(c.bh));
-    }
-
-    w = std::max(w, roww);
-    h += rowh;
-
-    m_texWidth  = w;
-    m_texHeight = h;
-}
-
-bool
-TextureFontPrivate::loadFont(const std::filesystem::path &filename, int index, int size)
-{
-    assert(m_face == nullptr);
-
-    // Init FreeType library
-    static FT_Library ftlib = nullptr;
-    if (ftlib == nullptr && FT_Init_FreeType(&ftlib) != 0)
-    {
-        GetLogger()->error("Could not init freetype library\n");
-        return false;
-    }
-
-    float scale     = m_renderer->getTextScaleFactor();
-    int   screenDpi = m_renderer->getScreenDpi();
-    auto  face      = LoadFontFace(ftlib, filename,
-                                   index,
-                                   static_cast<int>(scale * static_cast<float>(size)),
-                                   screenDpi);
-    if (face == nullptr)
-        return false;
-
-    m_face = face;
-    m_descriptor.path = filename;
-    m_descriptor.index = index;
-    m_descriptor.size = size;
-    m_descriptor.scale = scale;
-    m_descriptor.screenDpi = screenDpi;
-
-    buildAtlas();
-
-    m_metrics.maxAscent = static_cast<int>(face->size->metrics.ascender >> 6);
-    m_metrics.maxDescent = static_cast<int>(-face->size->metrics.descender >> 6);
-    return true;
-}
-
-void
-TextureFontPrivate::buildAtlas()
-{
-    initCommonGlyphs();
-    computeTextureSize();
-
-    // Create an image that will be used to hold all glyphs
-    auto img = std::make_unique<Image>(PixelFormat::Luminance, m_texWidth, m_texHeight);
-
-    // Paste all glyph bitmaps into the texture, remembering the offset
-    int ox = 0;
-    int oy = 0;
-    int rowh = 0;
-
-    FT_GlyphSlot g = m_face->glyph;
-    for (auto &c : m_glyphs)
-    {
-        if (c.ch == 0)
-            continue; // skip bad glyphs
-
-        if (FT_Load_Char(m_face, c.ch, FT_LOAD_RENDER) != 0)
-        {
-            GetLogger()->warn("Loading character {:x} failed!\n", static_cast<unsigned>(c.ch));
-            c.ch = 0;
-            continue;
-        }
-
-        // compute subimage position
-        if (ox + int(g->bitmap.width) > int(m_texWidth))
-        {
-            oy += rowh;
-            rowh = 0;
-            ox   = 0;
-        }
-
-        // copy glyph image to the destination image
-        auto bitmapRows = static_cast<int>(g->bitmap.rows);
-        for (int y = 0; y < bitmapRows; y++)
-        {
-            std::byte *dst = img->getPixelRow(oy + y) + ox * img->getComponents();
-            const unsigned char *src = g->bitmap.buffer + y * g->bitmap.width;
-            std::memcpy(dst, src, g->bitmap.width);
-        }
-
-        c.tx = static_cast<float>(ox) / static_cast<float>(m_texWidth);
-        c.ty = static_cast<float>(oy) / static_cast<float>(m_texHeight);
-
-        rowh = std::max(rowh, static_cast<int>(g->bitmap.rows));
-        ox += g->bitmap.width + 1;
-    }
-
-    m_tex = std::make_unique<ImageTexture>(*img, Texture::EdgeClamp, Texture::NoMipMaps);
-}
-
-int
-TextureFontPrivate::getCommonGlyphsCount()
-{
-    if (m_commonGlyphsCount == 0)
-    {
-        for (auto const &block : s_unicodeBlocks)
-            m_commonGlyphsCount += (block.last - block.first + 1);
-    }
-    return m_commonGlyphsCount;
-}
-
-std::size_t
-TextureFontPrivate::toPos(FT_ULong ch) const
-{
-    std::size_t pos = 0;
-
-    if (ch > s_unicodeBlocks.back().last)
-        return INVALID_POS;
-
-    for (const auto &r : s_unicodeBlocks)
-    {
-        if (ch < r.first)
-            return INVALID_POS;
-
-        if (ch <= r.last)
-            return pos + ch - r.first;
-
-        pos += r.last - r.first + 1;
-    }
-    return INVALID_POS;
-}
-
-const Glyph &
-TextureFontPrivate::getGlyph(std::int32_t ch, char16_t fallback)
-{
-    if (ch >= 0 && ch < 0x110000)
-    {
-        auto ulch = static_cast<FT_ULong>(ch);
-        const Glyph& g = getGlyph(ulch);
-        if (g.ch == ulch)
-            return g;
-    }
-
-    return getGlyph(static_cast<FT_ULong>(fallback));
-}
-
-const Glyph &
-TextureFontPrivate::getGlyph(FT_ULong ch)
-{
-    if (auto pos = toPos(ch); pos != INVALID_POS)
-        return m_glyphs[pos];
-
-    auto it = std::find_if(m_glyphs.cbegin() + getCommonGlyphsCount(),
-                           m_glyphs.cend(),
-                           [ch](const Glyph &g) { return g.ch == ch; });
-
-    if (it != m_glyphs.end())
-        return *it;
-
-    Glyph c;
-    if (!loadGlyphInfo(ch, c))
-        return g_badGlyph;
-
-    flush(); // render text to avoid garbled output due to changed texture
-
-    m_glyphs.push_back(c);
-    if (++m_inserted == 10) optimize();
-    buildAtlas();
-
-    return m_glyphs.back();
-}
-
-void
-TextureFontPrivate::optimize()
-{
-    m_inserted = 0;
-}
-
-/*
- * Render text using the currently loaded font and currently set font size.
- * Rendering starts at coordinates (x, y), z is always 0.
- * The pixel coordinates that the FreeType2 library uses are scaled by (sx, sy).
- */
 std::pair<float, float>
 TextureFontPrivate::render(std::u16string_view line, float x, float y)
 {
-    if (m_tex == nullptr)
-        return {0.0f, 0.0f};
-
-    // Use the texture containing the atlas
-    m_tex->bind();
-
-    std::u16string_view::size_type i = 0;
-    while (i < line.size())
+    if (!prepareGlyphs(line))
+        return { x, y };
+    std::vector<FontInstance> instances;
+    std::pair<float, float> end;
+    std::string error;
+    if (!m_atlas->layout(line, x, y, instances, end, error))
     {
-        std::int32_t ch;
-        if (line[i] < 0xd800 || line[i] >= 0xe000)
-        {
-            // BMP character: one UTF-16 unit
-            ch = static_cast<std::int32_t>(line[i]);
-            ++i;
-        }
-        else if (line[i] < 0xdc00 && (i + 1) < line.size() &&
-            line[i + 1] >= 0xdc00 && line[i + 1] < 0xe000)
-        {
-            // Decode surrogate pair
-            ch = (((static_cast<std::int32_t>(line[i]) - 0xd7c0) << 10) |
-                  (static_cast<std::int32_t>(line[i + 1])));
-            i += 2;
-        }
-        else
-        {
-            // Invalid surrogate pair
-            ++i;
-            continue;
-        }
-        auto &g = getGlyph(ch, u'?');
-        if (g.bw > 0 && g.bh > 0)
-        {
-            // Only render characters if they have bitmaps
-            assert(m_instanceCount < MaxInstances);
-            auto& instance = m_instances[m_instanceCount];
-
-            // Make Sonar stop complaining about precision issues
-            instance.position = Eigen::Vector2f(x + g.bl, y + g.bt - g.bh); //NOSONAR
-            instance.size = Eigen::Vector2f(g.bw, g.bh);
-            instance.texCoord = Eigen::Vector2f(g.tx, g.ty);
-            instance.texSize = Eigen::Vector2f(instance.size.x() / m_texWidth, instance.size.y() / m_texHeight); //NOSONAR
-
-            ++m_instanceCount;
-            if (m_instanceCount == MaxInstances)
-                flush();
-        }
-
-        // Advance the cursor to the start of the next character
-        x += g.ax;
-        y += g.ay;
+        GetLogger()->error("{}\n", error);
+        return { x, y };
     }
-
-    return {x, y};
+    m_tex->bind();
+    for (const auto& instance : instances)
+    {
+        m_instances[m_instanceCount++] = instance;
+        if (m_instanceCount == MaxInstances)
+            flush();
+    }
+    return end;
 }
 
 CelestiaGLProgram *
@@ -564,6 +258,8 @@ TextureFont::TextureFont(const Renderer *renderer) :
     impl(std::make_unique<TextureFontPrivate>(renderer))
 {
 }
+
+TextureFont::TextureFont(BackendTag) {}
 
 // Needs to have the definition of TextureFontPrivate visible when we define this
 TextureFont::~TextureFont() = default;
@@ -596,14 +292,7 @@ TextureFont::render(std::u16string_view line, float xoffset, float yoffset) cons
 int
 TextureFont::getWidth(std::u16string_view line) const
 {
-    int  width     = 0;
-    for (auto ch : line)
-    {
-        auto &g = impl->getGlyph(ch, u'?');
-        width += g.ax;
-    }
-
-    return width;
+    return impl->prepareGlyphs(line) ? impl->m_atlas->width(line) : 0;
 }
 
 /**
@@ -722,60 +411,6 @@ TextureFont::update()
         }
     }
     return false;
-}
-
-namespace
-{
-
-FT_Face
-LoadFontFace(FT_Library ft, const std::filesystem::path &path, int index, int size, int dpi)
-{
-    FT_Face face;
-
-    if (FT_New_Face(ft, celestia::util::PathToString(path).c_str(), index, &face) != 0)
-    {
-        GetLogger()->error("Could not open font {}\n", path);
-        return nullptr;
-    }
-
-    if (!FT_IS_SCALABLE(face))
-    {
-        GetLogger()->error("Font is not scalable: {}\n", path);
-        FT_Done_Face(face);
-        return nullptr;
-    }
-
-    if (FT_Set_Char_Size(face, 0, size << 6, dpi, dpi) != 0)
-    {
-        GetLogger()->error("Could not set font size {}\n", size);
-        FT_Done_Face(face);
-        return nullptr;
-    }
-
-    return face;
-}
-
-} // namespace
-
-// temporary while no fontconfig support
-std::filesystem::path
-ParseFontName(const std::filesystem::path &filename, int &index, int &size)
-{
-    // Format with font path/collection index(if any)/font size(if any)
-    auto fn = util::PathToString(filename);
-    if (auto ps = fn.rfind(','); ps != std::string::npos)
-    {
-        if (from_chars(&fn[ps + 1], &fn[fn.size()], size).ec == std::errc())
-        {
-            if (auto pi = fn.rfind(',', ps - 1); pi != std::string::npos)
-            {
-                if (from_chars(&fn[pi + 1], &fn[pi], index).ec == std::errc())
-                    return util::U8Path(std::string_view(fn).substr(0, pi));
-            }
-            return util::U8Path(std::string_view(fn).substr(0, ps));
-        }
-    }
-    return filename;
 }
 
 struct FontCacheKey

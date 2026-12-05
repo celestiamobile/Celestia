@@ -2011,12 +2011,7 @@ void CelestiaCore::draw()
     if (!viewUpdateRequired())
         return;
 
-    if (needsUpdateFonts)
-    {
-        needsUpdateFonts = false;
-        renderer->updateFonts();
-        hud->updateFonts();
-    }
+    beginDraw();
 
     // Render each view
     for (const auto view : viewManager->views())
@@ -2031,22 +2026,30 @@ void CelestiaCore::draw()
         renderer->disableMSAA();
 
     renderOverlay();
-    if (showConsole)
-    {
-        console->setFont(hud->font());
-        console->setColor(1.0f, 1.0f, 1.0f, 1.0f);
-        console->begin();
-        console->moveBy(static_cast<float>(metrics.insetLeft), static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
-        console->render(Console::PageRows);
-        console->end();
-    }
 
     if (toggleAA)
         renderer->enableMSAA();
 
-    if (movieCapture != nullptr && recording)
-        movieCapture->captureFrame();
+    endDraw();
+}
 
+void CelestiaCore::beginDraw()
+{
+    if (needsUpdateFonts)
+    {
+        needsUpdateFonts = false;
+        renderer->updateFonts();
+        hud->updateFonts();
+    }
+}
+
+void CelestiaCore::endDraw()
+{
+    if (movieCapture != nullptr && recording && !movieCapture->captureFrame())
+    {
+        GetLogger()->error(_("Unable to capture a frame!\n"));
+        recordPause();
+    }
     // Frame rate counter
     nFrames++;
     if (nFrames == 100 || sysTime - fpsCounterStartTime > 10.0)
@@ -2066,7 +2069,8 @@ void CelestiaCore::resize(GLsizei w, GLsizei h)
 
     if (renderer != nullptr)
     {
-        renderer->setViewport(0, 0, w, h);
+        if (!externalRenderer)
+            renderer->setViewport(0, 0, w, h);
         renderer->resize(w, h);
     }
     hud->setWindowSize(w, h);
@@ -2389,6 +2393,12 @@ ImageOverlay::Id CelestiaCore::addScriptImage(std::unique_ptr<ImageOverlay>&& _i
     return hud->overlayManager().addImage(std::move(_image), timeInfo.currentTime);
 }
 
+std::unique_ptr<ImageOverlay>
+CelestiaCore::createImageOverlay(const std::filesystem::path& path) const
+{
+    return hud->createImageOverlay(path);
+}
+
 bool CelestiaCore::removeScriptImage(ImageOverlay::Id id)
 {
     return hud->overlayManager().removeImage(id);
@@ -2413,6 +2423,12 @@ void CelestiaCore::clearScriptImages()
 VideoOverlay::Id CelestiaCore::addVideoOverlay(std::unique_ptr<VideoOverlay>&& overlay)
 {
     return hud->overlayManager().addVideo(std::move(overlay));
+}
+
+std::unique_ptr<VideoOverlay>
+CelestiaCore::createVideoOverlay(const std::filesystem::path& path) const
+{
+    return hud->createVideoOverlay(path);
 }
 
 bool CelestiaCore::removeVideoOverlay(VideoOverlay::Id id)
@@ -2454,10 +2470,18 @@ void CelestiaCore::clearVideoOverlays()
 
 void CelestiaCore::renderOverlay()
 {
+    renderOverlay(metrics);
+}
+
+void CelestiaCore::renderOverlay(const WindowMetrics& windowMetrics)
+{
+    hud->beginFrame();
     if (m_scriptHook != nullptr)
         m_scriptHook->call("renderoverlay");
 
-    hud->renderOverlay(metrics, sim.get(), *viewManager, movieCapture, timeInfo, !m_scripts.empty(), editMode);
+    hud->renderOverlay(windowMetrics, sim.get(), *viewManager, movieCapture, timeInfo, !m_scripts.empty(), editMode);
+    if (showConsole)
+        hud->renderConsole(windowMetrics, *console);
 }
 
 
@@ -2836,16 +2860,16 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
 }
 
 static std::shared_ptr<TextureFont>
-LoadFontHelper(const Renderer* renderer,
+LoadFontHelper(Overlay& overlay,
                const std::filesystem::path& configPath,
                const char* defaultKey,
                const std::filesystem::path& defaultPath)
 {
+    std::string error;
     if (!configPath.empty())
     {
-        if (auto font = LoadTextureFont(
-                renderer,
-                configPath.is_absolute() ? configPath : std::filesystem::path("fonts") / configPath);
+        if (auto font = overlay.loadFont(
+                configPath.is_absolute() ? configPath : std::filesystem::path("fonts") / configPath, error);
             font != nullptr)
         {
             return font;
@@ -2855,7 +2879,10 @@ LoadFontHelper(const Renderer* renderer,
     // Reading default font as fallback
     const char* translated = _(defaultKey);
     std::filesystem::path fontPath = translated == defaultKey ? defaultPath : translated;
-    return LoadTextureFont(renderer, fontPath.is_absolute() ? fontPath : std::filesystem::path("fonts") / fontPath);
+    auto font = overlay.loadFont(fontPath.is_absolute() ? fontPath : std::filesystem::path("fonts") / fontPath, error);
+    if (font == nullptr)
+        GetLogger()->error("Could not load font {}: {}\n", fontPath, error);
+    return font;
 }
 
 unsigned int CelestiaCore::getSceneMSAASamples() const
@@ -2870,6 +2897,8 @@ unsigned int CelestiaCore::getMaxSceneMSAASamples() const
 
 void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 {
+    if (externalRenderer)
+        samples = samples >= 4 ? 4 : 1;
     int clampedSamples = static_cast<int>(std::clamp(samples, 1u, maxSceneSamples));
     if (sceneSamples == clampedSamples)
         return;
@@ -2883,26 +2912,47 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 std::optional<unsigned int> aaSamples,
                                 [[maybe_unused]] bool useMesaPackInvert)
 {
+    return initRenderer(std::make_unique<Overlay>(*renderer), resolution, sRGBRendering, aaSamples, useMesaPackInvert);
+}
+
+bool CelestiaCore::initRenderer(std::unique_ptr<Overlay> overlay,
+                                engine::TextureResolution resolution,
+                                std::optional<bool> sRGBRendering,
+                                std::optional<unsigned int> aaSamples,
+                                [[maybe_unused]] bool useMesaPackInvert)
+{
+    if (overlay == nullptr)
+    {
+        GetLogger()->error("Cannot initialize rendering without an overlay backend.\n");
+        return false;
+    }
+    externalRenderer = overlay->getRenderer() == nullptr;
     annotationDepthFramebuffer.reset();
-    GLint maxSamples = 1;
-    glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
+    GLint maxSamples = 4;
+    if (!externalRenderer)
+        glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
     maxSceneSamples = static_cast<unsigned int>(std::max(1, maxSamples));
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
-    gl::sRGBRendering = sRGBRendering.value_or(config->renderDetails.output.sRGB);
+    bool linearRendering = sRGBRendering.value_or(config->renderDetails.output.sRGB);
+    if (!externalRenderer)
+        gl::sRGBRendering = linearRendering;
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);
 
-    bool useFloatScene = gl::sRGBRendering && gl::colorBufferHalfFloat;
-    if (gl::sRGBRendering && !useFloatScene)
+    bool useFloatScene = linearRendering && (externalRenderer || gl::colorBufferHalfFloat);
+    if (linearRendering && !useFloatScene)
         GetLogger()->warn("Half-float color buffers are unavailable; using RGBA8 scene rendering "
                          "with reduced precision and clipped HDR highlights.\n");
 
-    // Even an identity pass keeps annotations out of the scene framebuffer.
-    auto sceneEffect = std::make_unique<PassthroughViewportEffect>(
-        useFloatScene, gl::sRGBRendering, true);
-    sceneDisplayEffect = sceneEffect.get();
-    viewportEffects.push_back(std::move(sceneEffect));
-    if (presentationEffect == nullptr)
-        presentationEffect = std::make_unique<PassthroughViewportEffect>();
+    if (!externalRenderer)
+    {
+        // Even an identity pass keeps annotations out of the scene framebuffer.
+        auto sceneEffect = std::make_unique<PassthroughViewportEffect>(
+            useFloatScene, linearRendering, true);
+        sceneDisplayEffect = sceneEffect.get();
+        viewportEffects.push_back(std::move(sceneEffect));
+        if (presentationEffect == nullptr)
+            presentationEffect = std::make_unique<PassthroughViewportEffect>();
+    }
 
     renderer->setRenderFlags(RenderFlags::ShowStars |
                              RenderFlags::ShowPlanets |
@@ -2932,13 +2982,16 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
 #endif
 
     // Prepare the scene for rendering.
-    if (!renderer->init(metrics.width, metrics.height, detailOptions, resolution, geometryManager, texturePaths, resourceSystem))
+    if (externalRenderer)
+        renderer->initSettings(metrics.width, metrics.height, detailOptions, resolution);
+    else if (!renderer->init(metrics.width, metrics.height, detailOptions, resolution, geometryManager, texturePaths, resourceSystem))
     {
         fatalError(_("Failed to initialize renderer"), false);
         return false;
     }
 
-    renderer->colors = renderer->colors.linearizeSceneColors(gl::sRGBRendering);
+    // External backends convert authored scene colors during upload.
+    renderer->colors = renderer->colors.linearizeSceneColors(!externalRenderer && linearRendering);
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
 
@@ -2948,13 +3001,13 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         setFaintestAutoMag();
     }
 
-    auto mainFont = LoadFontHelper(renderer, config->fonts.mainFont, N_("DEFAULT_MAIN_FONT"), "NotoSans-Regular.ttf,9");
+    auto mainFont = LoadFontHelper(*overlay, config->fonts.mainFont, N_("DEFAULT_MAIN_FONT"), "NotoSans-Regular.ttf,9");
     if (mainFont != nullptr)
         hud->font(mainFont);
     else
         std::cout << _("Error loading font; text will not be visible.\n");
 
-    if (auto titleFont = LoadFontHelper(renderer, config->fonts.titleFont, N_("DEFAULT_TITLE_FONT"), "NotoSans-Bold.ttf,15");
+    if (auto titleFont = LoadFontHelper(*overlay, config->fonts.titleFont, N_("DEFAULT_TITLE_FONT"), "NotoSans-Bold.ttf,15");
         titleFont != nullptr)
     {
         hud->titleFont(titleFont);
@@ -2964,25 +3017,22 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         hud->titleFont(mainFont);
     }
 
-    // Set up the overlay
-    {
-    auto overlay = std::make_unique<Overlay>(*renderer);
-    overlay->setTextAlignment(metrics.layoutDirection == LayoutDirection::RightToLeft
-                                  ? TextLayout::HorizontalAlignment::Right
-                                  : TextLayout::HorizontalAlignment::Left);
-    overlay->setWindowSize(metrics.width, metrics.height);
-    hud->setOverlay(std::move(overlay));
-    }
-
     if (config->fonts.labelFont.empty())
     {
         renderer->setFont(Renderer::FontStyle::Normal, hud->font());
     }
     else
     {
-        auto labelFont = LoadFontHelper(renderer, config->fonts.labelFont, N_("DEFAULT_LABEL_FONT"), "NotoSans-Regular.ttf,9");
+        auto labelFont = LoadFontHelper(*overlay, config->fonts.labelFont, N_("DEFAULT_LABEL_FONT"), "NotoSans-Regular.ttf,9");
         renderer->setFont(Renderer::FontStyle::Normal, labelFont == nullptr ? hud->font() : labelFont);
     }
+
+    // Set up the overlay
+    overlay->setTextAlignment(metrics.layoutDirection == LayoutDirection::RightToLeft
+                                  ? TextLayout::HorizontalAlignment::Right
+                                  : TextLayout::HorizontalAlignment::Left);
+    overlay->setWindowSize(metrics.width, metrics.height);
+    hud->setOverlay(std::move(overlay));
 
     renderer->setFont(Renderer::FontStyle::Large, hud->titleFont());
     renderer->setRTL(metrics.layoutDirection == LayoutDirection::RightToLeft);
@@ -3420,6 +3470,14 @@ View* CelestiaCore::getViewByObserver(const Observer *obs) const
 
 void CelestiaCore::getCaptureInfo(std::span<int, 4> viewport, celestia::engine::PixelFormat& format) const
 {
+    if (externalRenderer)
+    {
+        viewport[0] = viewport[1] = 0;
+        viewport[2] = metrics.width;
+        viewport[3] = metrics.height;
+        format = PixelFormat::RGBA;
+        return;
+    }
     renderer->getViewport(viewport);
     format = renderer->getPreferredCaptureFormat();
 }
@@ -3428,7 +3486,9 @@ bool CelestiaCore::captureImage(std::byte* buffer,
                                 std::span<const int, 4> viewport,
                                 celestia::engine::PixelFormat format) const
 {
-    if (renderer->captureFrame(viewport[0], viewport[1],
+    if (externalRenderer
+        ? frameCapture != nullptr && frameCapture->capture(buffer, viewport, format)
+        : renderer->captureFrame(viewport[0], viewport[1],
                                viewport[2], viewport[3],
                                format, buffer))
     {

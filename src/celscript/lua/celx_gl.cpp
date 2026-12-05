@@ -62,8 +62,7 @@ bool LuaOverlayClipStack::push(Box box)
         return false;
 
     auto& saved = states[depth++];
-    saved.enabled = glIsEnabled(GL_SCISSOR_TEST);
-    glGetIntegerv(GL_SCISSOR_BOX, saved.box.data());
+    fpcGetScissor(saved.box, saved.enabled);
     if (saved.enabled)
     {
         for (int axis = 0; axis < 2; ++axis)
@@ -75,11 +74,7 @@ bool LuaOverlayClipStack::push(Box box)
             box[axis + 2] = static_cast<GLint>(std::max<std::int64_t>(0, end - box[axis]));
         }
     }
-    else
-    {
-        orig_glEnable(GL_SCISSOR_TEST);
-    }
-    glScissor(box[0], box[1], box[2], box[3]);
+    fpcSetScissor(box, true);
     return true;
 }
 
@@ -89,11 +84,7 @@ bool LuaOverlayClipStack::pop()
         return false;
 
     const auto& saved = states[--depth];
-    glScissor(saved.box[0], saved.box[1], saved.box[2], saved.box[3]);
-    if (saved.enabled)
-        orig_glEnable(GL_SCISSOR_TEST);
-    else
-        orig_glDisable(GL_SCISSOR_TEST);
+    fpcSetScissor(saved.box, saved.enabled);
     return true;
 }
 
@@ -109,6 +100,7 @@ LuaOverlayClipStack::~LuaOverlayClipStack()
 
 int LuaState::callOverlayHook()
 {
+    celestia::scripts::GraphicsScope graphics(m_graphics, graphicsBackend());
     LuaOverlayClipStack clips(*this);
     return callWithTimeslice(1, 1);
 }
@@ -224,7 +216,8 @@ static int gl_TexParameter(lua_State* l)
     float x = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.TexParameter must be a number", 0.0);
     float y = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.TexParameter must be a number", 0.0);
     float z = (float)celx.safeGetNumber(3, WrongType, "argument 3 to gl.TexParameter must be a number", 0.0);
-    glTexParameteri((GLint) x, (GLenum) y, (GLenum) z);
+    if (!fpcTexParameter(static_cast<GLenum>(x), static_cast<GLenum>(y), static_cast<GLint>(z)))
+        return luaL_error(l, "Invalid or unsupported gl.TexParameter() setting");
     return 0;
 }
 
@@ -255,7 +248,7 @@ static int gl_LineWidth(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.LineWidth()");
     float n = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.LineWidth must be a number", 1.0);
-    glLineWidth(n);
+    fpcLineWidth(n);
     return 0;
 }
 

@@ -39,6 +39,8 @@ int videoBind(lua_State* l)
     auto* state = CelxLua(l).getLuaStateObject();
     if (!state->inOverlayCallback())
         return luaL_error(l, "video:bind() requires a renderoverlay callback");
+    if (handle.player != nullptr && !handle.player->supportsTextureBinding())
+        return luaL_error(l, "video:bind() is unavailable for this rendering backend");
     auto* frame = handle.player ? handle.player->updateFrame(state->getTime()) : nullptr;
     if (frame != nullptr)
     {
@@ -111,8 +113,8 @@ int LoadVideo(lua_State* l)
     // Unlike ordinary Lua calls, a coroutine entry point can have no caller.
     lua_Debug caller;
     const auto base_dir = lua_getstack(l, 1, &caller) ? GetScriptPath(l) : std::filesystem::path{};
-    handle->player = std::make_shared<VideoOverlay>(base_dir / celestia::util::U8Path(filename), nullptr);
-    if (!handle->player->isValid())
+    handle->player = getAppCore(l, AllErrors)->createVideoOverlay(base_dir / celestia::util::U8Path(filename));
+    if (handle->player == nullptr || !handle->player->isValid())
     {
         handle->player.reset();
         lua_pushnil(l);

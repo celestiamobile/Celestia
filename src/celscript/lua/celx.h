@@ -25,6 +25,7 @@
 #include <celscript/common/httprequest.h>
 #include <celutil/timer.h>
 #include <celengine/observer.h>
+#include "glcompatstate.h"
 
 #ifndef LUA_VERSION_NUM
 #define LUA_VERSION_NUM 501
@@ -110,6 +111,8 @@ private:
     friend class LuaOverlayClipStack;
     LuaOverlayClipStack* m_overlayClipStack{ nullptr };
     class Timeslice;
+    celestia::scripts::GraphicsState m_graphics;
+    celestia::engine::ScriptGraphics* graphicsBackend() const;
     int callWithTimeslice(int nargs, int nresults);
     int callHttpResponseWithTimeslice(int results = 0);
     int callOverlayHook();

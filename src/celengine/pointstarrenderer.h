@@ -46,6 +46,15 @@ struct LegacyPointAppearance
     float glareAlpha;
 };
 
+struct LegacyStarResponse
+{
+    float logExposure;
+    float scale;
+};
+
+LegacyStarResponse legacyStarResponse(float faintestMagnitude, float saturationMagnitude,
+                                      float fieldCorrection, bool scaledDiscs);
+
 LegacyPointAppearance legacyPointAppearance(float irradiance, float size, bool scaledDiscs,
                                             float logExposure, float responseScale, float bias);
 
@@ -68,6 +77,18 @@ float psfReflectiveGlowOnset(float glowPeak, float linkedGlowPeak);
 
 // Fade the cone after the mesh resolves, using physical pixels for the disc radius.
 float psfPointFade(float discRadiusPixels, float pointRadius, float pointScale);
+
+struct PsfGlowAppearance
+{
+    float peak;
+    float alpha;
+    float limbRadius;
+};
+
+PsfGlowAppearance psfResolvedGlow(float peakRadiance, float distance, float radius,
+                                  float discRadiusPixels, float pixelSize, float unitPixelSize,
+                                  float pointRadius, float pointScale, float maxIrradiance,
+                                  bool emissive);
 
 } // namespace celestia::engine::detail
 

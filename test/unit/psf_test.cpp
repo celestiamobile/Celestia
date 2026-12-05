@@ -93,6 +93,22 @@ TEST_CASE("PSF point fades out as the disc resolves")
     CHECK(psfPointFade(100.0f, 1.5f, 1.0f) == 0.0f);
 }
 
+TEST_CASE("PSF resolved glow keeps distance fading independent of camera zoom")
+{
+    using celestia::engine::detail::psfResolvedGlow;
+    auto wide = psfResolvedGlow(10000, 100, 1, 1, 0.001f, 0.01f, 1.5f, 1, 500, true);
+    auto zoomed = psfResolvedGlow(10000, 100, 1, 2, 0.0005f, 0.01f, 1.5f, 1, 500, true);
+    CHECK(wide.alpha > 0);
+    CHECK(zoomed.alpha == doctest::Approx(wide.alpha));
+    CHECK(zoomed.limbRadius == doctest::Approx(wide.limbRadius * 2));
+    CHECK(zoomed.peak > wide.peak);
+    CHECK(wide.peak > 500);
+    auto reflective = psfResolvedGlow(10000, 100, 1, 1, 0.001f, 0.01f, 1.5f, 1, 500, false);
+    CHECK(reflective.alpha == 0);
+    auto surface = psfResolvedGlow(10000, 1, 1, 1000, 0.001f, 0.01f, 1.5f, 1, 500, true);
+    CHECK(surface.alpha == 0);
+}
+
 TEST_CASE("PSF reflective glow fades smoothly at the limb overflow threshold")
 {
     CHECK(psfReflectiveGlowOnset(10.0f, 0.0f) == 1.0f);

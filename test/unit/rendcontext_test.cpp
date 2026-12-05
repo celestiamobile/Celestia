@@ -8,10 +8,18 @@
 #include <doctest.h>
 
 #include <vector>
+#include <numbers>
 
+#include <celastro/astro.h>
+#include <celengine/body.h>
+#include <celengine/curveplot.h>
 #include <celengine/lightenv.h>
+#include <celengine/orbitplot.h>
 #include <celengine/rendcontext.h>
 #include <celengine/shadermanager.h>
+#include <celrender/skygriddata.h>
+#include <celephem/orbit.h>
+#include <celmath/frustum.h>
 
 namespace
 {
@@ -52,7 +60,203 @@ private:
     bool previous;
 };
 
+class CurveSink : public CurvePlotSink
+{
+public:
+    struct Vertex { Eigen::Vector4d position; float opacity; };
+    void setup(const Color&) override { vertices.clear(); }
+    void finish() override {}
+    void vertex(const Eigen::Vector4d& p, float opacity) override { vertices.push_back({ p, opacity }); }
+    void end() override {}
+    void flush() override {}
+    std::vector<Vertex> vertices;
+};
+
+class LinearOrbit : public celestia::ephem::Orbit
+{
+public:
+    Eigen::Vector3d positionAtTime(double t) const override { return { t, 0, -10 }; }
+    Eigen::Vector3d velocityAtTime(double) const override { return { 1, 0, 0 }; }
+    double getPeriod() const override { return 10; }
+    double getBoundingRadius() const override { return 100; }
+    bool isPeriodic() const override { return periodic; }
+    void getValidRange(double& begin, double& end) const override { begin = 0; end = 10; }
+    void sample(double start, double end, celestia::ephem::OrbitSampleProc& proc) const override
+    {
+        for (int i = 0; i <= 16; ++i)
+        {
+            double t = start + (end - start) * i / 16;
+            proc.sample(t, positionAtTime(t), velocityAtTime(t));
+        }
+    }
+    bool periodic{ true };
+};
+
 } // namespace
+
+TEST_CASE("Shared orbit curves retain double precision time clipping and per-vertex fading")
+{
+    CurveSink sink;
+    CurvePlot plot(sink);
+    celestia::math::Frustum frustum(0.8f, 1, 1, 100);
+    Eigen::Vector3d normals[4];
+    for (unsigned int i = 0; i < 4; ++i)
+        normals[i] = frustum.plane(static_cast<celestia::math::FrustumPlane>(i)).normal().cast<double>();
+    Eigen::Affine3d transform(Eigen::Translation3d(-1e12, 0, 0));
+    plot.render(transform, -1, -100, normals, 0.001, Eigen::Vector4f::Ones());
+    CHECK(sink.vertices.empty());
+    plot.addSample({ { 1e12, 0, -10 }, 0, { 1, 0, 0 } });
+    plot.addSample({ { 1e12 + 1, 0, -10 }, 1, { 1, 0, 0 } });
+    for (bool reverse : { false, true })
+    {
+        plot.renderFaded(transform, -1, -100, normals, 0.001, 0.25, 0.75, Eigen::Vector4f::Ones(),
+                         reverse ? 0.75 : 0.25, reverse ? 0.25 : 0.75);
+        REQUIRE(sink.vertices.size() > 2);
+        CHECK(sink.vertices.front().position.x() == doctest::Approx(0.25));
+        CHECK(sink.vertices.back().position.x() == doctest::Approx(0.75));
+        CHECK(sink.vertices.front().opacity == doctest::Approx(reverse ? 1 : 0));
+        CHECK(sink.vertices.back().opacity == doctest::Approx(reverse ? 0 : 1));
+        for (const auto& vertex : sink.vertices)
+        {
+            CHECK(vertex.position.allFinite());
+            CHECK(vertex.position.x() >= 0.25);
+            CHECK(vertex.position.x() <= 0.75);
+            CHECK(vertex.opacity >= 0);
+            CHECK(vertex.opacity <= 1);
+        }
+    }
+}
+
+TEST_CASE("Shared orbit plots maintain moving windows and aperiodic partial trajectories")
+{
+    CurveSink sink;
+    CurvePlot plot(sink);
+    LinearOrbit orbit;
+    celestia::engine::OrbitPlotOptions options;
+    celestia::engine::initializeOrbitPlot(plot, orbit, 100);
+    CHECK(plot.startTime() == 90);
+    CHECK(plot.endTime() == 100);
+    for (double time : { 100.0, 100.1, 125.0, 75.0 })
+    {
+        CAPTURE(time);
+        celestia::engine::updateOrbitPlot(plot, orbit, time, options);
+        CHECK(plot.startTime() <= time - 5);
+        CHECK(plot.endTime() >= time + 5);
+        CHECK(plot.sampleCount() < 60);
+    }
+    CurvePlot trajectory(sink);
+    orbit.periodic = false;
+    celestia::engine::initializeOrbitPlot(trajectory, orbit, 5);
+    CHECK(trajectory.startTime() == 0);
+    CHECK(trajectory.endTime() == 10);
+    celestia::math::Frustum frustum(2.5f, 1, 1, 100);
+    Eigen::Vector3d normals[4];
+    for (unsigned int i = 0; i < 4; ++i)
+        normals[i] = frustum.plane(static_cast<celestia::math::FrustumPlane>(i)).normal().cast<double>();
+    options.partialTrajectories = true;
+    celestia::engine::renderOrbitPlot(trajectory, orbit, 5, options, Eigen::Affine3d::Identity(),
+                                     -1, -100, normals, 0.001, Eigen::Vector4f::Ones());
+    REQUIRE_FALSE(sink.vertices.empty());
+    CHECK(sink.vertices.back().position.x() == doctest::Approx(5));
+    options.partialTrajectories = false;
+    celestia::engine::renderOrbitPlot(trajectory, orbit, 5, options, Eigen::Affine3d::Identity(),
+                                     -1, -100, normals, 0.001, Eigen::Vector4f::Ones());
+    CHECK(sink.vertices.back().position.x() == doctest::Approx(10));
+}
+
+TEST_CASE("Shared sky grids keep adaptive arcs and front-facing labels finite across poles and longitude wrapping")
+{
+    celestia::engine::SkyGrid grid;
+    grid.labelColor = Color(0.25f, 0.5f, 0.75f);
+    for (double fov : { 0.001, 0.8, 2.8 })
+    {
+        for (double angle : { 0.0, std::numbers::pi / 2, std::numbers::pi, -std::numbers::pi / 2 })
+        {
+            CAPTURE(fov);
+            CAPTURE(angle);
+            Eigen::Quaterniond camera(Eigen::AngleAxisd(angle, Eigen::Vector3d::UnitX()));
+            auto geometry = celestia::render::buildSkyGridGeometry(fov, 1.6, camera, grid);
+            CHECK_FALSE(geometry.arcs.empty());
+            CHECK(geometry.arcs.size() < 10000);
+            CHECK(geometry.arcs.size() % (celestia::render::SkyGridGeometry::ArcSubdivisions + 1) == 0);
+            for (const auto& vertex : geometry.arcs)
+            {
+                REQUIRE(vertex.allFinite());
+                REQUIRE(vertex.norm() == doctest::Approx(1.0f));
+            }
+            CHECK_FALSE(geometry.labels.empty());
+            for (const auto& label : geometry.labels)
+            {
+                REQUIRE(label.position.allFinite());
+                REQUIRE((camera.cast<float>() * label.position).z() < 0);
+                REQUIRE_FALSE(label.text.empty());
+                REQUIRE(label.color == grid.labelColor);
+            }
+        }
+    }
+}
+
+TEST_CASE("Shared object lighting preserves irradiance ordering and legacy dim-light scaling")
+{
+    float au = celestia::astro::AUtoKilometers(1.0f);
+    std::array<LightSource, 3> sources{
+        LightSource{ { 0, 0, au }, Color(1.0f, 0.0f, 0.0f), 1.0f, 100 },
+        LightSource{ { au, 0, 0 }, Color(0.0f, 1.0f, 0.0f), 3.0f, 200 },
+        LightSource{ { 0, au, 0 }, Color(0.0f, 0.0f, 1.0f), 0.00001f, 50 },
+    };
+    Eigen::Quaternionf rotation(Eigen::AngleAxisf(0.5f, Eigen::Vector3f::UnitZ()));
+    LightingState state;
+    for (bool linear : { true, false })
+    {
+        celestia::engine::setupObjectLighting(sources, {}, rotation, Eigen::Vector3f::Ones(),
+                                              Eigen::Vector3f::Zero(), true, state, linear);
+        REQUIRE(state.nLights == (linear ? 3 : 2));
+        CHECK(state.lights[0].color == sources[1].color);
+        CHECK(state.lights[1].color == sources[0].color);
+        float fraction = 3.0f / 4.00001f;
+        float expected = linear ? fraction : std::pow(fraction, std::log(1.0f / 255) / std::log(1.0f / 10000));
+        CHECK(state.lights[0].irradiance == doctest::Approx(expected));
+        CHECK(state.lights[0].direction_obj.isApprox(rotation * Eigen::Vector3f::UnitX()));
+        CHECK(state.lights[0].castsShadows);
+        CHECK(state.eyeDir_obj.allFinite());
+    }
+    sources[0].luminosity = sources[1].luminosity = sources[2].luminosity = 0;
+    celestia::engine::setupObjectLighting(sources, {}, rotation, Eigen::Vector3f::Ones(),
+                                          Eigen::Vector3f::Zero(), true, state, true);
+    CHECK(state.nLights == 0);
+}
+
+TEST_CASE("Shared planetshine selects the brightest phased reflector without shadow casting")
+{
+    Body reflector(nullptr, "Reflector");
+    reflector.setGeomAlbedo(0.5f);
+    reflector.getSurface().color = Color(0.0f, 1.0f, 0.0f);
+    double au = celestia::astro::AUtoKilometers(1.0);
+    std::array<LightSource, 1> sources{
+        LightSource{ { 0, 0, au }, Color(1.0f, 1.0f, 1.0f), 1, 100 },
+    };
+    std::array<SecondaryIlluminator, 1> secondary{
+        SecondaryIlluminator{ &reflector, { 0, 0, -10000 }, 1000, 0 },
+    };
+    celestia::engine::setupSecondaryLightSources(secondary, sources);
+    CHECK(secondary[0].reflectedIrradiance == doctest::Approx(0.5f).epsilon(0.001));
+    LightingState state;
+    for (auto lit : { true, false })
+    {
+        secondary[0].position_v.z() = lit ? -10000 : 10000;
+        celestia::engine::setupObjectLighting(sources, secondary, Eigen::Quaternionf::Identity(),
+                                              Eigen::Vector3f::Ones(), Eigen::Vector3f::Zero(),
+                                              true, state, true);
+        REQUIRE(state.nLights == (lit ? 2 : 1));
+        if (lit)
+        {
+            CHECK(state.lights[1].color == reflector.getSurface().color);
+            CHECK_FALSE(state.lights[1].castsShadows);
+            float irradiance = secondary[0].reflectedIrradiance * 0.55f / 100;
+            CHECK(state.lights[1].irradiance == doctest::Approx(irradiance / (1 + irradiance)));
+        }
+    }
+}
 
 TEST_CASE("SSC texture overrides retain already-linear material colors")
 {

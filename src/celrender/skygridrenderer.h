@@ -37,11 +37,6 @@ public:
     void render(const engine::SkyGrid& grid, float zoom);
 
 private:
-    struct RenderInfo;
-
-    int drawParallels(const RenderInfo&, const Eigen::Matrix3f&, const Color&, int);
-    int drawMeridians(const RenderInfo&, const Eigen::Matrix3f&, const engine::SkyGrid&, int);
-
     LineRenderer m_gridRenderer;
     LineRenderer m_crossRenderer;
     Renderer& m_renderer;

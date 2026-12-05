@@ -23,6 +23,9 @@
 #include "body.h"
 #include "glsupport.h"
 #include "render.h"
+#include "observer.h"
+#include "referencemarkgeometry.h"
+#include <celutil/logger.h>
 
 using namespace std::string_view_literals;
 
@@ -72,23 +75,26 @@ VisibleRegion::setOpacity(float opacity)
 
 constexpr const unsigned maxSections = 360;
 
-void
-VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
-                      const Eigen::Vector3f& position,
-                      float discSizeInPixels,
-                      double tdb,
-                      const Matrices& m) const
+bool
+VisibleRegion::buildGeometryAt(celestia::engine::ReferenceMarkGeometry& result,
+                               const Eigen::Vector3f& position, float discSizeInPixels,
+                               double tdb, std::string& error) const
 {
     // Proper terminator calculation requires double precision floats in GLSL
     // which were introduced in ARB_gpu_shader_fp64 unavailable with GL2.1.
     // Because of this we make calculations on a CPU and stream results to GPU.
+    if (!std::isfinite(discSizeInPixels) || !std::isfinite(tdb))
+    {
+        error = "Invalid visible-region size or time.";
+        return false;
+    }
 
     // Don't render anything if the current time is not within the
     // target object's time window.
     if (m_target.body() != nullptr)
     {
         if (!m_target.body()->extant(tdb))
-            return;
+            return true;
     }
 
     // Fade in the terminator when the planet is small
@@ -98,12 +104,11 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
 
     // Don't render the terminator if the it's smaller than the minimum size
     if (opacity <= 0.0f)
-        return;
+        return true;
     opacity = std::min(opacity, 1.0f) * m_opacity;
 
     // Base the amount of subdivision on the apparent size
-    auto nSections = static_cast<unsigned int>(30.0f + discSizeInPixels * 0.5f);
-    nSections = std::min(nSections, maxSections);
+    auto nSections = static_cast<unsigned int>(std::min(30.0f + discSizeInPixels * 0.5f, static_cast<float>(maxSections)));
 
     Eigen::Quaterniond q = m_body.getEclipticToBodyFixed(tdb);
     Eigen::Quaternionf qf = q.cast<float>();
@@ -120,6 +125,15 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     // In order to avoid precision problems and extremely large values, scale
     // the target position and semiaxes such that the largest semiaxis is 1.0.
     Eigen::Vector3d lightDir = m_body.getPosition(tdb).offsetFromKm(m_target.getPosition(tdb));
+    if (!lightDir.allFinite() || !semiAxes.allFinite() || semiAxes.minCoeff() <= 0 ||
+        !std::isfinite(maxSemiAxis) || maxSemiAxis <= 0 ||
+        !std::isfinite(discSizeInPixels) || !std::isfinite(m_opacity) || m_opacity < 0 || m_opacity > 1)
+    {
+        error = "Invalid visible-region target, axes, size, or opacity.";
+        return false;
+    }
+    if (lightDir.squaredNorm() == 0)
+        return true;
     lightDir = lightDir / maxSemiAxis;
     lightDir = q * lightDir;
 
@@ -139,12 +153,13 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     Eigen::Vector3d e = -lightDir;
     Eigen::Vector3d e_ = e.cwiseProduct(recipSemiAxes);
     double ee = e_.squaredNorm();
+    if (ee <= 1)
+        return true;
 
-    render::LineRenderer& lr = refMarkRenderer->visibleRegionRenderer();
-    lr.clear();
-    lr.startUpdate();
-
-    for (unsigned i = 0; i <= nSections + 1; i++)
+    celestia::engine::ReferencePrimitive primitive;
+    primitive.mode = celestia::engine::ReferencePrimitive::Mode::Lines;
+    Eigen::Vector3f previous;
+    for (unsigned i = 0; i <= nSections; i++)
     {
         double stheta;
         double ctheta;
@@ -153,11 +168,50 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
 
         Eigen::Vector3d toCenter = math::ellipsoidTangent(recipSemiAxes, w, e, e_, ee);
         toCenter *= maxSemiAxis * scale;
-        lr.addVertex(Eigen::Vector3f(toCenter.cast<float>()));
+        Eigen::Vector3f point = toCenter.cast<float>();
+        if (i > 0)
+        {
+            primitive.vertices.push_back(previous);
+            primitive.vertices.push_back(point);
+        }
+        previous = point;
     }
 
     Eigen::Affine3f transform = Eigen::Translation3f(position) * qf.conjugate();
-    Eigen::Matrix4f modelView = (*m.modelview) * transform.matrix();
+    primitive.worldFromLocal = transform.matrix();
+    primitive.color = Color(m_color, opacity);
+    result.primitives.push_back(std::move(primitive));
+    return true;
+}
+
+bool
+VisibleRegion::buildGeometry(const celestia::engine::ReferenceMarkParameters& parameters,
+                             celestia::engine::ReferenceMarkGeometry& result, std::string& error) const
+{
+    return buildGeometryAt(result, parameters.position, parameters.discSize, parameters.observer.getTime(), error);
+}
+
+void
+VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
+                      const Eigen::Vector3f& position, float discSizeInPixels, double tdb, const Matrices& m) const
+{
+    celestia::engine::ReferenceMarkGeometry geometry;
+    std::string error;
+    if (!buildGeometryAt(geometry, position, discSizeInPixels, tdb, error))
+    {
+        celestia::util::GetLogger()->error("{}\n", error);
+        return;
+    }
+    if (geometry.primitives.empty())
+        return;
+    const auto& primitive = geometry.primitives.front();
+    auto& lr = refMarkRenderer->visibleRegionRenderer();
+    lr.clear();
+    lr.startUpdate();
+    lr.addVertex(primitive.vertices.front());
+    for (std::size_t i = 1; i < primitive.vertices.size(); i += 2)
+        lr.addVertex(primitive.vertices[i]);
+    Eigen::Matrix4f modelView = *m.modelview * primitive.worldFromLocal;
 
     Renderer::PipelineState ps;
     ps.blending = true;
@@ -167,7 +221,7 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     ps.smoothLines = true;
     refMarkRenderer->renderer().setPipelineState(ps);
 
-    lr.render({ m.projection, &modelView }, Color(m_color, opacity), nSections+1, 0);
+    lr.render({ m.projection, &modelView }, primitive.color, static_cast<unsigned int>(primitive.vertices.size() / 2 + 1), 0);
     lr.finish();
 }
 

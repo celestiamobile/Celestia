@@ -130,6 +130,19 @@ constexpr std::array<float, 232> FilledMarkersData = {
      0.978148f, -0.207912f,
      0.994522f, -0.104528f
 };
+constexpr std::array<std::array<std::size_t, 2>, 9> FilledMarkerRanges = {{
+    { 0, 4 },
+    { 4, 9 },
+    { 13, 9 },
+    { 22, 9 },
+    { 31, 9 },
+    { 40, 3 },
+    { 43, 3 },
+    { 46, 10 },
+    { 56, 60 },
+}};
+
+#ifdef CELESTIA_GL_MARKERS
 
 void
 RenderFilledMarker(Renderer &r, gl::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
@@ -175,6 +188,7 @@ constexpr int SelPointerCount  = 3;
 constexpr int SelPointerOffset = 40;
 constexpr int CrosshairCount   = 3;
 constexpr int CrosshairOffset  = 43;
+#endif
 
 // Hollow Markers
 
@@ -357,6 +371,17 @@ constexpr std::array<float, 340> HollowMarkersData = {
      0.994522f, -0.104528f,
      1.000000f,  0.000000f
 };
+constexpr std::array<std::array<std::size_t, 2>, 7> HollowMarkerRanges = {{
+    { 0, 8 },
+    { 8, 6 },
+    { 14, 8 },
+    { 22, 4 },
+    { 26, 4 },
+    { 30, 20 },
+    { 50, 120 },
+}};
+
+#ifdef CELESTIA_GL_MARKERS
 
 void
 RenderHollowMarker(LineRenderer &lr, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
@@ -390,3 +415,4 @@ RenderHollowMarker(LineRenderer &lr, MarkerSymbol symbol, float size, const Colo
     }
     lr.finish();
 }
+#endif

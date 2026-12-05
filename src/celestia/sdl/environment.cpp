@@ -122,7 +122,12 @@ Environment::createAppWindow(const Settings& settings,
                              std::unique_ptr<CelestiaCore>&& celestiaCore,
                              std::unique_ptr<Alerter>&& alerter)
 {
-    Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+#ifdef CELESTIA_WEBGPU_SDL
+    flags |= SDL_WINDOW_METAL;
+#else
+    flags |= SDL_WINDOW_OPENGL;
+#endif
     if (settings.isFullscreen)
         flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 
@@ -136,6 +141,9 @@ Environment::createAppWindow(const Settings& settings,
         return nullptr;
     }
 
+#ifdef CELESTIA_WEBGPU_SDL
+    UniqueGLContext context{ nullptr };
+#else
     UniqueGLContext context{ SDL_GL_CreateContext(window.get()) };
     if (context.get() == nullptr)
     {
@@ -160,6 +168,7 @@ Environment::createAppWindow(const Settings& settings,
         fatalError("Celestia requires OpenGL 3.3");
         return nullptr;
     }
+#endif
 #endif
 
     return std::make_unique<AppWindow>(AppWindow::Private{},

@@ -7,3 +7,6 @@
 [submodule "thirdparty/imgui"]
 	path = thirdparty/imgui
 	url = https://github.com/ocornut/imgui.git
+[submodule "thirdparty/bcdec"]
+	path = thirdparty/bcdec
+	url = https://github.com/iOrange/bcdec.git

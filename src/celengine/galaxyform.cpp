@@ -9,13 +9,13 @@
 // of the License, or (at your option) any later version.
 
 #include <cassert>
+#include <algorithm>
+#include <cmath>
 #include <memory>
 
 #include <celimage/image.h>
 #include <celmath/randutils.h>
 #include <celutil/logger.h>
-#include "render.h"
-#include "texture.h"
 #include "galaxy.h"
 #include "galaxyform.h"
 

@@ -62,6 +62,7 @@ public:
     bool save(const std::filesystem::path &path, ContentType type) const;
 
     static std::unique_ptr<Image> load(const std::filesystem::path& filename);
+    static std::unique_ptr<Image> load(const std::filesystem::path& filename, bool preserveCompressed);
 
 private:
     std::int32_t width;

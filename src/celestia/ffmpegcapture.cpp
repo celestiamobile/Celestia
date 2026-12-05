@@ -1,6 +1,7 @@
 #define AVCODEC_DEBUG 0
 
 #include "ffmpegcapture.h"
+#include "celestiacore.h"
 
 extern "C"
 {
@@ -13,6 +14,7 @@ extern "C"
 }
 
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 #include <vector>
 #include <fmt/format.h>
@@ -52,6 +54,7 @@ class FFMPEGCapturePrivate
     SwsContext      *swsc     { nullptr };
 
     const Renderer  *renderer { nullptr };
+    const CelestiaCore *core  { nullptr };
 
     // pts of the next frame that will be generated
     int64_t         nextPts   { 0       };
@@ -426,16 +429,29 @@ bool FFMPEGCapturePrivate::openVideo()
     return true;
 }
 
-static void captureImage(AVFrame *pict, int width, int height, const Renderer *r)
+static bool captureImage(AVFrame *pict, int width, int height, const Renderer *r, const CelestiaCore* core)
 {
-    int x, y, w, h;
-    r->getViewport(&x, &y, &w, &h);
-
-    x += (w - width) / 2;
-    y += (h - height) / 2;
-    r->captureFrame(x, y, width, height,
-                    r->getPreferredCaptureFormat(),
-                    reinterpret_cast<std::byte*>(pict->data[0]));
+    std::array<int, 4> viewport;
+    engine::PixelFormat format;
+    if (core != nullptr)
+        core->getCaptureInfo(viewport, format);
+    else
+    {
+        r->getViewport(viewport);
+        format = r->getPreferredCaptureFormat();
+    }
+    viewport[0] += (viewport[2] - width) / 2;
+    viewport[1] += (viewport[3] - height) / 2;
+    viewport[2] = width;
+    viewport[3] = height;
+    std::size_t rowBytes = static_cast<std::size_t>(width) * (format == engine::PixelFormat::RGBA ? 4 : 3);
+    std::vector<std::byte> pixels(rowBytes * height);
+    if (!(core != nullptr ? core->captureImage(pixels.data(), viewport, format)
+        : r->captureFrame(viewport[0], viewport[1], width, height, format, pixels.data())))
+        return false;
+    for (int row = 0; row < height; ++row)
+        std::memcpy(pict->data[0] + row * pict->linesize[0], pixels.data() + row * rowBytes, rowBytes);
+    return true;
 }
 
 // encode one video frame and send it to the muxer
@@ -443,7 +459,6 @@ static void captureImage(AVFrame *pict, int width, int height, const Renderer *r
 bool FFMPEGCapturePrivate::writeVideoFrame(bool finalize)
 {
     AVFrame *frame = finalize ? nullptr : this->frame;
-    const int bytesPerPixel = hasAlpha ? 4 : 3;
 
     // check if we want to generate more frames
     if (!finalize)
@@ -458,15 +473,15 @@ bool FFMPEGCapturePrivate::writeVideoFrame(bool finalize)
 
         if (enc->pix_fmt != format)
         {
-            captureImage(tmpfr, enc->width, enc->height, renderer);
-            // we need to compute the correct line width of our source data
-            const int linesize = bytesPerPixel * enc->width;
-            sws_scale(swsc, tmpfr->data, &linesize, 0, enc->height,
+            if (!captureImage(tmpfr, enc->width, enc->height, renderer, core))
+                return false;
+            sws_scale(swsc, tmpfr->data, tmpfr->linesize, 0, enc->height,
                       frame->data, frame->linesize);
         }
         else
         {
-            captureImage(frame, enc->width, enc->height, renderer);
+            if (!captureImage(frame, enc->width, enc->height, renderer, core))
+                return false;
         }
 
         frame->pts = nextPts++;
@@ -542,6 +557,18 @@ FFMPEGCapture::FFMPEGCapture(const Renderer *r) :
 FFMPEGCapture::~FFMPEGCapture()
 {
     delete d;
+}
+
+FFMPEGCapture::FFMPEGCapture(const CelestiaCore& core) :
+    MovieCapture(core.getRenderer()),
+    d(new FFMPEGCapturePrivate)
+{
+    d->core = &core;
+    std::array<int, 4> viewport;
+    engine::PixelFormat format;
+    core.getCaptureInfo(viewport, format);
+    d->hasAlpha = format == engine::PixelFormat::RGBA;
+    d->format = d->hasAlpha ? AV_PIX_FMT_RGBA : AV_PIX_FMT_RGB24;
 }
 
 int FFMPEGCapture::getFrameCount() const

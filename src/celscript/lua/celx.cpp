@@ -317,6 +317,7 @@ void LuaState::chargeIOTime(double start, double cost)
 
 int LuaState::callWithTimeslice(int nargs, int nresults)
 {
+    celestia::scripts::GraphicsScope graphics(m_graphics, graphicsBackend());
     Timeslice slice(*this, 1.0);
     return lua_pcall(costate, nargs, nresults, 0);
 }
@@ -324,6 +325,7 @@ int LuaState::callWithTimeslice(int nargs, int nresults)
 int
 LuaState::callHttpResponseWithTimeslice(int results)
 {
+    celestia::scripts::GraphicsScope graphics(m_graphics, graphicsBackend());
     Timeslice slice(*this, 1.0);
     // The main stack is not yielded. LuaJIT already shares the script hook;
     // runtimes with per-thread hooks need a deadline hook here as well.
@@ -347,6 +349,7 @@ celestia::ephem::ScriptedObjectContext LuaState::catalogContext()
         m_catalogContext->state = state;
         m_catalogContext->protectedCall = [this](int nargs, int nresults)
         {
+            celestia::scripts::GraphicsScope graphics(m_graphics, graphicsBackend());
             // No default catalog limit. Inherit an outer deadline or allow the
             // callback to set its own, without leaking it into the next call.
             Timeslice slice(*this, std::numeric_limits<double>::infinity());
@@ -748,6 +751,7 @@ int LuaState::resume()
 
     int nArgs;
     {
+        celestia::scripts::GraphicsScope graphics(m_graphics, graphicsBackend());
         Timeslice slice(*this, MaxTimeslice);
         nArgs = resumeLuaThread(state, co, 0);
     }
@@ -772,6 +776,14 @@ int LuaState::resume()
         alive = false;
 
     return nArgs; // arguments from yield
+}
+
+celestia::engine::ScriptGraphics* LuaState::graphicsBackend() const
+{
+    const int top = lua_gettop(state);
+    auto* core = getAppCore(state, NoErrors);
+    lua_settop(state, top);
+    return core != nullptr ? core->getHud().scriptGraphics() : nullptr;
 }
 
 

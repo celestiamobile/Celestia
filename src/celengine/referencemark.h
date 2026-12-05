@@ -23,6 +23,12 @@ namespace celestia::render
 class ReferenceMarkRenderer;
 }
 
+namespace celestia::engine
+{
+struct ReferenceMarkGeometry;
+struct ReferenceMarkParameters;
+}
+
 /*! Reference marks give additional visual information about the
  *  position and orientation of a solar system body. Items such as
  *  axis arrows and planetographic grids are examples of reference
@@ -52,6 +58,14 @@ class ReferenceMark
      *  to contain the reference mark geometry.
      */
     virtual float boundingSphereRadius() const = 0;
+
+    virtual bool buildGeometry(const celestia::engine::ReferenceMarkParameters&,
+                               celestia::engine::ReferenceMarkGeometry&, std::string& error) const
+    {
+        error = "Unsupported WebGPU reference mark: ";
+        error += getTag();
+        return false;
+    }
 
     /*! Return true if the reference mark contains no translucent geometry.
      *  The default implementation always returns true (i.e. completely

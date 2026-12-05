@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace celestia::gl
@@ -26,7 +27,14 @@ class VertexObject;
 class WarpMesh //NOSONAR
 {
 public:
-    struct WarpVertex;
+    struct WarpVertex
+    {
+        float x;
+        float y;
+        float u;
+        float v;
+        float i;
+    };
 
     WarpMesh(std::uint32_t, std::uint32_t, std::vector<WarpVertex>&&);
     ~WarpMesh();
@@ -35,6 +43,8 @@ public:
 
     // Map data to triangle vertices used for drawing
     void setUpVertexObject(celestia::gl::VertexObject& vo) const;
+    std::span<const WarpVertex> vertices() const { return m_data; }
+    std::vector<std::uint32_t> indices() const;
 
     // Convert a vertex coordinate to texture coordinate
     bool mapVertex(float x, float y, float& u, float& v) const;

@@ -14,12 +14,15 @@
 #include <cstddef>                      // offsetof
 #include <cstring>                      // memcpy
 #include <memory>
+#include <utility>
 #include <Eigen/Core>
 #include <fmt/format.h>
 #include <celengine/glsupport.h>
 #include <celengine/shadermanager.h>    // CelestiaGLProgram::*Index
 #include <celmath/vecgl.h>              // math::translate
+#include <celutil/logger.h>
 #include "glcompat.h"
+#include "glcompatstate.h"
 
 
 namespace math = celestia::math;
@@ -28,37 +31,12 @@ namespace
 {
 constexpr int MODELVIEW_STACK_DEPTH = 8;
 constexpr int PROJECTION_STACK_DEPTH = 4;
-std::array<Eigen::Matrix4f, MODELVIEW_STACK_DEPTH> g_modelViewStack =
-{
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity()
+using celestia::scripts::GraphicsState;
+using celestia::engine::ScriptGraphics;
+GraphicsState defaultState;
+thread_local GraphicsState* currentState = &defaultState;
 
-};
-std::array<Eigen::Matrix4f, PROJECTION_STACK_DEPTH> g_projectionStack =
-{
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity(),
-    Eigen::Matrix4f::Identity()
-};
-
-int g_modelViewPosition = 0;
-int g_projectionPosition = 0;
-int g_matrixMode = GL_MODELVIEW;
-float g_pointSize = 1.0f; // NOSONAR(cpp:S5421) immediate-mode state shadow
-
-// Lua-emulator blend state. Tracked in shadows so the engine's actual GL
-// blend state (and Renderer::m_pipelineState cache) is never modified outside
-// of Draw(), where we save/restore around the draw call.
-bool   g_blendEnabled = false;                       // NOSONAR(cpp:S5421)
-GLenum g_blendSrc     = GL_SRC_ALPHA;                // NOSONAR(cpp:S5421)
-GLenum g_blendDst     = GL_ONE_MINUS_SRC_ALPHA;      // NOSONAR(cpp:S5421)
+GraphicsState& state() { return *currentState; }
 
 class GLSLProgram
 {
@@ -179,17 +157,7 @@ enum ShaderAttributes
 // out-of-range value instead.
 constexpr GLenum kNoPrimitive = ~GLenum(0);
 
-GLenum gPrimitive = kNoPrimitive;       // NOSONAR(cpp:S5421) immediate-mode state shadow
-GLsizei gVertexCounter = 0;             // NOSONAR(cpp:S5421)
-GLsizei gTexCoordCounter = 0;           // NOSONAR(cpp:S5421)
-GLsizei gColorCounter = 0;              // NOSONAR(cpp:S5421)
-
-struct Vertex
-{
-    float x, y, u, v, r, g, b, a;
-};
-
-std::array<Vertex, 16> vertices {};
+using Vertex = ScriptGraphics::Vertex;
 
 GLProgram BuildProgram(const std::string &vertex, const std::string &fragment)
 {
@@ -240,18 +208,82 @@ void EnsureBuffers()
         glGenBuffers(1, &gVbo);
         glBindVertexArray(gVao);
         glBindBuffer(GL_ARRAY_BUFFER, gVbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), nullptr, GL_DYNAMIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(state().vertices), nullptr, GL_DYNAMIC_DRAW);
     }
+}
+
+std::optional<ScriptGraphics::Primitive> primitive(GLenum value)
+{
+    switch (value)
+    {
+    case GL_POINTS: return ScriptGraphics::Primitive::Points;
+    case GL_LINES: return ScriptGraphics::Primitive::Lines;
+    case GL_LINE_LOOP: return ScriptGraphics::Primitive::LineLoop;
+    case GL_LINE_STRIP: return ScriptGraphics::Primitive::LineStrip;
+    case GL_TRIANGLES: return ScriptGraphics::Primitive::Triangles;
+    case GL_TRIANGLE_STRIP: return ScriptGraphics::Primitive::TriangleStrip;
+    case GL_TRIANGLE_FAN: return ScriptGraphics::Primitive::TriangleFan;
+    default: return std::nullopt;
+    }
+}
+
+std::optional<ScriptGraphics::Blend> blend(GLenum value)
+{
+    switch (value)
+    {
+    case GL_ZERO: return ScriptGraphics::Blend::Zero;
+    case GL_ONE: return ScriptGraphics::Blend::One;
+    case GL_SRC_COLOR: return ScriptGraphics::Blend::SrcColor;
+    case GL_ONE_MINUS_SRC_COLOR: return ScriptGraphics::Blend::OneMinusSrcColor;
+    case GL_DST_COLOR: return ScriptGraphics::Blend::DstColor;
+    case GL_ONE_MINUS_DST_COLOR: return ScriptGraphics::Blend::OneMinusDstColor;
+    case GL_SRC_ALPHA: return ScriptGraphics::Blend::SrcAlpha;
+    case GL_ONE_MINUS_SRC_ALPHA: return ScriptGraphics::Blend::OneMinusSrcAlpha;
+    case GL_DST_ALPHA: return ScriptGraphics::Blend::DstAlpha;
+    case GL_ONE_MINUS_DST_ALPHA: return ScriptGraphics::Blend::OneMinusDstAlpha;
+    case GL_SRC_ALPHA_SATURATE: return ScriptGraphics::Blend::SrcAlphaSaturate;
+    default: return std::nullopt;
+    }
+}
+
+void resetPrimitive()
+{
+    state().vertexCounter = 0;
+    state().texCoordCounter = 0;
+    state().colorCounter = 0;
+    state().primitive = kNoPrimitive;
 }
 
 void Draw()
 {
-    if (gPrimitive == kNoPrimitive || gVertexCounter == 0)
+    if (state().primitive == kNoPrimitive || state().vertexCounter == 0)
+    {
+        resetPrimitive();
         return; // Do nothing
+    }
 
-    bool hasTexCoords       = gTexCoordCounter == gVertexCounter;
-    bool hasColors          = gColorCounter == gVertexCounter;
+    bool hasTexCoords       = state().texCoordCounter == state().vertexCounter;
+    bool hasColors          = state().colorCounter == state().vertexCounter;
     ShaderAttributes type   = hasTexCoords ? SHADER_TEXCOORD : SHADER_COLOR;
+    if (state().backend != nullptr)
+    {
+        auto mode = primitive(state().primitive);
+        auto source = blend(state().blendSrc);
+        auto destination = blend(state().blendDst);
+        if (mode && source && destination && *destination != ScriptGraphics::Blend::SrcAlphaSaturate)
+        {
+            ScriptGraphics::Parameters parameters{
+                state().projectionStack[state().projectionPosition] * state().modelViewStack[state().modelViewPosition],
+                state().color, state().pointSize, state().lineWidth, hasTexCoords, hasColors,
+                state().blendEnabled, *source, *destination,
+            };
+            state().backend->draw(*mode, std::span(state().vertices).first(state().vertexCounter), parameters);
+        }
+        else
+            celestia::util::GetLogger()->error("Invalid Lua graphics primitive or blend function.\n");
+        resetPrimitive();
+        return;
+    }
 
     // Core profile needs a VAO + a real VBO; client-side arrays are gone.
     GLint prevVao = 0;
@@ -259,20 +291,21 @@ void Draw()
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
     glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
 
-    // Save the engine's generic color attribute — celx_gl.cpp::gl_Color
-    // calls glVertexAttrib4f on location 8 directly, so without this the
-    // engine's HUD (which reads the generic value when its color array is
-    // disabled) inherits whatever the last Lua gl.Color set.
+    // Keep the engine's generic color separate from each Lua VM's shadow state.
     std::array<GLfloat, 4> prevGenericColor{};
     glGetVertexAttribfv(CelestiaGLProgram::ColorAttributeIndex,
                         GL_CURRENT_VERTEX_ATTRIB, prevGenericColor.data());
+    glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, state().color.data());
+    GLfloat previousLineWidth = 1;
+    orig_glGetFloatv(GL_LINE_WIDTH, &previousLineWidth);
+    glLineWidth(state().lineWidth);
     GLint prevProgram = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
 
     EnsureBuffers();
     glBindVertexArray(gVao);
     glBindBuffer(GL_ARRAY_BUFFER, gVbo);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(Vertex) * gVertexCounter, vertices.data());
+    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(Vertex) * state().vertexCounter, state().vertices.data());
 
     glEnableVertexAttribArray(CelestiaGLProgram::VertexCoordAttributeIndex);
     glVertexAttribPointer(
@@ -312,8 +345,8 @@ void Draw()
     if (auto *prog = FindGLProgram(type); prog != nullptr)
     {
         prog->use();
-        prog->setMVPMatrix(g_projectionStack[g_projectionPosition] * g_modelViewStack[g_modelViewPosition]);
-        prog->setPointSize(g_pointSize);
+        prog->setMVPMatrix(state().projectionStack[state().projectionPosition] * state().modelViewStack[state().modelViewPosition]);
+        prog->setPointSize(state().pointSize);
 #ifndef GL_ES
         // Desktop Core: gl_PointSize is only honored when this is enabled.
         // Use orig_glEnable because glEnable is macro-redirected to fpcEnable.
@@ -330,19 +363,19 @@ void Draw()
         glGetIntegerv(GL_BLEND_DST_RGB, &prevDstRGB);
         glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevSrcA);
         glGetIntegerv(GL_BLEND_DST_ALPHA, &prevDstA);
-        if (g_blendEnabled && !prevBlend)
+        if (state().blendEnabled && !prevBlend)
             orig_glEnable(GL_BLEND);
-        else if (!g_blendEnabled && prevBlend)
+        else if (!state().blendEnabled && prevBlend)
             orig_glDisable(GL_BLEND);
-        if (g_blendEnabled)
-            glBlendFuncSeparate(g_blendSrc, g_blendDst, GL_ZERO, GL_ONE);
+        if (state().blendEnabled)
+            glBlendFuncSeparate(state().blendSrc, state().blendDst, GL_ZERO, GL_ONE);
 
-        glDrawArrays(gPrimitive, 0, gVertexCounter);
+        glDrawArrays(state().primitive, 0, state().vertexCounter);
 
         // Restore blend state exactly as the engine left it.
-        if (g_blendEnabled && !prevBlend)
+        if (state().blendEnabled && !prevBlend)
             orig_glDisable(GL_BLEND);
-        else if (!g_blendEnabled && prevBlend)
+        else if (!state().blendEnabled && prevBlend)
             orig_glEnable(GL_BLEND);
         glBlendFuncSeparate(static_cast<GLenum>(prevSrcRGB),
                                   static_cast<GLenum>(prevDstRGB),
@@ -361,81 +394,115 @@ void Draw()
     // Restore generic color attribute so the engine's HUD/labels don't
     // inherit the last Lua gl.Color value.
     glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, prevGenericColor.data());
+    glLineWidth(previousLineWidth);
     if (prevProgram >= 0)
         glUseProgram(static_cast<GLuint>(prevProgram));
 
     // reset state
-    gVertexCounter = 0;
-    gTexCoordCounter = 0;
-    gColorCounter = 0;
-    gPrimitive = kNoPrimitive;
+    resetPrimitive();
 }
 
 void PushVertex(float x, float y)
 {
-    if (gVertexCounter < static_cast<GLsizei>(vertices.size()))
+    if (state().vertexCounter < static_cast<GLsizei>(state().vertices.size()))
     {
-        vertices[gVertexCounter].x = x;
-        vertices[gVertexCounter].y = y;
-        gVertexCounter++;
+        state().vertices[state().vertexCounter].x = x;
+        state().vertices[state().vertexCounter].y = y;
+        state().vertexCounter++;
     }
 }
 
 void PushTexCoord(float u, float v)
 {
-    if (gTexCoordCounter < static_cast<GLsizei>(vertices.size()))
+    if (state().texCoordCounter < static_cast<GLsizei>(state().vertices.size()))
     {
-        vertices[gTexCoordCounter].u = u;
-        vertices[gTexCoordCounter].v = v;
-        gTexCoordCounter++;
+        state().vertices[state().texCoordCounter].u = u;
+        state().vertices[state().texCoordCounter].v = v;
+        state().texCoordCounter++;
     }
 }
 
 void PushColor(float r, float g, float b, float a)
 {
-    if (gColorCounter < static_cast<GLsizei>(vertices.size()))
+    if (state().colorCounter < static_cast<GLsizei>(state().vertices.size()))
     {
-        vertices[gColorCounter].r = r;
-        vertices[gColorCounter].g = g;
-        vertices[gColorCounter].b = b;
-        vertices[gColorCounter].a = a;
-        gColorCounter++;
+        state().vertices[state().colorCounter].r = r;
+        state().vertices[state().colorCounter].g = g;
+        state().vertices[state().colorCounter].b = b;
+        state().vertices[state().colorCounter].a = a;
+        state().colorCounter++;
     }
 }
 } // namespace
 
+namespace celestia::scripts
+{
+
+GraphicsState::GraphicsState() :
+    matrixMode(GL_MODELVIEW), blendSrc(GL_SRC_ALPHA), blendDst(GL_ONE_MINUS_SRC_ALPHA), primitive(kNoPrimitive)
+{
+    modelViewStack.fill(Eigen::Matrix4f::Identity());
+    projectionStack.fill(Eigen::Matrix4f::Identity());
+}
+
+GraphicsScope::GraphicsScope(GraphicsState& value, engine::ScriptGraphics* backend) :
+    m_previous(std::exchange(currentState, &value))
+{
+    value.backend = backend;
+    if (backend != nullptr)
+    {
+        backend->color(value.color);
+        backend->clip(value.clip);
+    }
+}
+
+GraphicsScope::~GraphicsScope()
+{
+    auto* backend = state().backend;
+    currentState = m_previous;
+    if (backend != nullptr && backend != state().backend)
+        backend->clip(std::nullopt);
+    if (state().backend != nullptr)
+    {
+        state().backend->color(state().color);
+        state().backend->clip(state().clip);
+    }
+}
+
+} // namespace celestia::scripts
+
 void
 fpcMatrixMode(int _g_matrixMode) noexcept
 {
-    g_matrixMode = _g_matrixMode;
+    state().matrixMode = _g_matrixMode;
 }
 
 void
 fpcPointSize(float size) noexcept
 {
-    g_pointSize = size;
+    state().pointSize = size;
 }
 
 void
 fpcPushMatrix() noexcept
 {
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        if (g_modelViewPosition < MODELVIEW_STACK_DEPTH - 1)
+        if (state().modelViewPosition < MODELVIEW_STACK_DEPTH - 1)
         {
-            g_modelViewStack[g_modelViewPosition + 1] = g_modelViewStack[g_modelViewPosition];
-            g_modelViewPosition++;
+            state().modelViewStack[state().modelViewPosition + 1] = state().modelViewStack[state().modelViewPosition];
+            state().modelViewPosition++;
         }
         else
             assert(0 && "Matrix stack overflow");
         break;
 
     case GL_PROJECTION:
-        if (g_projectionPosition < PROJECTION_STACK_DEPTH - 1)
+        if (state().projectionPosition < PROJECTION_STACK_DEPTH - 1)
         {
-            g_projectionStack[g_projectionPosition + 1] = g_projectionStack[g_projectionPosition];
-            g_projectionPosition++;
+            state().projectionStack[state().projectionPosition + 1] = state().projectionStack[state().projectionPosition];
+            state().projectionPosition++;
         }
         else
             assert(0 && "Matrix stack overflow");
@@ -449,18 +516,18 @@ fpcPushMatrix() noexcept
 void
 fpcPopMatrix() noexcept
 {
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        if (g_modelViewPosition > 0)
-            g_modelViewPosition--;
+        if (state().modelViewPosition > 0)
+            state().modelViewPosition--;
         else
             assert(0 && "Matrix stack underflow");
         break;
 
     case GL_PROJECTION:
-        if (g_projectionPosition > 0)
-            g_projectionPosition--;
+        if (state().projectionPosition > 0)
+            state().projectionPosition--;
         else
             assert(0 && "Matrix stack underflow");
         break;
@@ -473,18 +540,18 @@ fpcPopMatrix() noexcept
 void
 fpcLoadIdentity() noexcept
 {
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        assert(g_modelViewPosition < MODELVIEW_STACK_DEPTH);
-        if (g_modelViewPosition < MODELVIEW_STACK_DEPTH)
-            g_modelViewStack[g_modelViewPosition] = Eigen::Matrix4f::Identity();
+        assert(state().modelViewPosition < MODELVIEW_STACK_DEPTH);
+        if (state().modelViewPosition < MODELVIEW_STACK_DEPTH)
+            state().modelViewStack[state().modelViewPosition] = Eigen::Matrix4f::Identity();
         break;
 
     case GL_PROJECTION:
-        assert(g_projectionPosition < PROJECTION_STACK_DEPTH);
-        if (g_projectionPosition < PROJECTION_STACK_DEPTH)
-            g_projectionStack[g_projectionPosition] = Eigen::Matrix4f::Identity();
+        assert(state().projectionPosition < PROJECTION_STACK_DEPTH);
+        if (state().projectionPosition < PROJECTION_STACK_DEPTH)
+            state().projectionStack[state().projectionPosition] = Eigen::Matrix4f::Identity();
         break;
 
     default:
@@ -495,13 +562,13 @@ fpcLoadIdentity() noexcept
 void
 fpcLoadMatrixf(const float *data) noexcept
 {
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        g_modelViewStack[g_modelViewPosition] = Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(data));
+        state().modelViewStack[state().modelViewPosition] = Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(data));
         break;
     case GL_PROJECTION:
-        g_projectionStack[g_projectionPosition] = Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(data));
+        state().projectionStack[state().projectionPosition] = Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(data));
         break;
     default:
         assert("Incorrect matrix g_matrixMode");
@@ -512,23 +579,23 @@ void fpcTranslatef(float x, float y, float z) noexcept
 {
     Eigen::Matrix4f result;
 
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        assert(g_modelViewPosition < MODELVIEW_STACK_DEPTH);
-        if (g_modelViewPosition < MODELVIEW_STACK_DEPTH)
+        assert(state().modelViewPosition < MODELVIEW_STACK_DEPTH);
+        if (state().modelViewPosition < MODELVIEW_STACK_DEPTH)
         {
-            result = math::translate(g_modelViewStack[g_modelViewPosition], x, y, z);
-            g_modelViewStack[g_modelViewPosition] = result;
+            result = math::translate(state().modelViewStack[state().modelViewPosition], x, y, z);
+            state().modelViewStack[state().modelViewPosition] = result;
         }
         break;
 
     case GL_PROJECTION:
-        assert(g_projectionPosition < PROJECTION_STACK_DEPTH);
-        if (g_projectionPosition < PROJECTION_STACK_DEPTH)
+        assert(state().projectionPosition < PROJECTION_STACK_DEPTH);
+        if (state().projectionPosition < PROJECTION_STACK_DEPTH)
         {
-            result = math::translate(g_projectionStack[g_projectionPosition], x, y, z);
-            g_projectionStack[g_projectionPosition] = result;
+            result = math::translate(state().projectionStack[state().projectionPosition], x, y, z);
+            state().projectionStack[state().projectionPosition] = result;
         }
         break;
 
@@ -541,23 +608,23 @@ void fpcMultMatrixf(const float *m) noexcept
 {
     Eigen::Matrix4f result;
 
-    switch (g_matrixMode)
+    switch (state().matrixMode)
     {
     case GL_MODELVIEW:
-        assert(g_modelViewPosition < MODELVIEW_STACK_DEPTH);
-        if (g_modelViewPosition < MODELVIEW_STACK_DEPTH)
+        assert(state().modelViewPosition < MODELVIEW_STACK_DEPTH);
+        if (state().modelViewPosition < MODELVIEW_STACK_DEPTH)
         {
-            result = g_modelViewStack[g_modelViewPosition] * Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(m));
-            g_modelViewStack[g_modelViewPosition] = result;
+            result = state().modelViewStack[state().modelViewPosition] * Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(m));
+            state().modelViewStack[state().modelViewPosition] = result;
         }
         break;
 
     case GL_PROJECTION:
-        assert(g_projectionPosition < PROJECTION_STACK_DEPTH);
-        if (g_projectionPosition < PROJECTION_STACK_DEPTH)
+        assert(state().projectionPosition < PROJECTION_STACK_DEPTH);
+        if (state().projectionPosition < PROJECTION_STACK_DEPTH)
         {
-            result = g_projectionStack[g_projectionPosition] * Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(m));
-            g_projectionStack[g_projectionPosition] = result;
+            result = state().projectionStack[state().projectionPosition] * Eigen::Map<Eigen::Matrix4f>(const_cast<float*>(m));
+            state().projectionStack[state().projectionPosition] = result;
         }
         break;
 
@@ -599,13 +666,16 @@ void fpcGetFloatv(GLenum pname, GLfloat *params) noexcept
     switch (pname)
     {
     case GL_MODELVIEW_MATRIX:
-        memcpy(params, g_modelViewStack[g_modelViewPosition].data(), 16*sizeof(float));
+        memcpy(params, state().modelViewStack[state().modelViewPosition].data(), 16*sizeof(float));
         break;
     case GL_PROJECTION_MATRIX:
-        memcpy(params, g_projectionStack[g_projectionPosition].data(), 16*sizeof(float));
+        memcpy(params, state().projectionStack[state().projectionPosition].data(), 16*sizeof(float));
         break;
     default:
-        orig_glGetFloatv(pname, params);
+        if (state().backend == nullptr)
+            orig_glGetFloatv(pname, params);
+        else
+            celestia::util::GetLogger()->error("Unsupported Lua graphics matrix query.\n");
         break;
     }
 }
@@ -616,27 +686,27 @@ void fpcEnable(GLenum param) noexcept
     // cached PipelineState that would otherwise get out of sync. We shadow
     // blend state and apply it only inside Draw() with save/restore.
     if (param == GL_BLEND)
-        g_blendEnabled = true;
+        state().blendEnabled = true;
 }
 
 void fpcDisable(GLenum param) noexcept
 {
     if (param == GL_BLEND)
-        g_blendEnabled = false;
+        state().blendEnabled = false;
 }
 
 void fpcBlendFunc(GLenum src, GLenum dst) noexcept
 {
     // Shadow only; applied inside Draw() with save/restore so the engine's
     // cached blend func stays consistent across the Lua hook.
-    g_blendSrc = src;
-    g_blendDst = dst;
+    state().blendSrc = src;
+    state().blendDst = dst;
 }
 
 void fpcBegin(GLenum param) noexcept
 {
-    if (gPrimitive == kNoPrimitive)
-        gPrimitive = (param == GL_POLYGON || param == GL_QUADS) ? GL_TRIANGLE_FAN : param;
+    if (state().primitive == kNoPrimitive)
+        state().primitive = (param == GL_POLYGON || param == GL_QUADS) ? GL_TRIANGLE_FAN : param;
 }
 
 void fpcEnd() noexcept
@@ -646,10 +716,66 @@ void fpcEnd() noexcept
 
 void fpcColor4f(float r, float g, float b, float a) noexcept
 {
-    if (gPrimitive == kNoPrimitive)
-        glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    if (state().primitive == kNoPrimitive)
+    {
+        state().color = { r, g, b, a };
+        if (state().backend != nullptr)
+            state().backend->color(state().color);
+    }
     else
         PushColor(r, g, b, a);
+}
+
+void fpcLineWidth(float width) noexcept
+{
+    state().lineWidth = width;
+}
+
+void fpcApplyColor() noexcept
+{
+    if (state().backend == nullptr)
+        glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, state().color.data());
+}
+
+bool fpcTexParameter(GLenum target, GLenum name, GLint value) noexcept
+{
+    if (state().backend == nullptr)
+    {
+        glTexParameteri(target, name, value);
+        return true;
+    }
+    return target == GL_TEXTURE_2D && state().backend->textureParameter(name, value);
+}
+
+void fpcGetScissor(std::array<int, 4>& box, bool& enabled) noexcept
+{
+    if (state().backend != nullptr)
+    {
+        enabled = state().clip.has_value();
+        box = state().clip.value_or(std::array<int, 4>{});
+    }
+    else
+    {
+        enabled = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_SCISSOR_BOX, box.data());
+    }
+}
+
+void fpcSetScissor(const std::array<int, 4>& box, bool enabled) noexcept
+{
+    if (state().backend != nullptr)
+    {
+        state().clip = enabled ? ScriptGraphics::Clip(box) : std::nullopt;
+        state().backend->clip(state().clip);
+    }
+    else
+    {
+        glScissor(box[0], box[1], box[2], box[3]);
+        if (enabled)
+            orig_glEnable(GL_SCISSOR_TEST);
+        else
+            orig_glDisable(GL_SCISSOR_TEST);
+    }
 }
 
 void fpcVertex2f(float x, float y) noexcept

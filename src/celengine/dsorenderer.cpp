@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "dsorenderer.h"
+#include "skylabels.h"
 
 #include <celrender/galaxyrenderer.h>
 #include <celrender/globularrenderer.h>
@@ -28,35 +29,9 @@ namespace util = celestia::util;
 
 namespace
 {
-// Retain the legacy close-range core enhancement for extended objects.
-constexpr double enhance = 4.0;
 constexpr float CubeCornerToCenterDistance = 1.7320508075688772f;
 
 } // anonymous namespace
-
-double
-celestia::engine::detail::dsoIrradianceScale(double distanceLightYears)
-{
-    if (distanceLightYears >= astro::LY_PER_10PARSEC)
-    {
-        double ratio = astro::LY_PER_10PARSEC / distanceLightYears;
-        return ratio * ratio;
-    }
-    return std::exp(-enhance * std::tanh(distanceLightYears / astro::LY_PER_10PARSEC - 1.0) / astro::LN_MAG);
-}
-
-float
-celestia::engine::detail::dsoDisplayBrightness(double logReferenceIrradiance, double irradianceScale,
-                                               double averageLogIrradiance, double minimumLogIrradiance, float correction)
-{
-    // Keep the empirical logarithmic display curve, including its 0.2 floor
-    // at the visibility limit. Relative irradiance avoids overflow for
-    // uncalibrated catalog objects carrying the -1000 magnitude sentinel.
-    double referenceBrightness = logReferenceIrradiance / averageLogIrradiance;
-    double brightness = referenceBrightness
-        + (referenceBrightness - 0.2) * std::log(irradianceScale) / (logReferenceIrradiance - minimumLogIrradiance);
-    return std::max(0.0f, static_cast<float>(brightness * correction));
-}
 
 DSORenderer::DSORenderer() : ObjectRenderer(DSO_OCTREE_ROOT_SIZE)
 {
@@ -137,72 +112,21 @@ void DSORenderer::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
 
     if (util::is_set(labelMode, labelMask))
     {
-        Color labelColor;
-        double labelIrradiance = irradiance;
-        if (distanceToDSO < astro::LY_PER_10PARSEC)
-            labelIrradiance *= irradianceScale;
-        float step = 6.0f;
-        float symbolSize = 0.0f;
+        auto style = celestia::engine::deepSkyLabelStyle(*dso, distanceToDSO, irradiance, pixelSize,
+            { labelThresholdIrradiance, labelResponseScale }, renderer->colors);
+        if (!style.has_value())
+            return;
         const celestia::engine::MarkerRepresentation* rep = nullptr;
-
-        // Nebula and open-cluster labels retain their distance-based reference
-        // brightness, independently of the object's catalog photometry.
-        switch (labelMask)
-        {
-        case RenderLabels::NebulaLabels:
-            if (distanceToDSO < 0.0)
-                return;
+        if (style->marker == celestia::engine::MarkerSymbol::Square)
             rep = &renderer->nebulaRep;
-            labelColor = renderer->colors.NebulaLabel;
-            {
-                static const float reference = astro::magToIrradiance(-7.5f);
-                double ratio = astro::LY_PER_10PARSEC / distanceToDSO;
-                labelIrradiance = reference * ratio * ratio;
-            }
-            symbolSize = (float)(dso->getRadius() / distanceToDSO) / pixelSize;
-            step = 6.0f;
-            break;
-        case RenderLabels::OpenClusterLabels:
-            if (distanceToDSO < 0.0)
-                return;
+        else if (style->marker == celestia::engine::MarkerSymbol::Circle)
             rep = &renderer->openClusterRep;
-            labelColor = renderer->colors.OpenClusterLabel;
-            {
-                static const float reference = astro::magToIrradiance(-6.0f);
-                double ratio = astro::LY_PER_10PARSEC / distanceToDSO;
-                labelIrradiance = reference * ratio * ratio;
-            }
-            symbolSize = (float)(dso->getRadius() / distanceToDSO) / pixelSize;
-            step = 4.0f;
-            break;
-        case RenderLabels::GalaxyLabels:
-            labelColor = renderer->colors.GalaxyLabel;
-            step = 6.0f;
-            break;
-        case RenderLabels::GlobularLabels:
-            labelColor = renderer->colors.GlobularLabel;
-            step = 3.0f;
-            break;
-        default:
-            // Unrecognized object class
-            labelColor = Color::White;
-            step = 6.0f;
-            break;
-        }
-
-        if (labelIrradiance > labelThresholdIrradiance)
-        {
-            double opacity = step * labelResponseScale * std::log(labelIrradiance / labelThresholdIrradiance);
-            float distr = static_cast<float>(std::min(1.0, opacity));
-            labelColor.alpha(distr * labelColor.alpha());
-
-            renderer->addBackgroundAnnotation(rep,
-                                              dsoDB->getDSOName(dso.get(), true),
-                                              labelColor,
-                                              relPos,
-                                              Renderer::LabelHorizontalAlignment::Start,
-                                              Renderer::LabelVerticalAlignment::Center,
-                                              symbolSize);
-        }
+        renderer->addBackgroundAnnotation(rep,
+                                          dsoDB->getDSOName(dso.get(), true),
+                                          style->color,
+                                          relPos,
+                                          Renderer::LabelHorizontalAlignment::Start,
+                                          Renderer::LabelVerticalAlignment::Center,
+                                          style->symbolSize);
     }     // labels enabled
 }

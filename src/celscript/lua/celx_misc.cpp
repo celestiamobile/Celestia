@@ -219,6 +219,7 @@ static int font_render(lua_State* l)
     TextLayout layout;
     layout.setFont(*font);
     layout.begin(p, m);
+    fpcApplyColor();
     layout.render(s);
     layout.end();
     return celx.push(layout.getCurrentPosition().first);
@@ -418,12 +419,21 @@ static int texture_tostring(lua_State* l)
     return celx.push(s.c_str());
 }
 
+static int texture_gc(lua_State* l)
+{
+    CelxLua celx(l);
+    auto** texture = celx.getThis<Texture*>();
+    delete std::exchange(*texture, nullptr);
+    return 0;
+}
+
 void CreateTextureMetaTable(lua_State* l)
 {
     CelxLua celx(l);
     celx.createClassMetatable(Celx_Texture);
 
     celx.registerMethod("__tostring", texture_tostring);
+    celx.registerMethod("__gc", texture_gc);
     celx.registerMethod("getheight", texture_getheight);
     celx.registerMethod("getwidth", texture_getwidth);
     celx.registerMethod("bind", texture_bind);

@@ -13,6 +13,7 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <vector>
 
 #include <celutil/color.h>
@@ -22,7 +23,26 @@
 constexpr inline unsigned int MaxLights = 8;
 
 class Body;
+class Star;
+class UniversalCoord;
+class ColorTemperatureTable;
 struct RingSystem;
+
+struct LightSource
+{
+    Eigen::Vector3d position;
+    Color color;
+    float luminosity;
+    float radius;
+};
+
+struct SecondaryIlluminator
+{
+    const Body* body;
+    Eigen::Vector3d position_v;
+    float radius;
+    float reflectedIrradiance;
+};
 
 struct DirectionalLight
 {
@@ -81,3 +101,16 @@ public:
 
     Eigen::Vector3f ambientColor{ Eigen::Vector3f::Zero() };
 };
+
+namespace celestia::engine
+{
+
+void setupLightSources(std::span<const Star* const>, const UniversalCoord&, double,
+                       std::vector<LightSource>&, float tintSaturation,
+                       const ColorTemperatureTable&, bool linear);
+void setupSecondaryLightSources(std::span<SecondaryIlluminator>, std::span<const LightSource>);
+void setupObjectLighting(std::span<const LightSource>, std::span<const SecondaryIlluminator>,
+                         const Eigen::Quaternionf&, const Eigen::Vector3f& scale,
+                         const Eigen::Vector3f& position, bool normalized, LightingState&, bool linear);
+
+} // namespace celestia::engine

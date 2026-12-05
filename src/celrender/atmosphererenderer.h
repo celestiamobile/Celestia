@@ -20,6 +20,7 @@
 #include <celutil/color.h>
 #include "gl/buffer.h"
 #include "gl/vertexobject.h"
+#include "legacyatmosphere.h"
 
 struct Atmosphere;
 class Renderer;
@@ -68,35 +69,10 @@ public:
     void initGL();
 
 private:
-    void computeLegacy(
-        const Atmosphere         &atmosphere,
-        const LightingState      &ls,
-        const Eigen::Vector3f    &center,
-        const Eigen::Quaternionf &orientation,
-        const Eigen::Vector3f    &semiAxes,
-        const Eigen::Vector3f    &sunDirection,
-        float                     pixSize,
-        bool                      lit);
-
-    struct SkyVertex
-    {
-        std::array<float,        3> position;
-        std::array<std::uint8_t, 4> color;
-    };
-
-    struct SkyContourPoint
-    {
-        Eigen::Vector3f v;
-        Eigen::Vector3f eyeDir;
-        float centerDist;
-        float eyeDist;
-        float cosSkyCapAltitude;
-    };
+    using SkyVertex = LegacyAtmosphereGeometry::Vertex;
 
     Renderer                     &m_renderer;
-    std::vector<SkyVertex>        m_skyVertices;
-    std::vector<GLushort>         m_skyIndices;
-    std::vector<SkyContourPoint>  m_skyContour;
+    LegacyAtmosphereGeometry     m_legacy;
     gl::Buffer::SharedPtr         m_bo;
     gl::Buffer::SharedPtr         m_ibo;
     gl::VertexObject              m_vo;

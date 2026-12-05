@@ -20,6 +20,7 @@
 #include <celrender/gl/vertexobject.h>
 #include <celrender/linerenderer.h>
 #include "marker.h"
+#include "markergeometry.h"
 #include "render.h"
 
 using celestia::render::LineRenderer;
@@ -33,7 +34,9 @@ namespace
 {
 constexpr float pif = std::numbers::pi_v<float>;
 
+#define CELESTIA_GL_MARKERS
 #include "markers.inc"
+#undef CELESTIA_GL_MARKERS
 
 void
 initialize(LineRenderer &lr, gl::VertexObject &vo)
@@ -118,19 +121,12 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
     float vfov = math::degToRad(fov);
     float h = std::tan(vfov / 2.0f);
     float w = h * getAspectRatio();
-    float diag = std::hypot(h, w);
-
     Eigen::Vector3f posf = position.cast<float>() / cursorDistance;
-    float x = u.dot(posf);
-    float y = v.dot(posf);
+    auto pointer = celestia::engine::selectionPointer(cameraMatrix.transpose() * posf, getAspectRatio());
     float c, s;
-    math::sincos(std::atan2(y, x), s, c);
-
-    float x0 = c * diag;
-    float y0 = s * diag;
-    float t = (std::abs(x0) < w) ? h / std::abs(y0) : w / std::abs(x0);
-    x0 *= t;
-    y0 *= t;
+    math::sincos(pointer.angle, s, c);
+    float x0 = pointer.center.x() * w;
+    float y0 = pointer.center.y() * h;
 
     if (!m_markerDataInitialized)
     {

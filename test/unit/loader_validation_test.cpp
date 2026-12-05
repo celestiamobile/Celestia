@@ -24,6 +24,8 @@
 #include <celengine/texmanager.h>
 #include <celengine/texture.h>
 #include <celengine/virtualtex.h>
+#include <celengine/virtualtexturelayout.h>
+#include <celengine/warpmesh.h>
 #include <celimage/image.h>
 #include <celimage/imageformats.h>
 #include <celestia/celestiacore.h>
@@ -33,6 +35,51 @@
 #include <celephem/scriptobject.h>
 #endif
 #include <celutil/logger.h>
+
+TEST_CASE("Rectangular presentation warp meshes share valid triangles and inverse UV mapping")
+{
+    for (auto dimensions : { std::pair{ 3u, 2u }, std::pair{ 2u, 3u } })
+    {
+        auto [nx, ny] = dimensions;
+        std::vector<WarpMesh::WarpVertex> vertices;
+        for (unsigned int y = 0; y < ny; ++y)
+            for (unsigned int x = 0; x < nx; ++x)
+            {
+                float u = static_cast<float>(x) / (nx - 1);
+                float v = static_cast<float>(y) / (ny - 1);
+                vertices.push_back({ 2 * u - 1, 2 * v - 1, u, v, 1 });
+            }
+        WarpMesh mesh(nx, ny, std::move(vertices));
+        auto indices = mesh.indices();
+        REQUIRE(indices.size() == (nx - 1) * (ny - 1) * 6);
+        for (auto index : indices)
+            REQUIRE(index < mesh.vertices().size());
+        float u, v;
+        REQUIRE(mesh.mapVertex(0.25f, -0.5f, u, v));
+        CHECK(u == doctest::Approx(0.25f));
+        CHECK(v == doctest::Approx(-0.5f));
+        CHECK_FALSE(mesh.mapVertex(2, 0, u, v));
+    }
+}
+
+TEST_CASE("Image mip rows use their own padded stride")
+{
+    using celestia::engine::Image;
+    using celestia::engine::PixelFormat;
+    for (auto format : { PixelFormat::RGB, PixelFormat::RGBA })
+    {
+        Image image(format, 11, 5, 3);
+        auto* mip = image.getMipLevel(1);
+        REQUIRE(mip != nullptr);
+        auto* row = image.getPixelRow(1, 1);
+        int stride = format == PixelFormat::RGB ? 16 : 20;
+        CHECK(row == mip + stride);
+        CHECK(row + stride == image.getMipLevel(2));
+        CHECK(image.getPixelRow(1, 2) == nullptr);
+        CHECK(image.getPixelRow(-1, 0) == nullptr);
+        CHECK(image.getPixelRow(0, -1) == nullptr);
+    }
+}
 
 namespace
 {
@@ -166,6 +213,56 @@ TEST_CASE("Virtual texture loader rejects unsafe dimensions")
 
     auto texture = LoadVirtualTexture(path, Texture::DefaultColorspace);
     CHECK(texture == nullptr);
+}
+
+TEST_CASE("Virtual texture descriptors share sparse hierarchy and ancestor coordinates")
+{
+    using celestia::engine::VirtualTextureDescriptor;
+    using celestia::engine::VirtualTextureLayout;
+    using celestia::engine::VirtualTileAddress;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("surface.ctx");
+    {
+        std::ofstream out(path);
+        out << "VirtualTexture { ImageDirectory \"tiles\" BaseSplit 1 TileSize 128 "
+               "TileType \"png\" TilePrefix \"map_\" }";
+    }
+    std::string error;
+    auto descriptor = VirtualTextureDescriptor::load(path, error);
+    REQUIRE(descriptor.has_value());
+    CHECK(error.empty());
+    CHECK(descriptor->directory == directory.getPath("tiles"));
+    std::filesystem::create_directories(descriptor->directory / "level0");
+    std::filesystem::create_directories(descriptor->directory / "level2");
+    for (const auto* name : { "map_1_0.png", "map_4_0.png", "other_0_0.png", "map_-1_0.png" })
+        std::ofstream(descriptor->directory / "level0" / name).put('\0');
+    std::ofstream(descriptor->directory / "level2/map_5_2.png").put('\0');
+    VirtualTextureLayout layout;
+    REQUIRE(layout.scan(*descriptor, error));
+    CHECK(layout.levels() == 4);
+    CHECK(layout.tiles().size() == 2);
+    auto ancestor = layout.ancestor({ 3, 4, 3 });
+    REQUIRE(ancestor.has_value());
+    CHECK(*ancestor == VirtualTileAddress{ 1, 1, 0 });
+    auto transform = ancestor->transformFrom({ 3, 4, 3 });
+    CHECK(transform == std::array<float, 4>{ 0.25f, 0.25f, 0.0f, 0.75f });
+    CHECK(layout.ancestor({ 3, 5, 2 }) == VirtualTileAddress{ 3, 5, 2 });
+    CHECK_FALSE(layout.ancestor({ 3, 0, 0 }).has_value());
+    CHECK_FALSE(layout.ancestor({ 31, 0, 0 }).has_value());
+
+    for (const auto* fields : {
+        "BaseSplit -1 TileSize 64", "BaseSplit 0.5 TileSize 64", "BaseSplit 18 TileSize 64",
+        "BaseSplit 0 TileSize 63", "BaseSplit 0 TileSize 96", "BaseSplit 17 TileSize 8192",
+    })
+    {
+        CAPTURE(fields);
+        {
+            std::ofstream out(path);
+            out << "VirtualTexture { ImageDirectory \".\" " << fields << " }";
+        }
+        CHECK_FALSE(VirtualTextureDescriptor::load(path, error).has_value());
+        CHECK_FALSE(error.empty());
+    }
 }
 
 TEST_CASE("Simulation initialization can retry after a failed star catalog")

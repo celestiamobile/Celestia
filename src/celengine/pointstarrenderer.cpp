@@ -25,6 +25,7 @@
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
 #include "render.h"
+#include "skylabels.h"
 
 #include <fmt/printf.h>
 
@@ -47,6 +48,19 @@ float smoothStep(float t)
 }
 
 } // namespace
+
+celestia::engine::detail::LegacyStarResponse
+celestia::engine::detail::legacyStarResponse(float faintestMagnitude, float saturationMagnitude,
+                                            float fieldCorrection, bool scaledDiscs)
+{
+    float scale = faintestMagnitude - saturationMagnitude >= 6.0f
+        ? 1.0f / (faintestMagnitude - saturationMagnitude) : 0.1667f;
+    scale *= fieldCorrection;
+    if (scaledDiscs)
+        scale *= 2.0f;
+    scale *= astro::LN_MAG;
+    return { faintestMagnitude / astro::LN_MAG, scale };
+}
 
 celestia::engine::detail::LegacyPointAppearance
 celestia::engine::detail::legacyPointAppearance(float irradiance, float size, bool scaledDiscs,
@@ -129,6 +143,40 @@ celestia::engine::detail::psfPointFade(float discRadiusPixels,
     // Keep at least one pixel of transition even for the smallest cones.
     float fadeEnd = std::max(2.0f, pointRadius * pointScale);
     return smoothStep((fadeEnd - discRadiusPixels) / (fadeEnd - 1.0f));
+}
+
+celestia::engine::detail::PsfGlowAppearance
+celestia::engine::detail::psfResolvedGlow(
+    float peakRadiance, float distance, float radius, float discRadiusPixels,
+    float pixelSize, float unitPixelSize, float pointRadius, float pointScale,
+    float maxIrradiance, bool emissive)
+{
+    float limbDiscPixels = discRadiusPixels;
+    float fadeLimbDiscPixels = limbDiscPixels;
+    if (distance > radius)
+    {
+        float limbAngularRadius = radius / std::sqrt(distance * distance - radius * radius);
+        limbDiscPixels = limbAngularRadius / pixelSize;
+        // Zoom grows the limb but must not mimic moving toward the surface.
+        fadeLimbDiscPixels = limbAngularRadius / unitPixelSize;
+    }
+    float a = std::numbers::pi_v<float> / pointRadius;
+    float angR = limbDiscPixels / pointScale;
+    float linkedGlowPeak = std::pow(angR * a, 2.5f);
+    float fadeLinkedGlowPeak = std::pow(fadeLimbDiscPixels / pointScale * a, 2.5f);
+    float glowPeak = maxIrradiance > 0
+        ? (1.0f - 1.0f / (peakRadiance / maxIrradiance + 1.0f)) * maxIrradiance
+        : peakRadiance;
+    float alpha = 1;
+    if (radius > 0)
+    {
+        float distToMatch = distance * std::pow(fadeLinkedGlowPeak / glowPeak, 0.4f) - radius;
+        alpha = distToMatch <= 0 ? 0 : std::clamp((distance - radius) / distToMatch, 0.0f, 1.0f);
+    }
+    alpha *= psfGlowOnset(peakRadiance);
+    if (!emissive)
+        alpha *= psfReflectiveGlowOnset(glowPeak, linkedGlowPeak);
+    return { std::max(glowPeak, linkedGlowPeak), alpha, angR };
 }
 
 // Convert a position in the universal coordinate system to astrocentric
@@ -280,7 +328,8 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                 Vector3f starDir = relPos.normalized();
                 if (starDir.dot(viewNormal) > cosFOV)
                 {
-                    float distr = min(1.0f, labelResponseScale * std::log(irradiance / labelThresholdIrradiance));
+                    float distr = celestia::engine::starLabelOpacity(irradiance,
+                        { labelThresholdIrradiance, labelResponseScale });
                     Color color = Color(renderer->colors.StarLabel, distr * renderer->colors.StarLabel.alpha());
                     renderer->addBackgroundAnnotation(nullptr,
                                                       starDB->getStarName(star, true),

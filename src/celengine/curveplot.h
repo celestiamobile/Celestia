@@ -40,17 +40,30 @@
 
 class Color;
 class Renderer;
+namespace celestia::render { class LineRenderer; }
 
-class CurvePlotVertexBuffer
+class CurvePlotSink
+{
+public:
+    virtual ~CurvePlotSink() = default;
+    virtual void setup(const Color&) = 0;
+    virtual void finish() = 0;
+    virtual void vertex(const Eigen::Vector4d&, float opacity = 1.0f) = 0;
+    virtual void end() = 0;
+    virtual void flush() = 0;
+};
+
+class CurvePlotVertexBuffer : public CurvePlotSink
 {
 public:
     explicit CurvePlotVertexBuffer(const Renderer& _renderer);
+    ~CurvePlotVertexBuffer() override;
 
-    void setup(const Color& _color);
-    void finish();
-    void vertex(const Eigen::Vector4d& v, float opacity = 1.0f);
-    void end();
-    void flush();
+    void setup(const Color& _color) override;
+    void finish() override;
+    void vertex(const Eigen::Vector4d& v, float opacity = 1.0f) override;
+    void end() override;
+    void flush() override;
 
 private:
     unsigned int currentStripLength { 0 };
@@ -73,7 +86,7 @@ public:
 class CurvePlot
 {
 public:
-    explicit CurvePlot(CurvePlotVertexBuffer& vbuf);
+    explicit CurvePlot(CurvePlotSink& vbuf);
 
     double duration() const { return m_duration; }
     void setDuration(double duration);
@@ -126,7 +139,7 @@ public:
 
 private:
     std::deque<CurvePlotSample>     m_samples;
-    CurvePlotVertexBuffer          &m_vbuf;
+    CurvePlotSink                  &m_vbuf;
     double                          m_duration      { 0.0 };
     unsigned int                    m_lastUsed      { 0   };
 };

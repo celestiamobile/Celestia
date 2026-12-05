@@ -165,6 +165,257 @@ in /usr/local/share/celestia, but you may specify a new location with the
 following option to cmake: -DCMAKE_INSTALL_PREFIX=/another/path.
 
 
+## Experimental WebGPU renderer on macOS arm64
+
+The WebGPU migration is in progress. Qt/SDL use GL/GLES by default.
+`ENABLE_WEBGPU` builds the new Dawn-backed components alongside them;
+`ENABLE_WEBGPU_QT` or `ENABLE_WEBGPU_SDL` additionally selects the experimental
+macOS backend for the corresponding frontend.
+The separate native macOS preview
+renders the star catalog and nearby planetary systems using the existing
+observer, frame trees, depth partitions and resource managers. It supports
+textured ellipsoids, CMOD triangle/line/point/sprite models with multiple materials,
+normal/specular/night/overlay maps, BC-compressed textures, HDR render targets,
+tone mapping, physical and legacy colored atmospheres, cloud layers and cloud
+shadows, colored multi-star lighting and planetshine, per-light eclipses,
+textured rings with planet/ring shadows, comet tails,
+unresolved planetary PSF points, and nearby stellar discs and models with limb darkening
+on spherical stars. Constellation diagrams and boundaries use antialiased,
+DPI-scaled lines with the existing observer transforms, colors and distance fades.
+Basic, fuzzy and scaled-disc star styles share GL's logarithmic brightness
+response and procedural disc/glare mipmaps. Star colors and distance limits
+follow the active renderer settings; unresolved bodies retain their selected
+point style and foreground depth testing. Scaled discs defer planetary surfaces
+until the shared eight-pixel transition without hiding their atmospheres or rings.
+Atmospheric daylight adaptation shares GL's oblate-body altitude and illumination
+calculation, including legacy magnitude response, PSF radiance attenuation, and
+deep-sky and label visibility; exterior and night-side brightness remain unchanged.
+Galaxies use the existing procedural/custom forms, shared sprite generation and
+detail selection, linearized color profiles, angular fading and catalog brightness.
+Globular clusters share the GL renderer's King-profile forms, concentration bins,
+central clouds and stellar colors, with resolution-dependent blending, detail
+selection and close-range star-size morphing.
+Nebulae reuse the scene's model and texture caches, with unlit materials,
+catalog orientation and back-to-front alpha composition.
+Equatorial, galactic, ecliptic and observer-horizon grids share adaptive arc
+generation, polar crosses and coordinate-label placement with GL. The ecliptic
+line also shares its geometry. Grid labels use a shared FreeType atlas and Unicode
+shaping path, with WebGPU glyph batching, alpha blending, DPI scaling and RTL alignment.
+Planetary and stellar orbit paths reuse the high-precision adaptive cubic sampler
+and moving time-window policy from GL, including fading, partial trajectories,
+visibility masks, selection colors and partitioned foreground depth testing.
+The native preview also uses the production HUD and text layout through WebGPU
+font and overlay adapters, with ordered text/rectangle drawing, DPI updates and
+RTL alignment. HUD composition follows scene tone mapping to preserve UI colors.
+Script image overlays use the same placement, sizing, tint, fade and lifetime
+policy as GL, with backend-selected texture uploads and ordered GPU composition.
+With `ENABLE_FFMPEG=ON`, video overlays use the shared asynchronous decoder and
+playback clock, including pause/resume, seeking, looping and EOF handling.
+Queued GPU draws retain their video frame even after playback advances or the
+overlay is removed. Lua graphics use the shared CPU matrix/immediate-mode facade,
+with per-VM state and ordered WebGPU draws for triangles, polygons, lines and
+points. Script fonts, textures and `video:bind()` use the active backend.
+Nested `gl.PushClip()` rectangles affect primitives and text and restore on hook
+errors. Script textures support wrap, edge and transparent-border addressing,
+nearest/linear filtering and mipmaps; queued commands retain their textures and
+sampler state.
+The log console uses the same text buffer, scrolling and wrapping as GL, rendered
+through the GPU HUD font adapter. Configured presentation warp meshes share
+CPU geometry and triangle indices with GL; their GPU pass preserves aspect-adjusted
+UVs, intensity and MSAA, after scene annotations and before the unwarped HUD.
+Planetary body labels share GL's class masks, size fading, localized names and
+primary-body tangent-plane placement. They render after display mapping with
+the original partitioned MSAA scene depth, including foreground occlusion.
+Canonical universe markers preserve symbol geometry, distance-based sizing,
+layering, DPI scaling and animated crosshairs. Star labels retain nearby sorted
+depth and distant-star brightness fades. Galaxy, globular, nebula and open-cluster
+labels share GL's photometric response, class colors and marker sizing, independently
+of geometry visibility.
+Selection cursors share GL's partial-occlusion policy and pulsing geometry, with
+canonical arrows for offscreen targets. Surface-location labels share feature
+filters, importance/size thresholds, horizon tests, stable double-precision
+placement, custom colors and per-feature symbols with GL.
+Reference marks include direction arrows, opaque body axes, translucent frame
+axes, planetographic grids with coordinate labels, and ellipsoidal visible-region
+outlines. They participate in the scene's depth partitions even when their parent
+body's geometry is hidden.
+
+Virtual body and cloud textures use a sparse quadtree and bounded, layered GPU tile atlas,
+with visibility-selected asynchronous decoding, budgeted render-thread uploads,
+resident-ancestor fallback, base-level mipmaps and stale-tile eviction.
+Material maps may use different tile layouts and resolutions; model materials
+request tiles from their UV bounds. The descriptor parser and on-disk tile
+index are shared with GL. Rings and their shadows use the same sparse sampling
+in the mesh and atmosphere passes. Tile requests prioritize coarse coverage
+and reduce detail to fit the configurable per-texture residency budget.
+Array layers permit multiple device-sized tiles without exceeding the 2D texture
+dimension limit. Power-of-two tiles may be rectangular or differ from `TileSize`;
+atlas growth preserves resident tiles and bindings, with independent mip-tail
+filtering and explicit budget errors.
+Ring-shadow mips account for finite light size and screen minification, including
+virtual maps and rectangular mip tails, without sampling the bleeding final mip.
+Ordinary texture decoding, compressed-format fallback and bump-to-normal
+conversion also run on workers in the native preview, with the same per-frame
+upload budget and resource coordinator as geometry. Pending material maps are disabled until ready; decode and upload
+failures remain explicit renderer errors.
+Ordinary material textures use the configured anisotropic filtering level, capped
+at WebGPU's 16x limit. Sparse atlas sampling currently uses explicit isotropic mips.
+
+The opt-in Qt backend uses a native Metal layer without a GL context. Its shared
+core bridge preserves live renderer settings, split views, per-observer scene
+depth and annotations, HUD/console composition, frame accounting, texture
+preloading, screenshots and FFmpeg capture. Resource uploads are budgeted once
+per window frame, including split views. It currently requires calibrated linear
+lighting; the legacy nonlinear option is unavailable. WebGPU scene MSAA supports
+1x and 4x.
+Atmospheric depth reconstruction uses per-sample rays at 4x MSAA and stops at
+the analytic body surface, avoiding artificial darkening from sample/triangle
+depth differences. When the adapter supports dual-source blending, atmospheric
+transmission and scattering compose in one pass without repeating the
+integration; other adapters retain the portable two-pass path.
+CMOD rendering preserves back-face culling, authored zero
+normals and diffuse-alpha specular masks.
+The native preview uses this same production bridge rather than a separate scene
+and HUD composition path. Cache residency ages by window frames, not view count.
+
+The opt-in macOS SDL backend also uses a native Metal view and the shared core
+bridge, with Dear ImGui's Dawn renderer for menus and dialogs. Its scene and
+interface render without creating a GL context. The GL SDL build remains available.
+
+This is not yet a production renderer replacement. Non-macOS frontend
+integration, broader visual and interaction parity validation and the final matched benchmark
+remain pending. Open clusters,
+as in the GL renderer, have no separate geometry beyond catalog stars. The linear
+lighting path shares source selection, irradiance normalization and reflected-light
+phase calculations with the GL renderer. BC1/2/3/7 textures retain their authored mip chains and use CPU
+decoding when adapter compression support or block-aligned dimensions are absent.
+
+Build the pinned Dawn revision with its Metal backend (without GL/GLES, Vulkan,
+the null backend, or software fallback):
+
+```sh
+git submodule update --init thirdparty/bcdec
+sh support/build-dawn.sh
+```
+
+The script requires native macOS arm64, Git, Python 3, CMake 3.22 or newer and
+Ninja. It installs Dawn into `build/webgpu-deps/install-arm64` and leaves the
+source and intermediate files under the ignored `build/webgpu-deps` directory.
+Set `CMAKE_BUILD_PARALLEL_LEVEL` to control build parallelism.
+
+The renderer components and hardware tests can be built independently of
+Celestia and OpenGL:
+
+```sh
+cmake -S src/celrender/webgpu -B build/webgpu-native -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_PREFIX_PATH="$PWD/build/webgpu-deps/install-arm64" \
+  -DENABLE_WEBGPU_GPU_TESTS=ON
+cmake --build build/webgpu-native
+ctest --test-dir build/webgpu-native --output-on-failure
+```
+
+These tests require a real GPU. They verify device creation, render-target
+resize and MSAA resolve, tightly packed readback, the WGSL PSF cone/glow passes,
+RGBA and BC texture uploads, linear-light sRGB mipmaps, material maps, indexed
+textured meshes, depth/alpha blending, HDR display curves, atmospheric
+transmission, antialiased line widths/clipping/depth, error reporting and native Metal-layer presentation. The full
+build also tests catalog traversal, engine image conversion, CMOD materials,
+shared planetary depth, physical and legacy atmospheres, offscreen eclipse
+casters, cloud/atmosphere ordering, ring splitting, model primitives, portable BC
+decoding, constellation settings and companion-star lighting at 1x and 4x MSAA.
+Galaxy tests also verify HDR sky preservation across the star pass, visibility,
+detail and distance limits. Globular tests cover central clouds, resolved stars,
+core-density fading, close-range morphing, subpixel stars, DPI and visibility.
+Nebula tests cover unlit material semantics, overlapping alpha geometry and
+catalog visibility and distance controls.
+These tests fail rather than
+silently switching to a software or null adapter.
+
+To build the catalog preview, install the normal Celestia dependencies above,
+then configure a full build:
+
+```sh
+cmake -S . -B build/webgpu-app -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_PREFIX_PATH="$PWD/build/webgpu-deps/install-arm64;/opt/homebrew" \
+  -DENABLE_WEBGPU=ON -DENABLE_WEBGPU_PREVIEW=ON \
+  -DENABLE_WEBGPU_GPU_TESTS=ON -DENABLE_TESTS=ON
+cmake --build build/webgpu-app
+ctest --test-dir build/webgpu-app --output-on-failure
+build/webgpu-app/src/celestia/webgpu/celestia-webgpu.app/Contents/MacOS/celestia-webgpu \
+  --dir /path/to/installed/share/celestia
+```
+
+For the experimental Qt window, add `-DENABLE_QT6=ON -DENABLE_WEBGPU_QT=ON` to that configuration
+and build `celestia-qt6`. The macOS app bundle is
+`build/webgpu-app/src/celestia/qt/celestia-qt6.app`; its executable accepts the
+normal Qt `--dir /path/to/installed/share/celestia` option. With no arguments it
+uses the configured installation data directory (or `CELESTIA_DATA_DIR`).
+The normal GL Qt widget remains available by configuring `ENABLE_WEBGPU_QT=OFF`.
+
+For the experimental SDL window, configure `-DENABLE_SDL=ON -DENABLE_WEBGPU=ON
+-DENABLE_WEBGPU_SDL=ON` and build `celestia-sdl`. Its macOS bundle is
+`build/webgpu-sdl/src/celestia/sdl/celestia-sdl.app` when using
+`-B build/webgpu-sdl`. It reads data from the configured installation data
+directory; install Celestia's data there before launching. Set
+`ENABLE_WEBGPU_SDL=OFF` to build the normal GL SDL frontend instead.
+
+The preview starts facing Earth's sunlit side at J2000. `--target Sol/Mars`
+selects another catalog body; `--stars-only` disables planetary systems.
+Nearby planets and moons share the same scene depth. Physical atmosphere and
+display-curve settings are read from the configuration file.
+Unsupported model primitives, unsupported texture uploads and missing textures
+produce an explicit error instead of silently substituting content.
+Drag to look around and scroll to change the field of view. `/` toggles
+constellation diagrams; Ctrl+B toggles constellation boundaries; `o` toggles orbits; `;` toggles the
+equatorial grid; `u` toggles galaxies
+and `U` toggles globular clusters; `^` toggles nebulae.
+Keys `1`, `2`, and `3` visit Earth, M 31, and M 13.
+Home and End move closer to and farther from the selected planetary target.
+`v` cycles the production HUD detail level.
+`l` toggles planetary and lunar labels.
+`n` toggles star and deep-sky labels; `m` toggles a marker on the current selection.
+`c` toggles the selection cursor/pointer; `p` toggles surface-location labels.
+`g`, `a`, and `t` toggle a planetographic grid, body axes, and the solar
+visible-region outline on the selected body.
+`--target` also accepts deep-sky catalog names. `--conf` selects
+an alternate configuration file. For launching the app bundle without command
+line arguments, set `CELESTIA_WEBGPU_DATA_DIR` when configuring the build.
+The preview still links the existing Celestia core, including its legacy GL
+dependencies, but creates no GL context and draws/presents through WebGPU.
+
+### Matched captures and final performance checks
+
+On macOS desktop GL builds with `ENABLE_WEBGPU_GPU_TESTS=ON`,
+`webgpu_rendercheck` runs either native CGL or Dawn without opening a preview
+window. It uses the same installed assets, fixed observer/time, projection zoom,
+render settings and deterministic galaxy seed. The Python 3 standard-library
+runner alternates backend order and rejects mismatched capture metadata:
+
+```sh
+python3 test/integration/webgpu_rendercheck.py \
+  --binary build/webgpu-app/src/webgpu_rendercheck \
+  --data /path/to/installed/share/celestia \
+  --output build/webgpu-deps/parity --samples 1 4
+```
+
+By default this only captures images; it does not measure performance. Scenes
+include Earth exterior/close/night, Saturn, stars, M 31, M 13, Sun, ISS and Cassini
+(the spacecraft require the standard extras). Each run writes a PNG, settings
+JSON and log. Inspect representative images before benchmarking.
+
+As the final validation step, add `--frames 240 --runs 3 --sizes 512 1536`.
+The default 180 warmup frames precede each measurement run. CSVs and
+`summary.json` contain render-thread CPU time, submission wall time and serialized
+frame-completion distributions, including p50/p95/p99 and individual runs.
+Completion time includes queue waits but excludes screenshot readback and
+onscreen presentation. Its reciprocal is an offscreen serialized rate, **not**
+onscreen FPS or isolated GPU execution time. CPU measurements exclude resource
+workers and driver threads. Keep other GPU workloads closed during these checks.
+The summary records hardware, relevant build options and source provenance;
+all captures from a run use the same installed data directory.
+
 ## Celestia Install instructions for Windows (Visual Studio Code)
 
 You will need the following

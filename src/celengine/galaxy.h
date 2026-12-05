@@ -88,7 +88,7 @@ public:
 
     GalaxyType getGalaxyType() const;
 
-    float getBrightnessCorrection(const Eigen::Vector3f &) const;
+    float getBrightnessCorrection(const Eigen::Vector3f&, bool linear) const;
 
 protected:
     bool loadDetails(const celestia::util::AssociativeArray*,

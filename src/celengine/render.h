@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <list>
 #include <memory>
 #include <optional>
@@ -41,6 +42,7 @@
 #include <celrender/gl/buffer.h>
 #include <celrender/rendererfwd.h>
 #include "rendercolors.h"
+#include "labelalignment.h"
 #include "renderflags.h"
 
 class RendererWatcher;
@@ -80,24 +82,6 @@ struct Matrices
 {
     const Eigen::Matrix4f *projection;
     const Eigen::Matrix4f *modelview;
-};
-
-
-struct LightSource
-{
-    Eigen::Vector3d position;
-    Color color;
-    float luminosity;
-    float radius;
-};
-
-
-struct SecondaryIlluminator
-{
-    const Body*     body;
-    Eigen::Vector3d position_v;       // viewer relative position
-    float           radius;           // radius in km
-    float           reflectedIrradiance;  // albedo times total irradiance from direct sources
 };
 
 
@@ -157,6 +141,8 @@ class Renderer
               std::shared_ptr<celestia::engine::GeometryManager>,
               std::shared_ptr<const celestia::engine::TexturePaths>,
               std::shared_ptr<celestia::engine::ResourceSystem>);
+    void initSettings(int width, int height, const DetailOptions&, celestia::engine::TextureResolution);
+    const DetailOptions& getDetailOptions() const { return detailOptions; }
     void shutdown() {};
     void resize(int, int);
     float getAspectRatio() const;
@@ -234,6 +220,7 @@ class Renderer
     ColorTableType getStarColorTable() const;
     void setStarColorTable(ColorTableType);
     void setSolarSystemMaxDistance(float);
+    float getSolarSystemMaxDistance() const { return SolarSystemMaxDistance; }
     void setShadowMapSize(unsigned);
     void setAtmosphereSegmentCount(unsigned int) noexcept;
     unsigned int getAtmosphereSegmentCount() const noexcept;
@@ -316,6 +303,7 @@ class Renderer
 
     void setStarStyle(StarStyle);
     StarStyle getStarStyle() const;
+    float getStarSaturationMagnitude() const;
 
     // Point Spread Function star renderer settings (StarStyle::PointSpreadFunction).
     void  setStarPointRadius(float r);
@@ -337,23 +325,15 @@ class Renderer
     celestia::engine::TextureResolution getResolution() const;
     void enableSelectionPointer();
     void disableSelectionPointer();
+    bool isSelectionPointerEnabled() const { return showSelectionPointer; }
 
     void loadTextures(Body*);
+    using TexturePreloader = std::function<void(celestia::util::TextureHandle, bool clampU)>;
+    void setTexturePreloader(TexturePreloader preloader) { m_texturePreloader = std::move(preloader); }
 
     // Label related methods
-    enum class LabelHorizontalAlignment : std::uint8_t
-    {
-        Center,
-        Start,
-        End,
-    };
-
-    enum class LabelVerticalAlignment : std::uint8_t
-    {
-        Center,
-        Bottom,
-        Top,
-    };
+    using LabelHorizontalAlignment = celestia::engine::LabelHorizontalAlignment;
+    using LabelVerticalAlignment = celestia::engine::LabelVerticalAlignment;
 
     struct Annotation
     {
@@ -898,6 +878,8 @@ class Renderer
     std::shared_ptr<celestia::engine::ResourceSystem> m_resourceSystem;
     std::unique_ptr<celestia::engine::RenderGeometryManager> m_geometryManager;
     std::unique_ptr<celestia::engine::TextureManager> m_textureManager;
+    TexturePreloader m_texturePreloader;
+    celestia::engine::TextureResolution m_resolution{ celestia::engine::TextureResolution::medres };
 
     // Location markers
  public:

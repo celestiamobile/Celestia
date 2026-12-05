@@ -1,0 +1,10 @@
+#pragma once
+
+namespace celestia::render::webgpu
+{
+
+inline constexpr char MeshShader[] = R"wgsl(@VIRTUALTEXTURE_WGSL@
+@SCATTERING_WGSL@
+@MESH_WGSL@)wgsl";
+
+}

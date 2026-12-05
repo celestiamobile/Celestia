@@ -31,6 +31,8 @@ public:
 
     void setSize(float _size);
     void setColor(const Color& _color);
+    bool buildGeometry(const celestia::engine::ReferenceMarkParameters&,
+                       celestia::engine::ReferenceMarkGeometry&, std::string&) const override;
 
     void render(celestia::render::ReferenceMarkRenderer* refMarkRenderer,
                 const Eigen::Vector3f& position,
@@ -60,6 +62,8 @@ public:
 
     void setSize(float _size);
     void setOpacity(float _opacity);
+    bool buildGeometry(const celestia::engine::ReferenceMarkParameters&,
+                       celestia::engine::ReferenceMarkGeometry&, std::string&) const override;
 
     void render(celestia::render::ReferenceMarkRenderer* refMarkRenderer,
                 const Eigen::Vector3f& position,

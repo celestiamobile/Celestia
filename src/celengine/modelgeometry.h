@@ -35,6 +35,7 @@ public:
     bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const override;
 
     bool isNormalized() const override;
+    std::shared_ptr<const cmod::Model> model() const override { return m_model; }
 
 private:
     std::shared_ptr<const cmod::Model> m_model;

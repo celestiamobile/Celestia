@@ -64,12 +64,30 @@ set(CMAKE_AUTOMOC ON)
 # Create code from a list of Qt designer ui files
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 COMPONENTS Core Widgets OpenGLWidgets CONFIG REQUIRED)
+if(ENABLE_WEBGPU_QT)
+  find_package(Qt6 COMPONENTS Core Widgets CONFIG REQUIRED)
+else()
+  find_package(Qt6 COMPONENTS Core Widgets OpenGLWidgets CONFIG REQUIRED)
+endif()
 qt6_add_resources(CELQT6_RC_SRC "../qt/icons.qrc")
 
 add_executable(celestia-qt6 WIN32 ${CELQT6_SOURCES} ${CELQT6_RC_SRC})
 add_dependencies(celestia-qt6 celestia)
-target_link_libraries(celestia-qt6 PUBLIC Qt6::Widgets Qt6::OpenGLWidgets celestia)
+target_link_libraries(celestia-qt6 PUBLIC Qt6::Widgets celestia)
+if(ENABLE_WEBGPU_QT)
+  target_sources(celestia-qt6 PRIVATE qtwebgpu.mm qtwebgpu.h)
+  target_compile_definitions(celestia-qt6 PRIVATE CELESTIA_WEBGPU_QT)
+  target_link_libraries(celestia-qt6 PRIVATE celestia_webgpu "-framework Cocoa")
+  set_source_files_properties(qtwebgpu.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  set_target_properties(celestia-qt6 PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
+  set_target_properties(celestia-qt6 PROPERTIES
+    MACOSX_BUNDLE ON
+    MACOSX_BUNDLE_BUNDLE_NAME "Celestia WebGPU"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "space.celestiaproject.qt-webgpu"
+  )
+else()
+  target_link_libraries(celestia-qt6 PUBLIC Qt6::OpenGLWidgets)
+endif()
 
 set_target_properties(celestia-qt6 PROPERTIES CXX_VISIBILITY_PRESET hidden)
 
@@ -92,6 +110,7 @@ else()
   install(
     TARGETS celestia-qt6
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    BUNDLE DESTINATION "."
     COMPONENT qt6gui
   )
 endif()

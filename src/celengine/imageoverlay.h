@@ -6,9 +6,10 @@
 #include <memory>
 #include <span>
 
-#include "texture.h"
+#include <celutil/color.h>
 
 class Renderer;
+namespace celestia { class Rect; }
 
 class ImageOverlay
 {
@@ -18,7 +19,17 @@ class ImageOverlay
     // as "no id."
     using Id = std::uint64_t;
 
+    class Backend
+    {
+    public:
+        virtual ~Backend() = default;
+        virtual int width() const = 0;
+        virtual int height() const = 0;
+        virtual void draw(const celestia::Rect&) = 0;
+    };
+
     ImageOverlay(const std::filesystem::path&, Renderer*);
+    explicit ImageOverlay(std::unique_ptr<Backend>);
     ImageOverlay()               = delete;
     ~ImageOverlay()              = default;
     ImageOverlay(ImageOverlay&)  = delete;
@@ -79,6 +90,5 @@ class ImageOverlay
     Id    imageId        { 0 };
     std::array<Color, 4> colors;
 
-    std::unique_ptr<Texture> texture;
-    Renderer *renderer { nullptr };
+    std::unique_ptr<Backend> backend;
 };

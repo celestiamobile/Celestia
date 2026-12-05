@@ -151,7 +151,12 @@ while i < len(result):
     print("    {: f}f, {: f}f{}".format(result[i], result[i+1], ',' if i < len(result) - 2 else ''))
     i += 2
 print("};")
+print("constexpr std::array<std::array<std::size_t, 2>, {}> FilledMarkerRanges = {{{{".format(len(offsets)))
+for offset, count in zip(offsets, counts):
+    print("    {{ {}, {} }},".format(offset, count))
+print("}};")
 
+print("\n#ifdef CELESTIA_GL_MARKERS")
 print("\nvoid\nRenderFilledMarker(Renderer &r, gl::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)")
 print("{")
 print("    ShaderProperties shadprop;")
@@ -187,6 +192,7 @@ print("constexpr int SelPointerCount  = {};".format(counts[FilledMarkers.SelPoin
 print("constexpr int SelPointerOffset = {};".format(offsets[FilledMarkers.SelPointer.value]))
 print("constexpr int CrosshairCount   = {};".format(counts[FilledMarkers.Crosshair.value]))
 print("constexpr int CrosshairOffset  = {};".format(offsets[FilledMarkers.Crosshair.value]))
+print("#endif")
 
 ### Markers drawn with lines
 
@@ -263,7 +269,12 @@ while i < len(result):
     print("    {: f}f, {: f}f{}".format(result[i], result[i+1], ',' if i < len(result) - 2 else ''))
     i += 2
 print("};")
+print("constexpr std::array<std::array<std::size_t, 2>, {}> HollowMarkerRanges = {{{{".format(len(offsets)))
+for offset, count in zip(offsets, counts):
+    print("    {{ {}, {} }},".format(offset, count))
+print("}};")
 
+print("\n#ifdef CELESTIA_GL_MARKERS")
 print("\nvoid\nRenderHollowMarker(LineRenderer &lr, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)")
 print("{")
 print("    lr.prerender();")
@@ -285,3 +296,4 @@ print("        break;")
 print("    }")
 print("    lr.finish();")
 print("}")
+print("#endif")

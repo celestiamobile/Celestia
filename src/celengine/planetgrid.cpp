@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cmath>
 #include <iterator>
+#include <numbers>
 
 #include <Eigen/Geometry>
 #include <fmt/format.h>
@@ -30,6 +31,8 @@
 #include <celrender/referencemarkrenderer.h>
 #include "body.h"
 #include "render.h"
+#include "observer.h"
+#include "referencemarkgeometry.h"
 
 using namespace std::string_view_literals;
 
@@ -41,7 +44,7 @@ namespace
 {
 constexpr unsigned int circleSubdivisions = 100U;
 
-void longLatLabel(const std::string& labelText,
+std::optional<Eigen::Vector3f> longLatLabelPosition(
                   double longitude,
                   double latitude,
                   const Eigen::Vector3d& viewRayOrigin,
@@ -50,7 +53,7 @@ void longLatLabel(const std::string& labelText,
                   const Eigen::Quaterniond& bodyOrientation,
                   const Eigen::Vector3f& semiAxes,
                   float labelOffset,
-                  Renderer& renderer)
+                  float nearDist)
 {
     double stheta;
     double ctheta;
@@ -61,8 +64,6 @@ void longLatLabel(const std::string& labelText,
     Eigen::Vector3d pos( cphi * ctheta * semiAxes.x(),
                          sphi * semiAxes.y(),
                         -cphi * stheta * semiAxes.z());
-
-    float nearDist = renderer.getNearPlaneDistance();
 
     pos *= 1.0 + labelOffset;
 
@@ -82,12 +83,21 @@ void longLatLabel(const std::string& labelText,
         double z = viewNormal.dot(labelPos);
         labelPos *= planetZ / z;
 
-        renderer.addObjectAnnotation(nullptr, labelText,
-                                     renderer.colors.PlanetographicGridLabel,
-                                     labelPos.cast<float>(),
-                                     Renderer::LabelHorizontalAlignment::Start,
-                                     Renderer::LabelVerticalAlignment::Bottom);
+        return labelPos.cast<float>().eval();
     }
+    return std::nullopt;
+}
+
+void longLatLabel(const std::string& labelText, double longitude, double latitude,
+                  const Eigen::Vector3d& viewRayOrigin, const Eigen::Vector3d& viewNormal,
+                  const Eigen::Vector3d& bodyCenter, const Eigen::Quaterniond& bodyOrientation,
+                  const Eigen::Vector3f& semiAxes, float labelOffset, Renderer& renderer)
+{
+    auto position = longLatLabelPosition(longitude, latitude, viewRayOrigin, viewNormal, bodyCenter,
+                                         bodyOrientation, semiAxes, labelOffset, renderer.getNearPlaneDistance());
+    if (position.has_value())
+        renderer.addObjectAnnotation(nullptr, labelText, renderer.colors.PlanetographicGridLabel, *position,
+                                     Renderer::LabelHorizontalAlignment::Start, Renderer::LabelVerticalAlignment::Bottom);
 }
 
 void
@@ -274,6 +284,88 @@ PlanetographicGrid::PlanetographicGrid(const Body& _body) :
     body(_body)
 {
     setIAULongLatConvention();
+}
+
+bool
+PlanetographicGrid::buildGeometry(const celestia::engine::ReferenceMarkParameters& parameters,
+                                  celestia::engine::ReferenceMarkGeometry& result, std::string& error) const
+{
+    if (!std::isfinite(parameters.discSize) || parameters.discSize <= 0 ||
+        !body.getSemiAxes().allFinite() || body.getSemiAxes().minCoeff() <= 0)
+    {
+        error = "Invalid planetographic grid size or body axes.";
+        return false;
+    }
+    auto time = parameters.observer.getTime();
+    Eigen::Quaterniond orientation = math::YRot180<double> * body.getEclipticToBodyFixed(time);
+    auto axes = body.getSemiAxes();
+    float scale = std::max((parameters.discSize + 1) / parameters.discSize, 1.001f);
+    Eigen::Affine3f transform = Eigen::Translation3f(parameters.position) *
+                               orientation.conjugate().cast<float>() * Eigen::Scaling((scale * axes).eval());
+    Eigen::Vector3d center = parameters.position.cast<double>();
+    Eigen::Vector3d origin = orientation * -center;
+    Eigen::Vector3d normal = (parameters.observer.getOrientationf().conjugate() * -Eigen::Vector3f::UnitZ()).cast<double>();
+    auto label = [&](const std::string& text, double longitude, double latitude)
+    {
+        auto position = longLatLabelPosition(longitude, latitude, origin, normal, center,
+                                             orientation, axes, scale - 1, 0.001f);
+        if (position.has_value())
+            result.labels.push_back({ *position, text, parameters.colors.PlanetographicGridLabel });
+    };
+    auto circle = [&](const Eigen::Matrix4f& matrix, bool latitude, Color color, float width)
+    {
+        celestia::engine::ReferencePrimitive primitive;
+        primitive.mode = celestia::engine::ReferencePrimitive::Mode::Lines;
+        primitive.worldFromLocal = matrix;
+        primitive.color = color;
+        primitive.width = width;
+        auto point = [latitude](unsigned int i) -> Eigen::Vector3f
+        {
+            float s, c;
+            math::sincos(2 * std::numbers::pi_v<float> * i / circleSubdivisions, s, c);
+            return latitude ? Eigen::Vector3f(c, 0, s) : Eigen::Vector3f(c, s, 0);
+        };
+        for (unsigned int i = 0; i < circleSubdivisions; ++i)
+        {
+            primitive.vertices.push_back(point(i));
+            primitive.vertices.push_back(point(i + 1));
+        }
+        result.primitives.push_back(std::move(primitive));
+    };
+    int step = parameters.discSize < 200 ? 30 : 10;
+    bool labels = parameters.discSize > 50;
+    std::string text;
+    for (int latitude = -90 + step; latitude < 90; latitude += step)
+    {
+        float s, c;
+        math::sincos(math::degToRad(static_cast<float>(latitude)), s, c);
+        Eigen::Matrix4f matrix = transform.matrix() * math::translate(0.0f, s, 0.0f) * math::scale(c);
+        circle(matrix, true, latitude == 0 ? parameters.colors.PlanetEquator : parameters.colors.PlanetographicGrid,
+               latitude == 0 ? 2 : 1);
+        if (labels && latitude != 0)
+        {
+            latitudeLabel(text, latitude, northDirection);
+            label(text, 0, latitude);
+            label(text, 180, latitude);
+        }
+    }
+    for (int longitude = 0; longitude <= 180; longitude += step)
+    {
+        Eigen::Matrix4f matrix = transform.matrix() *
+            math::rotate(Eigen::AngleAxisf(math::degToRad(static_cast<float>(longitude)), Eigen::Vector3f::UnitY()));
+        circle(matrix, false, parameters.colors.PlanetographicGrid, 1);
+        if (labels)
+        {
+            longitudeLabel(text, longitude, longitudeConvention);
+            label(text, longitude, 0);
+            if (longitude > 0 && longitude < 180)
+            {
+                longitudeLabel(text, -longitude, longitudeConvention);
+                label(text, -longitude, 0);
+            }
+        }
+    }
+    return true;
 }
 
 void

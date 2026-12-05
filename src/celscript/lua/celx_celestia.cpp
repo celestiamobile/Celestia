@@ -2434,7 +2434,12 @@ buildImageOverlay(lua_State* l, const CelestiaCore* appCore, std::string_view me
             color.alpha(alpha);
     }
 
-    auto image = std::make_unique<ImageOverlay>(filename, appCore->getRenderer());
+    auto image = appCore->createImageOverlay(filename);
+    if (image == nullptr)
+    {
+        Celx_DoError(l, fmt::format("Could not load image overlay: {}", filename).c_str());
+        return nullptr;
+    }
     image->setDuration(duration);
     image->setFadeAfter(fadeafter);
     image->setOffset(xoffset, yoffset);
@@ -2569,8 +2574,8 @@ static int celestia_addvideooverlay(lua_State* l)
     bool loop = Celx_SafeGetBoolean(l, 7, WrongType,
         "Sixth argument to celestia:addvideooverlay must be a boolean (loop)", false);
 
-    auto video = std::make_unique<VideoOverlay>(std::filesystem::path(filename), appCore->getRenderer());
-    if (!video->isValid())
+    auto video = appCore->createVideoOverlay(std::filesystem::path(filename));
+    if (video == nullptr || !video->isValid())
     {
         lua_pushnil(l);
         return 1;
@@ -3168,8 +3173,7 @@ static int celestia_loadtexture(lua_State* l)
            Celx_DoError(l, "Invalid mipMapMode");
     }
     std::filesystem::path base_dir = GetScriptPath(l);
-    // celx textures are drawn in the HUD pass, which writes without sRGB encoding.
-    auto t = LoadTextureFromFile(base_dir / s, addressMode, mipMapMode, Texture::LinearColorspace);
+    auto t = getAppCore(l, AllErrors)->getHud().loadTexture(base_dir / s, addressMode, mipMapMode);
     if (t == nullptr) return 0;
     return celx.pushClass(t.release());
 }
@@ -3181,7 +3185,7 @@ static int celestia_loadfont(lua_State* l)
     celx.checkArgs(2, 2, "Need one argument for celestia:loadfont()");
     std::string_view s = celx.safeGetString(2, AllErrors, "Argument to celestia:loadfont() must be a string");
     CelestiaCore* appCore = getAppCore(l, AllErrors);
-    auto font = LoadTextureFont(appCore->getRenderer(), s);
+    auto font = appCore->getHud().loadFont(s);
     if (font == nullptr) return 0;
     return celx.pushClass(font);
 }

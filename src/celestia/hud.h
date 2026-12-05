@@ -13,6 +13,7 @@
 #pragma once
 
 #include <limits>
+#include <filesystem>
 #include <locale>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@
 
 #include <celastro/date.h>
 #include <celengine/selection.h>
+#include <celengine/texture.h>
 #include <celestia/overlaymanager.h>
 #include <celestia/textinput.h>
 #include <celestia/textprintposition.h>
@@ -35,6 +37,7 @@
 #include <celutil/flag.h>
 #include <celutil/formatnum.h>
 
+class Console;
 class MovieCapture;
 class Overlay;
 class Simulation;
@@ -48,6 +51,7 @@ class ViewManager;
 namespace engine
 {
 class DateFormatter;
+class ScriptGraphics;
 }
 
 enum class MeasurementSystem
@@ -139,6 +143,14 @@ public:
     void textEnterMode(TextEnterMode mode);
 
     void setOverlay(std::unique_ptr<Overlay>&&);
+    void beginFrame();
+    engine::ScriptGraphics* scriptGraphics() const;
+    std::shared_ptr<TextureFont> loadFont(const std::filesystem::path&) const;
+    std::unique_ptr<Texture> loadTexture(const std::filesystem::path&, Texture::AddressMode, Texture::MipMapMode) const;
+    std::unique_ptr<ImageOverlay> createImageOverlay(const std::filesystem::path&) const;
+#ifdef USE_FFMPEG
+    std::unique_ptr<VideoOverlay> createVideoOverlay(const std::filesystem::path&) const;
+#endif
     void setWindowSize(int, int);
     void setTextAlignment(LayoutDirection);
 
@@ -157,6 +169,7 @@ public:
                        const TimeInfo&,
                        bool isScriptRunning,
                        bool editMode);
+    void renderConsole(const WindowMetrics&, Console&);
 
     void showText(const TextPrintPosition&, std::string_view, double duration, double currentTime);
 

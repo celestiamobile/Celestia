@@ -13,11 +13,13 @@ extern "C"
 
 class FFMPEGCapturePrivate;
 class Renderer;
+class CelestiaCore;
 
 class FFMPEGCapture : public MovieCapture
 {
 public:
     FFMPEGCapture(const Renderer *r);
+    FFMPEGCapture(const CelestiaCore&);
     ~FFMPEGCapture() override;
 
     bool start(const std::filesystem::path&, int, int, float) override;

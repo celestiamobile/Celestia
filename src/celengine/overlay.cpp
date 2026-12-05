@@ -12,7 +12,10 @@
 #include <Eigen/Core>
 #include <celmath/geomutil.h>
 #include <celutil/color.h>
+#include <celttf/truetypefont.h>
 #include "overlay.h"
+#include "videooverlay.h"
+#include "imageoverlay.h"
 #include "rectangle.h"
 #include "render.h"
 #include "textlayout.h"
@@ -24,23 +27,29 @@ namespace math = celestia::math;
 
 Overlay::Overlay(Renderer& r) :
     layout(make_unique<TextLayout>(r.getScreenDpi())),
-    renderer(r)
+    renderer(&r)
 {
+}
+
+Overlay::Overlay(int screenDpi) : layout(make_unique<TextLayout>(screenDpi)) {}
+
+void Overlay::beginLayout(int screenDpi)
+{
+    layout->setLayoutDirectionFollowTextAlignment(true);
+    layout->setScreenDpi(screenDpi);
+
+    projection = math::Ortho2D(0.0f, (float)windowWidth, 0.0f, (float)windowHeight);
+    // ModelView is Identity
 }
 
 void Overlay::begin()
 {
-    layout->setLayoutDirectionFollowTextAlignment(true);
-    layout->setScreenDpi(renderer.getScreenDpi());
-
-    projection = math::Ortho2D(0.0f, (float)windowWidth, 0.0f, (float)windowHeight);
-    // ModelView is Identity
-
+    beginLayout(renderer->getScreenDpi());
     Renderer::PipelineState ps;
     ps.blending = true;
     ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
     ps.depthMask = true;
-    renderer.setPipelineState(ps);
+    renderer->setPipelineState(ps);
 }
 
 void Overlay::end()
@@ -83,8 +92,40 @@ void Overlay::print(std::string_view s)
 
 void Overlay::drawRectangle(const celestia::Rect& r) const
 {
-    renderer.drawRectangle(r, FisheyeOverrideMode::Disabled, projection);
+    renderer->drawRectangle(r, FisheyeOverrideMode::Disabled, projection);
 }
+
+std::unique_ptr<ImageOverlay> Overlay::createImageOverlay(const std::filesystem::path& path) const
+{
+    return std::make_unique<ImageOverlay>(path, renderer);
+}
+
+std::shared_ptr<TextureFont> Overlay::loadFont(const std::filesystem::path& path, std::string& error)
+{
+    auto font = LoadTextureFont(renderer, path);
+    if (font == nullptr)
+        error = "Could not load overlay font.";
+    else
+        error.clear();
+    return font;
+}
+
+std::unique_ptr<Texture> Overlay::loadTexture(const std::filesystem::path& path, Texture::AddressMode address,
+                                             Texture::MipMapMode mipmaps, std::string& error)
+{
+    auto texture = LoadTextureFromFile(path, address, mipmaps, Texture::LinearColorspace);
+    error = texture != nullptr ? "" : "Could not load overlay texture.";
+    return texture;
+}
+
+#ifdef USE_FFMPEG
+std::unique_ptr<VideoOverlay> Overlay::createVideoOverlay(const std::filesystem::path& path) const
+{
+    return std::make_unique<VideoOverlay>(path, renderer);
+}
+#endif
+
+void Overlay::flushText() const { layout->flush(); }
 
 void Overlay::setColor(float r, float g, float b, float a)
 {

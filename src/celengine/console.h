@@ -21,6 +21,7 @@
 
 class Color;
 class Console;
+class Overlay;
 class TextureFont;
 
 // Custom streambuf class to support C++ operator style output.  The
@@ -52,6 +53,7 @@ class Console : public std::ostream
     static constexpr const int PageRows = 10;
 
     Console(Renderer& renderer, int _nRows, int _nColumns);
+    Console(int _nRows, int _nColumns);
     ~Console() override = default;
 
     bool setRowCount(int _nRows);
@@ -59,6 +61,7 @@ class Console : public std::ostream
     void begin();
     void end();
     void render(int rowHeight);
+    void render(Overlay&, int rowHeight, float x, float y);
 
     void setScale(int, int);
     void setFont(const std::shared_ptr<TextureFont>&);
@@ -70,6 +73,7 @@ class Console : public std::ostream
     void scroll(int lines);
 
  private:
+    void begin(Renderer*);
     void savePos();
     void restorePos();
 
@@ -95,7 +99,7 @@ class Console : public std::ostream
     int xscale{ 1 };
     int yscale{ 1 };
     std::shared_ptr<TextureFont> font{ nullptr };
-    Renderer& renderer;
+    Renderer* renderer{ nullptr };
 
     ConsoleStreamBuf sbuf;
 

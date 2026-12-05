@@ -86,6 +86,38 @@ private:
     GLuint m_glName { 0 };
 };
 
+class GLVideoBackend final : public VideoOverlay::Backend
+{
+public:
+    explicit GLVideoBackend(Renderer* renderer) : m_renderer(renderer) {}
+    bool upload(int width, int height, std::span<const std::uint8_t> pixels) override
+    {
+        if (m_texture == nullptr)
+            m_texture = std::make_unique<VideoFrameTexture>(width, height, pixels.data());
+        else
+        {
+            m_texture->bind();
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        }
+        return true;
+    }
+    void draw(const celestia::Rect& rectangle) override
+    {
+        if (m_renderer == nullptr)
+            return;
+        auto rect = rectangle;
+        rect.tex = m_texture.get();
+        m_renderer->drawRectangle(rect, FisheyeOverrideMode::Disabled, m_renderer->getOrthoProjectionMatrix());
+    }
+    Texture* texture() const override { return m_texture.get(); }
+    bool supportsTextureBinding() const override { return true; }
+    bool canDraw() const override { return m_renderer != nullptr; }
+
+private:
+    Renderer* m_renderer;
+    std::unique_ptr<VideoFrameTexture> m_texture;
+};
+
 // Number of decoded RGBA frames kept in the ring buffer.  3 gives the decoder
 // one slot to write into while the render thread holds one for display and one
 // is free as a spare.
@@ -155,14 +187,13 @@ struct VideoOverlay::Impl
     // thread (reader).  Access is serialised by `mutex`.
     std::array<DecodedFrame, RING_SIZE> ring;
     // Scratch buffer used by the render thread to copy a frame out of the ring
-    // before handing it to GL.  Owned exclusively by the render thread.
+    // before handing it to the backend. Owned exclusively by the render thread.
     std::vector<uint8_t>    uploadBuffer;
     std::mutex              mutex;
     std::condition_variable slotFree;   // decoder waits here when ring is full
 
-    // GL texture — render thread only.  Owns its underlying GL handle, so
-    // simply destroying the unique_ptr frees the GPU resource.
-    std::unique_ptr<VideoFrameTexture> texture;
+    std::unique_ptr<Backend> backend;
+    bool hasFrame{ false };
 
     // Decoder thread.
     std::thread       decoderThread;
@@ -193,9 +224,6 @@ struct VideoOverlay::Impl
     void publishFrame(DecodedFrame* slot, double pts, double endPts, bool afterSeek,
                       const uint8_t* pixels);
 
-    // Render thread helpers.
-    void ensureTexture();
-    void uploadToGL();   // uploads uploadBuffer into the GL texture
 };
 
 // ---------------------------------------------------------------------------
@@ -216,9 +244,6 @@ VideoOverlay::Impl::~Impl()
     if (decoderThread.joinable())
         decoderThread.join();
 
-    // GL texture release happens via ~VideoFrameTexture; reset here so it
-    // runs on the render thread (the caller of ~VideoOverlay).
-    texture.reset();
 }
 
 bool VideoOverlay::Impl::open(const std::filesystem::path& path)
@@ -464,36 +489,23 @@ void VideoOverlay::Impl::decoderLoop()
 }
 
 // ---------------------------------------------------------------------------
-// Render thread helpers
-// ---------------------------------------------------------------------------
-
-void VideoOverlay::Impl::ensureTexture()
-{
-    if (texture) return;
-    texture = std::make_unique<VideoFrameTexture>(ff.videoWidth, ff.videoHeight,
-                                                  uploadBuffer.data());
-}
-
-void VideoOverlay::Impl::uploadToGL()
-{
-    if (!texture)
-    {
-        ensureTexture();
-        return;
-    }
-    texture->bind();
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ff.videoWidth, ff.videoHeight,
-                    GL_RGBA, GL_UNSIGNED_BYTE, uploadBuffer.data());
-}
-
-// ---------------------------------------------------------------------------
 // VideoOverlay public API
 // ---------------------------------------------------------------------------
 
 VideoOverlay::VideoOverlay(const std::filesystem::path& path, Renderer* renderer)
-    : m_impl(std::make_unique<Impl>())
-    , m_renderer(renderer)
+    : VideoOverlay(path, std::make_unique<GLVideoBackend>(renderer))
 {
+}
+
+VideoOverlay::VideoOverlay(const std::filesystem::path& path, std::unique_ptr<Backend> backend)
+    : m_impl(std::make_unique<Impl>())
+{
+    if (backend == nullptr)
+    {
+        GetLogger()->error("VideoOverlay: no rendering backend supplied.\n");
+        return;
+    }
+    m_impl->backend = std::move(backend);
     m_valid = m_impl->open(path);
     if (m_valid)
         m_impl->startDecoder();
@@ -569,7 +581,7 @@ bool VideoOverlay::pickFrame(double currentTime, double elapsed, bool& ringEmpty
     // Find the ready frame with the highest PTS that does not exceed
     // elapsed.  Copy its pixels into the upload buffer so the decoder
     // thread can reuse the slot immediately without contending with the
-    // GL upload.
+    // backend upload.
     std::scoped_lock lock(m_impl->mutex);
 
     DecodedFrame* best = nullptr;
@@ -622,11 +634,9 @@ void VideoOverlay::drawRect(int vpWidth, int vpHeight) const
     float bottom = (static_cast<float>(vpHeight) * (1.0f + m_offsetY) - ySize) / 2.0f;
 
     celestia::Rect r(left, bottom, xSize, ySize);
-    r.tex = m_impl->texture.get();
     r.colors.fill(Color::White);
     r.hasColors = true;
-    m_renderer->drawRectangle(r, FisheyeOverrideMode::Disabled,
-                              m_renderer->getOrthoProjectionMatrix());
+    m_impl->backend->draw(r);
 }
 
 int VideoOverlay::width() const { return m_impl->ff.videoWidth; }
@@ -634,7 +644,17 @@ int VideoOverlay::height() const { return m_impl->ff.videoHeight; }
 
 Texture* VideoOverlay::updateFrame(double currentTime)
 {
-    if (!m_valid) return nullptr;
+    return updatePlayback(currentTime) ? m_impl->backend->texture() : nullptr;
+}
+
+bool VideoOverlay::supportsTextureBinding() const
+{
+    return m_impl->backend != nullptr && m_impl->backend->supportsTextureBinding();
+}
+
+bool VideoOverlay::updatePlayback(double currentTime)
+{
+    if (!m_valid) return false;
 
     advanceClock(currentTime);
     double elapsed = m_paused ? m_pauseElapsed : currentTime - *m_startTime;
@@ -645,7 +665,15 @@ Texture* VideoOverlay::updateFrame(double currentTime)
     if (pickFrame(currentTime, elapsed, ringEmpty))
     {
         m_impl->slotFree.notify_all();
-        m_impl->uploadToGL();
+        if (!m_impl->backend->upload(width(), height(), m_impl->uploadBuffer))
+        {
+            GetLogger()->error("VideoOverlay: backend frame upload failed.\n");
+            m_valid = false;
+            m_impl->stop.store(true);
+            m_impl->slotFree.notify_all();
+            return false;
+        }
+        m_impl->hasFrame = true;
     }
 
     if (!m_finished && !m_paused && endStatus < 0 && ringEmpty &&
@@ -658,12 +686,12 @@ Texture* VideoOverlay::updateFrame(double currentTime)
             m_finished = true;
     }
 
-    return m_impl->texture.get();
+    return m_impl->hasFrame;
 }
 
 void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
 {
-    if (m_renderer != nullptr && updateFrame(currentTime) != nullptr)
+    if (m_impl->backend != nullptr && m_impl->backend->canDraw() && updatePlayback(currentTime))
         drawRect(vpWidth, vpHeight);
 }
 

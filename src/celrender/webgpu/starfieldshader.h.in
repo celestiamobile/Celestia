@@ -1,0 +1,8 @@
+#pragma once
+
+namespace celestia::render::webgpu
+{
+
+inline constexpr char StarFieldShader[] = R"wgsl(@STARFIELD_WGSL@)wgsl";
+
+}

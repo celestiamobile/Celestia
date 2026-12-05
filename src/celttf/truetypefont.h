@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include <Eigen/Core>
+#include "fontatlas.h"
 
 
 class Renderer;
@@ -27,33 +28,37 @@ struct TextureFontPrivate;
 class TextureFont
 {
 public:
-    constexpr static int kDefaultSize = 12;
+    constexpr static int kDefaultSize = celestia::ttf::DefaultFontSize;
 
     TextureFont(const Renderer *);
     TextureFont() = delete;
-    ~TextureFont();
+    virtual ~TextureFont();
     TextureFont(const TextureFont &) = delete;
     TextureFont(TextureFont &&)      = default;
     TextureFont &operator=(const TextureFont &) = delete;
     TextureFont &operator=(TextureFont &&) = default;
 
-    void setMVPMatrices(const Eigen::Matrix4f &p,
+    virtual void setMVPMatrices(const Eigen::Matrix4f &p,
                         const Eigen::Matrix4f &m = Eigen::Matrix4f::Identity());
 
-    std::pair<float, float> render(std::u16string_view line, float xoffset = 0.0f, float yoffset = 0.0f) const;
+    virtual std::pair<float, float> render(std::u16string_view line, float xoffset = 0.0f, float yoffset = 0.0f) const;
 
-    int getWidth(std::u16string_view) const;
-    int getHeight() const;
+    virtual int getWidth(std::u16string_view) const;
+    virtual int getHeight() const;
 
-    int  getMaxAscent() const;
-    void setMaxAscent(int);
-    int  getMaxDescent() const;
-    void setMaxDescent(int);
+    virtual int getMaxAscent() const;
+    virtual void setMaxAscent(int);
+    virtual int getMaxDescent() const;
+    virtual void setMaxDescent(int);
 
-    void bind();
-    void unbind();
-    void flush();
-    bool update();
+    virtual void bind();
+    virtual void unbind();
+    virtual void flush();
+    virtual bool update();
+
+protected:
+    struct BackendTag {};
+    explicit TextureFont(BackendTag);
 
 private:
     std::unique_ptr<TextureFontPrivate> impl;

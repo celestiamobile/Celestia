@@ -7,8 +7,22 @@
 
 #include <celmath/geomutil.h>
 #include <celrender/ringslice.h>
+#include <celrender/ringfilter.h>
 
 namespace rc = celestia::render::detail;
+
+TEST_CASE("Ring shadow filtering combines finite light size and screen minification")
+{
+    using celestia::render::ringShadowTextureFootprint;
+    using celestia::render::ringShadowTextureLod;
+    CHECK(ringShadowTextureFootprint(100, 1000, 100, 0.01f) == doctest::Approx(0.01f));
+    CHECK(ringShadowTextureFootprint(100, 100, 100, 0.001f) == doctest::Approx(0.01f));
+    CHECK(ringShadowTextureLod(1024, 0) == 0);
+    CHECK(ringShadowTextureLod(1024, 1.0f / 128) == doctest::Approx(3));
+    CHECK(ringShadowTextureLod(1024, ringShadowTextureFootprint(0, 0, 100, 0.01f)) == 9);
+    CHECK(ringShadowTextureLod(1, 1) == 0);
+    CHECK(ringShadowTextureLod(2, 1) == 1);
+}
 
 TEST_CASE("A face-on ring at a shared clip plane belongs to exactly one slice")
 {

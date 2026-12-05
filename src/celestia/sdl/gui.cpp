@@ -16,7 +16,12 @@
 
 #include <celengine/glsupport.h>
 
+#ifdef CELESTIA_WEBGPU_SDL
+#include <imgui_impl_wgpu.h>
+#include "webgpucontext.h"
+#else
 #include <imgui_impl_opengl3.h>
+#endif
 #include <imgui_impl_sdl2.h>
 
 #include <celengine/simulation.h>
@@ -52,13 +57,23 @@ Gui::~Gui()
     if (!m_iniFilename.empty())
         ImGui::SaveIniSettingsToDisk(m_iniFilename.c_str());
 
+#ifdef CELESTIA_WEBGPU_SDL
+    ImGui_ImplWGPU_Shutdown();
+#else
     ImGui_ImplOpenGL3_Shutdown();
+#endif
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext(m_ctx);
 }
 
 std::unique_ptr<Gui>
-Gui::create(SDL_Window* window, SDL_GLContext context, CelestiaCore* appCore, const Environment& environment)
+Gui::create(SDL_Window* window,
+#ifdef CELESTIA_WEBGPU_SDL
+            WebGPUContext& context,
+#else
+            SDL_GLContext context,
+#endif
+            CelestiaCore* appCore, const Environment& environment)
 {
     if (!IMGUI_CHECKVERSION())
         return nullptr;
@@ -79,13 +94,25 @@ Gui::create(SDL_Window* window, SDL_GLContext context, CelestiaCore* appCore, co
 
     ImGui::StyleColorsDark();
 
+#ifdef CELESTIA_WEBGPU_SDL
+    if (!ImGui_ImplSDL2_InitForOther(window))
+#else
     if (!ImGui_ImplSDL2_InitForOpenGL(window, context))
+#endif
     {
         ImGui::DestroyContext(ctx);
         return nullptr;
     }
 
+#ifdef CELESTIA_WEBGPU_SDL
+    ImGui_ImplWGPU_InitInfo info;
+    info.Device = context.device();
+    info.RenderTargetFormat = WGPUTextureFormat_RGBA8UnormSrgb;
+    info.PipelineMultisampleState.count = context.samples();
+    if (!ImGui_ImplWGPU_Init(&info))
+#else
     if (!ImGui_ImplOpenGL3_Init())
+#endif
     {
         ImGui_ImplSDL2_Shutdown();
         ImGui::DestroyContext(ctx);
@@ -104,7 +131,11 @@ Gui::processEvent(const SDL_Event& event) const
 void
 Gui::render([[maybe_unused]] Environment& environment)
 {
+#ifdef CELESTIA_WEBGPU_SDL
+    ImGui_ImplWGPU_NewFrame();
+#else
     ImGui_ImplOpenGL3_NewFrame();
+#endif
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
 
@@ -139,8 +170,10 @@ Gui::render([[maybe_unused]] Environment& environment)
     }
 
     ImGui::Render();
+#ifndef CELESTIA_WEBGPU_SDL
     glViewport(0, 0, static_cast<GLsizei>(m_io->DisplaySize.x), static_cast<GLsizei>(m_io->DisplaySize.y));
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+#endif
 }
 
 void
@@ -241,8 +274,12 @@ Gui::updateScreenDpi(float scale)
     io.FontGlobalScale = 1.0f / scale;
     io.DisplayFramebufferScale = ImVec2(scale, scale);
 
+#ifdef CELESTIA_WEBGPU_SDL
+    ImGui_ImplWGPU_InvalidateDeviceObjects();
+#else
     ImGui_ImplOpenGL3_DestroyFontsTexture();
     ImGui_ImplOpenGL3_CreateFontsTexture();
+#endif
 
     m_scale = scale;
 }

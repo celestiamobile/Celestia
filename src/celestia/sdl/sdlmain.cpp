@@ -70,6 +70,12 @@ main(int argc, char **argv)
     if (!environment)
         return EXIT_FAILURE;
 
+    std::filesystem::path dataDir = getDataDir();
+    std::error_code ec;
+    std::filesystem::current_path(dataDir, ec);
+    if (ec)
+        return EXIT_FAILURE;
+
     Settings settings = Settings::load(environment->getSettingsPath());
 #ifndef __EMSCRIPTEN__
     environment->setWarpCursor(settings.warpCursor);
@@ -84,20 +90,15 @@ main(int argc, char **argv)
     if (!celestiaCore->initSimulation())
         return EXIT_FAILURE;
 
+#ifndef CELESTIA_WEBGPU_SDL
     if (!environment->setGLAttributes(celestiaCore->getConfig()->renderDetails.output.presentAaSamples))
         return EXIT_FAILURE;
-
-    std::filesystem::path dataDir = getDataDir();
-
-    std::error_code ec;
-    std::filesystem::current_path(dataDir, ec);
-    if (ec)
-        return EXIT_FAILURE;
+#endif
 
     auto window = environment->createAppWindow(settings, std::move(celestiaCore), std::move(alerter));
     if (!window)
         return EXIT_FAILURE;
 
-    window->dumpGLInfo();
+    window->dumpRendererInfo();
     return window->run(settings) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

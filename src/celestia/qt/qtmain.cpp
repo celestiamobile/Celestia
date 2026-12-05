@@ -60,9 +60,9 @@ int main(int argc, char *argv[])
 {
     using namespace celestia::qt;
 
-#ifndef GL_ES
+#if !defined(GL_ES) && !defined(CELESTIA_WEBGPU_QT)
     QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
-#else
+#elif !defined(CELESTIA_WEBGPU_QT)
     QCoreApplication::setAttribute(Qt::AA_UseOpenGLES);
 #endif
     QApplication app(argc, argv);

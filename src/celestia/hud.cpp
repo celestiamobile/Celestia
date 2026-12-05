@@ -27,6 +27,7 @@
 #endif
 
 #include <celengine/body.h>
+#include <celengine/console.h>
 #include <celengine/location.h>
 #include <celengine/observer.h>
 #include <celengine/overlay.h>
@@ -823,6 +824,66 @@ Hud::setOverlay(std::unique_ptr<Overlay>&& _overlay)
     m_overlay = std::move(_overlay);
 }
 
+void Hud::beginFrame()
+{
+    if (m_overlay != nullptr)
+        m_overlay->beginFrame();
+}
+
+engine::ScriptGraphics* Hud::scriptGraphics() const
+{
+    return m_overlay != nullptr ? m_overlay->scriptGraphics() : nullptr;
+}
+
+std::shared_ptr<TextureFont>
+Hud::loadFont(const std::filesystem::path& path) const
+{
+    if (m_overlay == nullptr)
+    {
+        util::GetLogger()->error("Cannot load font {} before HUD initialization.\n", path);
+        return nullptr;
+    }
+    std::string error;
+    auto font = m_overlay->loadFont(path, error);
+    if (font == nullptr)
+        util::GetLogger()->error("Could not load font {}: {}\n", path, error);
+    return font;
+}
+
+std::unique_ptr<Texture>
+Hud::loadTexture(const std::filesystem::path& path, Texture::AddressMode address, Texture::MipMapMode mipmaps) const
+{
+    if (m_overlay == nullptr)
+    {
+        util::GetLogger()->error("Cannot load texture {} before HUD initialization.\n", path);
+        return nullptr;
+    }
+    std::string error;
+    auto texture = m_overlay->loadTexture(path, address, mipmaps, error);
+    if (texture == nullptr)
+        util::GetLogger()->error("Could not load texture {}: {}\n", path, error);
+    return texture;
+}
+
+std::unique_ptr<ImageOverlay>
+Hud::createImageOverlay(const std::filesystem::path& path) const
+{
+    if (m_overlay == nullptr)
+    {
+        util::GetLogger()->error("Cannot create image overlay {} before HUD initialization.\n", path);
+        return nullptr;
+    }
+    return m_overlay->createImageOverlay(path);
+}
+
+#ifdef USE_FFMPEG
+std::unique_ptr<VideoOverlay>
+Hud::createVideoOverlay(const std::filesystem::path& path) const
+{
+    return m_overlay != nullptr ? m_overlay->createVideoOverlay(path) : std::make_unique<VideoOverlay>(path, nullptr);
+}
+#endif
+
 void
 Hud::setWindowSize(int w, int h)
 {
@@ -1015,6 +1076,15 @@ Hud::renderOverlay(const WindowMetrics& metrics,
     }
 
     m_overlay->end();
+}
+
+void
+Hud::renderConsole(const WindowMetrics& metrics, Console& console)
+{
+    console.setScale(metrics.width, metrics.height);
+    console.setFont(m_hudFonts.font());
+    console.render(*m_overlay, Console::PageRows, static_cast<float>(metrics.insetLeft),
+                   static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
 }
 
 void

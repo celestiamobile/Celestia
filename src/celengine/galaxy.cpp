@@ -9,6 +9,8 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <fmt/format.h>
 
 #include <celmath/intersect.h>
@@ -18,7 +20,6 @@
 #include <celutil/stringutils.h>
 #include "galaxy.h"
 #include "galaxyform.h"
-#include "render.h"
 
 using namespace std::string_view_literals;
 
@@ -161,7 +162,7 @@ GalaxyType Galaxy::getGalaxyType() const
     return type;
 }
 
-float Galaxy::getBrightnessCorrection(const Eigen::Vector3f &offset) const
+float Galaxy::getBrightnessCorrection(const Eigen::Vector3f &offset, bool linear) const
 {
     Eigen::Quaternionf orientation = getOrientation().conjugate();
 
@@ -179,7 +180,7 @@ float Galaxy::getBrightnessCorrection(const Eigen::Vector3f &offset) const
     }
 
     float btot = (type == GalaxyType::Irr || type >= GalaxyType::E0) ? 2.5f : 5.0f;
-    if (celestia::gl::sRGBRendering)
+    if (linear)
         btot /= 7.0f; // sRGB rendering causes galaxies to appear excessively bright; scale down to match original appearance
     return (4.0f * lightGain + 1.0f) * btot * brightness_corr;
 }

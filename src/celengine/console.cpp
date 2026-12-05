@@ -16,6 +16,7 @@
 #include <celttf/truetypefont.h>
 #include <celutil/color.h>
 #include "glsupport.h"
+#include "overlay.h"
 #include "render.h"
 #include "shadermanager.h"
 
@@ -33,10 +34,15 @@ constexpr int pmod(int n, int m)
 
 
 Console::Console(Renderer& _renderer, int _nRows, int _nColumns) :
+    Console(_nRows, _nColumns)
+{
+    renderer = &_renderer;
+}
+
+Console::Console(int _nRows, int _nColumns) :
     std::ostream(&sbuf),
     nRows(_nRows),
-    nColumns(_nColumns),
-    renderer(_renderer)
+    nColumns(_nColumns)
 {
     sbuf.setConsole(this);
     text.resize((nColumns + 1) * nRows, u'\0');
@@ -63,13 +69,22 @@ bool Console::setRowCount(int _nRows)
 
 void Console::begin()
 {
+    assert(renderer != nullptr);
+    begin(renderer);
+}
+
+void Console::begin(Renderer* backend)
+{
     projection = math::Ortho2D(0.0f, (float)xscale, 0.0f, (float)yscale);
 
-    Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.depthMask = true;
-    renderer.setPipelineState(ps);
+    if (backend != nullptr)
+    {
+        Renderer::PipelineState ps;
+        ps.blending = true;
+        ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+        ps.depthMask = true;
+        backend->setPipelineState(ps);
+    }
 
     global.reset();
 }
@@ -106,6 +121,15 @@ void Console::render(int rowHeight)
         savePos();
     }
     restorePos();
+}
+
+void Console::render(Overlay& overlay, int rowHeight, float x, float y)
+{
+    begin(overlay.getRenderer());
+    overlay.setColor(Color::White);
+    moveBy(x, y);
+    render(rowHeight);
+    end();
 }
 
 

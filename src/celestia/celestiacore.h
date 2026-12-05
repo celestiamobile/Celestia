@@ -209,6 +209,10 @@ public:
                       std::optional<bool> sRGBRendering = std::nullopt,
                       std::optional<unsigned int> aaSamples = std::nullopt,
                       bool useMesaPackInvert = true);
+    bool initRenderer(std::unique_ptr<Overlay>, celestia::engine::TextureResolution,
+                      std::optional<bool> sRGBRendering = std::nullopt,
+                      std::optional<unsigned int> aaSamples = std::nullopt,
+                      bool useMesaPackInvert = true);
     unsigned int getSceneMSAASamples() const;
     unsigned int getMaxSceneMSAASamples() const;
     // Applied on the next draw; no current GL context is required.
@@ -241,6 +245,9 @@ public:
     void resize(GLsizei w, GLsizei h);
     void draw();
     void draw(celestia::View*);
+    void beginDraw();
+    void endDraw();
+    void renderOverlay(const celestia::WindowMetrics&);
     void tick();
     // Tick with elapsed time in seconds after last update, useful when
     // app provides a presentation time for the next frame to render
@@ -248,6 +255,8 @@ public:
 
     Simulation* getSimulation() const;
     Renderer* getRenderer() const;
+    const celestia::ViewManager& getViewManager() const { return *viewManager; }
+    double getRealTime() const { return timeInfo.currentTime; }
     void showText(std::string_view s,
                   int horig = 0, int vorig = 0,
                   int hoff = 0, int voff = 0,
@@ -293,6 +302,7 @@ public:
     void setTextColor(const Color&);
     celestia::astro::Date::Format getDateFormat() const;
     const celestia::Hud& getHud() const { return *hud; }
+    celestia::Hud& getHud() { return *hud; }
     void setDateFormat(celestia::astro::Date::Format format);
     celestia::HudElements getOverlayElements() const;
     void setOverlayElements(celestia::HudElements);
@@ -387,6 +397,7 @@ public:
     // displacing existing ones; expired images are pruned automatically.
     // Returns the freshly-assigned image id (0 means the image was null).
     ImageOverlay::Id addScriptImage(std::unique_ptr<ImageOverlay>&&);
+    std::unique_ptr<ImageOverlay> createImageOverlay(const std::filesystem::path&) const;
     // Remove a specific overlay image by id. Returns true when an image
     // was actually removed.
     bool removeScriptImage(ImageOverlay::Id);
@@ -396,6 +407,7 @@ public:
     void clearScriptImages();
 
 #ifdef USE_FFMPEG
+    std::unique_ptr<VideoOverlay> createVideoOverlay(const std::filesystem::path&) const;
     VideoOverlay::Id addVideoOverlay(std::unique_ptr<VideoOverlay>&&);
     void retainVideoTexture(const std::shared_ptr<VideoOverlay>& video)
     { hud->overlayManager().retainVideoTexture(video); }
@@ -414,6 +426,13 @@ public:
     void setScriptHook(std::unique_ptr<celestia::scripts::IScriptHook> &&hook) { m_scriptHook = std::move(hook); }
     celestia::scripts::ScriptMaps& scriptMaps() { return m_scriptMaps; }
 
+    class FrameCapture
+    {
+    public:
+        virtual ~FrameCapture() = default;
+        virtual bool capture(std::byte*, std::span<const int, 4>, celestia::engine::PixelFormat) const = 0;
+    };
+    void setFrameCapture(FrameCapture* capture) { frameCapture = capture; }
     void getCaptureInfo(std::span<int, 4> viewport, celestia::engine::PixelFormat& format) const;
     bool captureImage(std::byte* buffer, std::span<const int, 4> viewport, celestia::engine::PixelFormat format) const;
     bool saveScreenShot(const std::filesystem::path&, ContentType = ContentType::Unknown) const;
@@ -461,6 +480,14 @@ public:
     void setLayoutDirection(celestia::LayoutDirection);
 
     celestia::engine::TexturePaths* getTexturePaths() const noexcept { return texturePaths.get(); }
+    const std::shared_ptr<celestia::engine::GeometryManager>& getGeometryManager() const noexcept
+    {
+        return geometryManager;
+    }
+    const std::shared_ptr<celestia::engine::ResourceSystem>& getResourceSystem() const noexcept
+    {
+        return resourceSystem;
+    }
 
 private:
     void charEnteredAutoComplete(const char*);
@@ -569,6 +596,7 @@ private:
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;
     PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
     int sceneSamples{ 1 };
+    bool externalRenderer{ false };
     unsigned int maxSceneSamples{ 1 };
     std::optional<GLuint> annotationDepthFramebuffer{ std::nullopt };
     bool annotationDepthAvailable{ false };
@@ -591,6 +619,7 @@ private:
     std::shared_ptr<celestia::engine::ResourceSystem> resourceSystem;
     std::shared_ptr<celestia::engine::GeometryManager> geometryManager;
     std::shared_ptr<celestia::engine::TexturePaths> texturePaths;
+    FrameCapture* frameCapture{ nullptr };
 
 #ifdef CELX
     friend celestia::View* getViewByObserver(const CelestiaCore*, const Observer*);

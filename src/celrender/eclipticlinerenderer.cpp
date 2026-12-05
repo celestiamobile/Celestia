@@ -10,20 +10,15 @@
 
 #include "eclipticlinerenderer.h"
 
-#include <numbers>
-
 #include <celengine/render.h>
-#include <celmath/mathlib.h>
+#include "skygriddata.h"
 
 namespace celestia::render
 {
 
 namespace
 {
-constexpr float kEclipticScale = 1000.0f;
 constexpr int kEclipticCount = 200;
-
-constexpr float PI = std::numbers::pi_v<float>;
 }
 
 EclipticLineRenderer::EclipticLineRenderer(Renderer &renderer) :
@@ -36,13 +31,8 @@ void
 EclipticLineRenderer::init()
 {
     m_initialized = true;
-    for (int i = 0; i < kEclipticCount; i++)
-    {
-        float s, c;
-        float angle = static_cast<float>(2 * i) / static_cast<float>(kEclipticCount) * PI;
-        math::sincos(angle, s, c);
-        m_lineRenderer.addVertex(c * kEclipticScale, 0.0f, s * kEclipticScale);
-    }
+    for (const auto& point : buildEclipticLine())
+        m_lineRenderer.addVertex(point.x(), point.y(), point.z());
 }
 
 void

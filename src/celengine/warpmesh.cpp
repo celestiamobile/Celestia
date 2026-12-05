@@ -11,44 +11,26 @@
 #include "warpmesh.h"
 
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <cmath>
-#include <cstddef>
 #include <fstream>
 #include <istream>
-#include <limits>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 
 #include <celmath/mathlib.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
-#include "shadermanager.h"
 
 using namespace std::string_view_literals;
 using celestia::util::GetLogger;
 
-namespace gl = celestia::gl;
 namespace math = celestia::math;
 namespace util = celestia::util;
-
-struct WarpMesh::WarpVertex
-{
-    float x;
-    float y;
-    float u;
-    float v;
-    float i;
-};
 
 namespace {
 
 constexpr std::uint32_t MaxDimension = 1024;
-constexpr std::uint32_t MaxUShortVertices = std::numeric_limits<std::uint16_t>::max() + UINT32_C(1);
 
 constexpr std::string_view RegularGridError = "Only monotonic grid warp meshes are supported\n"sv;
 
@@ -101,42 +83,6 @@ readVertex(std::istream& in, WarpMesh::WarpVertex* vertex,
     }
 
     return true;
-}
-
-template<typename T, gl::VertexObject::IndexType IndexType>
-void
-setIndices(gl::VertexObject& vo,
-           std::uint32_t nx, std::uint32_t ny)
-{
-    const std::uint32_t indexCount = (nx - 1U) * (ny - 1U) * 6U;
-
-    std::vector<T> indices;
-    indices.reserve(indexCount);
-
-    std::uint32_t idx = 0;
-    for (std::uint32_t y = 0; y < (nx - 1); ++y)
-    {
-        for (std::uint32_t x = 0; x < (nx - 1); ++x)
-        {
-            // Top left triangle
-            indices.push_back(static_cast<T>(idx + nx));
-            indices.push_back(static_cast<T>(idx));
-            indices.push_back(static_cast<T>(idx + 1U));
-            // Bottom right triangle
-            indices.push_back(static_cast<T>(idx + nx));
-            indices.push_back(static_cast<T>(idx + 1));
-            indices.push_back(static_cast<T>(idx + nx + 1));
-            ++idx;
-        }
-
-        // skip end of row
-        ++idx;
-    }
-
-    vo.setIndexBuffer(gl::Buffer::create(gl::Buffer::TargetHint::ElementArray,
-                                         std::as_bytes(std::span{indices})),
-                      0, IndexType);
-    vo.setCount(static_cast<GLsizei>(indices.size()));
 }
 
 inline void
@@ -208,46 +154,19 @@ WarpMesh::WarpMesh(std::uint32_t nx, std::uint32_t ny,
 
 WarpMesh::~WarpMesh() = default;
 
-void
-WarpMesh::setUpVertexObject(gl::VertexObject& vo) const
+std::vector<std::uint32_t>
+WarpMesh::indices() const
 {
-    static_assert(sizeof(WarpMesh::WarpVertex) == 5 * sizeof(float));
-    static_assert(std::is_standard_layout_v<WarpMesh::WarpVertex>);
-
-    const std::uint32_t vertexCount = m_nx * m_ny;
-    auto buf = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                                  std::as_bytes(std::span{m_data}),
-                                  gl::Buffer::BufferUsage::StaticDraw);
-
-    vo.addVertexBuffer(
-        buf,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(WarpMesh::WarpVertex),
-        offsetof(WarpMesh::WarpVertex, x));
-    vo.addVertexBuffer(
-        buf,
-        CelestiaGLProgram::TextureCoord0AttributeIndex,
-        2,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(WarpMesh::WarpVertex),
-        offsetof(WarpMesh::WarpVertex, u));
-    vo.addVertexBuffer(
-        buf,
-        CelestiaGLProgram::IntensityAttributeIndex,
-        1,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(WarpMesh::WarpVertex),
-        offsetof(WarpMesh::WarpVertex, i));
-
-    if (vertexCount <= MaxUShortVertices)
-        setIndices<GLushort, gl::VertexObject::IndexType::UnsignedShort>(vo, m_nx, m_ny);
-    else
-        setIndices<GLuint, gl::VertexObject::IndexType::UnsignedInt>(vo, m_nx, m_ny);
+    std::vector<std::uint32_t> result;
+    result.reserve((m_nx - 1U) * (m_ny - 1U) * 6U);
+    for (std::uint32_t y = 0; y < m_ny - 1; ++y)
+        for (std::uint32_t x = 0; x < m_nx - 1; ++x)
+        {
+            auto index = y * m_nx + x;
+            result.insert(result.end(), { index + m_nx, index, index + 1,
+                                          index + m_nx, index + 1, index + m_nx + 1 });
+        }
+    return result;
 }
 
 bool WarpMesh::mapVertex(float x, float y, float& u, float& v) const

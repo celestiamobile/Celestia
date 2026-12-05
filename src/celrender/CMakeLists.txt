@@ -7,16 +7,24 @@ set(CELRENDER_SOURCES
   boundariesrenderer.h
   cometrenderer.cpp
   cometrenderer.h
+  comettail.cpp
+  comettail.h
   eclipticlinerenderer.cpp
   eclipticlinerenderer.h
+  galaxydata.cpp
+  galaxydata.h
   galaxyrenderer.cpp
   galaxyrenderer.h
   globularrenderer.cpp
   globularrenderer.h
+  globulardata.cpp
+  globulardata.h
   largestarrenderer.cpp
   largestarrenderer.h
   legacylargestarrenderer.cpp
   legacylargestarrenderer.h
+  legacyatmosphere.cpp
+  legacyatmosphere.h
   psfglowlargerenderer.cpp
   psfglowlargerenderer.h
   psfpointlargerenderer.cpp
@@ -31,9 +39,12 @@ set(CELRENDER_SOURCES
   referencemarkrenderer.h
   ringrenderer.cpp
   ringrenderer.h
+  ringfilter.h
   ringslice.h
   skygridrenderer.cpp
   skygridrenderer.h
+  skygriddata.cpp
+  skygriddata.h
   gl/binder.cpp
   gl/binder.h
   gl/buffer.cpp
@@ -43,3 +54,7 @@ set(CELRENDER_SOURCES
 )
 
 add_library(celrender OBJECT ${CELRENDER_SOURCES})
+
+if(ENABLE_WEBGPU)
+  add_subdirectory(webgpu)
+endif()

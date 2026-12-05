@@ -16,6 +16,7 @@
 
 #include "gl/buffer.h"
 #include "gl/vertexobject.h"
+#include "comettail.h"
 
 class Body;
 class Observer;
@@ -47,19 +48,13 @@ public:
 
 private:
 
-    struct CometTailVertex
-    {
-        Eigen::Vector3f point;
-        Eigen::Vector3f normal;
-        float brightness;
-    };
+    using CometTailVertex = CometTailGeometry::Vertex;
 
     Renderer                          &m_renderer;
     CelestiaGLProgram                 *m_prog{ nullptr };
     int                                m_brightnessLoc{ -1 };
     bool                               m_initialized{ false };
-    std::unique_ptr<CometTailVertex[]> m_vertices;
-    std::unique_ptr<GLushort[]>        m_indices;
+    CometTailGeometry                 m_geometry;
     gl::Buffer::SharedPtr              m_bo;
     gl::Buffer::SharedPtr              m_ibo;
     gl::VertexObject                   m_vo;

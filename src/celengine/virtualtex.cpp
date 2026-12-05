@@ -9,6 +9,7 @@
 
 
 #include "virtualtex.h"
+#include "virtualtexturelayout.h"
 
 #include <cassert>
 #include <cmath>
@@ -35,104 +36,10 @@ using celestia::engine::Image;
 namespace
 {
 
-constexpr int MaxResolutionLevels = 13;
-constexpr unsigned int MaxBaseSplit =
-    std::numeric_limits<int>::digits - MaxResolutionLevels - 1;
-
 constexpr bool
 isPow2(int x)
 {
     return ((x & (x - 1)) == 0);
-}
-
-std::unique_ptr<VirtualTexture>
-CreateVirtualTexture(const util::AssociativeArray* texParams,
-                     const std::filesystem::path& path,
-                     Texture::Colorspace colorspace)
-{
-    const std::string* imageDirectory = texParams->getString("ImageDirectory");
-    if (imageDirectory == nullptr)
-    {
-        GetLogger()->error("ImageDirectory missing in virtual texture.\n");
-        return nullptr;
-    }
-
-    std::optional<double> baseSplit = texParams->getNumber<double>("BaseSplit");
-    if (!baseSplit.has_value() ||
-        *baseSplit < 0.0 ||
-        *baseSplit > MaxBaseSplit ||
-        *baseSplit != std::floor(*baseSplit))
-    {
-        GetLogger()->error("BaseSplit in virtual texture missing or has bad value\n");
-        return nullptr;
-    }
-
-    std::optional<double> tileSize = texParams->getNumber<double>("TileSize");
-    if (!tileSize.has_value())
-    {
-        GetLogger()->error("TileSize is missing from virtual texture\n");
-        return nullptr;
-    }
-
-    auto baseSplitValue = static_cast<unsigned int>(*baseSplit);
-    if (auto maxTileSize = std::numeric_limits<int>::max() >> (baseSplitValue + 1);
-        *tileSize != std::floor(*tileSize) ||
-        *tileSize < 64.0 ||
-        *tileSize > maxTileSize ||
-        !isPow2(static_cast<int>(*tileSize)))
-    {
-        GetLogger()->error("Virtual texture tile size must be a power of two >= 64\n");
-        return nullptr;
-    }
-
-    std::string tileType = "dds";
-    if (const std::string* tileTypeVal = texParams->getString("TileType"); tileTypeVal != nullptr)
-    {
-        tileType = *tileTypeVal;
-    }
-
-    std::string tilePrefix = "tx_";
-    if (const std::string* tilePrefixVal = texParams->getString("TilePrefix"); tilePrefixVal != nullptr)
-    {
-        tilePrefix = *tilePrefixVal;
-    }
-
-    // if absolute directory notation for ImageDirectory used,
-    // don't prepend the current add-on path.
-    std::filesystem::path directory(*imageDirectory);
-
-    if (directory.is_relative())
-        directory = path / directory;
-    return std::make_unique<VirtualTexture>(directory,
-                                            baseSplitValue,
-                                            static_cast<unsigned int>(*tileSize),
-                                            tilePrefix,
-                                            tileType,
-                                            colorspace);
-}
-
-
-std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture::Colorspace colorspace)
-{
-    util::Tokenizer tokenizer(in);
-    util::Parser parser(&tokenizer);
-
-    tokenizer.nextToken();
-    if (auto tokenValue = tokenizer.getNameValue(); tokenValue != "VirtualTexture")
-    {
-        return nullptr;
-    }
-
-    const util::Value texParamsValue = parser.readValue();
-    const util::AssociativeArray* texParams = texParamsValue.getHash();
-    if (texParams == nullptr)
-    {
-        GetLogger()->error("Error parsing virtual texture\n");
-        return nullptr;
-    }
-
-    return CreateVirtualTexture(texParams, path, colorspace);
 }
 
 } // end unnamed namespace
@@ -253,17 +160,12 @@ VirtualTexture::getTile(int lod, int u, int v)
 
     bestResident->lastUsedFrame = m_system->currentFrame();
 
-    float texU = 0.0f;
-    float texV = 0.0f;
-    float texDU = 1.0f;
-    float texDV = 1.0f;
-
     unsigned int lodDiff = lod - bestResidentLOD;
-    texDU = texDV = 1.0f / (float) (1 << lodDiff);
-    texU = (u & ((1 << lodDiff) - 1)) * texDU;
-    texV = (v & ((1 << lodDiff) - 1)) * texDV;
-
-    return TextureTile(bestResident->tex->getName(), texU, texV, texDU, texDV);
+    celestia::engine::VirtualTileAddress ancestor{
+        bestResidentLOD, static_cast<unsigned int>(u) >> lodDiff, static_cast<unsigned int>(v) >> lodDiff };
+    auto uv = ancestor.transformFrom({ static_cast<unsigned int>(lod),
+                                       static_cast<unsigned int>(u), static_cast<unsigned int>(v) });
+    return TextureTile(bestResident->tex->getName(), uv[2], uv[3], uv[0], uv[1]);
 }
 
 
@@ -451,41 +353,21 @@ VirtualTexture::purgeStale(std::uint64_t graceFrames)
 
 void VirtualTexture::populateTileTree()
 {
-    // Count the number of resolution levels present
-    unsigned int maxLevel = 0;
-
-    for (int i = 0; i < MaxResolutionLevels; i++)
+    celestia::engine::VirtualTextureDescriptor descriptor;
+    descriptor.directory = tilePath;
+    descriptor.baseSplit = baseSplit;
+    descriptor.prefix = tilePrefix;
+    descriptor.type = tileExt.string().substr(1);
+    celestia::engine::VirtualTextureLayout layout;
+    std::string error;
+    if (!layout.scan(descriptor, error))
     {
-        std::filesystem::path path = tilePath / fmt::format("level{:d}", i);
-        std::error_code ec;
-        if (!std::filesystem::is_directory(path, ec))
-            continue;
-
-        maxLevel = i + baseSplit;
-        int uLimit = 2 << maxLevel;
-        int vLimit = 1 << maxLevel;
-
-        for (const auto& d : std::filesystem::directory_iterator(path, ec))
-        {
-            if (!std::filesystem::is_regular_file(d, ec))
-                continue;
-
-            int u = -1;
-            int v = -1;
-            if (auto filename = celestia::util::PathToString(d.path().filename());
-                filename.size() < tilePrefix.size()
-                || std::string_view{filename.data(), tilePrefix.size()} != tilePrefix
-                || std::sscanf(filename.c_str() + tilePrefix.size(), "%d_%d.", &u, &v) != 2
-                || u < 0 || u >= uLimit
-                || v < 0 || v >= vLimit)
-                continue;
-
-            // Found a tile, so add it to the quadtree
-            addTileToTree(std::make_unique<Tile>(), maxLevel, (unsigned int) u, (unsigned int) v);
-        }
+        GetLogger()->error("{}\n", error);
+        return;
     }
-
-    nResolutionLevels = maxLevel + 1;
+    for (const auto& [address, path] : layout.tiles())
+        addTileToTree(std::make_unique<Tile>(), address.level, address.u, address.v);
+    nResolutionLevels = layout.levels();
 }
 
 
@@ -512,13 +394,13 @@ VirtualTexture::addTileToTree(std::unique_ptr<Tile> tile, unsigned int lod, unsi
 std::unique_ptr<VirtualTexture>
 LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace)
 {
-    std::ifstream in(filename, std::ios::in);
-
-    if (!in.good())
+    std::string error;
+    auto descriptor = celestia::engine::VirtualTextureDescriptor::load(filename, error);
+    if (!descriptor.has_value())
     {
-        GetLogger()->error("Error opening virtual texture file: {}\n", filename);
+        GetLogger()->error("{}\n", error);
         return nullptr;
     }
-
-    return LoadVirtualTexture(in, filename.parent_path(), colorspace);
+    return std::make_unique<VirtualTexture>(descriptor->directory, descriptor->baseSplit,
+        descriptor->tileSize, descriptor->prefix, descriptor->type, colorspace);
 }

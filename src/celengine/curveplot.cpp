@@ -29,20 +29,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <celrender/linerenderer.h>
 
 #include "curveplot.h"
-#include "render.h"
-#include "shadermanager.h"
-
-using celestia::render::LineRenderer;
 
 namespace
 {
-constexpr unsigned int VertexBufferCapacity = 4096;
 constexpr unsigned int SubdivisionFactor = 8;
 constexpr double InvSubdivisionFactor = 1.0 / static_cast<double>(SubdivisionFactor);
-constexpr float OrbitThickness = 1.0f;
 
 // Convert a 3-vector to a 4-vector by adding a zero
 inline Eigen::Vector4d
@@ -112,12 +105,10 @@ cubicHermiteCoefficients(const Eigen::Vector4d& p0,
     return coeff;
 }
 
-const Eigen::Matrix4f ModelViewMatrix(Eigen::Matrix4f::Identity());
-
 class HighPrec_RenderContext
 {
 public:
-    HighPrec_RenderContext(CurvePlotVertexBuffer& vbuf,
+    HighPrec_RenderContext(CurvePlotSink& vbuf,
                            HighPrec_Frustum& viewFrustum,
                            double subdivisionThreshold) :
         m_vbuf(vbuf),
@@ -245,87 +236,14 @@ public:
     }
 
 private:
-    CurvePlotVertexBuffer& m_vbuf;
+    CurvePlotSink& m_vbuf;
     HighPrec_Frustum& m_viewFrustum;
     double m_subdivisionThreshold;
 };
 
 } // end unnamed namespace
 
-CurvePlotVertexBuffer::CurvePlotVertexBuffer(const Renderer& _renderer) :
-    renderer(&_renderer)
-{
-}
-
-void
-CurvePlotVertexBuffer::setup(const Color& _color)
-{
-    stripLengths.clear();
-    currentStripLength = 0;
-    color = _color;
-
-    if (lr == nullptr)
-    {
-        lr = std::make_unique<LineRenderer>(*renderer,
-                                            OrbitThickness,
-                                            LineRenderer::PrimType::LineStrip,
-                                            LineRenderer::StorageType::Stream,
-                                            LineRenderer::VertexFormat::P3F_C4UB);
-        lr->setVertexCount(VertexBufferCapacity);
-    }
-    lr->startUpdate();
-}
-
-void
-CurvePlotVertexBuffer::finish()
-{
-    lr->finish();
-}
-
-void
-CurvePlotVertexBuffer::vertex(const Eigen::Vector4d& v, float opacity)
-{
-    Eigen::Vector3f pos = v.head(3).cast<float>();
-    // Distinct curve samples can round to the same GPU position. A zero-length
-    // tangent there also prevents the preceding wide-line segment from drawing.
-    if (currentStripLength != 0 && pos == lastPosition)
-        return;
-
-    lr->addVertex(pos, {color, color.alpha() * opacity});
-    lastPosition = pos;
-    ++currentStripLength;
-}
-
-void
-CurvePlotVertexBuffer::end()
-{
-    if (currentStripLength > 1)
-        stripLengths.push_back(currentStripLength);
-    else if (currentStripLength == 1)
-        lr->dropLast(); // Abandon line strips that contains only one point
-    currentStripLength = 0;
-}
-
-void
-CurvePlotVertexBuffer::flush()
-{
-    if (currentStripLength > 1)
-        end();
-
-    Matrices m = { &renderer->getCurrentProjectionMatrix(), &ModelViewMatrix };
-    unsigned int startIndex = 0;
-    lr->prerender(); // this will allocate a new GPU buffer if required
-    for (unsigned int lineCount : stripLengths)
-    {
-        lr->render(m, lineCount, startIndex);
-        startIndex += lineCount;
-    }
-    stripLengths.clear();
-    lr->clear();
-    currentStripLength = 0;
-}
-
-CurvePlot::CurvePlot(CurvePlotVertexBuffer& vbuf) :
+CurvePlot::CurvePlot(CurvePlotSink& vbuf) :
     m_vbuf(vbuf)
 {
 }
@@ -441,6 +359,9 @@ CurvePlot::render(const Eigen::Affine3d& modelview,
                   double subdivisionThreshold,
                   const Eigen::Vector4f& color) const
 {
+    if (m_samples.empty())
+        return;
+
     // Flag to indicate whether we need to issue a glBegin()
     bool restartCurve = true;
 

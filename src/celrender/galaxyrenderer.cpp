@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "galaxyrenderer.h"
+#include "galaxydata.h"
 
 #include <cassert>
 #include <cstddef>
@@ -33,27 +34,6 @@ namespace celestia::render
 namespace
 {
 constexpr int kGalaxyTextureSize = 128;
-constexpr float kSpriteScaleFactor = 1.0f / 1.55f;
-
-void
-galaxyTextureEval(float u, float v, std::byte *pixel)
-{
-    float r = std::max(0.0f, 0.9f - std::hypot(u, v));
-    *pixel = static_cast<std::byte>(r * 255.99f);
-}
-
-void
-colorTextureEval(float u, float /*v*/, std::byte *pixel)
-{
-    auto i = static_cast<int>((u * 0.5f + 0.5f) * 255.99f); // [-1, 1] -> [0, 255]
-
-    // generic Hue profile as deduced from true-color imaging for spirals
-    // Hue in degrees
-    float hue = (i < 28)
-        ? 25.0f * std::tanh(0.0615f * static_cast<float>(27 - i))
-        : 245.0f;
-    Color::fromHSV(hue, 0.20f, 1.0f).get(std::span<std::byte, 4>(pixel, 4));
-}
 
 } // anonymous namespace
 
@@ -185,23 +165,15 @@ GalaxyRenderer::getRenderInfo(const GalaxyRenderer::Object &obj, float &brightne
         Eigen::Scaling(galacticForm->scale * size)
     ).matrix();
 
-    brightness = obj.galaxy->getBrightnessCorrection(obj.offset) * obj.brightness;
+    brightness = obj.galaxy->getBrightnessCorrection(obj.offset, gl::sRGBRendering) * obj.brightness;
 
     if (obj.nearZ != 0.0f && obj.farZ != 0.0f)
         m_renderer.buildProjectionMatrix(pr, obj.nearZ, obj.farZ, m_zoom);
     else
         pr = m_renderer.getProjectionMatrix();
 
-    const auto &points = galacticForm->blobs;
-    auto pointCount = static_cast<int>(static_cast<float>(points.size()) * std::clamp(obj.galaxy->getDetail(), 0.0f, 1.0f));
-    // find proper nPoints count
-    if (minimumFeatureSize > 0.0f)
-    {
-        auto power = static_cast<unsigned>(std::log(minimumFeatureSize/size)/std::log(kSpriteScaleFactor));
-        if (power < std::numeric_limits<decltype(pointCount)>::digits)
-            pointCount = std::min(pointCount, 1 << power);
-    }
-    nPoints = pointCount;
+    nPoints = static_cast<int>(galaxyPointCount(galacticForm->blobs.size(), obj.galaxy->getDetail(),
+                                               minimumFeatureSize / size));
     return true;
 }
 
@@ -227,7 +199,7 @@ GalaxyRenderer::bindTextures()
         // Color values are authored in sRGB; mark the texture accordingly so
         // GL linearizes them when the shader samples the colour lookup table.
         m_colorTex = ImageTexture::createProcedural(256, 1, engine::PixelFormat::sRGBA,
-                                                    &colorTextureEval,
+                                                    &galaxyColorTextureEval,
                                                     Texture::EdgeClamp,
                                                     Texture::NoMipMaps);
     }
@@ -239,14 +211,6 @@ GalaxyRenderer::bindTextures()
 void
 GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
 {
-    struct GalaxyInstance
-    {
-        Eigen::Matrix<GLshort, 3, 1>  position;
-        GLushort size;       // we scale blob by size=kSpriteScaleFactor**n
-        GLubyte  colorIndex; // color index [0; 255]
-        GLubyte  brightness; // blob brightness [0.0; 1.0] packed as normalized byte
-    };
-
     if (m_initialized)
         return;
 
@@ -265,7 +229,6 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
     auto brightnessLoc = prog->attribIndex("in_Brightness");
 
     const auto *gm = GalacticFormManager::get();
-    std::vector<GalaxyInstance> glVertices;
 
     for (int count = gm->getCount(), id = 0; id < count; ++id)
     {
@@ -276,26 +239,7 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
             continue;
         }
 
-        const auto &points = form->blobs;
-        glVertices.reserve(points.size());
-
-        float sizeFactor = std::numeric_limits<GLushort>::max();
-        for (unsigned int i = 0, pow2 = 1; i < points.size(); ++i)
-        {
-            if ((i & pow2) != 0)
-            {
-                pow2 <<= 1;
-                sizeFactor *= kSpriteScaleFactor;
-            }
-
-            GalaxyInstance& gi = glVertices.emplace_back();
-            Eigen::Vector3f p = points[i].position * std::numeric_limits<GLshort>::max();
-            gi.position   = p.cast<GLshort>();
-            gi.size       = static_cast<GLushort>(sizeFactor);
-            gi.colorIndex = points[i].colorIndex;
-            gi.brightness = points[i].brightness;
-        }
-
+        auto glVertices = buildGalaxySprites(*form);
         auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
                                      std::as_bytes(std::span{glVertices}));
 
@@ -304,19 +248,18 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
 
         vo.addInstanceBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex,
                              3, gl::VertexObject::DataType::Short,
-                             true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, position));
+                             true, sizeof(GalaxySprite), offsetof(GalaxySprite, position));
         vo.addInstanceBuffer(bo, sizeLoc, 1, gl::VertexObject::DataType::UnsignedShort,
-                             true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, size));
+                             true, sizeof(GalaxySprite), offsetof(GalaxySprite, size));
         vo.addInstanceBuffer(bo, colorLoc, 1, gl::VertexObject::DataType::UnsignedByte,
-                             true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, colorIndex));
+                             true, sizeof(GalaxySprite), offsetof(GalaxySprite, colorIndex));
         vo.addInstanceBuffer(bo, brightnessLoc, 1, gl::VertexObject::DataType::UnsignedByte,
-                             true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, brightness));
+                             true, sizeof(GalaxySprite), offsetof(GalaxySprite, brightness));
         vo.addVertexBuffer(texCoordBuffer, CelestiaGLProgram::TextureCoord0AttributeIndex,
                            2, gl::VertexObject::DataType::UnsignedByte,
                            true);
 
         m_renderData.emplace_back(std::move(vo));
-        glVertices.clear();
     }
 }
 

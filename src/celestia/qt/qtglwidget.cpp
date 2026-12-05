@@ -42,6 +42,9 @@
 #include <celestia/configfile.h>
 #include <celutil/gettext.h>
 #include "qtdraghandler.h"
+#ifdef CELESTIA_WEBGPU_QT
+#include "qtwebgpu.h"
+#endif
 
 namespace celestia::qt
 {
@@ -69,7 +72,7 @@ mousePosition(const QMouseEvent& m, qreal scale)
 } // end unnamed namespace
 
 CelestiaGlWidget::CelestiaGlWidget(QWidget* parent, const char* /* name */, CelestiaCore* core) :
-    QOpenGLWidget(parent)
+    CelestiaRenderWidget(parent)
 {
     setFocusPolicy(Qt::ClickFocus);
 
@@ -83,11 +86,27 @@ CelestiaGlWidget::CelestiaGlWidget(QWidget* parent, const char* /* name */, Cele
     dragHandler = createDragHandler(appCore);
     setWarpCursor(QSettings().value("WarpCursor", true).toBool());
 
+#ifdef CELESTIA_WEBGPU_QT
+    setAttribute(Qt::WA_NativeWindow);
+    setAttribute(Qt::WA_PaintOnScreen);
+    setAttribute(Qt::WA_NoSystemBackground);
+#else
     // We use glClear directly, so we don't need it called by Qt.
     setUpdateBehavior(QOpenGLWidget::PartialUpdate);
+#endif
 }
 
 CelestiaGlWidget::~CelestiaGlWidget() = default;
+
+void CelestiaGlWidget::getRendererInfo(std::map<std::string, std::string>& info) const
+{
+#ifdef CELESTIA_WEBGPU_QT
+    if (webgpu != nullptr && !renderFailed)
+        webgpu->getInfo(info);
+#else
+    appRenderer->getInfo(info);
+#endif
+}
 
 bool
 CelestiaGlWidget::warpsCursor() const
@@ -122,8 +141,48 @@ CelestiaGlWidget::endDrag(bool restorePosition)
 void
 CelestiaGlWidget::paintGL()
 {
+#ifdef CELESTIA_WEBGPU_QT
+    if (renderFailed)
+        return;
+    WindowMetrics metrics;
+    metrics.width = static_cast<int>(width() * devicePixelRatioF());
+    metrics.height = static_cast<int>(height() * devicePixelRatioF());
+    metrics.screenDpi = static_cast<int>(logicalDpiY() * devicePixelRatioF());
+    metrics.textScaleFactor = appCore->getTextScaleFactor();
+    metrics.layoutDirection = appCore->getLayoutDirection();
+    if (metrics.width == 0 || metrics.height == 0)
+        return;
+    std::string error;
+    if (!webgpu->render(metrics, devicePixelRatioF(), error))
+    {
+        renderFailed = true;
+        QMessageBox::critical(this, "Celestia WebGPU", QString::fromStdString(error));
+    }
+#else
     appCore->draw();
+#endif
 }
+
+#ifdef CELESTIA_WEBGPU_QT
+void CelestiaGlWidget::paintEvent(QPaintEvent*)
+{
+    if (webgpu == nullptr)
+        initializeGL();
+    paintGL();
+}
+
+QPaintEngine* CelestiaGlWidget::paintEngine() const { return nullptr; }
+
+QImage CelestiaGlWidget::grabFramebuffer()
+{
+    std::string error;
+    auto image = webgpu != nullptr ? webgpu->grabFramebuffer(error) : QImage{};
+    if (image.isNull())
+        QMessageBox::warning(this, "Celestia WebGPU", QString::fromStdString(
+            error.empty() ? "Cannot capture before the first WebGPU draw." : error));
+    return image;
+}
+#endif
 
 /*!
   Set up the OpenGL rendering state, and define display list
@@ -133,6 +192,7 @@ void
 CelestiaGlWidget::initializeGL()
 {
     using namespace celestia;
+#ifndef CELESTIA_WEBGPU_QT
 #ifdef GL_ES
     if (!gl::init(appCore->getConfig()->renderDetails.ignoreGLExtensions) ||
         !gl::checkVersion(gl::GLES_3_0))
@@ -147,6 +207,7 @@ CelestiaGlWidget::initializeGL()
         QMessageBox::critical(nullptr, "Celestia", _("Celestia was unable to initialize OpenGL 3.3."));
         std::exit(1);
     }
+#endif
 #endif
 
     appCore->setScreenDpi(static_cast<int>(logicalDpiY() * devicePixelRatioF()));
@@ -165,11 +226,24 @@ CelestiaGlWidget::initializeGL()
     if (settings.contains("SceneAntialiasingSamples"))
         sceneSamples = settings.value("SceneAntialiasingSamples").toUInt();
 
+#ifdef CELESTIA_WEBGPU_QT
+    webgpu = std::make_unique<WebGpuWidgetRenderer>(*appCore);
+    std::string error;
+    if (!webgpu->initialize(winId(), static_cast<engine::TextureResolution>(textureResolution), error))
+    {
+        renderFailed = true;
+        QMessageBox::critical(this, "Celestia WebGPU", QString::fromStdString(error));
+        return;
+    }
+    if (sceneSamples.has_value())
+        appCore->setSceneMSAASamples(*sceneSamples);
+#else
     if (!appCore->initRenderer(static_cast<engine::TextureResolution>(textureResolution), sRGBOverride, sceneSamples, false))
     {
         // cerr << "Failed to initialize renderer.\n";
         exit(1);
     }
+#endif
 
     appCore->tick();
 
@@ -193,7 +267,9 @@ CelestiaGlWidget::initializeGL()
     appCore->getSimulation()->setFaintestVisible((float) settings.value("Preferences/VisualMagnitude", DEFAULT_VISUAL_MAGNITUDE).toDouble());
 
     appRenderer->setSolarSystemMaxDistance(appCore->getConfig()->renderDetails.SolarSystemMaxDistance);
+#ifndef CELESTIA_WEBGPU_QT
     appRenderer->setShadowMapSize(appCore->getConfig()->renderDetails.ShadowMapSize);
+#endif
     auto& atmosphereConfig = appCore->getConfig()->renderDetails.atmosphere;
     appRenderer->setSeparateRayleighMieScaleHeights(settings.value("SeparateRayleighMieScaleHeights", atmosphereConfig.separateRayleighMieScaleHeights).toBool());
     appRenderer->setAtmosphereSegmentCount(settings.value("AtmosphereSegmentCount", atmosphereConfig.segmentCount).toUInt());
@@ -228,6 +304,10 @@ CelestiaGlWidget::resizeGL(int w, int h)
     qreal scale = devicePixelRatioF();
     auto width = static_cast<int>(w * scale);
     auto height = static_cast<int>(h * scale);
+#ifdef CELESTIA_WEBGPU_QT
+    if (webgpu == nullptr || renderFailed)
+        return;
+#endif
     appCore->resize(width, height);
 }
 
@@ -562,7 +642,7 @@ CelestiaGlWidget::event(QEvent* event)
     {
         endDrag(false);
     }
-    return QOpenGLWidget::event(event);
+    return CelestiaRenderWidget::event(event);
 }
 
 void

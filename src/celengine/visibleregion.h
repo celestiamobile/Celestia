@@ -40,6 +40,8 @@ public:
                 double tdb,
                 const Matrices& m) const override;
     float boundingSphereRadius() const override;
+    bool buildGeometry(const celestia::engine::ReferenceMarkParameters&,
+                       celestia::engine::ReferenceMarkGeometry&, std::string&) const override;
 
     Color color() const;
     void setColor(Color color);
@@ -50,6 +52,8 @@ protected:
     std::string_view defaultTag() const override;
 
 private:
+    bool buildGeometryAt(celestia::engine::ReferenceMarkGeometry&, const Eigen::Vector3f&,
+                         float discSize, double time, std::string& error) const;
     const Body& m_body;
     const Selection m_target;
     Color m_color{ 1.0f, 1.0f, 1.0f };

@@ -233,7 +233,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
         ui.sceneMSAACombo->addItem(_("Use config default"), 0u);
         ui.sceneMSAACombo->addItem(_("Off"), 1u);
         auto maxSamples = appCore->getMaxSceneMSAASamples();
-        for (unsigned int samples = 2; samples <= maxSamples; samples *= 2)
+#ifdef CELESTIA_WEBGPU_QT
+        constexpr unsigned int firstSamples = 4;
+#else
+        constexpr unsigned int firstSamples = 2;
+#endif
+        for (unsigned int samples = firstSamples; samples <= maxSamples; samples *= 2)
             ui.sceneMSAACombo->addItem(QString::number(samples) + "x", samples);
         auto currentSamples = appCore->getSceneMSAASamples();
         if (ui.sceneMSAACombo->findData(currentSamples) < 0)
@@ -253,6 +258,10 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
             ui.sRGBRenderingCombo->setCurrentIndex(0);
         else
             ui.sRGBRenderingCombo->setCurrentIndex(settings.value("sRGBRendering").toBool() ? 1 : 2);
+#ifdef CELESTIA_WEBGPU_QT
+        ui.sRGBRenderingCombo->setCurrentIndex(1);
+        ui.sRGBRenderingCombo->setEnabled(false);
+#endif
     }
     {
         QSignalBlocker blocker(ui.toneMappingCombo);

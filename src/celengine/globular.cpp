@@ -16,7 +16,7 @@
 
 #include <fmt/printf.h>
 
-#include <celengine/render.h>
+#include <celastro/astro.h>
 #include <celmath/ellipsoid.h>
 #include <celmath/intersect.h>
 #include <celmath/randutils.h>

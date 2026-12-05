@@ -15,13 +15,15 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 
 class Renderer;
 class Texture;
+namespace celestia { class Rect; }
 
 // VideoOverlay plays a video file as a 2D screen overlay using FFmpeg for
 // decoding. A worker decodes frames and the render thread uploads them to a
-// GL texture. Looping is optional. Audio is not handled here.
+// backend texture. Looping is optional. Audio is not handled here.
 class VideoOverlay
 {
 public:
@@ -29,7 +31,19 @@ public:
     // 0 is reserved as "no id."
     using Id = std::uint64_t;
 
+    class Backend
+    {
+    public:
+        virtual ~Backend() = default;
+        virtual bool upload(int width, int height, std::span<const std::uint8_t>) = 0;
+        virtual void draw(const celestia::Rect&) = 0;
+        virtual Texture* texture() const { return nullptr; }
+        virtual bool supportsTextureBinding() const { return false; }
+        virtual bool canDraw() const { return true; }
+    };
+
     VideoOverlay(const std::filesystem::path& path, Renderer* renderer);
+    VideoOverlay(const std::filesystem::path& path, std::unique_ptr<Backend>);
     ~VideoOverlay();
 
     VideoOverlay()               = delete;
@@ -42,6 +56,7 @@ public:
     void render(double currentTime, int vpWidth, int vpHeight);
     // Render-thread only. Null until the decoder supplies its first frame.
     Texture* updateFrame(double currentTime);
+    bool supportsTextureBinding() const;
     int width() const;
     int height() const;
 
@@ -96,6 +111,7 @@ private:
 
     // render() helpers, split out to keep render() readable.
     void advanceClock(double currentTime);
+    bool updatePlayback(double currentTime);
     bool pickFrame(double currentTime, double elapsed, bool& ringEmpty);
     void drawRect(int vpWidth, int vpHeight) const;
 
@@ -113,7 +129,6 @@ private:
     bool   m_finished      { false };
     Id     m_id            { 0 };
     bool   m_valid         { false };
-    Renderer* m_renderer   { nullptr };
 };
 
 #endif // USE_FFMPEG

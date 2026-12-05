@@ -18,6 +18,7 @@
 #include <celmodel/material.h>
 
 class RenderContext;
+namespace cmod { class Model; }
 
 class RenderGeometry
 {
@@ -48,6 +49,7 @@ public:
     virtual bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const = 0;
 
     virtual bool isNormalized() const { return true; }
+    virtual std::shared_ptr<const cmod::Model> model() const { return {}; }
 };
 
 class EmptyGeometry : public Geometry

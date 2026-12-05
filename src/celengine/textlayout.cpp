@@ -261,40 +261,7 @@ void TextLayout::flushInternal(bool flushFont)
 
 bool TextLayout::processString(std::string_view input, std::vector<std::u16string> &output)
 {
-    using namespace celestia::util;
-
-    const ConversionOption options = ConversionOption::ArabicShaping | ConversionOption::BidiReordering;
-    std::u16string u16line;
-    for (;;)
-    {
-        auto linePos = input.find('\n');
-
-        std::string_view line = linePos == std::string_view::npos
-            ? input
-            : input.substr(0, linePos);
-
-        // For readability, declare `line` outside the if statement
-        if (line.empty()) // NOSONAR
-            output.emplace_back();
-        else
-        {
-            if (!UTF8StringToUnicodeString(line, u16line))
-                return false;
-
-            std::u16string shapedLine;
-            if (!ApplyBidiAndShaping(u16line, shapedLine, options))
-                return false;
-
-            output.emplace_back(std::move(shapedLine));
-        }
-
-        if (linePos == std::string_view::npos)
-            break;
-
-        input = input.substr(linePos + 1);
-    }
-
-    return true;
+    return celestia::ttf::shapeTextLines(input, output);
 }
 
 }

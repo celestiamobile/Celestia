@@ -935,7 +935,10 @@ CommandScriptImage::CommandScriptImage(float _duration, float _fadeafter,
 
 void CommandScriptImage::processInstantaneous(ExecutionEnvironment& env)
 {
-    auto image = std::make_unique<ImageOverlay>(filename, env.getRenderer());
+    auto* core = env.getCelestiaCore();
+    auto image = core->createImageOverlay(filename);
+    if (image == nullptr)
+        return;
     image->setDuration(duration);
     image->setFadeAfter(fadeafter);
     image->setOffset(xoffset, yoffset);
@@ -945,7 +948,6 @@ void CommandScriptImage::processInstantaneous(ExecutionEnvironment& env)
     // Preserve that contract by clearing existing images before adding
     // the new one; scripts that want multiple should use the celx
     // celestia:addimageoverlay method instead.
-    auto* core = env.getCelestiaCore();
     core->clearScriptImages();
     core->addScriptImage(std::move(image));
 }

@@ -1,0 +1,6 @@
+#pragma once
+
+namespace celestia::render::webgpu
+{
+inline constexpr char SpritesShader[] = R"wgsl(@SPRITES_WGSL@)wgsl";
+}

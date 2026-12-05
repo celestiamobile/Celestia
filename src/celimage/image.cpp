@@ -227,14 +227,14 @@ Image::getPixels() const
 std::byte*
 Image::getPixelRow(std::int32_t mip, std::int32_t row)
 {
-    if (mip >= mipLevels || row >= std::max(height >> mip, 1))
+    if (mip < 0 || mip >= mipLevels || row < 0 || row >= std::max(height >> mip, 1))
         return nullptr;
 
     // Row addressing of compressed textures is not allowed
     if (isCompressed())
         return nullptr;
 
-    return getMipLevel(mip) + row * pitch;
+    return getMipLevel(mip) + row * pad(std::max(width >> mip, 1) * components);
 }
 
 std::byte*
@@ -422,6 +422,11 @@ bool Image::save(const std::filesystem::path &path, ContentType type) const
 
 std::unique_ptr<Image> Image::load(const std::filesystem::path& filename)
 {
+    return load(filename, false);
+}
+
+std::unique_ptr<Image> Image::load(const std::filesystem::path& filename, bool preserveCompressed)
+{
     ContentType type = DetermineFileType(filename);
 
     util::GetLogger()->verbose(_("Loading image from file {}\n"), filename);
@@ -445,7 +450,7 @@ std::unique_ptr<Image> Image::load(const std::filesystem::path& filename)
 #endif
     case ContentType::DDS:
     case ContentType::DXT5NormalMap:
-        img = LoadDDSImage(filename);
+        img = LoadDDSImage(filename, preserveCompressed);
         break;
     default:
         util::GetLogger()->error(_("{}: unrecognized or unsupported image file type.\n"), filename);

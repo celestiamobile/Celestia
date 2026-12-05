@@ -18,7 +18,12 @@
 
 #include <celengine/glsupport.h>
 
+#ifdef CELESTIA_WEBGPU_QT
+#include <QImage>
+#include <QWidget>
+#else
 #include <QOpenGLWidget>
+#endif
 
 #include <celestia/celestiacore.h>
 
@@ -33,12 +38,18 @@ namespace celestia::qt
 {
 
 class DragHandler;
+#ifdef CELESTIA_WEBGPU_QT
+class WebGpuWidgetRenderer;
+using CelestiaRenderWidget = QWidget;
+#else
+using CelestiaRenderWidget = QOpenGLWidget;
+#endif
 
 /**
   *@author Christophe Teyssier
   */
 
-class CelestiaGlWidget : public QOpenGLWidget, public CelestiaCore::CursorHandler
+class CelestiaGlWidget : public CelestiaRenderWidget, public CelestiaCore::CursorHandler
 {
     Q_OBJECT
 
@@ -50,11 +61,23 @@ public:
     CelestiaCore::CursorShape getCursorShape() const override;
     bool warpsCursor() const override;
     void setWarpCursor(bool enabled);
+    void getRendererInfo(std::map<std::string, std::string>&) const;
+#ifdef CELESTIA_WEBGPU_QT
+    QImage grabFramebuffer();
+#endif
 
 protected:
+#ifdef CELESTIA_WEBGPU_QT
+    void initializeGL();
+    void paintGL();
+    void resizeGL(int w, int h);
+    void paintEvent(QPaintEvent*) override;
+    QPaintEngine* paintEngine() const override;
+#else
     void initializeGL() override;
     void paintGL() override;
     void resizeGL(int w, int h) override;
+#endif
     void mouseMoveEvent(QMouseEvent* m) override;
     void mousePressEvent(QMouseEvent* m) override;
     void mouseReleaseEvent(QMouseEvent* m) override;
@@ -78,6 +101,10 @@ private:
     std::optional<bool> dragWarpsCursor;
     std::unique_ptr<DragHandler> dragHandler;
     CelestiaCore::CursorShape currentCursor;
+#ifdef CELESTIA_WEBGPU_QT
+    std::unique_ptr<WebGpuWidgetRenderer> webgpu;
+    bool renderFailed{ false };
+#endif
 };
 
 } // end namespace celestia::qt

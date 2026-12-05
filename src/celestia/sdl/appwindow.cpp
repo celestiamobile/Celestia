@@ -19,6 +19,10 @@
 #include <SDL_keyboard.h>
 #include <SDL_keycode.h>
 #include <SDL_messagebox.h>
+#ifdef CELESTIA_WEBGPU_SDL
+#include <SDL_metal.h>
+#include "webgpucontext.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -37,6 +41,16 @@ namespace celestia::sdl
 
 namespace
 {
+
+void
+getDrawableSize(SDL_Window* window, int* width, int* height)
+{
+#ifdef CELESTIA_WEBGPU_SDL
+    SDL_Metal_GetDrawableSize(window, width, height);
+#else
+    SDL_GL_GetDrawableSize(window, width, height);
+#endif
+}
 
 #ifdef __EMSCRIPTEN__
 constexpr bool AlwaysHideDragCursor = true;
@@ -162,8 +176,11 @@ AppWindow::AppWindow(Private,
 AppWindow::~AppWindow() = default;
 
 void
-AppWindow::dumpGLInfo() const
+AppWindow::dumpRendererInfo() const
 {
+#ifdef CELESTIA_WEBGPU_SDL
+    fmt::print("Renderer: WebGPU (Dawn / Metal)\n");
+#else
     const char* s;
     s = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     if (s != nullptr)
@@ -180,13 +197,26 @@ AppWindow::dumpGLInfo() const
     s = reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
     if (s != nullptr)
         fmt::print("GLSL Version: {}\n", s);
+#endif
 }
 
 bool
 AppWindow::run(const Settings& settings)
 {
+#ifdef CELESTIA_WEBGPU_SDL
+    m_webgpu = std::make_unique<WebGPUContext>(m_window.get(), *m_appCore);
+    std::string error;
+    if (!m_webgpu->initialize(settings.textureResolution, error))
+    {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Celestia WebGPU", error.c_str(), m_window.get());
+        return false;
+    }
+    if (settings.sceneMSAASamples.has_value())
+        m_appCore->setSceneMSAASamples(*settings.sceneMSAASamples);
+#else
     if (!m_appCore->initRenderer(settings.textureResolution, std::nullopt, settings.sceneMSAASamples))
         return false;
+#endif
 
     auto renderer = m_appCore->getRenderer();
     const auto* config = m_appCore->getConfig();
@@ -203,12 +233,16 @@ AppWindow::run(const Settings& settings)
 
     m_appCore->start();
     setTimezone(*m_appCore);
-    SDL_GL_GetDrawableSize(m_window.get(), &m_width, &m_height);
+    getDrawableSize(m_window.get(), &m_width, &m_height);
     m_appCore->resize(m_width, m_height);
 
     SDL_StartTextInput();
 
+#ifdef CELESTIA_WEBGPU_SDL
+    m_gui = Gui::create(m_window.get(), *m_webgpu, m_appCore.get(), *m_environment);
+#else
     m_gui = Gui::create(m_window.get(), m_context.get(), m_appCore.get(), *m_environment);
+#endif
     if (m_gui == nullptr)
         return false;
 
@@ -229,7 +263,7 @@ AppWindow::run(const Settings& settings)
 
     SDL_StopTextInput();
 
-    return true;
+    return !m_renderFailed;
 }
 
 bool
@@ -276,9 +310,20 @@ AppWindow::update()
     }
 
     m_appCore->tick();
+#ifdef CELESTIA_WEBGPU_SDL
+    m_gui->render(*m_environment);
+    std::string error;
+    if (!m_webgpu->render(ImGui::GetDrawData(), error))
+    {
+        m_renderFailed = true;
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Celestia WebGPU", error.c_str(), m_window.get());
+        return false;
+    }
+#else
     m_appCore->draw();
     m_gui->render(*m_environment);
     SDL_GL_SwapWindow(m_window.get());
+#endif
 
     return !m_gui->isQuitRequested();
 }
@@ -492,7 +537,7 @@ AppWindow::handleWindowEvent(const SDL_WindowEvent& event)
 {
     if (event.event == SDL_WINDOWEVENT_RESIZED)
     {
-        SDL_GL_GetDrawableSize(m_window.get(), &m_width, &m_height);
+        getDrawableSize(m_window.get(), &m_width, &m_height);
         m_appCore->resize(m_width, m_height);
         updateScreenDpi();
     }
@@ -521,7 +566,9 @@ AppWindow::toggleFullscreen()
 
     int width;
     int height;
-    SDL_GL_GetDrawableSize(m_window.get(), &width, &height);
+    getDrawableSize(m_window.get(), &width, &height);
+    m_width = width;
+    m_height = height;
     m_appCore->resize(width, height);
     updateScreenDpi();
 }

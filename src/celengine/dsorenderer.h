@@ -20,18 +20,10 @@
 #include <celrender/rendererfwd.h>
 #include "objectrenderer.h"
 #include "projectionmode.h"
+#include "dsophotometry.h"
 
 class DeepSkyObject;
 class DSODatabase;
-
-namespace celestia::engine::detail
-{
-
-double dsoIrradianceScale(double distanceLightYears);
-float dsoDisplayBrightness(double logReferenceIrradiance, double irradianceScale,
-                           double averageLogIrradiance, double minimumLogIrradiance, float correction);
-
-} // namespace celestia::engine::detail
 
 class DSORenderer : public ObjectRenderer<std::unique_ptr<DeepSkyObject>, double>
 {

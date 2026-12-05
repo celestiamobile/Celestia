@@ -27,6 +27,7 @@ namespace celestia::sdl
 class AboutDialog;
 class Environment;
 class TimeDialog;
+class WebGPUContext;
 
 class Gui //NOSONAR
 {
@@ -37,7 +38,11 @@ public:
     ~Gui();
 
     static std::unique_ptr<Gui> create(SDL_Window*,
+#ifdef CELESTIA_WEBGPU_SDL
+                                       WebGPUContext&,
+#else
                                        SDL_GLContext,
+#endif
                                        CelestiaCore*,
                                        const Environment&);
 

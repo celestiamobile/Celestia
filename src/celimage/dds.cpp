@@ -354,7 +354,7 @@ CreateDecompressedImage(const DDSurfaceDesc& ddsd, PixelFormat format, std::istr
 } // anonymous namespace
 
 std::unique_ptr<Image>
-LoadDDSImage(const std::filesystem::path& filename)
+LoadDDSImage(const std::filesystem::path& filename, bool preserveCompressed)
 {
     std::ifstream in(filename, std::ios::in | std::ios::binary);
     if (!in.good())
@@ -422,14 +422,14 @@ LoadDDSImage(const std::filesystem::path& filename)
     }
 
     // BC7 must be uploaded as-is to the GPU; there is no software fallback.
-    if (IsBPTCFormat(format) && !gl::ARB_texture_compression_bptc)
+    if (!preserveCompressed && IsBPTCFormat(format) && !gl::ARB_texture_compression_bptc)
     {
         util::GetLogger()->error("DDS texture {} is BC7 but BPTC texture compression is not supported (requires GL_ARB_texture_compression_bptc on desktop GL, or ES 3.0 with GL_EXT_texture_compression_bptc on GLES).\n", filename);
         return nullptr;
     }
 
     // Decompress in software when the platform doesn't support the compressed format.
-    if (IsCompressedFormat(format) && !IsBPTCFormat(format)
+    if (!preserveCompressed && IsCompressedFormat(format) && !IsBPTCFormat(format)
         && (!gl::EXT_texture_compression_s3tc
             || (IsSRGBS3TCFormat(format) && !gl::EXT_texture_compression_s3tc_srgb)))
         return CreateDecompressedImage(ddsd, format, in, filename);

@@ -19,20 +19,25 @@ set(IMGUI_SOURCES
     "${IMGUI_DIR}/imstb_rectpack.h"
     "${IMGUI_DIR}/imstb_textedit.h"
     "${IMGUI_DIR}/imstb_truetype.h"
-    "${IMGUI_DIR}/backends/imgui_impl_opengl3_loader.h"
-    "${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp"
-    "${IMGUI_DIR}/backends/imgui_impl_opengl3.h"
     "${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp"
     "${IMGUI_DIR}/backends/imgui_impl_sdl2.h"
     "${IMGUI_DIR}/misc/cpp/imgui_stdlib.cpp"
     "${IMGUI_DIR}/misc/cpp/imgui_stdlib.h")
 
 add_library(imgui STATIC ${IMGUI_SOURCES})
-if(ENABLE_GLES)
-  target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
-  target_link_libraries(imgui PRIVATE OpenGLES::OpenGLESv3)
+if(ENABLE_WEBGPU_SDL)
+  target_sources(imgui PRIVATE "${IMGUI_DIR}/backends/imgui_impl_wgpu.cpp" "${IMGUI_DIR}/backends/imgui_impl_wgpu.h")
+  target_compile_definitions(imgui PRIVATE IMGUI_IMPL_WEBGPU_BACKEND_DAWN)
+  target_link_libraries(imgui PUBLIC celrender_webgpu)
 else()
-  target_link_libraries(imgui PRIVATE OpenGL::GL)
+  target_sources(imgui PRIVATE "${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp"
+    "${IMGUI_DIR}/backends/imgui_impl_opengl3.h" "${IMGUI_DIR}/backends/imgui_impl_opengl3_loader.h")
+  if(ENABLE_GLES)
+    target_compile_definitions(imgui PUBLIC IMGUI_IMPL_OPENGL_ES3)
+    target_link_libraries(imgui PRIVATE OpenGLES::OpenGLESv3)
+  else()
+    target_link_libraries(imgui PRIVATE OpenGL::GL)
+  endif()
 endif()
 
 target_include_directories(imgui PUBLIC "${IMGUI_DIR}" "${IMGUI_DIR}/backends" "${IMGUI_DIR}/misc/cpp")
@@ -69,6 +74,16 @@ gperf_add_table(celestia-sdl settings.gperf settings.cpp 4)
 
 add_dependencies(celestia-sdl celestia)
 target_link_libraries(celestia-sdl PRIVATE imgui celestia)
+if(ENABLE_WEBGPU_SDL)
+  target_sources(celestia-sdl PRIVATE webgpucontext.cpp webgpucontext.h)
+  target_compile_definitions(celestia-sdl PRIVATE CELESTIA_WEBGPU_SDL)
+  target_link_libraries(celestia-sdl PRIVATE celestia_webgpu)
+  set_target_properties(celestia-sdl PROPERTIES
+    MACOSX_BUNDLE ON
+    MACOSX_BUNDLE_BUNDLE_NAME "Celestia SDL WebGPU"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "space.celestiaproject.sdl-webgpu"
+  )
+endif()
 
 set_target_properties(celestia-sdl PROPERTIES CXX_VISIBILITY_PRESET hidden)
 
@@ -92,6 +107,7 @@ else()
   install(
     TARGETS celestia-sdl
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR}
     COMPONENT sdlgui
   )
 endif()

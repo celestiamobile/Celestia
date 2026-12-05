@@ -1,0 +1,8 @@
+#pragma once
+
+namespace celestia::render::webgpu
+{
+
+inline constexpr char LinesShader[] = R"wgsl(@LINES_WGSL@)wgsl";
+
+}

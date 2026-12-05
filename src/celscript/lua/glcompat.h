@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <array>
+
 #ifndef EPOXY_GL_H
 #error "glcompat.h must be included after epoxy/gl.h"
 #endif
@@ -166,3 +168,8 @@ void fpcTexCoord2f(float x, float y) noexcept;
 void fpcLookAt(float ix, float iy, float iz, float cx, float cy, float cz, float ux, float uy, float uz) noexcept;
 void fpcPointSize(float size) noexcept;
 void fpcBlendFunc(GLenum src, GLenum dst) noexcept;
+void fpcLineWidth(float) noexcept;
+void fpcApplyColor() noexcept;
+bool fpcTexParameter(GLenum target, GLenum name, GLint value) noexcept;
+void fpcGetScissor(std::array<int, 4>&, bool& enabled) noexcept;
+void fpcSetScissor(const std::array<int, 4>&, bool enabled) noexcept;

@@ -6,6 +6,7 @@ set(UNIT_TEST_SOURCES
   date_test.cpp
   depthpartition_test.cpp
   dsooctree_test.cpp
+  fontatlas_test.cpp
   greek_test.cpp
   kepler_test.cpp
   legacy_cmdparser_test.cpp

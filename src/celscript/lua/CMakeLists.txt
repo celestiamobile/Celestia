@@ -30,6 +30,7 @@ set(CELX_SOURCES
   luascript.h
   glcompat.cpp
   glcompat.h
+  glcompatstate.h
   celx_gl.cpp
   celx_gl.h
 )

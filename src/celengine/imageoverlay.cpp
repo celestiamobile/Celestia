@@ -1,18 +1,45 @@
 #include <algorithm>
+#include <utility>
 #include <celmath/mathlib.h>
 #include "imageoverlay.h"
 #include "rectangle.h"
 #include "render.h"
+#include "texture.h"
 
-ImageOverlay::ImageOverlay(const std::filesystem::path& f, Renderer *r) :
-    texture(LoadTextureFromFile(f.is_relative() ? "images" / f : f,
+namespace
+{
+class GLImageOverlay final : public ImageOverlay::Backend
+{
+public:
+    GLImageOverlay(const std::filesystem::path& f, Renderer* r) :
+        texture(LoadTextureFromFile(f.is_relative() ? "images" / f : f,
                                 Texture::EdgeClamp,
                                 Texture::NoMipMaps,
                                 // The HUD pass writes without sRGB encoding, so skip the decode too.
                                 Texture::LinearColorspace)),
-    renderer(r)
-{
+        renderer(r) {}
+
+    int width() const override { return texture != nullptr ? texture->getWidth() : 0; }
+    int height() const override { return texture != nullptr ? texture->getHeight() : 0; }
+    void draw(const celestia::Rect& rectangle) override
+    {
+        if (renderer == nullptr || texture == nullptr)
+            return;
+        auto rect = rectangle;
+        rect.tex = texture.get();
+        renderer->drawRectangle(rect, FisheyeOverrideMode::Disabled, renderer->getOrthoProjectionMatrix());
+    }
+
+private:
+    std::unique_ptr<Texture> texture;
+    Renderer* renderer;
+};
 }
+
+ImageOverlay::ImageOverlay(const std::filesystem::path& f, Renderer* r) :
+    ImageOverlay(std::make_unique<GLImageOverlay>(f, r)) {}
+
+ImageOverlay::ImageOverlay(std::unique_ptr<Backend> value) : backend(std::move(value)) {}
 
 void ImageOverlay::setColor(const Color& c)
 {
@@ -26,13 +53,13 @@ void ImageOverlay::setColor(std::span<Color, 4> c)
 
 void ImageOverlay::render(float curr_time, int width, int height)
 {
-    if (renderer == nullptr || texture == nullptr || (curr_time >= start + duration))
+    if (backend == nullptr || backend->width() <= 0 || backend->height() <= 0 || (curr_time >= start + duration))
         return;
 
     // Honor explicit width/height set via setSize(); fall back to the
     // texture's intrinsic dimensions when either is non-positive.
-    float xSize = overrideWidth  > 0.0f ? overrideWidth  : static_cast<float>(texture->getWidth());
-    float ySize = overrideHeight > 0.0f ? overrideHeight : static_cast<float>(texture->getHeight());
+    float xSize = overrideWidth  > 0.0f ? overrideWidth  : static_cast<float>(backend->width());
+    float ySize = overrideHeight > 0.0f ? overrideHeight : static_cast<float>(backend->height());
 
     float fwidth  = static_cast<float>(width);
     float fheight = static_cast<float>(height);
@@ -60,11 +87,10 @@ void ImageOverlay::render(float curr_time, int width, int height)
     }
 
     celestia::Rect r(left, bottom, xSize, ySize);
-    r.tex = texture.get();
     for (size_t i = 0; i < colors.size(); i++)
     {
         r.colors[i] = Color(colors[i], colors[i].alpha() * alpha);
     }
     r.hasColors = true;
-    renderer->drawRectangle(r, FisheyeOverrideMode::Disabled, renderer->getOrthoProjectionMatrix());
+    backend->draw(r);
 }

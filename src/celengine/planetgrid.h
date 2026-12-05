@@ -60,6 +60,8 @@ public:
                 double tdb,
                 const Matrices& m) const override;
     float boundingSphereRadius() const override;
+    bool buildGeometry(const celestia::engine::ReferenceMarkParameters&,
+                       celestia::engine::ReferenceMarkGeometry&, std::string&) const override;
 
     void setIAULongLatConvention();
 

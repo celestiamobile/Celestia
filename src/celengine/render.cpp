@@ -17,8 +17,12 @@
 #include <fmt/format.h>
 
 #include "atmosphere.h"
+#include "bodylabels.h"
+#include "skylabels.h"
+#include "markergeometry.h"
 #include "location.h"
 #include "render.h"
+#include "bodyvisibility.h"
 #include "boundaries.h"
 #include "dsorenderer.h"
 #include "asterism.h"
@@ -45,7 +49,8 @@
 #include "pointstarrenderer.h"
 #include "psfstarvertexbuffer.h"
 #include "starpipelineowner.h"
-#include "orbitsampler.h"
+#include "orbitplot.h"
+#include <celephem/orbit.h>
 #include "rendcontext.h"
 #include "textlayout.h"
 #include <celastro/astro.h>
@@ -71,13 +76,17 @@
 #include <celrender/openclusterrenderer.h>
 #include <celrender/referencemarkrenderer.h>
 #include <celrender/ringrenderer.h>
+#include <celrender/ringfilter.h>
 #include <celrender/skygridrenderer.h>
+#include <celrender/skygriddata.h>
+#include <celrender/legacyatmosphere.h>
 #include <celrender/gl/vertexobject.h>
 #include <celutil/logger.h>
 #include <celutil/utf8.h>
 #include <celutil/timer.h>
 #include <celttf/truetypefont.h>
 #include "glsupport.h"
+#include "startexture.h"
 #include <algorithm>
 #include <cstring>
 #include <cassert>
@@ -277,164 +286,6 @@ static void RectToSphericalMapEval(float x, float y, float z,
 #endif
 
 
-static void BuildGaussianDiscMipLevel(std::byte* mipPixels,
-                                      unsigned int log2size,
-                                      float fwhm,
-                                      float power)
-{
-    const unsigned int size = 1U << log2size;
-    const float sigma = fwhm / 2.3548f;
-    const float isig2 = 1.0f / (2.0f * sigma * sigma);
-    // Store 1/sqrt(2*pi) in constexpr sfactor
-    constexpr auto sfactor = static_cast<float>(0.5 * std::numbers::sqrt2 * std::numbers::inv_sqrtpi);
-    const float s = sfactor / sigma;
-
-    const float center = static_cast<float>(size - 1U) * 0.5f;
-    for (unsigned int i = 0U; i < size; ++i)
-    {
-        float y = static_cast<float>(i) - center;
-        for (unsigned int j = 0U; j < size; ++j)
-        {
-            float x = static_cast<float>(j) - center;
-            float r2 = x * x + y * y;
-            float f = s * std::exp(-r2 * isig2) * power;
-
-            constexpr float colorScale = 0x1.fffffep+7f; // next float below 256
-            *mipPixels = static_cast<std::byte>(colorScale * std::min(f, 1.0f));
-            ++mipPixels;
-        }
-    }
-}
-
-
-static void BuildGlareMipLevel(std::byte* mipPixels,
-                               unsigned int log2size,
-                               float scale,
-                               float base)
-{
-    const unsigned int size = 1U << log2size;
-    const float center = static_cast<float>(size - 1U) * 0.5f;
-    for (unsigned int i = 0U; i < size; ++i)
-    {
-        float y = static_cast<float>(i) - center;
-        for (unsigned int j = 0U; j < size; ++j)
-        {
-            float x = static_cast<float>(j) - center;
-            float r = std::hypot(x, y);
-            float f = std::pow(base, r * scale);
-            constexpr float colorScale = 0x1.fffffep+7f; // next float below 256
-            *mipPixels = static_cast<std::byte>(colorScale * std::min(f, 1.0f));
-            ++mipPixels;
-        }
-    }
-}
-
-
-#if 0
-// An alternate glare function, based roughly on results in Spencer, G. et al,
-// 1995, "Physically-Based Glare Effects for Digital Images"
-static void BuildGlareMipLevel2(unsigned char* mipPixels,
-                                unsigned int log2size,
-                                float scale)
-{
-    unsigned int size = 1 << log2size;
-
-    for (unsigned int i = 0; i < size; i++)
-    {
-        float y = (float) i - size / 2;
-        for (unsigned int j = 0; j < size; j++)
-        {
-            float x = (float) j - size / 2;
-            float r = (float) sqrt(x * x + y * y);
-            float f = 0.3f / (0.3f + r * r * scale * scale * 100);
-            /*
-            if (i == 0 || j == 0 || i == size - 1 || j == size - 1)
-                f = 1.0f;
-            */
-            mipPixels[i * size + j] = (unsigned char) (255.99f * min(f, 1.0f));
-        }
-    }
-}
-#endif
-
-
-static std::unique_ptr<Texture>
-BuildGaussianDiscTexture(unsigned int log2size)
-{
-    unsigned int size = 1U << log2size;
-    Image img(PixelFormat::sLuminance, size, size, log2size + 1);
-
-    for (unsigned int mipLevel = 0; mipLevel <= log2size; ++mipLevel)
-    {
-        float fwhm = std::exp2(static_cast<float>(log2size - mipLevel)) * 0.3f;
-        BuildGaussianDiscMipLevel(img.getMipLevel(mipLevel),
-                                  log2size - mipLevel,
-                                  fwhm,
-                                  std::exp2(static_cast<float>(log2size - mipLevel)));
-    }
-
-    return std::make_unique<ImageTexture>(img,
-                                          Texture::EdgeClamp,
-                                          Texture::DefaultMipMaps);
-}
-
-static std::unique_ptr<Texture>
-BuildGaussianGlareTexture(unsigned int log2size)
-{
-    unsigned int size = 1U << log2size;
-    Image img(PixelFormat::sLuminance, size, size, log2size + 1);
-
-    for (unsigned int mipLevel = 0; mipLevel <= log2size; mipLevel++)
-    {
-#if 0
-        // Optional gaussian glare
-        float fwhm = std::exp2(static_cast<float>(log2size - mipLevel)) * 0.15f;
-        float power = std::exp2(static_cast<float>(log2size - mipLevel)) * 0.15f;
-        BuildGaussianDiscMipLevel(img->getMipLevel(mipLevel),
-                                  log2size - mipLevel,
-                                  fwhm,
-                                  power);
-#endif
-        BuildGlareMipLevel(img.getMipLevel(mipLevel),
-                           log2size - mipLevel,
-                           25.0f / std::exp2(static_cast<float>(log2size - mipLevel)),
-                           0.66f);
-#if 0
-        BuildGlareMipLevel2(img->getMipLevel(mipLevel),
-                            log2size - mipLevel,
-                            1.0f / std::exp2(static_cast<float>(log2size - mipLevel)));
-#endif
-    }
-
-    return std::make_unique<ImageTexture>(img,
-                                          Texture::EdgeClamp,
-                                          Texture::DefaultMipMaps);
-}
-
-
-static BodyClassification
-translateLabelModeToClassMask(RenderLabels labelMode)
-{
-    BodyClassification classMask = BodyClassification::EmptyMask;
-
-    if (util::is_set(labelMode, RenderLabels::PlanetLabels))
-        classMask |= BodyClassification::Planet;
-    if (util::is_set(labelMode, RenderLabels::DwarfPlanetLabels))
-        classMask |= BodyClassification::DwarfPlanet;
-    if (util::is_set(labelMode, RenderLabels::MoonLabels))
-        classMask |= BodyClassification::Moon;
-    if (util::is_set(labelMode, RenderLabels::MinorMoonLabels))
-        classMask |= BodyClassification::MinorMoon;
-    if (util::is_set(labelMode, RenderLabels::AsteroidLabels))
-        classMask |= BodyClassification::Asteroid;
-    if (util::is_set(labelMode, RenderLabels::CometLabels))
-        classMask |= BodyClassification::Comet;
-    if (util::is_set(labelMode, RenderLabels::SpacecraftLabels))
-        classMask |= BodyClassification::Spacecraft;
-
-    return classMask;
-}
-
 bool Renderer::init(int winWidth, int winHeight,
                     const DetailOptions& _detailOptions,
                     engine::TextureResolution resolution,
@@ -445,12 +296,7 @@ bool Renderer::init(int winWidth, int winHeight,
     m_resourceSystem = std::move(resourceSystem);
     m_geometryManager = std::make_unique<RenderGeometryManager>(geometryManager, *m_resourceSystem);
     m_textureManager = std::make_unique<TextureManager>(texturePaths, resolution, *m_resourceSystem);
-    detailOptions = _detailOptions;
-    atmosphereSegmentCount = detailOptions.atmosphereSegmentCount;
-    cloudSegmentCount = detailOptions.cloudSegmentCount;
-    atmosphereExtinctionThreshold = detailOptions.atmosphereExtinctionThreshold;
-    atmosphereExtinctionFactor = -std::log(atmosphereExtinctionThreshold);
-    separateRayleighMieScaleHeights = detailOptions.separateRayleighMieScaleHeights;
+    initSettings(winWidth, winHeight, _detailOptions, resolution);
 
     m_atmosphereRenderer->initGL();
     if (!m_cometRenderer->initGL())
@@ -463,8 +309,10 @@ bool Renderer::init(int winWidth, int winHeight,
 
     m_lodSphere = std::make_unique<LODSphereMesh>();
 
-    m_gaussianDiscTex = BuildGaussianDiscTexture(8);
-    m_gaussianGlareTex = BuildGaussianGlareTexture(9);
+    auto discImage = engine::buildLegacyStarTexture(false);
+    auto glareImage = engine::buildLegacyStarTexture(true);
+    m_gaussianDiscTex = std::make_unique<ImageTexture>(discImage, Texture::EdgeClamp, Texture::DefaultMipMaps);
+    m_gaussianGlareTex = std::make_unique<ImageTexture>(glareImage, Texture::EdgeClamp, Texture::DefaultMipMaps);
 
     m_legacyLargeStarRenderer->setTexture(m_gaussianDiscTex.get());
     m_legacyLargeGlareRenderer->setTexture(m_gaussianGlareTex.get());
@@ -482,9 +330,19 @@ bool Renderer::init(int winWidth, int winHeight,
     // LEQUAL rather than LESS required for multipass rendering
     glDepthFunc(GL_LEQUAL);
 
-    resize(winWidth, winHeight);
-
     return true;
+}
+
+void Renderer::initSettings(int width, int height, const DetailOptions& options, TextureResolution resolution)
+{
+    detailOptions = options;
+    atmosphereSegmentCount = detailOptions.atmosphereSegmentCount;
+    cloudSegmentCount = detailOptions.cloudSegmentCount;
+    atmosphereExtinctionThreshold = detailOptions.atmosphereExtinctionThreshold;
+    atmosphereExtinctionFactor = -std::log(atmosphereExtinctionThreshold);
+    separateRayleighMieScaleHeights = detailOptions.separateRayleighMieScaleHeights;
+    setResolution(resolution);
+    resize(width, height);
 }
 
 
@@ -552,7 +410,7 @@ float Renderer::getFaintestAM45deg() const
 TextureResolution Renderer::getResolution() const
 {
     if (!m_textureManager)
-        return TextureResolution::medres;
+        return m_resolution;
     return m_textureManager->resolution();
 }
 
@@ -578,7 +436,9 @@ bool Renderer::isRTL() const
 
 void Renderer::setResolution(TextureResolution resolution)
 {
-    m_textureManager->resolution(resolution);
+    m_resolution = resolution;
+    if (m_textureManager != nullptr)
+        m_textureManager->resolution(resolution);
     markSettingsChanged();
 }
 
@@ -931,56 +791,6 @@ void Renderer::addObjectAnnotation(const celestia::engine::MarkerRepresentation*
     }
 }
 
-Vector4f renderOrbitColor(const Body *body, bool selected, float opacity,
-                          const celestia::engine::RendererColors& colors)
-{
-    Color orbitColor;
-
-    if (selected)
-    {
-        // Highlight the orbit of the selected object in red
-        orbitColor = colors.SelectionOrbit;
-    }
-    else if (body == nullptr || !GetBodyFeaturesManager()->getOrbitColor(body, orbitColor))
-    {
-        BodyClassification classification = body != nullptr
-            ? body->getOrbitClassification()
-            : BodyClassification::Stellar;
-
-        switch (classification)
-        {
-        case BodyClassification::Moon:
-            orbitColor = colors.MoonOrbit;
-            break;
-        case BodyClassification::MinorMoon:
-            orbitColor = colors.MinorMoonOrbit;
-            break;
-        case BodyClassification::Asteroid:
-            orbitColor = colors.AsteroidOrbit;
-            break;
-        case BodyClassification::Comet:
-            orbitColor = colors.CometOrbit;
-            break;
-        case BodyClassification::Spacecraft:
-            orbitColor = colors.SpacecraftOrbit;
-            break;
-        case BodyClassification::Stellar:
-            orbitColor = colors.StarOrbit;
-            break;
-        case BodyClassification::DwarfPlanet:
-            orbitColor = colors.DwarfPlanetOrbit;
-            break;
-        case BodyClassification::Planet:
-            [[fallthrough]];
-        default:
-            orbitColor = colors.PlanetOrbit;
-            break;
-        }
-    }
-
-    return Vector4f(orbitColor.red(), orbitColor.green(), orbitColor.blue(), opacity * orbitColor.alpha());
-}
-
 void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
                            double t,
                            const Quaterniond& cameraOrientation,
@@ -1004,33 +814,9 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     else
     {
         // If it's not in the cache already
-        double startTime = t;
-
-        // Adjust the number of samples used for aperiodic orbits--these aren't
-        // true orbits, but are sampled trajectories, generally of spacecraft.
-        // Better control is really needed--some sort of adaptive sampling would
-        // be ideal.
-        if (orbit->isPeriodic())
-        {
-            startTime = t - orbit->getPeriod();
-        }
-        else
-        {
-            double begin = 0.0, end = 0.0;
-            orbit->getValidRange(begin, end);
-
-            if (begin != end)
-                startTime = begin;
-        }
-
         cachedOrbit = orbitCache.emplace_hint(cached, orbit, std::make_unique<CurvePlot>(*curvePlotVertexBuffer))->second.get();
         cachedOrbit->setLastUsed(frameCount);
-
-        OrbitSampler sampler;
-        orbit->sample(startTime,
-                      startTime + orbit->getPeriod(),
-                      sampler);
-        sampler.insertForward(cachedOrbit);
+        engine::initializeOrbitPlot(*cachedOrbit, *orbit, t);
 
         // If the orbit cache is full, first try and eliminate some old orbits
         // Check for old orbits at most once per frame
@@ -1051,77 +837,11 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     if (cachedOrbit->empty())
         return;
 
-    //*** Orbit rendering parameters
-
-    // The 'window' is the interval of time for which the orbit will be drawn.
-
-    // End of the orbit window relative to the current simulation time. Units
-    // are orbital periods. The default value is 0.5.
-    const double OrbitWindowEnd     = detailOptions.orbitWindowEnd;
-
-    // Number of orbit periods shown. The orbit window is:
-    //    [ t + (OrbitWindowEnd - OrbitPeriodsShown) * T, t + OrbitWindowEnd * T ]
-    // where t is the current simulation time and T is the orbital period.
-    // The default value is 1.0.
-    const double OrbitPeriodsShown  = detailOptions.orbitPeriodsShown;
-
-    // Fraction of the window over which the orbit fades from opaque to transparent.
-    // Fading is disabled when this value is zero.
-    // The default value is 0.0.
-    const double LinearFadeFraction = detailOptions.linearFadeFraction;
-
-    // Extra size of the internal sample cache.
-    const double WindowSlack        = 0.2;
-
-    //***
-
-    // 'Periodic' orbits are generally not strictly periodic because of perturbations
-    // from other bodies. Here we update the trajectory samples to make sure that the
-    // orbit covers a time range centered at the current time and covering a full revolution.
-    if (orbit->isPeriodic())
-    {
-        double period = orbit->getPeriod();
-        double endTime = t + period * OrbitWindowEnd;
-        double startTime = endTime - period * OrbitPeriodsShown;
-
-        double currentWindowStart = cachedOrbit->startTime();
-        double currentWindowEnd = cachedOrbit->endTime();
-        double newWindowStart = startTime - period * WindowSlack;
-        double newWindowEnd = endTime + period * WindowSlack;
-
-        if (startTime < currentWindowStart)
-        {
-            // Remove samples at the end of the time window
-            cachedOrbit->removeSamplesAfter(newWindowEnd);
-
-            // Trim the first sample (because it will be duplicated when we sample the orbit.)
-            cachedOrbit->removeSamplesBefore(cachedOrbit->startTime() * (1.0 + 1.0e-15));
-
-            // Add the new samples
-            OrbitSampler sampler;
-            orbit->sample(newWindowStart, min(currentWindowStart, newWindowEnd), sampler);
-            sampler.insertBackward(cachedOrbit);
-#if DEBUG_ORBIT_CACHE
-            clog << "new sample count: " << cachedOrbit->sampleCount() << endl;
-#endif
-        }
-        else if (endTime > currentWindowEnd)
-        {
-            // Remove samples at the beginning of the time window
-            cachedOrbit->removeSamplesBefore(newWindowStart);
-
-            // Trim the last sample (because it will be duplicated when we sample the orbit.)
-            cachedOrbit->removeSamplesAfter(cachedOrbit->endTime() * (1.0 - 1.0e-15));
-
-            // Add the new samples
-            OrbitSampler sampler;
-            orbit->sample(max(currentWindowEnd, newWindowStart), newWindowEnd, sampler);
-            sampler.insertForward(cachedOrbit);
-#if DEBUG_ORBIT_CACHE
-            clog << "new sample count: " << cachedOrbit->sampleCount() << endl;
-#endif
-        }
-    }
+    engine::OrbitPlotOptions plotOptions{
+        detailOptions.orbitWindowEnd, detailOptions.orbitPeriodsShown, detailOptions.linearFadeFraction,
+        util::is_set(renderFlags, RenderFlags::ShowFadingOrbits),
+        util::is_set(renderFlags, RenderFlags::ShowPartialTrajectories) };
+    engine::updateOrbitPlot(*cachedOrbit, *orbit, t, plotOptions);
 
     // We perform vertex tranformations on the CPU because double precision is necessary to
     // render orbits properly. Start by computing the modelview matrix, to transform orbit
@@ -1133,7 +853,7 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     }
 
     bool highlight = body != nullptr ? highlightObject.body() == body : highlightObject.star() == orbitPath.star;
-    Vector4f orbitColor = renderOrbitColor(body, highlight, orbitPath.opacity, colors);
+    Vector4f orbitColor = engine::orbitPlotColor(body, highlight, orbitPath.opacity, colors);
 
 #ifdef STIPPLED_LINES
     glLineStipple(3, 0x5555);
@@ -1156,52 +876,8 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     ps.smoothLines = true;
     setPipelineState(ps);
 
-    if (orbit->isPeriodic())
-    {
-        double period = orbit->getPeriod();
-        double windowEnd = t + period * OrbitWindowEnd;
-        double windowStart = windowEnd - period * OrbitPeriodsShown;
-        double windowDuration = windowEnd - windowStart;
-
-        if (LinearFadeFraction == 0.0f || !util::is_set(renderFlags, RenderFlags::ShowFadingOrbits))
-        {
-            cachedOrbit->render(modelview,
-                                nearZ, farZ, viewFrustumPlaneNormals,
-                                subdivisionThreshold,
-                                windowStart, windowEnd,
-                                orbitColor);
-        }
-        else
-        {
-            cachedOrbit->renderFaded(modelview,
-                                     nearZ, farZ, viewFrustumPlaneNormals,
-                                     subdivisionThreshold,
-                                     windowStart, windowEnd,
-                                     orbitColor,
-                                     windowStart,
-                                     windowEnd - windowDuration * (1.0 - LinearFadeFraction));
-        }
-    }
-    else
-    {
-        if (util::is_set(renderFlags, RenderFlags::ShowPartialTrajectories))
-        {
-            // Show the trajectory from the start time until the current simulation time
-            cachedOrbit->render(modelview,
-                                nearZ, farZ, viewFrustumPlaneNormals,
-                                subdivisionThreshold,
-                                cachedOrbit->startTime(), t,
-                                orbitColor);
-        }
-        else
-        {
-            // Show the entire trajectory
-            cachedOrbit->render(modelview,
-                                nearZ, farZ, viewFrustumPlaneNormals,
-                                subdivisionThreshold,
-                                orbitColor);
-        }
-    }
+    engine::renderOrbitPlot(*cachedOrbit, *orbit, t, plotOptions, modelview, nearZ, farZ,
+                            viewFrustumPlaneNormals, subdivisionThreshold, orbitColor);
 
 #ifdef STIPPLED_LINES
     glDisable(GL_LINE_STIPPLE);
@@ -1227,29 +903,6 @@ void Renderer::autoMag(float& faintestMag, float zoom)
 }
 
 
-static Color legacyTintColor(float temp)
-{
-    // If the star is sufficiently cool, change the light color
-    // from white.  Though our sun appears yellow, we still make
-    // it and all hotter stars emit white light, as this is the
-    // 'natural' light to which our eyes are accustomed.  We also
-    // assign a slight bluish tint to light from O and B type stars,
-    // though these will almost never have planets for their light
-    // to shine upon.
-    if (temp > 30000.0f)
-        return Color(0.8f, 0.8f, 1.0f);
-    else if (temp > 10000.0f)
-        return Color(0.9f, 0.9f, 1.0f);
-    else if (temp > 5400.0f)
-        return Color(1.0f, 1.0f, 1.0f);
-    else if (temp > 3900.0f)
-        return Color(1.0f, 0.9f, 0.8f);
-    else if (temp > 2000.0f)
-        return Color(1.0f, 0.7f, 0.7f);
-    return Color(1.0f, 0.4f, 0.4f);
-}
-
-
 // Set up the light sources for rendering a solar system.  The positions of
 // all nearby stars are converted from universal to viewer-centered
 // coordinates.
@@ -1261,48 +914,8 @@ setupLightSources(const vector<const Star*>& nearStars,
                   float tintSaturation,
                   const ColorTemperatureTable* starColors)
 {
-    // Fade out the illumination from cool objects. Objects at the Draper
-    // point (798 K) should be visibly glowing, so set the minimum temperature
-    // for illumination to be slightly below this.
-    constexpr float DARK_POINT = 780.0f;
-    constexpr float FADE_POINT = 1000.0f;
-
-    lightSources.clear();
-
-    for (const auto star : nearStars)
-    {
-        if (star->getVisibility())
-        {
-            Vector3d v = star->getPosition(t).offsetFromKm(observerPos);
-            LightSource ls;
-            ls.position = v;
-            ls.luminosity = star->getLuminosity();
-            ls.radius = star->getRadius();
-
-            float temp = star->getTemperature();
-            if (temp <= DARK_POINT)
-                continue;
-
-            // If star color mode is Enhanced, uses legacy tint colors
-            if (starColors->type() == ColorTableType::Enhanced)
-                ls.color = legacyTintColor(temp).linearize(gl::sRGBRendering);
-            else
-            {
-                float fadeFactor = temp < FADE_POINT
-                    ? (temp - DARK_POINT) / (FADE_POINT - DARK_POINT)
-                    : 1.0f;
-
-                // Artificially decrease the luminosity below the fade point
-                // so that other light sources in the system may provide more
-                // illumination.
-                ls.luminosity *= fadeFactor;
-
-                ls.color = starColors->lookupTintColor(temp, tintSaturation, fadeFactor);
-            }
-
-            lightSources.push_back(ls);
-        }
-    }
+    celestia::engine::setupLightSources(nearStars, observerPos, t, lightSources,
+                                       tintSaturation, *starColors, gl::sRGBRendering);
 }
 
 
@@ -1312,19 +925,7 @@ static void
 setupSecondaryLightSources(vector<SecondaryIlluminator>& secondaryIlluminators,
                            const vector<LightSource>& primaryIlluminators)
 {
-    constexpr float au2 = math::square(astro::kilometersToAU(1.0f));
-
-    for (auto& i : secondaryIlluminators)
-    {
-        i.reflectedIrradiance = 0.0f;
-
-        for (const auto& j : primaryIlluminators)
-        {
-            i.reflectedIrradiance += j.luminosity / ((float) (i.position_v - j.position).squaredNorm() * au2);
-        }
-
-        i.reflectedIrradiance *= i.body->getGeomAlbedo();
-    }
+    celestia::engine::setupSecondaryLightSources(secondaryIlluminators, primaryIlluminators);
 }
 
 
@@ -1537,17 +1138,10 @@ void Renderer::renderScene(const Observer& observer,
     // Preserve the legacy styles' logarithmic display response to irradiance.
     // Calibrate it from the magnitude-based controls once per frame, retaining
     // at least six magnitudes of range to avoid popping at dawn and dusk.
-    if (faintestMag - saturationMag >= 6.0f)
-        brightnessScale = 1.0f / (faintestMag -  saturationMag);
-    else
-        brightnessScale = 0.1667f;
-
-    brightnessScale *= corrFac;
-    if (starStyle == StarStyle::ScaledDiscStars)
-        brightnessScale *= 2.0f;
-
-    brightnessScale *= astro::LN_MAG;
-    legacyLogExposure = faintestMag / astro::LN_MAG;
+    auto legacyResponse = engine::detail::legacyStarResponse(
+        faintestMag, saturationMag, corrFac, starStyle == StarStyle::ScaledDiscStars);
+    brightnessScale = legacyResponse.scale;
+    legacyLogExposure = legacyResponse.logExposure;
 
     ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gl::sRGBRendering);
 
@@ -1846,21 +1440,6 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
 // the body's surface.  In the saturated regime glowPeak is roughly
 // constant in d while linkedGlowPeak ∝ 1/d^2.5, so the match
 // distance is d_match = d_now * (linkedGlowPeak / glowPeak)^(1/2.5).
-static float
-computePsfGlowAlpha(float distance, float radius,
-                    float linkedGlowPeak, float glowPeak)
-{
-    if (radius <= 0.0f)
-        return 1.0f;
-    float distToSurface = distance - radius;
-    float distMatch     = distance * std::pow(linkedGlowPeak / glowPeak, 0.4f);
-    float distToMatch   = distMatch - radius;
-    if (distToMatch <= 0.0f)
-        return 0.0f;
-    return std::clamp(distToSurface / distToMatch, 0.0f, 1.0f);
-}
-
-
 void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
                                  const Color    &color,
                                  float           irradiance,
@@ -1916,49 +1495,12 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     // reflective bodies with large angular radius from blooming).
     if (peakRadCol > 1.0f && starOptimization > 0.0f)
     {
-        // Peak radiance whose bloom radius (per the shader's PSF formula)
-        // equals the body's angular disc.
         float a    = starOptimization / r;
-        float invB = std::numbers::pi_v<float> / r - a;
-        // Exact projected limb radius; discSizeInPixels undershoots up close.
-        float limbDiscPixels = discSizeInPixels;
-        float fadeLimbDiscPixels = limbDiscPixels;
-        if (distance > radius)
-        {
-            float limbAngularRadius = radius / std::sqrt(distance * distance - radius * radius);
-            limbDiscPixels = limbAngularRadius / pixelSize;
-
-            // The distance-fade derivation assumes that a growing projected limb
-            // means the observer moved closer. Camera zoom also grows the limb, so
-            // evaluate the fade at the projection's unit zoom instead.
-            fadeLimbDiscPixels = limbAngularRadius / projectionMode->getPixelSize(1.0f);
-        }
-        float angR = limbDiscPixels / pointScale;
-        float linkedGlowPeak = std::pow(angR * (a + invB), 2.5f);
-        float fadeAngR = fadeLimbDiscPixels / pointScale;
-        float fadeLinkedGlowPeak = std::pow(fadeAngR * (a + invB), 2.5f);
-
-        float glowPeak = peakRadCol;
-        if (starMaxIrradiance > 0.0f)
-        {
-            glowPeak = (1.0f - 1.0f / (peakRadCol / starMaxIrradiance + 1.0f))
-                       * starMaxIrradiance;
-        }
+        auto glow = celestia::engine::detail::psfResolvedGlow(
+            peakRadCol, distance, radius, discSizeInPixels, pixelSize,
+            projectionMode->getPixelSize(1.0f), r, pointScale, starMaxIrradiance, emissive);
         Vector3f glowPos = frontPos;
-        // Size tracks whichever peak is larger: glowPeak in the far/overflow
-        // regime, linkedGlowPeak once the disc resolves so the sprite keeps
-        // pace with the growing disc instead of capping at starMaxIrradiance.
-        float glowPeakToUse = std::max(glowPeak, linkedGlowPeak);
-
-        // Fade alpha 1 → 0 between d_match and the body surface so the
-        // sprite vanishes smoothly as the disc takes over.  This is a
-        // continuous distance-derived value, so pass it as a float to keep
-        // the transition smooth.
-        float alpha = computePsfGlowAlpha(distance, radius, fadeLinkedGlowPeak, glowPeak);
-        alpha *= celestia::engine::detail::psfGlowOnset(peakRadCol);
-        if (!emissive)
-            alpha *= celestia::engine::detail::psfReflectiveGlowOnset(glowPeak, linkedGlowPeak);
-        if (alpha <= 0.0f)
+        if (glow.alpha <= 0.0f)
             return;
 
         // Fast oversize check: avoid computing pow unless we actually
@@ -1968,15 +1510,15 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
                                                 * a / (2.0f * pointScale),
                                                 2.5f);
 
-        if (glowPeakToUse > glowPeakLargeThreshold)
+        if (glow.peak > glowPeakLargeThreshold)
         {
             // Oversize glow (typical for Sol at ~1 AU): hand it to the
             // batched billboard renderer.
-            m_psfGlowLargeRenderer->addStar(glowPos, linearStarColor, glowPeakToUse, angR, alpha);
+            m_psfGlowLargeRenderer->addStar(glowPos, linearStarColor, glow.peak, glow.limbRadius, glow.alpha);
         }
         else
         {
-            psfGlowBuffer->addStar(glowPos, linearStarColor, glowPeakToUse, angR, alpha);
+            psfGlowBuffer->addStar(glowPos, linearStarColor, glow.peak, glow.limbRadius, glow.alpha);
         }
     }
 }
@@ -2073,157 +1615,28 @@ Renderer::locationsToAnnotations(const Body& body,
                                  const Vector3d& bodyPosition,
                                  const Quaterniond& bodyOrientation)
 {
-    assert(GetBodyFeaturesManager()->hasLocations(&body));
-    auto locations = GetBodyFeaturesManager()->getLocations(&body);
-
-    Vector3f semiAxes = body.getSemiAxes();
-
-    float nearDist = getNearPlaneDistance();
-    double boundingRadius = semiAxes.maxCoeff();
-
-    Vector3d bodyCenter = bodyPosition;
-    Vector3d viewRayOrigin = bodyOrientation * -bodyCenter;
-    double labelOffset = 0.0001;
-
-    Vector3f vn  = getCameraOrientationf().conjugate() * -Vector3f::UnitZ();
-    Vector3d viewNormal = vn.cast<double>();
-
-    math::Ellipsoidd bodyEllipsoid(semiAxes.cast<double>());
-
-    Matrix3d bodyMatrix = bodyOrientation.conjugate().toRotationMatrix();
-    float minFeaturePixelSize = minFeatureSize * static_cast<float>(getScreenDpi()) / 96.0f;
-
-    for (const auto location : *locations)
+    celestia::engine::LocationLabelOptions options{ getCameraOrientationf(), pixelSize, minFeatureSize,
+        getNearPlaneDistance(), locationFilter, getScreenDpi(), colors.LocationLabel };
+    for (const auto& location : celestia::engine::buildLocationLabels(body, bodyPosition, bodyOrientation, options))
     {
-        auto featureType = location->getFeatureType();
-        if ((featureType & locationFilter) == 0)
-            continue;
-
-        // Get the position of the location with respect to the planet center
-        Vector3f ppos = location->getPosition();
-
-        // Compute the bodycentric position of the location
-        Vector3d locPos = ppos.cast<double>();
-
-        // Get the planetocentric position of the label.  Add a slight scale factor
-        // to keep the point from being exactly on the surface.
-        Vector3d pcLabelPos = locPos * (1.0 + labelOffset);
-
-        // Get the camera space label position
-        Vector3d labelPos = bodyCenter + bodyMatrix * locPos;
-
-        float effSize = location->getImportance();
-        if (effSize < 0.0f)
-            effSize = location->getSize();
-
-        if (float pixSize = effSize / static_cast<float>(labelPos.norm() * pixelSize);
-            pixSize <= minFeaturePixelSize || labelPos.dot(viewNormal) <= 0.0)
-        {
-            continue;
-        }
-
-        // Labels on non-ellipsoidal bodies need special handling; the
-        // ellipsoid visibility test will always fail for them, since they
-        // will lie on the surface of the mesh, which is inside the
-        // the bounding ellipsoid. The following code projects location positions
-        // onto the bounding sphere.
-        if (!body.isEllipsoid())
-        {
-            double r = locPos.norm();
-            if (r < boundingRadius)
-                pcLabelPos = locPos * (boundingRadius * 1.01 / r);
-        }
-
-        double t = 0.0;
-
-        // Test for an intersection of the eye-to-location ray with
-        // the planet ellipsoid.  If we hit the planet first, then
-        // the label is obscured by the planet.  An exact calculation
-        // for irregular objects would be too expensive, and the
-        // ellipsoid approximation works reasonably well for them.
-        Eigen::ParametrizedLine<double, 3> testRay(viewRayOrigin, pcLabelPos - viewRayOrigin);
-
-        if (bool hit = testIntersection(testRay, bodyEllipsoid, t);
-            hit && t < 1.0)
-        {
-            continue;
-        }
-
-        // Calculate the intersection of the eye-to-label ray with the plane perpendicular to
-        // the view normal that touches the front of the object's bounding sphere
-        double planetZ = std::max(viewNormal.dot(bodyCenter) - boundingRadius, -nearDist * 1.001);
-        double z = viewNormal.dot(labelPos);
-        labelPos *= planetZ / z;
-
         const celestia::engine::MarkerRepresentation* locationMarker = nullptr;
-        if (featureType & Location::City)
+        if (location.marker == MarkerSymbol::X)
             locationMarker = &cityRep;
-        else if (featureType & (Location::LandingSite | Location::Observatory))
+        else if (location.marker == MarkerSymbol::Plus)
             locationMarker = &observatoryRep;
-        else if (featureType & (Location::Crater | Location::Patera))
+        else if (location.marker == MarkerSymbol::Circle)
             locationMarker = &craterRep;
-        else if (featureType & (Location::Mons | Location::Tholus))
+        else if (location.marker == MarkerSymbol::Triangle)
             locationMarker = &mountainRep;
-        else if (featureType & (Location::EruptiveCenter))
+        else if (location.marker == MarkerSymbol::Square)
             locationMarker = &genericLocationRep;
-
-        Color labelColor = location->isLabelColorOverridden()
-            ? location->getLabelColor()
-            : colors.LocationLabel;
-
         addObjectAnnotation(locationMarker,
-                            location->getName(true),
-                            labelColor,
-                            labelPos.cast<float>(),
+                            location.label.text,
+                            location.label.color,
+                            location.label.position,
                             LabelHorizontalAlignment::Start,
                             LabelVerticalAlignment::Bottom);
     }
-}
-
-
-// Estimate the fraction of light reflected from a sphere that
-// reaches an object at the specified position relative to that
-// sphere.
-//
-// This is function is just a rough approximation to the actual
-// lighting integral, but it reproduces the important features
-// of the way that phase and distance affect reflected light:
-//    - Higher phase angles mean less reflected light
-//    - The closer an object is to the reflector, the less
-//      area of the reflector that is visible.
-//
-// We approximate the reflected light by taking a weighted average
-// of the reflected light at three points on the reflector: the
-// light receiver's sub-point, and the two horizon points in the
-// plane of the light vector and receiver-to-reflector vector.
-//
-// The reflecting object is assumed to be spherical and perfectly
-// Lambertian.
-static float
-estimateReflectedLightFraction(const Vector3d& toSun,
-                               const Vector3d& toObject,
-                               float radius)
-{
-    // Theta is half the arc length visible to the reflector
-    double d = toObject.norm();
-    float cosTheta = std::min((float) (radius / d), 0.999f);
-
-    // Phi is the angle between the light vector and receiver-to-reflector vector.
-    // cos(phi) is thus the illumination at the sub-point. The horizon points are
-    // at phi+theta and phi-theta.
-    float cosPhi = (float) (toSun.dot(toObject) / (d * toSun.norm()));
-
-    // Use a trigonometric identity to compute cos(phi +/- theta):
-    //   cos(phi + theta) = cos(phi) * cos(theta) - sin(phi) * sin(theta)
-
-    // s = sin(phi) * sin(theta)
-    float s = std::sqrt((1.0f - cosPhi * cosPhi) * (1.0f - cosTheta * cosTheta));
-
-    float cosPhi1 = cosPhi * cosTheta - s;  // cos(phi + theta)
-    float cosPhi2 = cosPhi * cosTheta + s;  // cos(phi - theta)
-
-    // Calculate a weighted average of illumination at the three points
-    return (2.0f * std::max(cosPhi, 0.0f) + std::max(cosPhi1, 0.0f) + std::max(cosPhi2, 0.0f)) * 0.25f;
 }
 
 
@@ -2236,164 +1649,8 @@ setupObjectLighting(const vector<LightSource>& suns,
                     bool isNormalized,
                     LightingState& ls)
 {
-    unsigned int nLights = min(MaxLights, (unsigned int) suns.size());
-    if (nLights == 0)
-        return;
-
-    unsigned int i;
-    for (i = 0; i < nLights; i++)
-    {
-        Vector3d dir = suns[i].position - objPosition_eye.cast<double>();
-
-        ls.lights[i].direction_eye = dir.cast<float>();
-        float distance = ls.lights[i].direction_eye.norm();
-        ls.lights[i].direction_eye *= 1.0f / distance;
-        distance = astro::kilometersToAU((float) dir.norm());
-        ls.lights[i].irradiance = suns[i].luminosity / (distance * distance);
-        ls.lights[i].color = suns[i].color;
-
-        // Store the position and apparent size because we'll need them for
-        // testing for eclipses.
-        ls.lights[i].position = dir;
-        ls.lights[i].apparentSize = (float) (suns[i].radius / dir.norm());
-        ls.lights[i].castsShadows = true;
-    }
-
-    // Include effects of secondary illumination (i.e. planetshine)
-    if (!secondaryIlluminators.empty() && i < MaxLights - 1)
-    {
-        float maxIrr = 0.0f;
-        unsigned int maxIrrSource = 0, counter = 0;
-        Vector3d objpos = objPosition_eye.cast<double>();
-
-        // Only account for light from the brightest secondary source
-        for (auto& illuminator : secondaryIlluminators)
-        {
-            Vector3d toIllum = illuminator.position_v - objpos;  // reflector-to-object vector
-            float distSquared = (float) toIllum.squaredNorm() / math::square(illuminator.radius);
-
-            if (distSquared > 0.01f)
-            {
-                // Irradiance falls off with distance^2
-                float irr = illuminator.reflectedIrradiance / distSquared;
-
-                // Phase effects will always leave the irradiance unaffected or reduce it;
-                // don't bother calculating them if we've already found a brighter secondary
-                // source.
-                if (irr > maxIrr)
-                {
-                    // Account for the phase
-                    Vector3d toSun = objpos - suns[0].position;
-                    irr *= estimateReflectedLightFraction(toSun, toIllum, illuminator.radius);
-                    if (irr > maxIrr)
-                    {
-                        maxIrr = irr;
-                        maxIrrSource = counter;
-                    }
-                }
-            }
-            counter++;
-        }
-#if DEBUG_SECONDARY_ILLUMINATION
-        clog << "maxIrr = " << maxIrr << ", "
-             << secondaryIlluminators[maxIrrSource].body->getName() << ", "
-             << secondaryIlluminators[maxIrrSource].reflectedIrradiance << endl;
-#endif
-
-        if (maxIrr > 0.0f)
-        {
-            Vector3d toIllum = secondaryIlluminators[maxIrrSource].position_v - objpos;
-
-            ls.lights[i].direction_eye = toIllum.cast<float>();
-            ls.lights[i].direction_eye.normalize();
-            ls.lights[i].irradiance = maxIrr;
-            ls.lights[i].color = secondaryIlluminators[maxIrrSource].body->getSurface().color.linearize(gl::sRGBRendering);
-            ls.lights[i].apparentSize = 0.0f;
-            ls.lights[i].castsShadows = false;
-            i++;
-            nLights++;
-        }
-    }
-
-    // Sort light sources by brightness.  Light zero should always be the
-    // brightest.  Optimize common cases of one and two lights.
-    if (nLights == 2)
-    {
-        if (ls.lights[0].irradiance < ls.lights[1].irradiance)
-            swap(ls.lights[0], ls.lights[1]);
-    }
-    else if (nLights > 2)
-    {
-        std::sort(ls.lights.begin(), ls.lights.begin() + nLights,
-                  [](const auto &l0, const auto &l1) { return l0.irradiance > l1.irradiance; });
-    }
-
-    // Compute the total irradiance
-    float totalIrradiance = 0.0f;
-    for (i = 0; i < nLights; i++)
-        totalIrradiance += ls.lights[i].irradiance;
-
-    Matrix3f m = objOrientation.toRotationMatrix();
-
-    if (gl::sRGBRendering)
-    {
-        // Normalize light source irradiance so the brightest light is ~1.0.
-        ls.nLights = 0;
-        for (i = 0; i < nLights; i++)
-        {
-            ls.lights[i].irradiance /= totalIrradiance;
-
-            // Compute the direction of the light in object space
-            ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
-
-            ls.nLights++;
-        }
-    }
-    else
-    {
-        // Compute a gamma factor to make dim light sources visible.  This is
-        // intended to approximate what we see with our eyes--for example,
-        // Earth-shine is visible on the night side of the Moon, even though
-        // the amount of reflected light from the Earth is 1/10000 of what
-        // the Moon receives directly from the Sun.
-        float minVisibleFraction = 1.0f / 10000.0f;
-        float minDisplayableValue = 1.0f / 255.0f;
-        float gamma = log(minDisplayableValue) / log(minVisibleFraction);
-        float minVisibleIrradiance = minVisibleFraction * totalIrradiance;
-
-        // Gamma scale and normalize the light sources; cull light sources that
-        // aren't bright enough to contribute the final pixels rendered into the
-        // frame buffer.
-        ls.nLights = 0;
-        for (i = 0; i < nLights && ls.lights[i].irradiance > minVisibleIrradiance; i++)
-        {
-            ls.lights[i].irradiance = pow(ls.lights[i].irradiance / totalIrradiance, gamma);
-
-            // Compute the direction of the light in object space
-            ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
-
-            ls.nLights++;
-        }
-    }
-
-    Matrix3f invScale = objScale.cwiseInverse().asDiagonal();
-    ls.eyePos_obj = invScale * m * -objPosition_eye;
-    ls.eyeDir_obj = (m * -objPosition_eye).normalized();
-
-    // When the camera is very far from the object, some view-dependent
-    // calculations in the shaders can exhibit precision problems. This
-    // occurs with atmospheres, where the scale height of the atmosphere
-    // is very small relative to the planet radius. To address the problem,
-    // we'll clamp the eye distance to some maximum value. The effect of the
-    // adjustment should be impercetible, since at large distances rays from
-    // the camera to object vertices are all nearly parallel to each other.
-    float eyeFromCenterDistance = ls.eyePos_obj.norm();
-    if (eyeFromCenterDistance > 100.0f && isNormalized)
-    {
-        ls.eyePos_obj *= 100.0f / eyeFromCenterDistance;
-    }
-
-    ls.ambientColor = Vector3f::Zero();
+    celestia::engine::setupObjectLighting(suns, secondaryIlluminators, objOrientation, objScale,
+                                         objPosition_eye, isNormalized, ls, gl::sRGBRendering);
 }
 
 
@@ -3258,33 +2515,10 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
             if (lights.ringCenter.norm() < rings->innerRadius)
                 approxRingDistance = max(approxRingDistance, rings->innerRadius - lights.ringCenter.norm());
 
-            // Calculate the LOD based on the size of the smallest
-            // ring feature relative to the apparent size of the light source.
             float ringTextureWidth = ringsTex->getWidth();
-            float ringFeatureSize = (projectedRingSize / ringTextureWidth) / approxRingDistance;
-            float relativeFeatureSize = lights.lights[li].apparentSize / ringFeatureSize;
-            //float areaLightLod = log(max(relativeFeatureSize, 1.0f)) / log(2.0f);
-            float areaLightLod = log2(max(relativeFeatureSize, 1.0f));
-
-            // Compute the LOD that would be automatically used by the GPU.
-            float texelToPixelRatio = ringTextureWidth / projectedRingSizeInPixels;
-            float gpuLod = log2(texelToPixelRatio);
-
-            //float lod = max(areaLightLod, log(texelToPixelRatio) / log(2.0f));
-            float lod = max(areaLightLod, gpuLod);
-
-            // maxLOD is the index of the smallest mipmap (or close to it for non-power-of-two
-            // textures.) We can't make the lod larger than this.
-            float maxLod = log2((float) ringsTex->getWidth());
-            if (maxLod > 1.0f)
-            {
-                // Avoid using the 1x1 mipmap, as it appears to cause 'bleeding' when
-                // the light source is very close to the ring plane. This is probably
-                // a numerical precision issue from calculating the intersection of
-                // between a ray and plane that are nearly parallel.
-                maxLod -= 1.0f;
-            }
-            lod = min(lod, maxLod);
+            float footprint = render::ringShadowTextureFootprint(projectedRingSize, projectedRingSizeInPixels,
+                                                                 approxRingDistance, lights.lights[li].apparentSize);
+            float lod = render::ringShadowTextureLod(ringTextureWidth, footprint);
 
             // textureLod() is core in GLSL 1.30+ / GLSL ES 3.00, which is now
             // the floor; the explicit LOD is always honored, so no bias-fallback
@@ -3584,20 +2818,6 @@ void Renderer::renderStar(const Star& star,
 }
 
 
-// Compute a rough estimate of the visible length of the dust tail.
-// TODO: This is old code that needs to be rewritten. For one thing,
-// the length is inversely proportional to the distance from the sun,
-// whereas the 1/distance^2 is probably more realistic. There should
-// also be another parameter that specifies how active the comet is.
-static float cometDustTailLength(float distanceToSun,
-                                 float radius)
-{
-    // To avoid absurdly huge comet sizes for sungrazers, use an arbitrary
-    // minimum value of 1e7 km for the distance.
-    return (1.0e8f / std::max(distanceToSun, 1.0e7f)) * (radius / 5.0f) * 1.0e7f;
-}
-
-
 void Renderer::renderCometTail(const Body& body,
                                const Vector3f& pos,
                                const Observer& observer,
@@ -3727,41 +2947,6 @@ static float luminosityAtOpposition(float sunLuminosity,
 }
 
 
-static bool isBodyVisible(const Body* body, BodyClassification bodyVisibilityMask)
-{
-    BodyClassification bodyClassification = body->getClassification();
-    switch (bodyClassification)
-    {
-    // Diffuse objects don't have controls to show/hide visibility
-    case BodyClassification::Diffuse:
-        return body->isVisible();
-
-    // SurfaceFeature and Component inherit visibility of its parent body
-    case BodyClassification::Component:
-    case BodyClassification::SurfaceFeature:
-        for (const PlanetarySystem* system = body->getSystem(); system != nullptr;)
-        {
-            auto primaryBody = system->getPrimaryBody();
-            if (primaryBody == nullptr)
-            {
-                // TODO figure out what to do about components/features of stars/barycenters
-                return false;
-            }
-
-            if (auto primaryClassification = primaryBody->getClassification();
-                !util::is_set(primaryClassification, BodyClassification::SurfaceFeature | BodyClassification::Component))
-            {
-                return primaryBody->isVisible() && util::is_set(primaryClassification, bodyVisibilityMask);
-            }
-
-            system = primaryBody->getSystem();
-        }
-
-    default:
-        return body->isVisible() && util::is_set(bodyClassification, bodyVisibilityMask);
-    }
-}
-
 void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
                                     Body& body,
                                     bool isLabeled)
@@ -3872,7 +3057,7 @@ void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
 
     if (body.getClassification() == BodyClassification::Comet && util::is_set(renderFlags, RenderFlags::ShowCometTails))
     {
-        float radius = cometDustTailLength(rle.sun.norm(), body.getRadius());
+        float radius = celestia::render::cometDustTailLength(rle.sun.norm(), body.getRadius());
         float discSize = static_cast<float>((radius / rle.distance) / pixelSize);
         if (discSize > 1)
         {
@@ -4015,7 +3200,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             bool visibleAsPoint = irradiance > minimumPlanetIrradiance && body->isVisibleAsPoint();
             bool isLabeled = util::is_set(body->getOrbitClassification(), labelClassMask);
 
-            if ((discSize > 1 || visibleAsPoint || isLabeled) && isBodyVisible(body, bodyVisibilityMask))
+            if ((discSize > 1 || visibleAsPoint || isLabeled) && engine::isBodyVisible(body, bodyVisibilityMask))
             {
                 RenderListEntry rle;
 
@@ -4227,135 +3412,11 @@ void Renderer::buildOrbitLists(const Vector3d& astrocentricObserverPos,
 }
 
 
-static Color getBodyLabelColor(BodyClassification classification,
-                               const celestia::engine::RendererColors& colors)
-{
-    switch (classification)
-    {
-    case BodyClassification::Planet:
-        return colors.PlanetLabel;
-    case BodyClassification::DwarfPlanet:
-        return colors.DwarfPlanetLabel;
-    case BodyClassification::Moon:
-        return colors.MoonLabel;
-    case BodyClassification::MinorMoon:
-        return colors.MinorMoonLabel;
-    case BodyClassification::Asteroid:
-        return colors.AsteroidLabel;
-    case BodyClassification::Comet:
-        return colors.CometLabel;
-    case BodyClassification::Spacecraft:
-        return colors.SpacecraftLabel;
-    default:
-        return Color::Black;
-    }
-}
-
 void Renderer::buildLabelLists(const math::InfiniteFrustum& viewFrustum,
                                double now)
 {
-    BodyClassification labelClassMask = translateLabelModeToClassMask(labelMode);
-    const Body* lastPrimary = nullptr;
-    math::Sphered primarySphere;
-
-    for (const auto &ri : renderList)
-    {
-        if (ri.renderableType != RenderListEntry::RenderableBody)
-            continue;
-
-        if (!util::is_set(ri.body->getOrbitClassification(), labelClassMask))
-            continue;
-
-        if (viewFrustum.testSphere(ri.position, ri.radius) == math::FrustumAspect::Outside)
-            continue;
-
-        const Body* body = ri.body;
-        auto boundingRadiusSize = (float) (body->getOrbit(now)->getBoundingRadius() / ri.distance) / pixelSize;
-        if (boundingRadiusSize <= minOrbitSize)
-            continue;
-
-        if (body->getName().empty())
-            continue;
-
-        const TimelinePhase& phase = body->getTimeline()->findPhase(now);
-        const Body* primary = phase.getFrameTree()->getOwner().body();
-
-        // Position the label slightly in front of the object along a line from
-        // object center to viewer.
-        Vector3f pos = ri.position;
-        pos = pos * (1.0f - body->getBoundingRadius() * 1.01f / pos.norm());
-
-        // Try and position the label so that it's not partially
-        // occluded by other objects. We'll consider just the object
-        // that the labeled body is orbiting (its primary) as a
-        // potential occluder. If a ray from the viewer to labeled
-        // object center intersects the occluder first, skip
-        // rendering the object label. Otherwise, ensure that the
-        // label is completely in front of the primary by projecting
-        // it onto the plane tangent to the primary at the
-        // viewer-primary intersection point. Whew. Don't do any of
-        // this if the primary isn't an ellipsoid.
-        //
-        // This only handles the problem of partial label occlusion
-        // for low orbiting and surface positioned objects, but that
-        // case is *much* more common than other possibilities.
-        if (primary != nullptr && primary->isEllipsoid())
-        {
-            // In the typical case, we're rendering labels for many
-            // objects that orbit the same primary. Avoid repeatedly
-            // calling getPosition() by caching the last primary
-            // position.
-            if (primary != lastPrimary)
-            {
-                Vector3d p = phase.orbitFrame()->getOrientation(now).conjugate() *
-                             phase.orbit()->positionAtTime(now);
-                Vector3d v = ri.position.cast<double>() - p;
-
-                primarySphere = math::Sphered(v, primary->getRadius());
-                lastPrimary = primary;
-            }
-
-            Eigen::ParametrizedLine<double, 3> testRay(Vector3d::Zero(), pos.cast<double>());
-
-            // Test the viewer-to-labeled object ray against
-            // the primary sphere (TODO: handle ellipsoids)
-            double t = 0.0;
-            bool isBehindPrimary = false;
-            if (testIntersection(testRay, primarySphere, t))
-            {
-                // Center of labeled object is behind primary
-                // sphere; mark it for rejection.
-                isBehindPrimary = t < 1.0;
-            }
-
-            if (!isBehindPrimary)
-            {
-                // Not rejected. Compute the plane tangent to
-                // the primary at the viewer-to-primary
-                // intersection point.
-                Vector3d primaryVec = primarySphere.center;
-                double distToPrimary = primaryVec.norm();
-                double t = 1.0 - primarySphere.radius / distToPrimary;
-                double distance = primaryVec.dot(primaryVec * t);
-
-                // Compute the intersection of the viewer-to-labeled
-                // object ray with the tangent plane.
-                Vector3d posd = pos.cast<double>();
-                float u = (float)(distance / primaryVec.dot(posd));
-
-                // If the intersection point is closer to the viewer
-                // than the label, then project the label onto the
-                // tangent plane.
-                if (u < 1.0f && u > 0.0f)
-                    pos = pos * u;
-            }
-        }
-
-        Color labelColor = getBodyLabelColor(ri.body->getOrbitClassification(), colors);
-        float opacity = sizeFade(boundingRadiusSize, minOrbitSize, 2.0f);
-        labelColor.alpha(opacity * labelColor.alpha());
-        addSortedAnnotation(nullptr, body->getName(true), labelColor, pos);
-    } // for each render list entry
+    for (const auto& label : buildBodyLabels(renderList, viewFrustum, now, pixelSize, minOrbitSize, labelMode, colors))
+        addSortedAnnotation(nullptr, label.text, label.color, label.position);
 }
 
 
@@ -4470,11 +3531,9 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.psf.maxIrradiance = starMaxIrradiance;
     starRenderer.psf.exposure      = starExposure;
 
-    // = 1.0 at startup
-    float effDistanceToScreen = mmToInches((float) REF_DISTANCE_TO_SCREEN) * pixelSize * getScreenDpi();
-    float labelThresholdMag = 1.2f * std::max(1.0f, (faintestMag - 4.0f) * (1.0f - 0.5f * std::log10(effDistanceToScreen)));
-    starRenderer.labelThresholdIrradiance = astro::magToIrradiance(labelThresholdMag);
-    starRenderer.labelResponseScale = 3.5f * astro::LN_MAG / labelThresholdMag;
+    auto labelResponse = celestia::engine::skyLabelResponse(faintestMag, pixelSize, getScreenDpi(), true);
+    starRenderer.labelThresholdIrradiance = labelResponse.thresholdIrradiance;
+    starRenderer.labelResponseScale = labelResponse.responseScale;
 
     starRenderer.colorTemp = &starColors;
 
@@ -4603,13 +3662,9 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     dsoRenderer.labelMode        = labelMode;
 
     dsoRenderer.frustum = projectionMode->getInfiniteFrustum(MinNearPlaneDistance, observer.getZoom());
-    // Use pixelSize * screenDpi instead of FoV, to eliminate viewportHeight dependence.
-    // = 1.0 at startup
-    float effDistanceToScreen = mmToInches((float) REF_DISTANCE_TO_SCREEN) * pixelSize * getScreenDpi();
-
-    float labelThresholdMag = 2.0f * std::max(1.0f, (faintestMag - 4.0f) * (1.0f - 0.5f * log10(effDistanceToScreen)));
-    dsoRenderer.labelThresholdIrradiance = astro::magToIrradiance(labelThresholdMag);
-    dsoRenderer.labelResponseScale = astro::LN_MAG / labelThresholdMag;
+    auto labelResponse = celestia::engine::skyLabelResponse(faintestMag, pixelSize, getScreenDpi(), false);
+    dsoRenderer.labelThresholdIrradiance = labelResponse.thresholdIrradiance;
+    dsoRenderer.labelResponseScale = labelResponse.responseScale;
 
     galaxyRep      = MarkerRepresentation(MarkerSymbol::Triangle, 8.0f, colors.GalaxyLabel);
     nebulaRep      = MarkerRepresentation(MarkerSymbol::Square,   8.0f, colors.NebulaLabel);
@@ -4640,77 +3695,8 @@ static Vector3d toStandardCoords(const Vector3d& v)
 
 void Renderer::renderSkyGrids(const Observer& observer)
 {
-    using engine::SkyGrid;
-    if (util::is_set(renderFlags, RenderFlags::ShowCelestialSphere))
-    {
-        SkyGrid grid;
-        grid.orientation = Quaterniond(AngleAxis<double>(astro::J2000Obliquity, Vector3d::UnitX()));
-        grid.lineColor = colors.EquatorialGrid;
-        grid.labelColor = colors.EquatorialGridLabel;
+    for (const auto& grid : celestia::render::buildSkyGrids(observer, renderFlags, colors))
         m_skyGridRenderer->render(grid, observer.getZoom());
-    }
-
-    if (util::is_set(renderFlags, RenderFlags::ShowGalacticGrid))
-    {
-        SkyGrid galacticGrid;
-        galacticGrid.orientation = (astro::eclipticToEquatorial() * astro::equatorialToGalactic()).conjugate();
-        galacticGrid.lineColor = colors.GalacticGrid;
-        galacticGrid.labelColor = colors.GalacticGridLabel;
-        galacticGrid.longitudeUnits = SkyGrid::LongitudeDegrees;
-        m_skyGridRenderer->render(galacticGrid, observer.getZoom());
-    }
-
-    if (util::is_set(renderFlags, RenderFlags::ShowEclipticGrid))
-    {
-        SkyGrid grid;
-        grid.orientation = Quaterniond::Identity();
-        grid.lineColor = colors.EclipticGrid;
-        grid.labelColor = colors.EclipticGridLabel;
-        grid.longitudeUnits = SkyGrid::LongitudeDegrees;
-        m_skyGridRenderer->render(grid, observer.getZoom());
-    }
-
-    if (util::is_set(renderFlags, RenderFlags::ShowHorizonGrid))
-    {
-        double tdb = observer.getTime();
-        auto frame = observer.getFrame();
-        const Body* body = frame->getRefObject().body();
-
-        if (body != nullptr)
-        {
-            SkyGrid grid;
-            grid.lineColor = colors.HorizonGrid;
-            grid.labelColor = colors.HorizonGridLabel;
-            grid.longitudeUnits = SkyGrid::LongitudeDegrees;
-            grid.longitudeDirection = SkyGrid::IncreasingClockwise;
-
-            Vector3d zenithDirection = observer.getPosition().offsetFromKm(body->getPosition(tdb)).normalized();
-
-            Vector3d northPole = body->getEclipticToEquatorial(tdb).conjugate() * Vector3d::UnitY();
-            zenithDirection = toStandardCoords(zenithDirection);
-            northPole = toStandardCoords(northPole);
-
-            Vector3d v = zenithDirection.cross(northPole);
-
-            // Horizontal coordinate system not well defined when observer
-            // is at a pole.
-            double tolerance = 1.0e-10;
-            if (v.norm() > tolerance && v.norm() < 1.0 - tolerance)
-            {
-                v.normalize();
-                Vector3d u = v.cross(zenithDirection);
-
-                Matrix3d m;
-                m.row(0) = u;
-                m.row(1) = v;
-                m.row(2) = zenithDirection;
-                grid.orientation = Quaterniond(m);
-
-                m_skyGridRenderer->render(grid, observer.getZoom());
-            }
-        }
-    }
-
     if (util::is_set(renderFlags, RenderFlags::ShowEcliptic))
         m_eclipticLineRenderer->render();
 }
@@ -4982,52 +3968,15 @@ void Renderer::markersToAnnotations(const celestia::engine::MarkerList& markers,
                                     const Observer& observer,
                                     double jd)
 {
-    const UniversalCoord& cameraPosition = observer.getPosition();
-    const Quaterniond& cameraOrientation = getCameraOrientation();
-    Vector3d viewVector = cameraOrientation.conjugate() * -Vector3d::UnitZ();
-
-    for (const auto& marker : markers)
+    for (const auto& marker : buildMarkerAnnotations(markers, observer.getPosition(), getCameraOrientation(),
+                                                     jd, pixelSize, cosViewConeAngle))
     {
-        Vector3d offset = marker.position(jd).offsetFromKm(cameraPosition);
-
-        double distance = offset.norm();
-        // Only render those markers that lie withing the field of view.
-        if ((offset.dot(viewVector)) > cosViewConeAngle * distance)
-        {
-            float symbolSize = 0.0f;
-            if (marker.sizing() == celestia::engine::MarkerSizing::DistanceBasedSize)
-            {
-                symbolSize = (float) (marker.representation().size() / distance) / pixelSize;
-            }
-
-            auto *a = &foregroundAnnotations;
-            if (marker.occludable())
-            {
-                // If the marker is occludable, add it to the sorted annotation list if it's relatively
-                // nearby, and to the background list if it's very distant.
-                if (distance < astro::lightYearsToKilometers(1.0))
-                {
-                    // Modify the marker position so that it is always in front of the marked object.
-                    double boundingRadius;
-                    if (marker.object().body() != nullptr)
-                        boundingRadius = marker.object().body()->getBoundingRadius();
-                    else
-                        boundingRadius = marker.object().radius();
-                    offset *= (1.0 - boundingRadius * 1.01 / distance);
-
-                    a = &depthSortedAnnotations;
-                }
-                else
-                {
-                    a = &backgroundAnnotations;
-                }
-            }
-
-            addAnnotation(*a, &(marker.representation()), "",
-                          marker.representation().color(),
-                          offset.cast<float>(),
-                          LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, symbolSize);
-        }
+        auto* annotations = marker.layer == MarkerAnnotation::Layer::Foreground ? &foregroundAnnotations :
+                            marker.layer == MarkerAnnotation::Layer::Background ? &backgroundAnnotations :
+                                                                                 &depthSortedAnnotations;
+        addAnnotation(*annotations, marker.source, "", marker.representation.color(),
+                      marker.position.cast<float>(), LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top,
+                      marker.size);
     }
 }
 
@@ -5042,6 +3991,11 @@ void Renderer::setStarStyle(StarStyle style)
 StarStyle Renderer::getStarStyle() const
 {
     return starStyle;
+}
+
+float Renderer::getStarSaturationMagnitude() const
+{
+    return util::is_set(renderFlags, RenderFlags::ShowAutoMag) ? saturationMag : saturationMagNight;
 }
 
 
@@ -5149,26 +4103,35 @@ ToneMappingMode Renderer::getToneMappingMode() const
 
 void Renderer::loadTextures(Body* body)
 {
+    auto load = [&](util::TextureHandle texture, bool clampU = false)
+    {
+        if (m_texturePreloader)
+            m_texturePreloader(texture, clampU);
+        else if (m_textureManager != nullptr)
+            m_textureManager->find(texture);
+        else
+            GetLogger()->error("Cannot preload textures before renderer initialization.\n");
+    };
     const Surface& surface = body->getSurface();
 
     if (surface.baseTexture != util::TextureHandle::Invalid)
     {
-        m_textureManager->find(surface.baseTexture);
+        load(surface.baseTexture);
     }
     if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyBumpMap) &&
         surface.bumpTexture != util::TextureHandle::Invalid)
     {
-        m_textureManager->find(surface.bumpTexture);
+        load(surface.bumpTexture);
     }
     if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyNightMap) &&
         util::is_set(renderFlags, RenderFlags::ShowNightMaps))
     {
-        m_textureManager->find(surface.nightTexture);
+        load(surface.nightTexture);
     }
     if (util::is_set(surface.appearanceFlags, Surface::Flags::SeparateSpecularMap) &&
         surface.specularTexture != util::TextureHandle::Invalid)
     {
-        m_textureManager->find(surface.specularTexture);
+        load(surface.specularTexture);
     }
 
     const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
@@ -5178,16 +4141,16 @@ void Renderer::loadTextures(Body* body)
         if (atmosphere != nullptr)
         {
             if (atmosphere->cloudTexture != util::TextureHandle::Invalid)
-                m_textureManager->find(atmosphere->cloudTexture);
+                load(atmosphere->cloudTexture);
             if (atmosphere->cloudNormalMap != util::TextureHandle::Invalid)
-                m_textureManager->find(atmosphere->cloudNormalMap);
+                load(atmosphere->cloudNormalMap);
         }
     }
 
     if (auto rings = bodyFeaturesManager->getRings(body);
         rings != nullptr && rings->texture != util::TextureHandle::Invalid)
     {
-        m_textureManager->find(rings->texture);
+        load(rings->texture, true);
     }
 }
 
@@ -5236,27 +4199,7 @@ void Renderer::notifyWatchers() const
 
 void Renderer::updateBodyVisibilityMask()
 {
-    // Bodies with type `Invisible' (e.g. ReferencePoints) are not drawn,
-    // but if their property `Visible' is set they have visible labels,
-    // so we make `Body::Invisible' class visible.
-    BodyClassification flags = BodyClassification::Invisible;
-
-    if (util::is_set(renderFlags, RenderFlags::ShowPlanets))
-        flags |= BodyClassification::Planet;
-    if (util::is_set(renderFlags, RenderFlags::ShowDwarfPlanets))
-        flags |= BodyClassification::DwarfPlanet;
-    if (util::is_set(renderFlags, RenderFlags::ShowMoons))
-        flags |= BodyClassification::Moon;
-    if (util::is_set(renderFlags, RenderFlags::ShowMinorMoons))
-        flags |= BodyClassification::MinorMoon;
-    if (util::is_set(renderFlags, RenderFlags::ShowAsteroids))
-        flags |= BodyClassification::Asteroid;
-    if (util::is_set(renderFlags, RenderFlags::ShowComets))
-        flags |= BodyClassification::Comet;
-    if (util::is_set(renderFlags, RenderFlags::ShowSpacecrafts))
-        flags |= BodyClassification::Spacecraft;
-
-    bodyVisibilityMask = flags;
+    bodyVisibilityMask = engine::bodyVisibilityMask(renderFlags);
 }
 
 void Renderer::setSolarSystemMaxDistance(float t)
@@ -5947,44 +4890,24 @@ Renderer::selectionToAnnotation(const Selection &sel,
                                 const math::InfiniteFrustum &xfrustum,
                                 double jd)
 {
-    Vector3d offset = sel.getPosition(jd).offsetFromKm(observer.getPosition());
-
     static celestia::engine::MarkerRepresentation cursorRep(celestia::engine::MarkerSymbol::Crosshair);
-    if (xfrustum.testSphere(offset, sel.radius()) == math::FrustumAspect::Outside)
-        return false;
-
-    double distance = offset.norm();
-    float symbolSize = (float)(sel.radius() / distance) / pixelSize;
-
-    // Modify the marker position so that it is always in front of the marked object.
-    double boundingRadius = sel.body() != nullptr ? sel.body()->getBoundingRadius() : sel.radius();
-    offset *= (1.0 - boundingRadius * 1.01 / distance);
-
-    // The selection cursor is only partially visible when the selected object is obscured. To implement
-    // this behavior we'll draw two markers at the same position: one that's always visible, and another one
-    // that's depth sorted. When the selection is occluded, only the foreground marker is visible. Otherwise,
-    // both markers are drawn and cursor appears much brighter as a result.
-    if (distance < astro::lightYearsToKilometers(1.0))
+    auto annotations = celestia::engine::buildSelectionAnnotations(sel, observer.getPosition(), xfrustum,
+                                                                   jd, pixelSize, colors.SelectionCursor);
+    for (const auto& annotation : annotations)
     {
-        addSortedAnnotation(&cursorRep, "", colors.SelectionCursor,
-                            offset.cast<float>(),
-                            LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, symbolSize);
+        auto position = annotation.position.cast<float>().eval();
+        using Layer = celestia::engine::MarkerAnnotation::Layer;
+        if (annotation.layer == Layer::Sorted)
+            addSortedAnnotation(&cursorRep, "", annotation.representation.color(), position,
+                                LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, annotation.size);
+        else if (annotation.layer == Layer::Background)
+            addBackgroundAnnotation(&cursorRep, "", annotation.representation.color(), position,
+                                    LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, annotation.size);
+        else
+            addForegroundAnnotation(&cursorRep, "", annotation.representation.color(), position,
+                                    LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, annotation.size);
     }
-    else
-    {
-        addBackgroundAnnotation(&cursorRep, "", colors.SelectionCursor,
-                                offset.cast<float>(),
-                                LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, symbolSize);
-    }
-
-    Color occludedCursorColor(colors.SelectionCursor.red(),
-                              colors.SelectionCursor.green() + 0.3f,
-                              colors.SelectionCursor.blue(),
-                              0.4f);
-    addForegroundAnnotation(&cursorRep, "", occludedCursorColor,
-                            offset.cast<float>(),
-                            LabelHorizontalAlignment::Start, LabelVerticalAlignment::Top, symbolSize);
-    return true;
+    return !annotations.empty();
 }
 
 void
@@ -5992,47 +4915,14 @@ Renderer::adjustMagnitudeInsideAtmosphere(float &faintestMag,
                                           float &saturationMag,
                                           double now)
 {
-    const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
     for (const auto& ri : renderList)
     {
         if (ri.renderableType != RenderListEntry::RenderableBody)
             continue;
 
-        // Compute the density of the atmosphere, and from that
-        // the amount light scattering.  It's complicated by the
-        // possibility that the planet is oblate and a simple distance
-        // to sphere calculation will not suffice.
-        const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(ri.body);
-        if (atmosphere == nullptr || atmosphere->height <= 0.0f)
-            continue;
-
-        float radius = ri.body->getRadius();
-        Vector3f semiAxes = ri.body->getSemiAxes() / radius;
-
-        Vector3f recipSemiAxes = semiAxes.cwiseInverse();
-        Vector3f eyeVec = ri.position / radius;
-
-        // Compute the orientation of the planet before axial rotation
-        Quaternionf q = ri.body->getEclipticToEquatorial(now).cast<float>();
-        eyeVec = q * eyeVec;
-
-        // ellipDist is not the true distance from the surface unless
-        // the planet is spherical.  The quantity that we do compute
-        // is the distance to the surface along a line from the eye
-        // position to the center of the ellipsoid.
-        float ellipDist = eyeVec.cwiseProduct(recipSemiAxes).norm() - 1.0f;
-        if (ellipDist >= atmosphere->height / radius)
-            continue;
-
-        float density = std::min(1.0f, 1.0f - ellipDist / (atmosphere->height / radius));
-
-        Vector3f sunDir = ri.sun.normalized();
-        Vector3f normal = -ri.position.normalized();
-        float illumination = std::clamp(sunDir.dot(normal) + 0.2f, 0.0f, 1.0f);
-
-        float lightness = illumination * density;
-        faintestMag = faintestMag - 15.0f * lightness;
-        saturationMag = saturationMag - 15.0f * lightness;
+        float reduction = celestia::render::atmosphereMagnitudeReduction(*ri.body, ri.position, ri.sun, now);
+        faintestMag -= reduction;
+        saturationMag -= reduction;
     }
 }
 

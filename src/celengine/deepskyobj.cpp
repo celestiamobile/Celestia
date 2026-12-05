@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "deepskyobj.h"
+#include "dsophotometry.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,31 @@ namespace math = celestia::math;
 namespace util = celestia::util;
 
 using celestia::util::GetLogger;
+
+double
+celestia::engine::detail::dsoIrradianceScale(double distanceLightYears)
+{
+    if (distanceLightYears >= astro::LY_PER_10PARSEC)
+    {
+        double ratio = astro::LY_PER_10PARSEC / distanceLightYears;
+        return ratio * ratio;
+    }
+    constexpr double Enhance = 4.0;
+    return std::exp(-Enhance * std::tanh(distanceLightYears / astro::LY_PER_10PARSEC - 1.0) / astro::LN_MAG);
+}
+
+float
+celestia::engine::detail::dsoDisplayBrightness(double logReferenceIrradiance, double irradianceScale,
+                                             double averageLogIrradiance, double minimumLogIrradiance,
+                                             float correction)
+{
+    // Relative irradiance preserves the legacy display curve without overflowing
+    // for uncalibrated catalog objects carrying the -1000 magnitude sentinel.
+    double referenceBrightness = logReferenceIrradiance / averageLogIrradiance;
+    double brightness = referenceBrightness
+        + (referenceBrightness - 0.2) * std::log(irradianceScale) / (logReferenceIrradiance - minimumLogIrradiance);
+    return std::max(0.0f, static_cast<float>(brightness * correction));
+}
 
 Eigen::Vector3d
 DeepSkyObject::getPosition() const

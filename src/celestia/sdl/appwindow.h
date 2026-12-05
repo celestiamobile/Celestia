@@ -30,6 +30,7 @@ using UniqueWindow = util::UniquePtrDel<SDL_Window, &SDL_DestroyWindow>;
 class Alerter;
 class Gui;
 class Settings;
+class WebGPUContext;
 
 class AppWindow //NOSONAR
 {
@@ -45,7 +46,7 @@ public:
               bool);
     ~AppWindow();
 
-    void dumpGLInfo() const;
+    void dumpRendererInfo() const;
     bool run(const Settings&);
     bool update();
 
@@ -73,6 +74,9 @@ private:
     UniqueGLContext m_context;
     std::unique_ptr<Alerter> m_alerter;
     std::unique_ptr<CelestiaCore> m_appCore;
+#ifdef CELESTIA_WEBGPU_SDL
+    std::unique_ptr<WebGPUContext> m_webgpu;
+#endif
     std::unique_ptr<Gui> m_gui;
 
     int m_width{ 0 };
@@ -85,6 +89,7 @@ private:
     Sint32 m_lastY{ 0 };
 
     bool m_isFullscreen;
+    bool m_renderFailed{ false };
 
     friend class Environment;
 };

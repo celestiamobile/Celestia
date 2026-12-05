@@ -8,8 +8,7 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
-#include <celmath/mathlib.h>
-#include <celmath/vecgl.h>
+#include <array>
 #include <celutil/associativearray.h>
 #include <celutil/fsutils.h>
 #include <celutil/gettext.h>
@@ -17,8 +16,6 @@
 #include <celutil/stringutils.h>
 #include <fmt/format.h>
 #include "nebula.h"
-#include "rendcontext.h"
-#include "render.h"
 
 namespace engine = celestia::engine;
 namespace util = celestia::util;

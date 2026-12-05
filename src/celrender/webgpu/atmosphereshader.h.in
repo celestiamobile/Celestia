@@ -1,0 +1,10 @@
+#pragma once
+
+namespace celestia::render::webgpu
+{
+
+inline constexpr char AtmosphereShader[] = R"wgsl(@VIRTUALTEXTURE_WGSL@
+@SCATTERING_WGSL@
+@ATMOSPHERE_WGSL@)wgsl";
+
+}

@@ -334,6 +334,7 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
         m_appCore->setStartURL(startURL);
     }
 
+#ifndef CELESTIA_WEBGPU_QT
     // Presentation antialiasing is fixed when the window is created.
     QSurfaceFormat glformat = QSurfaceFormat::defaultFormat();
 #ifdef GL_ES
@@ -348,6 +349,7 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     auto presentSamples = m_appCore->getConfig()->renderDetails.output.presentAaSamples;
     glformat.setSamples(presentSamples > 1 ? presentSamples : 0);
     QSurfaceFormat::setDefaultFormat(glformat);
+#endif
 
     glWidget = new CelestiaGlWidget(nullptr, "Celestia", m_appCore);
 
@@ -791,7 +793,7 @@ CelestiaAppWindow::slotCaptureVideo()
             AVCodecID vc = static_cast<AVCodecID>(codecCombo->itemData(codecCombo->currentIndex()).toInt());
             int br = bitrateEdit->text().toLongLong();
 
-            auto *movieCapture = new FFMPEGCapture(m_appCore->getRenderer());
+            auto *movieCapture = new FFMPEGCapture(*m_appCore);
             movieCapture->setVideoCodec(vc);
             movieCapture->setBitRate(br);
             if (vc == AV_CODEC_ID_H264)
@@ -1253,7 +1255,7 @@ CelestiaAppWindow::slotShowGLInfo()
     QTextStream out(&infoText, QIODevice::WriteOnly);
 
     std::map<std::string, std::string> info;
-    m_appCore->getRenderer()->getInfo(info);
+    glWidget->getRendererInfo(info);
 
     // Get the version string
     // QTextStream::operator<<(const char *string) assumes that the string has
@@ -1663,7 +1665,7 @@ CelestiaAppWindow::createMenus()
     helpMenu->addAction(helpWikiAct);
     helpMenu->addSeparator();
 
-    QAction* glInfoAct = new QAction(QIcon(":/icons/report_GL.png"), _("OpenGL Info"), this);
+    QAction* glInfoAct = new QAction(QIcon(":/icons/report_GL.png"), _("Renderer Info"), this);
     connect(glInfoAct, SIGNAL(triggered()), this, SLOT(slotShowGLInfo()));
     helpMenu->addAction(glInfoAct);
 
