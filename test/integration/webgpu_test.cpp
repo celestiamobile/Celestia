@@ -666,6 +666,76 @@ TEST_CASE("WebGPU HDR targets retain highlights until display mapping")
     CHECK(context->takeErrors().empty());
 }
 
+TEST_CASE("WebGPU blit bindings preserve deferred sources and display mappings")
+{
+    std::string error;
+    auto context = gpu::Context::create({}, error);
+    INFO(error);
+    REQUIRE(context != nullptr);
+    gpu::Texture2D::Options options;
+    options.sRGB = options.mipmaps = false;
+    const std::array<unsigned char, 4> red{ 128, 0, 0, 255 };
+    const std::array<unsigned char, 4> green{ 0, 192, 0, 255 };
+    auto first = gpu::Texture2D::create(*context, 1, 1, std::as_bytes(std::span(red)), options, error);
+    auto second = gpu::Texture2D::create(*context, 1, 1, std::as_bytes(std::span(green)), options, error);
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    using Curve = gpu::DisplayMapping::Curve;
+    const std::array<gpu::DisplayMapping, 8> mappings{
+        gpu::DisplayMapping{},
+        gpu::DisplayMapping{},
+        gpu::DisplayMapping{ Curve::Reinhard, 0.5f },
+        gpu::DisplayMapping{ Curve::Reinhard, 2.0f },
+        gpu::DisplayMapping{ Curve::None, 1, true },
+        gpu::DisplayMapping{ Curve::None, 1, true },
+        gpu::DisplayMapping{ Curve::None, 1, true },
+        gpu::DisplayMapping{ Curve::None, 1, true },
+    };
+    std::array<std::unique_ptr<gpu::RenderTarget>, mappings.size()> targets;
+    gpu::TextureBlitter blitter(*context);
+    REQUIRE(blitter.initialize(wgpu::TextureFormat::RGBA8Unorm, error));
+    auto encoder = context->device().CreateCommandEncoder();
+    for (std::size_t i = 0; i < targets.size(); ++i)
+    {
+        CAPTURE(i);
+        targets[i] = std::make_unique<gpu::RenderTarget>(*context);
+        REQUIRE(targets[i]->resize(1, 1, 1, error));
+        if (i == targets.size() - 1)
+            REQUIRE(blitter.initialize(targets[i]->format(), error));
+        const auto& source = i == 5 ? *second : *first;
+        REQUIRE(blitter.encode(encoder, source.view(), *targets[i], mappings[i], error));
+    }
+    // Drop the cache and source owners before the deferred commands execute.
+    REQUIRE(blitter.initialize(wgpu::TextureFormat::RGBA8Unorm, error));
+    first.reset();
+    second.reset();
+    auto commands = encoder.Finish();
+    context->queue().Submit(1, &commands);
+    for (std::size_t i = 0; i < targets.size(); ++i)
+    {
+        CAPTURE(i);
+        std::vector<std::byte> pixels;
+        REQUIRE(targets[i]->readPixels(pixels, error));
+        const auto& texel = i == 5 ? green : red;
+        for (std::size_t channel = 0; channel < 3; ++channel)
+        {
+            float value = texel[channel] / 255.0f;
+            if (mappings[i].decodeSRGB)
+                value = value <= 0.04045f ? value / 12.92f :
+                    std::pow((value + 0.055f) / 1.055f, 2.4f);
+            if (mappings[i].curve == Curve::Reinhard)
+            {
+                value *= mappings[i].exposure;
+                value /= 1 + value;
+            }
+            CHECK(std::abs(std::to_integer<int>(pixels[channel]) - std::round(value * 255)) <= 1);
+        }
+        CHECK(pixels[3] == std::byte{ 255 });
+    }
+    CHECK(context->healthy());
+    CHECK(context->takeErrors().empty());
+}
+
 TEST_CASE("WebGPU uploads compressed texture mip tails without GL capabilities")
 {
     std::string error;

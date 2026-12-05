@@ -56,6 +56,15 @@ public:
                       const RenderTarget& destination, const Region&, std::string& error) const;
 
 private:
+    struct Uniforms
+    {
+        std::uint32_t curve;
+        float exposure;
+        float screenRatio;
+        std::uint32_t flags;
+        bool operator==(const Uniforms&) const = default;
+    };
+
     bool initializePipeline(wgpu::TextureFormat, std::string& error, std::uint32_t samples, bool warped);
     bool encodeAttachments(const wgpu::CommandEncoder&, const wgpu::TextureView& source,
                            const wgpu::TextureView& destination, const wgpu::TextureView& resolve,
@@ -64,6 +73,9 @@ private:
     Context& m_context;
     wgpu::Sampler m_sampler;
     wgpu::RenderPipeline m_pipeline;
+    mutable wgpu::BindGroup m_bindGroup;
+    mutable wgpu::TextureView m_source;
+    mutable Uniforms m_uniforms{};
     wgpu::Buffer m_vertices;
     wgpu::Buffer m_indices;
     std::uint32_t m_indexCount{ 0 };

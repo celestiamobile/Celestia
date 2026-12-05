@@ -195,6 +195,8 @@ TextureBlitter::initializePipeline(wgpu::TextureFormat format, std::string& erro
     }
     m_pipeline = std::move(pipeline);
     m_sampler = std::move(sampler);
+    m_bindGroup = nullptr;
+    m_source = nullptr;
     m_samples = samples;
     m_format = format;
     return true;
@@ -267,31 +269,37 @@ TextureBlitter::encodeAttachments(const wgpu::CommandEncoder& encoder, const wgp
         error = "Cannot blit uninitialized WebGPU textures, pipeline, or unhealthy device.";
         return false;
     }
-    struct Uniforms
+    Uniforms uniforms{ static_cast<std::uint32_t>(mapping.curve), mapping.exposure, screenRatio,
+                       (m_indexCount != 0 ? 1u : 0u) | (mapping.decodeSRGB ? 2u : 0u) };
+    if (m_bindGroup == nullptr || m_source.Get() != source.Get() || m_uniforms != uniforms)
     {
-        std::uint32_t curve;
-        float exposure;
-        float screenRatio;
-        std::uint32_t flags;
-    } uniforms{ static_cast<std::uint32_t>(mapping.curve), mapping.exposure, screenRatio,
-                (m_indexCount != 0 ? 1u : 0u) | (mapping.decodeSRGB ? 2u : 0u) };
-    auto buffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
-                               wgpu::BufferUsage::Uniform, error);
-    if (buffer == nullptr)
-        return false;
-    std::array<wgpu::BindGroupEntry, 3> entries{};
-    entries[0].binding = 0;
-    entries[0].textureView = source;
-    entries[1].binding = 1;
-    entries[1].sampler = m_sampler;
-    entries[2].binding = 2;
-    entries[2].buffer = buffer;
-    entries[2].size = sizeof(uniforms);
-    wgpu::BindGroupDescriptor descriptor;
-    descriptor.layout = m_pipeline.GetBindGroupLayout(0);
-    descriptor.entryCount = entries.size();
-    descriptor.entries = entries.data();
-    auto group = m_context.device().CreateBindGroup(&descriptor);
+        // Keep replaced uniforms immutable for commands awaiting submission.
+        auto buffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
+                                   wgpu::BufferUsage::Uniform, error);
+        if (buffer == nullptr)
+            return false;
+        std::array<wgpu::BindGroupEntry, 3> entries{};
+        entries[0].binding = 0;
+        entries[0].textureView = source;
+        entries[1].binding = 1;
+        entries[1].sampler = m_sampler;
+        entries[2].binding = 2;
+        entries[2].buffer = buffer;
+        entries[2].size = sizeof(uniforms);
+        wgpu::BindGroupDescriptor descriptor;
+        descriptor.layout = m_pipeline.GetBindGroupLayout(0);
+        descriptor.entryCount = entries.size();
+        descriptor.entries = entries.data();
+        auto group = m_context.device().CreateBindGroup(&descriptor);
+        if (group == nullptr || !m_context.healthy())
+        {
+            error = "Could not create the WebGPU texture blit bindings.";
+            return false;
+        }
+        m_bindGroup = std::move(group);
+        m_source = source;
+        m_uniforms = uniforms;
+    }
     wgpu::RenderPassColorAttachment attachment;
     attachment.view = destination;
     attachment.resolveTarget = resolve;
@@ -304,7 +312,7 @@ TextureBlitter::encodeAttachments(const wgpu::CommandEncoder& encoder, const wgp
     passDescriptor.colorAttachments = &attachment;
     auto pass = encoder.BeginRenderPass(&passDescriptor);
     pass.SetPipeline(m_pipeline);
-    pass.SetBindGroup(0, group);
+    pass.SetBindGroup(0, m_bindGroup);
     if (region != nullptr)
     {
         pass.SetViewport(region->x, region->y, region->width, region->height, 0, 1);
