@@ -194,7 +194,13 @@ public:
         ReverseWheel        = 0x1,
         RayBasedDragging    = 0x2,
         FocusZooming        = 0x4,
+        InteractionInertia  = 0x8,
     };
+
+    enum class InteractionPhase { Begin = 0, Update = 1, End = 2, Cancel = 3 };
+    // Input timestamps are monotonic seconds in one clock per gesture.
+    // inputAge includes the elapsed time waiting for the render thread.
+    void interactionUpdate(InteractionPhase phase, double timestamp = 0.0, double inputAge = 0.0);
 
     CelestiaCore();
     ~CelestiaCore();
@@ -232,6 +238,7 @@ public:
     void mouseWheel(float, int);
     void mouseButtonDown(float, float, int);
     void mouseButtonUp(float, float, int);
+    void mouseButtonCancel(float, float, int);
     void mouseMove(float, float, int);
     void mouseMove(float, float);
     void joystickAxis(JoyAxis axis, float amount);
@@ -465,6 +472,7 @@ public:
     celestia::engine::TexturePaths* getTexturePaths() const noexcept { return texturePaths.get(); }
 
 private:
+    void finishMouseButton(float x, float y, int button, bool cancelled);
     void charEnteredAutoComplete(const char*);
     void updateSelectionFromInput();
     void renderOverlay();
@@ -562,6 +570,9 @@ private:
     float pickTolerance { 4.0f };
 
     InteractionFlags interactionFlags { InteractionFlags::None };
+
+    struct DragInertia;
+    std::unique_ptr<DragInertia> dragInertia;
 
     std::optional<Eigen::Vector2f> dragLocation { std::nullopt };
     std::optional<bool> dragStartFromSurface { std::nullopt };

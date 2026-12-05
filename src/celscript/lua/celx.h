@@ -84,7 +84,7 @@ public:
 
     // Celx script event handlers
     bool handleKeyEvent(const char* key);
-    bool handleMouseButtonEvent(float x, float y, int button, bool down);
+    bool handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled);
     bool handleTickEvent(double dt);
 
     // Lua hook handling
@@ -96,7 +96,7 @@ public:
     bool callLuaHook(void* obj, const char* method);
     bool callLuaHook(void* obj, const char* method, const char* keyName);
     bool callLuaHook(void* obj, const char* method, float x, float y);
-    bool callLuaHook(void* obj, const char* method, float x, float y, int b);
+    bool callLuaHook(void* obj, const char* method, float x, float y, int b, bool cancelled);
     bool callLuaHook(void* obj, const char* method, double dt);
 
     enum class IOMode

@@ -588,7 +588,7 @@ bool LuaState::handleKeyEvent(const char* key)
 
 
 // Returns true if a handler is registered for the button event
-bool LuaState::handleMouseButtonEvent(float x, float y, int button, bool down)
+bool LuaState::handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled)
 {
     CelestiaCore* appCore = getAppCore(costate, NoErrors);
     if (appCore == nullptr)
@@ -619,6 +619,11 @@ bool LuaState::handleMouseButtonEvent(float x, float y, int button, bool down)
         lua_pushstring(costate, "y");
         lua_pushnumber(costate, y);
         lua_settable(costate, -3);
+        if (cancelled)
+        {
+            lua_pushboolean(costate, true);
+            lua_setfield(costate, -2, "cancelled");
+        }
 
         if (callWithTimeslice(1, 1) != 0)
         {
@@ -1348,7 +1353,7 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y)
 }
 
 
-bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int b)
+bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int b, bool cancelled)
 {
     if (!eventHandlerEnabled)
         return false;
@@ -1372,8 +1377,10 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
         lua_pushnumber(costate, x);          // push x onto the stack
         lua_pushnumber(costate, y);          // push y onto the stack
         lua_pushnumber(costate, b);          // push b onto the stack
+        if (cancelled)
+            lua_pushboolean(costate, true);
 
-        if (callWithTimeslice(4, 1) != 0)
+        if (callWithTimeslice(cancelled ? 5 : 4, 1) != 0)
         {
             logHookError(costate);
         }

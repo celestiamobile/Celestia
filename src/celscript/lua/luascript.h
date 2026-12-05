@@ -29,7 +29,7 @@ class LuaScript : public IScript
 
     bool load(std::ifstream&, const std::filesystem::path&, std::string&);
 
-    bool handleMouseButtonEvent(float x, float y, int button, bool down) override;
+    bool handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled) override;
     bool charEntered(const char*) override;
     bool handleKeyEvent(const char* key) override;
     bool handleTickEvent(double dt) override;
@@ -74,7 +74,7 @@ class LuaHook : public IScriptHook
     bool call(const char *method) const override;
     bool call(const char *method, const char *keyName) const override;
     bool call(const char *method, float x, float y) const override;
-    bool call(const char *method, float x, float y, int b) const override;
+    bool call(const char *method, float x, float y, int b, bool cancelled) const override;
     bool call(const char *method, double dt) const override;
     bool wantsKeyboard() const override;
     void restrictCatalogContext() override;

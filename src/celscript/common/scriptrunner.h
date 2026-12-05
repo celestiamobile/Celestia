@@ -48,7 +48,7 @@ public:
     void tick(double dt);
     bool charEntered(const char *);
     bool handleKeyEvent(const char *);
-    bool handleMouseButtonEvent(float x, float y, int button, bool down);
+    bool handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled = false);
 
 private:
     struct Entry;

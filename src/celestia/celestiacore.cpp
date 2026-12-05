@@ -16,6 +16,7 @@
 #include "celestiacore.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <cctype>
@@ -64,6 +65,7 @@
 #include <celestia/celestiastate.h>
 #include <celestia/configfile.h>
 #include <celestia/favorites.h>
+#include <celestia/interactioninertia.h>
 #include <celestia/loaddso.h>
 #include <celestia/loadsso.h>
 #include <celestia/loadstars.h>
@@ -188,6 +190,39 @@ float ComputeRotationCoarseness(const Simulation& sim)
 }
 
 } // anonymous namespace
+
+struct CelestiaCore::DragInertia
+{
+    using Clock = std::chrono::steady_clock;
+
+    DragInertia(double timestamp, const Simulation& sim, const View* activeView) :
+        motion(timestamp),
+        observer(sim.getActiveObserver()),
+        view(activeView),
+        frame(sim.getFrame()),
+        selection(sim.getSelection()),
+        trackedObject(sim.getTrackedObject()),
+        fov(observer->getFOV())
+    {}
+
+    bool matches(const Simulation& sim, const View* activeView) const
+    {
+        return observer == sim.getActiveObserver() && view == activeView &&
+               frame == sim.getFrame() && selection == sim.getSelection() &&
+               trackedObject == sim.getTrackedObject() &&
+               fov == sim.getActiveObserver()->getFOV() &&
+               sim.getActiveObserver()->getMode() == Observer::ObserverMode::Free;
+    }
+
+    InteractionInertia motion;
+    const Observer* observer;
+    const View* view;
+    ObserverFrame::SharedConstPtr frame;
+    Selection selection;
+    Selection trackedObject;
+    float fov;
+    Clock::time_point lastTick{ Clock::now() };
+};
 
 CelestiaCore::CelestiaCore() :
     /* Get a renderer here so it may be queried for capabilities of the
@@ -431,6 +466,7 @@ void CelestiaCore::updateScriptKeyboardInput(std::optional<bool> request)
 
 void CelestiaCore::runScript(const std::filesystem::path& filename, ScriptRunMode mode, bool i18n)
 {
+    dragInertia.reset();
     if (m_shuttingDown)
     {
         GetLogger()->warn("Cannot launch a script during shutdown\n");
@@ -480,6 +516,7 @@ static bool checkMask(int modifiers, int mask)
 
 void CelestiaCore::mouseButtonDown(float x, float y, int button)
 {
+    dragInertia.reset();
     mouseMotion = 0.0f;
 
     Eigen::Vector2f newLocation(x, y);
@@ -512,6 +549,11 @@ void CelestiaCore::mouseButtonDown(float x, float y, int button)
 
 void CelestiaCore::mouseButtonUp(float x, float y, int button)
 {
+    finishMouseButton(x, y, button, false);
+}
+
+void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelled)
+{
     dragLocation = std::nullopt;
     dragStartFromSurface = std::nullopt;
     dragStart = std::nullopt;
@@ -520,25 +562,35 @@ void CelestiaCore::mouseButtonUp(float x, float y, int button)
     float obsPickTolerance = sim->getActiveObserver()->getFOV() / static_cast<float>(metrics.height) * this->pickTolerance;
 
     if (viewManager->stopResizing())
+    {
+        dragInertia.reset();
         return;
+    }
 
 #ifdef CELX
     if (!m_scripts.empty())
     {
-        bool handled = m_scripts.handleMouseButtonEvent(x, y, button, false);
+        bool handled = m_scripts.handleMouseButtonEvent(x, y, button, false, cancelled);
         updateScriptKeyboardInput();
         if (handled)
+        {
+            dragInertia.reset();
             return;
+        }
     }
 #endif
-    if (m_scriptHook != nullptr && m_scriptHook->call("mousebuttonup", x, y, button))
+    if (m_scriptHook != nullptr && m_scriptHook->call("mousebuttonup", x, y, button, cancelled))
+    {
+        dragInertia.reset();
         return;
+    }
 
     // If the mouse hasn't moved much since it was pressed, treat this
     // as a selection or context menu event.  Otherwise, assume that the
     // mouse was dragged and ignore the event.
-    if (mouseMotion < DragThreshold)
+    if (!cancelled && mouseMotion < DragThreshold)
     {
+        dragInertia.reset();
         if (button == LeftButton)
         {
             viewManager->pickView(sim.get(), metrics, x, y);
@@ -584,8 +636,15 @@ void CelestiaCore::mouseButtonUp(float x, float y, int button)
     }
 }
 
+void CelestiaCore::mouseButtonCancel(float x, float y, int button)
+{
+    dragInertia.reset();
+    finishMouseButton(x, y, button, true);
+}
+
 void CelestiaCore::mouseWheel(float motion, int modifiers)
 {
+    dragInertia.reset();
     if (is_set(interactionFlags, InteractionFlags::ReverseWheel))
         motion = -motion;
 
@@ -646,18 +705,23 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
 
     if (viewManager->resizeViews(metrics, dx, dy))
     {
+        dragInertia.reset();
         setFOVFromZoom();
         return;
     }
 
     if (m_scriptHook != nullptr && m_scriptHook->call("mousebuttonmove", dx, dy, modifiers))
+    {
+       dragInertia.reset();
        return;
+    }
 
 
     if ((modifiers & (LeftButton | RightButton)) != 0)
     {
         if (editMode && checkMask(modifiers, LeftButton | ShiftKey | ControlKey))
         {
+            dragInertia.reset();
             // Rotate the selected object
             Selection sel = sim->getSelection();
             Quaternionf q = Quaternionf::Identity();
@@ -676,6 +740,7 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
         }
         else if (editMode && checkMask(modifiers, RightButton | ShiftKey | ControlKey))
         {
+            dragInertia.reset();
             // Rotate the selected object about an axis from its center to the
             // viewer.
             Selection sel = sim->getSelection();
@@ -694,6 +759,7 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
         else if (checkMask(modifiers, LeftButton | RightButton) ||
                  checkMask(modifiers, LeftButton | ControlKey))
         {
+            dragInertia.reset();
             // Y-axis controls distance (exponentially), and x-axis motion
             // rotates the camera about the view normal.
             float amount = dy / static_cast<float>(metrics.height);
@@ -713,6 +779,7 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
         }
         else if (checkMask(modifiers, LeftButton | ShiftKey))
         {
+            dragInertia.reset();
             // Mouse zoom control
             float amount = dy / static_cast<float>(metrics.height);
             float minFOV = renderer->getProjectionMode()->getMinimumFOV();
@@ -737,6 +804,20 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
 void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<Eigen::Vector2f>& from,
                              bool orbit, std::optional<bool>& startFromSurface)
 {
+    if (dragInertia && (!dragInertia->motion.isDragging() ||
+                       !dragInertia->matches(*sim, viewManager->activeView())))
+        dragInertia.reset();
+    const Quaterniond before = dragInertia ? sim->getObserver().getOrientation() : Quaterniond::Identity();
+    auto record = [&]()
+    {
+        if (!dragInertia)
+            return;
+        // Measure only this synchronous drag, not tracking or simulation updates.
+        dragInertia->motion.record(sim->getObserver().getOrientation() * before.conjugate(),
+                                  delta.cast<double>() / static_cast<double>(metrics.height), orbit);
+        dragInertia->frame = sim->getFrame();
+    };
+
     if (is_set(interactionFlags, InteractionFlags::RayBasedDragging) && from.has_value())
     {
         const auto* view = viewManager->activeView();
@@ -746,6 +827,7 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
         if (!orbit)
         {
             sim->rotate(Quaternionf::FromTwoVectors(oldRay, newRay));
+            record();
             return;
         }
 
@@ -757,7 +839,10 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
                 startFromSurface = surfaceDrag;
         }
         if (surfaceDrag)
+        {
+            record();
             return;
+        }
     }
 
     float coarseness = orbit ? ComputeRotationCoarseness(*sim)
@@ -768,6 +853,40 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
         sim->orbit(q);
     else
         sim->rotate(q.conjugate());
+    record();
+}
+
+void CelestiaCore::interactionUpdate(InteractionPhase phase, double timestamp, double inputAge)
+{
+    if (phase == InteractionPhase::Cancel || !is_set(interactionFlags, InteractionFlags::InteractionInertia))
+    {
+        dragInertia.reset();
+        return;
+    }
+    if (!std::isfinite(timestamp) || !std::isfinite(inputAge) || inputAge < 0.0 ||
+        phase < InteractionPhase::Begin || phase > InteractionPhase::Cancel)
+    {
+        GetLogger()->warn("Invalid interaction phase or timestamp\n");
+        dragInertia.reset();
+        return;
+    }
+
+    if (phase == InteractionPhase::Begin)
+        dragInertia = std::make_unique<DragInertia>(timestamp, *sim, viewManager->activeView());
+    else if (dragInertia)
+    {
+        if (!dragInertia->matches(*sim, viewManager->activeView()))
+            dragInertia.reset();
+        else if (phase == InteractionPhase::Update)
+            dragInertia->motion.update(timestamp);
+        else if (phase == InteractionPhase::End && dragInertia->motion.isDragging())
+        {
+            dragInertia->motion.release(timestamp, inputAge);
+            dragInertia->lastTick = DragInertia::Clock::now();
+            if (!dragInertia->motion.coasting())
+                dragInertia.reset();
+        }
+    }
 }
 
 void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
@@ -780,6 +899,8 @@ void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
         amount = (amount - deadZone) * (1.0f / (1.0f - deadZone));
 
     amount = math::sign(amount) * math::square(amount);
+    if (amount != 0.0f)
+        dragInertia.reset();
 
     switch (axis)
     {
@@ -803,6 +924,8 @@ void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 
 void CelestiaCore::joystickButton(int button, bool down)
 {
+    if (down)
+        dragInertia.reset();
     if (button >= 0 && button < JoyButtonCount)
         joyButtonsPressed[button] = down;
 }
@@ -810,6 +933,7 @@ void CelestiaCore::joystickButton(int button, bool down)
 
 void CelestiaCore::pinchUpdate(float focusX, float focusY, float scale, bool zoomFOV)
 {
+    dragInertia.reset();
     viewManager->pickView(sim.get(), metrics, focusX, focusY);
     const View *view = viewManager->activeView();
     bool focusZoomingEnabled = is_set(interactionFlags, InteractionFlags::FocusZooming);
@@ -829,6 +953,7 @@ void CelestiaCore::pinchUpdate(float focusX, float focusY, float scale, bool zoo
 
 void CelestiaCore::rotateUpdate(float focusX, float focusY, float rotation, bool orbit)
 {
+    dragInertia.reset();
     viewManager->pickView(sim.get(), metrics, focusX, focusY);
     const View* view = viewManager->activeView();
     auto focusRay = getPickRay(focusX, focusY, view);
@@ -855,6 +980,7 @@ void CelestiaCore::panUpdate(float focusX, float focusY, float dx, float dy, boo
 
 void CelestiaCore::keyDown(int key, int modifiers)
 {
+    dragInertia.reset();
     if (m_scriptHook != nullptr && m_scriptHook->call("keydown", float(key), float(modifiers)))
         return;
 
@@ -976,6 +1102,7 @@ void CelestiaCore::charEntered(char c, int modifiers)
 
 void CelestiaCore::charEntered(const char *c_p, int modifiers)
 {
+    dragInertia.reset();
     Observer* observer = sim->getActiveObserver();
 
     char c = *c_p;
@@ -1720,6 +1847,7 @@ bool CelestiaCore::getAltAzimuthMode() const
 
 void CelestiaCore::setAltAzimuthMode(bool enable)
 {
+    dragInertia.reset();
     altAzimuthMode = enable;
 }
 
@@ -1950,6 +2078,14 @@ void CelestiaCore::tick(double dt)
         sim->orbit(q);
     }
 
+    std::optional<UniversalCoord> positionBeforeScripts;
+    Quaterniond orientationBeforeScripts;
+    if (dragInertia && (!m_scripts.empty() || m_scriptHook != nullptr))
+    {
+        positionBeforeScripts = sim->getObserver().getPosition();
+        orientationBeforeScripts = sim->getObserver().getOrientation();
+    }
+
     if (!m_scripts.empty())
     {
         m_scripts.tick(dt);
@@ -1958,14 +2094,45 @@ void CelestiaCore::tick(double dt)
     if (m_scriptHook != nullptr)
         m_scriptHook->call("tick", dt);
 
-    // Alt-azimuth mode: re-level the camera each frame to keep the horizon
-    // flat, and stop the view from entering a small cone around the
-    // zenith/nadir where the right axis (forward x up) is undefined.
+    if (dragInertia && positionBeforeScripts.has_value() &&
+        (!positionBeforeScripts->offsetFromKm(sim->getObserver().getPosition()).isZero(0.0) ||
+         orientationBeforeScripts.coeffs() != sim->getObserver().getOrientation().coeffs()))
+        dragInertia.reset();
+
     auto altAzActive = altAzimuthMode && !refObject.empty();
     Quaterniond preUpdateOrientation;
     if (altAzActive)
         preUpdateOrientation = sim->getObserver().getOrientation();
 
+    if (dragInertia && dragInertia->motion.coasting())
+    {
+        auto pressed = [](bool value) { return value; };
+        if (!dragInertia->matches(*sim, viewManager->activeView()) ||
+            std::any_of(std::begin(keysPressed), std::end(keysPressed), pressed) ||
+            std::any_of(std::begin(shiftKeysPressed), std::end(shiftKeysPressed), pressed) ||
+            std::any_of(std::begin(joyButtonsPressed), std::end(joyButtonsPressed), pressed) ||
+            joystickRotation != Vector3f::Zero() || joystickRightRotation != Vector3f::Zero())
+            dragInertia.reset();
+        else
+        {
+            auto now = DragInertia::Clock::now();
+            auto q = dragInertia->motion.advance(std::chrono::duration<double>(now - dragInertia->lastTick).count());
+            dragInertia->lastTick = now;
+            if (q.vec().squaredNorm() > 0.0f)
+            {
+                if (dragInertia->motion.isOrbit())
+                    sim->orbit(q);
+                else
+                    sim->rotate(q);
+            }
+            if (!dragInertia->motion.coasting())
+                dragInertia.reset();
+        }
+    }
+
+    // Alt-azimuth mode: re-level the camera each frame to keep the horizon
+    // flat, and stop the view from entering a small cone around the
+    // zenith/nadir where the right axis (forward x up) is undefined.
     sim->update(dt);
 
     if (altAzActive)
@@ -1998,6 +2165,7 @@ void CelestiaCore::tick(double dt)
                 // Inside the zenith/nadir cone: reject this frame's rotation.
                 observer.setOrientation(preUpdateOrientation);
                 observer.setAngularVelocity(Vector3d::Zero());
+                dragInertia.reset();
             }
         }
     }
@@ -2058,6 +2226,7 @@ void CelestiaCore::draw()
 
 void CelestiaCore::resize(GLsizei w, GLsizei h)
 {
+    dragInertia.reset();
     annotationDepthFramebuffer.reset();
     if (h == 0)
         h = 1;
@@ -2215,6 +2384,8 @@ CelestiaCore::InteractionFlags CelestiaCore::getInteractionFlags() const
 
 void CelestiaCore::setInteractionFlags(InteractionFlags flags)
 {
+    if (interactionFlags != flags)
+        dragInertia.reset();
     interactionFlags = flags;
 }
 
@@ -2271,6 +2442,7 @@ bool CelestiaCore::viewUpdateRequired() const
 
 void CelestiaCore::splitView(View::Type type, View* av, float splitPos)
 {
+    dragInertia.reset();
     switch (viewManager->splitView(sim.get(), type, av, splitPos))
     {
     case ViewSplitResult::Ignored:
@@ -2314,17 +2486,20 @@ void CelestiaCore::setZoomFromFOV()
 
 void CelestiaCore::singleView(const View* av)
 {
+    dragInertia.reset();
     viewManager->singleView(sim.get(), av);
     setFOVFromZoom();
 }
 
 void CelestiaCore::setActiveView(const View* v)
 {
+    dragInertia.reset();
     viewManager->setActiveView(sim.get(), v);
 }
 
 void CelestiaCore::deleteView(View* v)
 {
+    dragInertia.reset();
     if (viewManager->deleteView(sim.get(), v))
         setFOVFromZoom();
 }
@@ -3287,6 +3462,7 @@ const CelestiaConfig* CelestiaCore::getConfig() const
 
 bool CelestiaCore::goToUrl(std::string_view urlStr)
 {
+    dragInertia.reset();
     auto state = celestia::CelestiaState::parseURL(*this, urlStr);
     if (!state.has_value())
     {

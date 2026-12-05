@@ -58,9 +58,9 @@ bool LuaScript::load(ifstream &scriptfile, const std::filesystem::path &path, st
     return true;
 }
 
-bool LuaScript::handleMouseButtonEvent(float x, float y, int button, bool down)
+bool LuaScript::handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled)
 {
-    return m_celxScript->handleMouseButtonEvent(x, y, button, down);
+    return m_celxScript->handleMouseButtonEvent(x, y, button, down, cancelled);
 }
 
 bool LuaScript::charEntered(const char* c)
@@ -190,9 +190,9 @@ bool LuaHook::call(const char *method, float x, float y) const
     return dispatch(method, std::string_view(method) == "resize" ? Dispatch::Resize : Dispatch::Input, x, y);
 }
 
-bool LuaHook::call(const char *method, float x, float y, int b) const
+bool LuaHook::call(const char *method, float x, float y, int b, bool cancelled) const
 {
-    return dispatch(method, Dispatch::Input, x, y, b);
+    return dispatch(method, Dispatch::Input, x, y, b, cancelled);
 }
 
 bool LuaHook::call(const char *method, double dt) const

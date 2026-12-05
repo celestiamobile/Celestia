@@ -167,9 +167,9 @@ ScriptRunner::handleKeyEvent(const char *key)
 }
 
 bool
-ScriptRunner::handleMouseButtonEvent(float x, float y, int button, bool down)
+ScriptRunner::handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled)
 {
-    return dispatch([x, y, button, down](IScript &script) { return script.handleMouseButtonEvent(x, y, button, down); });
+    return dispatch([=](IScript &script) { return script.handleMouseButtonEvent(x, y, button, down, cancelled); });
 }
 
 } // namespace celestia::scripts
