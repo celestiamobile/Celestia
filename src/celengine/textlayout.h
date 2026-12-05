@@ -134,7 +134,7 @@ class TextLayout
     void renderLine(std::u16string_view line);
     void flushInternal(bool flushFont);
 
-    static bool processString(std::string_view input, std::vector<std::u16string> &output);
+    static bool processString(std::string_view input, std::vector<std::u16string> &output, bool preserveLogicalText);
 };
 
 }

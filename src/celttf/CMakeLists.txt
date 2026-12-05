@@ -1,4 +1,5 @@
 set(CELTTF_SOURCES
+  fontprovider.h
   truetypefont.cpp
   truetypefont.h
 )

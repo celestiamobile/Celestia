@@ -127,7 +127,7 @@ void TextLayout::render(std::string_view text)
         return;
 
     std::vector<std::u16string> lines;
-    if (!processString(text, lines) || lines.empty())
+    if (!processString(text, lines, font->expectsLogicalText()) || lines.empty())
         return;
 
     for (std::size_t i = 0; i < lines.size(); i += 1)
@@ -136,7 +136,7 @@ void TextLayout::render(std::string_view text)
         if (i == 0)
         {
             // Combine the current line with the first line
-            if (layoutDirectionFollowTextAlignment && horizontalAlignment == HorizontalAlignment::Right)
+            if (!font->expectsLogicalText() && layoutDirectionFollowTextAlignment && horizontalAlignment == HorizontalAlignment::Right)
             {
                 lineToRender += currentLine;
             }
@@ -202,7 +202,7 @@ int TextLayout::getLineHeight() const
 int TextLayout::getTextWidth(std::string_view text, const TextureFont *font)
 {
     std::vector<std::u16string> lines;
-    if (font == nullptr || !processString(text, lines))
+    if (font == nullptr || !processString(text, lines, font->expectsLogicalText()))
         return 0;
 
     int maxLineWidth = 0;
@@ -259,7 +259,7 @@ void TextLayout::flushInternal(bool flushFont)
         font->flush();
 }
 
-bool TextLayout::processString(std::string_view input, std::vector<std::u16string> &output)
+bool TextLayout::processString(std::string_view input, std::vector<std::u16string> &output, bool preserveLogicalText)
 {
     using namespace celestia::util;
 
@@ -282,7 +282,9 @@ bool TextLayout::processString(std::string_view input, std::vector<std::u16strin
                 return false;
 
             std::u16string shapedLine;
-            if (!ApplyBidiAndShaping(u16line, shapedLine, options))
+            if (preserveLogicalText)
+                shapedLine = std::move(u16line);
+            else if (!ApplyBidiAndShaping(u16line, shapedLine, options))
                 return false;
 
             output.emplace_back(std::move(shapedLine));
