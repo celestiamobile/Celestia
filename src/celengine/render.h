@@ -58,6 +58,7 @@ struct RenderInfo;
 class Texture;
 class TextureFont;
 class FramebufferObject;
+namespace celestia::font { class Provider; }
 
 namespace celestia
 {
@@ -201,6 +202,10 @@ class Renderer
     void setScreenDpi(int);
     float getTextScaleFactor() const;
     void setTextScaleFactor(float);
+
+    // Register before loading fonts; existing font sessions retain their provider.
+    void setFontProvider(std::shared_ptr<celestia::font::Provider> value) { fontProvider = std::move(value); }
+    const std::shared_ptr<celestia::font::Provider>& getFontProvider() const { return fontProvider; }
 
     float getScaleFactor() const;
     float getPointWidth() const;
@@ -716,6 +721,7 @@ class Renderer
     double cosViewConeAngle{ 0.0 };
     int screenDpi{ 96 };
     float textScaleFactor{ 1.0f };
+    std::shared_ptr<celestia::font::Provider> fontProvider;
     float corrFac{ 1.12f };
     float pixelSize{ 1.0f };
     float faintestAutoMag45deg{ 8.0f };

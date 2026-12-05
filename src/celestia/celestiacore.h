@@ -199,6 +199,8 @@ public:
     CelestiaCore();
     ~CelestiaCore();
 
+    void setFontProvider(std::shared_ptr<celestia::font::Provider> provider);
+
     static constexpr int apiVersion() noexcept { return CELESTIA_API_VERSION; }
     static void initLocale();
     bool initSimulation(const std::filesystem::path& configFileName = std::filesystem::path(),

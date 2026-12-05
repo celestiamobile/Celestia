@@ -8,11 +8,14 @@
 // of the License, or (at your option) any later version.
 
 #include "truetypefont.h"
+#include "fontprovider.h"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <cmath>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <system_error>
@@ -30,6 +33,7 @@
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/vertexobject.h>
 #include <celutil/fsutils.h>
+#include <celutil/includeicu.h>
 #include <celutil/logger.h>
 #include <celutil/utf8.h>
 #include <ft2build.h>
@@ -81,6 +85,7 @@ struct FontDescriptor
     int size;
     float scale;
     int screenDpi;
+    bool bold{false};
 };
 
 struct FontMetrics
@@ -91,6 +96,79 @@ struct FontMetrics
 
 constexpr Glyph g_badGlyph = { 0, 0, 0, 0, 0, 0, 0, 0.0f, 0.0f };
 constexpr auto INVALID_POS = static_cast<std::size_t>(-1);
+
+struct PlatformGlyphKey
+{
+    std::shared_ptr<const celestia::font::Face> face;
+    std::uint32_t index;
+    bool operator==(const PlatformGlyphKey&) const = default;
+};
+
+struct PlatformGlyphView
+{
+    const celestia::font::Face* face;
+    std::uint32_t index;
+};
+
+struct PlatformGlyphSlot
+{
+    PlatformGlyphView key{};
+    const Glyph* glyph{nullptr};
+};
+
+struct PlatformGlyphHash
+{
+    using is_transparent = void;
+
+    std::size_t operator()(const PlatformGlyphKey& key) const
+    {
+        return (*this)(PlatformGlyphView{key.face.get(), key.index});
+    }
+
+    std::size_t operator()(PlatformGlyphView key) const
+    {
+        std::size_t seed = std::hash<const void*>{}(key.face);
+        boost::hash_combine(seed, key.index);
+        return seed;
+    }
+};
+
+struct PlatformGlyphEqual
+{
+    using is_transparent = void;
+
+    bool operator()(const PlatformGlyphKey& left, const PlatformGlyphKey& right) const
+    {
+        return left == right;
+    }
+    bool operator()(PlatformGlyphView left, const PlatformGlyphKey& right) const
+    {
+        return left.face == right.face.get() && left.index == right.index;
+    }
+    bool operator()(const PlatformGlyphKey& left, PlatformGlyphView right) const
+    {
+        return (*this)(right, left);
+    }
+};
+
+struct PlatformFontData
+{
+    PlatformFontData(std::shared_ptr<celestia::font::Provider> p,
+                     std::unique_ptr<celestia::font::Session> session) :
+        provider(std::move(p)),
+        font(std::move(session))
+    {
+    }
+
+    std::shared_ptr<celestia::font::Provider> provider;
+    celestia::font::Font font;
+    std::unordered_map<PlatformGlyphKey, Glyph, PlatformGlyphHash, PlatformGlyphEqual> glyphs;
+    std::vector<const Glyph*> cachedGlyphs;
+    std::array<PlatformGlyphSlot, 256> glyphLookup{};
+    int atlasX{1};
+    int atlasY{1};
+    int atlasRowHeight{0};
+};
 
 FT_Face
 LoadFontFace(FT_Library ft, const std::filesystem::path &path, int index, int size, int dpi);
@@ -127,7 +205,9 @@ struct TextureFontPrivate
 
     std::pair<float, float> render(std::u16string_view line, float x, float y);
 
-    bool                       loadFont(const std::filesystem::path &filename, int index, int size);
+    bool                       loadFont(const std::filesystem::path &filename, int index, int size, bool bold);
+    std::pair<float, float>    renderPlatform(std::u16string_view line, float x, float y);
+    void                       resetPlatformAtlas();
     void                       buildAtlas();
     void                       computeTextureSize();
     bool                       loadGlyphInfo(FT_ULong /*ch*/, Glyph & /*c*/) const;
@@ -144,6 +224,7 @@ struct TextureFontPrivate
     CelestiaGLProgram *m_prog{ nullptr };
 
     FT_Face m_face{ nullptr }; // font face
+    std::unique_ptr<PlatformFontData> m_platform;
 
     FontDescriptor m_descriptor;
     FontMetrics m_metrics;
@@ -308,9 +389,46 @@ TextureFontPrivate::computeTextureSize()
 }
 
 bool
-TextureFontPrivate::loadFont(const std::filesystem::path &filename, int index, int size)
+TextureFontPrivate::loadFont(const std::filesystem::path &filename, int index, int size, bool bold)
 {
     assert(m_face == nullptr);
+
+    if (auto provider = m_renderer->getFontProvider())
+    {
+        float scale = m_renderer->getTextScaleFactor();
+        int dpi = m_renderer->getScreenDpi();
+        float pixels = static_cast<float>(size) * scale * static_cast<float>(dpi) / 72.0f;
+        if (!std::isfinite(pixels) || pixels <= 0.0f || pixels > 1024.0f)
+        {
+            GetLogger()->error("Invalid platform font size: {}\n", pixels);
+            return false;
+        }
+        auto session = provider->create({filename, index, pixels, bold, uloc_getDefault()});
+        if (!session)
+        {
+            GetLogger()->error("Could not create platform font: {}\n", filename);
+            return false;
+        }
+        auto metrics = session->metrics();
+        if (!std::isfinite(metrics.ascent) || !std::isfinite(metrics.descent) ||
+            metrics.ascent < 0.0f || metrics.descent < 0.0f ||
+            metrics.ascent + metrics.descent > 16384.0f)
+        {
+            GetLogger()->error("Invalid platform font metrics\n");
+            return false;
+        }
+        m_platform = std::make_unique<PlatformFontData>(std::move(provider), std::move(session));
+        m_descriptor = {filename, index, size, scale, dpi, bold};
+        m_metrics = {static_cast<int>(std::ceil(metrics.ascent)), static_cast<int>(std::ceil(metrics.descent))};
+        m_texWidth = m_texHeight = std::min(2048, celestia::gl::maxTextureSize);
+        if (m_texWidth < 4)
+        {
+            GetLogger()->error("Platform font atlas requires a current GL context\n");
+            return false;
+        }
+        resetPlatformAtlas();
+        return true;
+    }
 
     // Init FreeType library
     static FT_Library ftlib = nullptr;
@@ -483,6 +601,9 @@ TextureFontPrivate::optimize()
 std::pair<float, float>
 TextureFontPrivate::render(std::u16string_view line, float x, float y)
 {
+    if (m_platform)
+        return renderPlatform(line, x, y);
+
     if (m_tex == nullptr)
         return {0.0f, 0.0f};
 
@@ -537,6 +658,139 @@ TextureFontPrivate::render(std::u16string_view line, float x, float y)
     }
 
     return {x, y};
+}
+
+void
+TextureFontPrivate::resetPlatformAtlas()
+{
+    flush();
+    auto& platform = *m_platform;
+    platform.glyphLookup.fill({});
+    platform.glyphs.clear();
+    platform.cachedGlyphs.clear();
+    platform.atlasX = platform.atlasY = 1;
+    platform.atlasRowHeight = 0;
+    Image image(PixelFormat::Luminance, m_texWidth, m_texHeight);
+    for (int row = 0; row < m_texHeight; ++row)
+        std::memset(image.getPixelRow(row), 0, m_texWidth);
+    m_tex = std::make_unique<ImageTexture>(image, Texture::EdgeClamp, Texture::NoMipMaps);
+}
+
+std::pair<float, float>
+TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
+{
+    auto& platform = *m_platform;
+    auto layout = platform.font.layout(line);
+    if (!layout)
+    {
+        GetLogger()->error("Platform text shaping failed\n");
+        return {x, y};
+    }
+
+    std::vector<celestia::font::Bitmap> bitmaps;
+    platform.cachedGlyphs.clear();
+    platform.cachedGlyphs.reserve(layout->glyphs.size());
+    bool missing = false;
+    for (const auto& glyph : layout->glyphs)
+    {
+        PlatformGlyphView key{glyph.face.get(), glyph.index};
+        auto& slot = platform.glyphLookup[key.index % platform.glyphLookup.size()];
+        if (slot.glyph == nullptr || slot.key.face != key.face || slot.key.index != key.index)
+        {
+            auto found = platform.glyphs.find(key);
+            if (found == platform.glyphs.end())
+            {
+                missing = true;
+                break;
+            }
+            // Map rehashing preserves pointers; atlas reset invalidates all slots.
+            slot = {key, &found->second};
+        }
+        platform.cachedGlyphs.push_back(slot.glyph);
+    }
+    // Include cached glyphs in a cold batch: an atlas rollover during this
+    // line can evict them. Warm draws never cross JNI or rasterize.
+    if (missing)
+    {
+        if (!platform.font.session().rasterize(layout->glyphs, bitmaps) ||
+            bitmaps.size() != layout->glyphs.size())
+        {
+            GetLogger()->error("Platform glyph rasterization failed\n");
+            return {x, y};
+        }
+        for (const auto& bitmap : bitmaps)
+        {
+            if (bitmap.width < 0 || bitmap.height < 0 ||
+                bitmap.width > m_texWidth - 2 || bitmap.height > m_texHeight - 2 ||
+                bitmap.alpha.size() != static_cast<std::size_t>(bitmap.width) * bitmap.height)
+            {
+                GetLogger()->error("Invalid or oversized platform glyph bitmap\n");
+                return {x, y};
+            }
+        }
+    }
+
+    m_tex->bind();
+    for (std::size_t i = 0; i < layout->glyphs.size(); ++i)
+    {
+        const auto& positioned = layout->glyphs[i];
+        const Glyph* cached;
+        if (!missing)
+            cached = platform.cachedGlyphs[i];
+        else
+        {
+            auto it = platform.glyphs.find(PlatformGlyphView{positioned.face.get(), positioned.index});
+            if (it == platform.glyphs.end())
+            {
+                const auto& bitmap = bitmaps[i];
+                if (platform.atlasX + bitmap.width + 1 > m_texWidth)
+                {
+                    platform.atlasX = 1;
+                    platform.atlasY += platform.atlasRowHeight;
+                    platform.atlasRowHeight = 0;
+                }
+                if (platform.atlasY + bitmap.height + 1 > m_texHeight || platform.glyphs.size() >= 16384)
+                    resetPlatformAtlas();
+
+                Glyph glyph{};
+                glyph.bw = bitmap.width;
+                glyph.bh = bitmap.height;
+                glyph.bl = bitmap.left;
+                glyph.bt = bitmap.top;
+                glyph.tx = static_cast<float>(platform.atlasX) / m_texWidth;
+                glyph.ty = static_cast<float>(platform.atlasY) / m_texHeight;
+                if (bitmap.width != 0 && bitmap.height != 0)
+                {
+                    GLint alignment;
+                    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+#ifdef GL_ES
+                    constexpr GLenum format = GL_LUMINANCE;
+#else
+                    constexpr GLenum format = GL_RED;
+#endif
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, platform.atlasX, platform.atlasY, bitmap.width, bitmap.height,
+                                    format, GL_UNSIGNED_BYTE, bitmap.alpha.data());
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+                    platform.atlasX += bitmap.width + 2;
+                    platform.atlasRowHeight = std::max(platform.atlasRowHeight, bitmap.height + 2);
+                }
+                it = platform.glyphs.emplace(PlatformGlyphKey{positioned.face, positioned.index}, glyph).first;
+            }
+            cached = &it->second;
+        }
+        const auto& glyph = *cached;
+        if (glyph.bw == 0 || glyph.bh == 0)
+            continue;
+        auto& instance = m_instances[m_instanceCount++];
+        instance.position = Eigen::Vector2f(x + positioned.x + glyph.bl, y + positioned.y + glyph.bt - glyph.bh);
+        instance.size = Eigen::Vector2f(glyph.bw, glyph.bh);
+        instance.texCoord = Eigen::Vector2f(glyph.tx, glyph.ty);
+        instance.texSize = Eigen::Vector2f(instance.size.x() / m_texWidth, instance.size.y() / m_texHeight);
+        if (m_instanceCount == MaxInstances)
+            flush();
+    }
+    return {x + layout->advance, y};
 }
 
 CelestiaGLProgram *
@@ -596,6 +850,13 @@ TextureFont::render(std::u16string_view line, float xoffset, float yoffset) cons
 int
 TextureFont::getWidth(std::u16string_view line) const
 {
+    if (impl->m_platform)
+    {
+        if (auto layout = impl->m_platform->font.layout(line))
+            return static_cast<int>(std::ceil(layout->advance));
+        GetLogger()->error("Platform text measurement failed\n");
+        return 0;
+    }
     int  width     = 0;
     for (auto ch : line)
     {
@@ -706,12 +967,19 @@ TextureFont::flush()
 }
 
 bool
+TextureFont::expectsLogicalText() const
+{
+    return impl->m_platform != nullptr;
+}
+
+bool
 TextureFont::update()
 {
     if (auto [currentDpi, currentScale] = std::make_tuple(impl->m_descriptor.screenDpi, impl->m_descriptor.scale);
         currentDpi != impl->m_renderer->getScreenDpi() || currentScale != impl->m_renderer->getTextScaleFactor())
     {
-        if (auto newImpl = std::make_unique<TextureFontPrivate>(impl->m_renderer); newImpl->loadFont(impl->m_descriptor.path, impl->m_descriptor.index, impl->m_descriptor.size))
+        impl->flush();
+        if (auto newImpl = std::make_unique<TextureFontPrivate>(impl->m_renderer); newImpl->loadFont(impl->m_descriptor.path, impl->m_descriptor.index, impl->m_descriptor.size, impl->m_descriptor.bold))
         {
             impl = std::move(newImpl);
             return true;
@@ -780,6 +1048,8 @@ ParseFontName(const std::filesystem::path &filename, int &index, int &size)
 
 struct FontCacheKey
 {
+    const Renderer* renderer;
+    const celestia::font::Provider* provider;
     std::filesystem::path filename;
     int index;
     int size;
@@ -792,6 +1062,8 @@ template<> struct std::hash<FontCacheKey>
     std::size_t operator()(const FontCacheKey &k) const
     {
         std::size_t seed = 0;
+        boost::hash_combine(seed, k.renderer);
+        boost::hash_combine(seed, k.provider);
         boost::hash_combine(seed, std::filesystem::hash_value(k.filename));
         boost::hash_combine(seed, k.index);
         boost::hash_combine(seed, k.size);
@@ -817,12 +1089,12 @@ LoadTextureFont(const Renderer *r, const std::filesystem::path &filename, std::o
     parsedSize  = size.value_or(parsedSize);
 
     // Lookup for an existing cached font
-    std::weak_ptr<TextureFont> &font = (*fontCache)[{ path, parsedIndex, parsedSize }];
+    std::weak_ptr<TextureFont> &font = (*fontCache)[{ r, r->getFontProvider().get(), path, parsedIndex, parsedSize }];
     std::shared_ptr<TextureFont> ret = font.lock();
     if (ret == nullptr)
     {
         ret = std::make_shared<TextureFont>(r);
-        if (!ret->impl->loadFont(path, parsedIndex, parsedSize))
+        if (!ret->impl->loadFont(path, parsedIndex, parsedSize, false))
         {
             GetLogger()->error("Could not load font at path: {} index: {} size: {}\n", path, parsedIndex, parsedSize);
             return nullptr;
@@ -831,4 +1103,16 @@ LoadTextureFont(const Renderer *r, const std::filesystem::path &filename, std::o
         font = ret;
     }
     return ret;
+}
+
+std::shared_ptr<TextureFont>
+LoadSystemTextureFont(const Renderer* renderer, int size, bool bold)
+{
+    if (!renderer->getFontProvider())
+    {
+        GetLogger()->error("System font requested without a platform provider\n");
+        return nullptr;
+    }
+    auto font = std::make_shared<TextureFont>(renderer);
+    return font->impl->loadFont({}, 0, size, bold) ? font : nullptr;
 }
