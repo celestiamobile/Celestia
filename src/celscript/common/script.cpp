@@ -12,7 +12,7 @@
 namespace celestia::scripts
 {
 
-bool IScript::handleMouseButtonEvent(float /*x*/, float /*y*/, int /*button*/, bool /*down*/)
+bool IScript::handleMouseButtonEvent(float /*x*/, float /*y*/, int /*button*/, bool /*down*/, bool /*cancelled*/)
 {
     return false;
 }

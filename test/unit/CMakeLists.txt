@@ -8,6 +8,7 @@ set(UNIT_TEST_SOURCES
   dsooctree_test.cpp
   fontprovider_test.cpp
   greek_test.cpp
+  interactioninertia_test.cpp
   kepler_test.cpp
   legacy_cmdparser_test.cpp
   loader_validation_test.cpp

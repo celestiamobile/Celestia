@@ -23,7 +23,7 @@ class IScript
  public:
     virtual ~IScript() = default;
 
-    virtual bool handleMouseButtonEvent(float x, float y, int button, bool down);
+    virtual bool handleMouseButtonEvent(float x, float y, int button, bool down, bool cancelled);
     virtual bool charEntered(const char*);
     virtual bool handleKeyEvent(const char* key);
     virtual bool handleTickEvent(double dt);
@@ -70,7 +70,7 @@ class IScriptHook
     virtual bool call(const char *method) const = 0;
     virtual bool call(const char *method, const char *keyName) const = 0;
     virtual bool call(const char *method, float x, float y) const = 0;
-    virtual bool call(const char *method, float x, float y, int b) const = 0;
+    virtual bool call(const char *method, float x, float y, int b, bool cancelled = false) const = 0;
     virtual bool call(const char *method, double dt) const = 0;
     virtual bool wantsKeyboard() const { return false; }
     virtual void restrictCatalogContext()

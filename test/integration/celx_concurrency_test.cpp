@@ -662,6 +662,42 @@ TEST_CASE("Overlapping hook buttons deliver the tap to the front button only")
     CHECK(fixture.value() == 111);
 }
 
+TEST_CASE("Cancelled mouse releases keep legacy dispatch and flag only the cancelled release")
+{
+    ScriptFixture fixture("Configuration {}", {
+        { "legacy.lua", R"(
+            celestia:setluahook({mousebuttonup = function(self, x, y, button)
+                celestia:settimescale(celestia:gettimescale() * 10 + 3)
+                return true
+            end})
+        )" },
+        { "aware.lua", R"(
+            celestia:setluahook({mousebuttonup = function(self, x, y, button, ...)
+                local digit = select("#", ...) == 0 and 1 or
+                              (select("#", ...) == 1 and (...) == true and 2 or 9)
+                celestia:settimescale(celestia:gettimescale() * 10 + digit)
+                return false
+            end})
+        )" }
+    });
+    fixture.core.runScript(fixture.write("release.celx", R"(
+        celestia:registereventhandler("mouseup", function(e)
+            local digit = e.cancelled == nil and 4 or (e.cancelled == true and 5 or 9)
+            celestia:settimescale(celestia:gettimescale() * 10 + digit)
+            return false
+        end)
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.core.getSimulation()->setTimeScale(0);
+    fixture.core.mouseButtonDown(20, 10, CelestiaCore::LeftButton);
+    fixture.core.mouseButtonCancel(20, 10, CelestiaCore::LeftButton);
+    CHECK(fixture.value() == 523);
+    fixture.core.mouseButtonDown(20, 10, CelestiaCore::LeftButton);
+    fixture.core.mouseButtonUp(20, 10, CelestiaCore::LeftButton);
+    CHECK(fixture.value() == 523413);
+}
+
 TEST_CASE("A failed configured Lua hook load does not prevent later hooks from running")
 {
     ScriptFixture fixture("Configuration {}", {
