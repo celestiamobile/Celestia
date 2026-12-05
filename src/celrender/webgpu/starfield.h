@@ -42,6 +42,7 @@ public:
         float pointScale{ 1.0f };
         float optimization{ 0.1f };
         float minimumRadiance{ 1.0f / 255.0f };
+        float shellRadius{ 0.0f };
     };
 
     explicit StarField(Context& context) : m_context(context) {}

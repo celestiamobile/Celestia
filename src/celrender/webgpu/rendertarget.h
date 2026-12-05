@@ -31,7 +31,8 @@ public:
     wgpu::RenderPassEncoder beginPass(const wgpu::CommandEncoder&, const wgpu::Color& clear,
                                       bool clearAttachments = true, bool clearDepth = false,
                                       bool attachDepth = true,
-                                      const wgpu::TextureView& depthOverride = nullptr) const;
+                                      const wgpu::TextureView& depthOverride = nullptr,
+                                      bool readOnlyDepth = false) const;
     // Tightly packed native-format pixels: RGBA8 bytes or RGBA16 binary16 values.
     bool readPixels(std::vector<std::byte>& pixels, std::string& error) const;
 

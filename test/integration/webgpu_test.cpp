@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -18,6 +19,7 @@
 #include <doctest.h>
 
 #include <celrender/webgpu/context.h>
+#include <celrender/webgpu/buffer.h>
 #include <celrender/webgpu/rendertarget.h>
 #include <celrender/webgpu/starfield.h>
 #include <celrender/webgpu/blit.h>
@@ -329,12 +331,17 @@ TEST_CASE("WebGPU atmosphere transmission respects partitioned foreground depth"
             }
             CHECK(pixels[center + 3] == std::byte{ 255 });
         }
-        for (auto shadowed : { 0, 1, 2, 3, 4 })
+        for (auto shadowed : { 0, 1, 2, 3, 4, 5, 6, 7 })
         {
             CAPTURE(shadowed);
             auto shadowScattering = scattering;
             shadowScattering.mieRayleigh = { 2, 0, 0, 0 };
             shadowScattering.absorptionPhase = {};
+            if (shadowed >= 5)
+            {
+                shadowScattering.radiusScaleHeights[3] = 20;
+                shadowScattering.mieRayleigh = { 2, 0.1f, 0.1f, 0.1f };
+            }
             if (shadowed == 1)
             {
                 auto& shadow = shadowScattering.eclipses.shadows[0];
@@ -353,7 +360,14 @@ TEST_CASE("WebGPU atmosphere transmission respects partitioned foreground depth"
                 shadowScattering.integration[1] = 1;
                 auto& source = shadowScattering.additionalLights[0];
                 source.color = { 0, 0.8f, 0, 0 };
-                if (shadowed == 4)
+                if (shadowed == 7)
+                {
+                    shadowScattering.integration[1] = 7;
+                    source.color[1] /= 7;
+                    std::fill(shadowScattering.additionalLights.begin() + 1,
+                              shadowScattering.additionalLights.end(), source);
+                }
+                if (shadowed == 4 || shadowed == 6)
                 {
                     auto& shadow = source.eclipses.shadows[0];
                     shadow.texGenS[3] = shadow.texGenT[3] = 0.5f;
@@ -384,8 +398,99 @@ TEST_CASE("WebGPU atmosphere transmission respects partitioned foreground depth"
             {
                 int green = std::to_integer<int>(pixels[center + 1]);
                 int red = std::to_integer<int>(pixels[center]);
-                CHECK(std::abs(green - (shadowed == 4 ? 0 : 2 * red)) <= 2);
+                CHECK(std::abs(green - (shadowed == 4 || shadowed == 6 ? 0 : 2 * red)) <= 2);
                 CHECK(pixels[center + 2] == std::byte{ 0 });
+            }
+        }
+    }
+    CHECK(context->healthy());
+    CHECK(context->takeErrors().empty());
+}
+
+TEST_CASE("WebGPU adaptive atmosphere shading preserves silhouettes and foreground edges")
+{
+    std::string error;
+    gpu::Context::Options contextOptions;
+    SUBCASE("portable composition") { contextOptions.enableDualSourceBlending = false; }
+    SUBCASE("dual-source composition") { contextOptions.enableDualSourceBlending = true; }
+    auto context = gpu::Context::create(contextOptions, error);
+    INFO(error);
+    REQUIRE(context != nullptr);
+    const std::array<gpu::MeshVertex, 3> background{
+        gpu::MeshVertex{ { -1, -1, 0.25f }, { 0, 0, 1 }, { 0, 0 } },
+        gpu::MeshVertex{ { 3, -1, 0.75f }, { 0, 0, 1 }, { 2, 0 } },
+        gpu::MeshVertex{ { -1, 3, 0.25f }, { 0, 0, 1 }, { 0, 2 } },
+    };
+    const std::array<gpu::MeshVertex, 3> foreground{
+        gpu::MeshVertex{ { -0.8f, -0.7f, -0.5f }, { 0, 0, 1 }, { 0, 0 } },
+        gpu::MeshVertex{ { 0.65f, -0.4f, -0.5f }, { 0, 0, 1 }, { 1, 0 } },
+        gpu::MeshVertex{ { 0.55f, 0.8f, -0.5f }, { 0, 0, 1 }, { 1, 1 } },
+    };
+    const std::array<std::uint32_t, 3> indices{ 0, 1, 2 };
+    auto plane = gpu::Mesh::create(*context, background, indices, error);
+    auto triangle = gpu::Mesh::create(*context, foreground, indices, error);
+    REQUIRE(plane != nullptr);
+    REQUIRE(triangle != nullptr);
+    const std::array<unsigned char, 4> texel{ 255, 255, 255, 255 };
+    auto white = gpu::Texture2D::create(*context, 1, 1, std::as_bytes(std::span(texel)), {}, error);
+    REQUIRE(white != nullptr);
+    gpu::RenderTarget target(*context);
+    REQUIRE(target.resize(97, 65, 4, error));
+    gpu::LitMeshPipeline pipeline(*context);
+    gpu::LitMeshPipeline::Options options;
+    options.samples = 4;
+    REQUIRE(pipeline.initialize(options, error));
+    gpu::ScatteringParameters scattering;
+    scattering.atmosphereFromView[14] = 3;
+    scattering.radiusScaleHeights = { 1.5f, 1, 10, 10 };
+    scattering.absorptionPhase = { 1, 2, 3, 0 };
+    const std::array<gpu::AtmospherePipeline::DepthInterval, 1> intervals{
+        gpu::AtmospherePipeline::DepthInterval{ 1, 5, 0, 1 },
+    };
+    for (bool illuminated : { false, true })
+    for (bool foregroundGeometry : { false, true })
+    {
+        CAPTURE(illuminated);
+        CAPTURE(foregroundGeometry);
+        if (illuminated)
+            scattering.mieRayleigh = { 0.5f, 0.1f, 0.2f, 0.3f };
+        std::vector<std::byte> reference;
+        for (int mode : { 0, 1, 2 })
+        {
+            if (mode == 2 && foregroundGeometry)
+                continue;
+            auto sampling = mode == 0 ? gpu::AtmospherePipeline::Sampling::PerSample
+                                      : gpu::AtmospherePipeline::Sampling::Adaptive;
+            gpu::AtmospherePipeline atmosphere(*context, sampling);
+            auto encoder = context->device().CreateCommandEncoder();
+            auto pass = target.beginPass(encoder, { 1, 1, 1, 1 });
+            if (foregroundGeometry)
+            {
+                REQUIRE(pipeline.draw(pass, *plane, *white, {}, error));
+                REQUIRE(pipeline.draw(pass, *triangle, *white, {}, error));
+            }
+            pass.End();
+            REQUIRE(atmosphere.encode(encoder, target, scattering, std::numbers::pi_v<float> / 4,
+                                       intervals, error, nullptr, nullptr, mode != 2));
+            auto commands = encoder.Finish();
+            context->queue().Submit(1, &commands);
+            std::vector<std::byte> pixels;
+            REQUIRE(target.readPixels(pixels, error));
+            if (reference.empty())
+                reference = std::move(pixels);
+            else
+            {
+                int largestDifference = 0;
+                std::uint64_t totalDifference = 0;
+                for (std::size_t i = 0; i < pixels.size(); ++i)
+                {
+                    int difference = std::abs(std::to_integer<int>(pixels[i]) -
+                                              std::to_integer<int>(reference[i]));
+                    largestDifference = std::max(largestDifference, difference);
+                    totalDifference += difference;
+                }
+                CHECK(largestDifference <= 3);
+                CHECK(totalDifference < pixels.size() / 5);
             }
         }
     }
@@ -1000,6 +1105,12 @@ TEST_CASE("WebGPU PSF star quads preserve falloff and independent draw uploads")
     stars[0].color = { 0, 1, 0 };
     parameters.pointRadius = 8.0f;
     REQUIRE(field.draw(pass, stars, parameters, gpu::StarField::Mode::Point, error));
+    constexpr float shellX = 24.0f / 65.0f;
+    stars[0].position = { -10 * shellX, 0, 10 * std::sqrt(1 - shellX * shellX) };
+    stars[0].color = { 0, 0, 1 };
+    parameters.pointRadius = 4;
+    parameters.shellRadius = 1;
+    REQUIRE(field.draw(pass, stars, parameters, gpu::StarField::Mode::Point, error));
     pass.End();
     auto commands = encoder.Finish();
     context->queue().Submit(1, &commands);
@@ -1016,6 +1127,9 @@ TEST_CASE("WebGPU PSF star quads preserve falloff and independent draw uploads")
     CHECK(channel(44, 32, 1) == 128);
     CHECK(channel(48, 32, 1) == 64);
     CHECK(channel(44, 32, 0) == 0);
+    CHECK(std::abs(channel(20, 32, 2) - 128) <= 1);
+    CHECK(std::abs(channel(22, 32, 2) - 64) <= 1);
+    CHECK(channel(24, 32, 2) == 0);
     CHECK(context->healthy());
     CHECK(context->takeErrors().empty());
 }
@@ -1222,12 +1336,15 @@ TEST_CASE("WebGPU lit indexed meshes retain depth across passes and occlude star
         parameters.lightDirection = { std::sqrt(0.75f), 0, 0.5f };
         parameters.diffuseColor = { 1, 0, 0, 1 };
         auto encoder = context->device().CreateCommandEncoder();
+        gpu::UniformArena uniforms(*context);
         auto pass = target.beginPass(encoder, { 0, 0, 0, 1 });
         REQUIRE(pipeline.draw(pass, *mesh, *white, parameters, error));
         parameters.clipFromModel[14] = 0.5f;
         parameters.lightDirection = { 0, 0, 1 };
         parameters.diffuseColor = { 0, 0, 1, 1 };
-        REQUIRE(pipeline.draw(pass, *mesh, *white, parameters, error));
+        // Cross an arena chunk boundary without changing the earlier red draw.
+        for (unsigned int draw = 0; draw < 16; ++draw)
+            REQUIRE(pipeline.draw(pass, *mesh, *white, parameters, error));
         pass.End();
 
         gpu::StarField field(*context);
@@ -1243,6 +1360,7 @@ TEST_CASE("WebGPU lit indexed meshes retain depth across passes and occlude star
         pass = target.beginPass(encoder, { 1, 1, 1, 1 }, false);
         REQUIRE(field.draw(pass, instances, stars, gpu::StarField::Mode::Point, error));
         pass.End();
+        uniforms.finish();
         auto commands = encoder.Finish();
         context->queue().Submit(1, &commands);
         std::vector<std::byte> pixels;
@@ -1252,6 +1370,58 @@ TEST_CASE("WebGPU lit indexed meshes retain depth across passes and occlude star
         CHECK(pixels[center + 1] == std::byte{ 0 });
         CHECK(pixels[center + 2] == std::byte{ 0 });
         CHECK(pixels[0] == std::byte{ 0 });
+
+        const std::array<std::array<float, 4>, 4> colors{
+            std::array<float, 4>{ 1, 0, 0, 1 },
+            std::array<float, 4>{ 0, 1, 0, 1 },
+            std::array<float, 4>{ 0, 0, 1, 1 },
+            std::array<float, 4>{ 1, 1, 1, 1 },
+        };
+        std::array<std::unique_ptr<gpu::RenderTarget>, 4> pending;
+        std::vector<gpu::StarInstance> pendingStars(4096, { { 10, 10, 0 }, 1, { 1, 1, 1 } });
+        wgpu::CommandBuffer deferred;
+        for (std::size_t frame = 0; frame < pending.size(); ++frame)
+        {
+            pending[frame] = std::make_unique<gpu::RenderTarget>(*context);
+            REQUIRE(pending[frame]->resize(65, 65, samples, error));
+            auto nextEncoder = context->device().CreateCommandEncoder();
+            gpu::UniformArena nextUniforms(*context);
+            auto nextPass = pending[frame]->beginPass(nextEncoder, { 0, 0, 0, 1 });
+            parameters.clipFromModel[14] = -0.5f;
+            parameters.lightDirection = { 0, 0, 1 };
+            parameters.diffuseColor = colors[frame];
+            REQUIRE(pipeline.draw(nextPass, *mesh, *white, parameters, error));
+            pendingStars.front() = { { -0.8f, 0.8f, 0 }, 1,
+                                     { colors[frame][0], colors[frame][1], colors[frame][2] } };
+            REQUIRE(field.draw(nextPass, pendingStars, stars, gpu::StarField::Mode::Point, error));
+            nextPass.End();
+            nextUniforms.finish();
+            auto nextCommands = nextEncoder.Finish();
+            if (frame == 0)
+                deferred = nextCommands;
+            else
+            {
+                REQUIRE(nextUniforms.submit(nextCommands, error));
+                CHECK_FALSE(nextUniforms.submit(nextCommands, error));
+                CHECK_FALSE(error.empty());
+            }
+        }
+        context->queue().Submit(1, &deferred);
+        for (std::size_t frame = 0; frame < pending.size(); ++frame)
+        {
+            CAPTURE(frame);
+            REQUIRE(pending[frame]->readPixels(pixels, error));
+            for (std::size_t channel = 0; channel < 3; ++channel)
+            {
+                CHECK(std::to_integer<int>(pixels[center + channel]) ==
+                      static_cast<int>(colors[frame][channel] * 255));
+                int star = std::to_integer<int>(pixels[(6 * 65 + 6) * 4 + channel]);
+                if (colors[frame][channel] > 0)
+                    CHECK(star > 200);
+                else
+                    CHECK(star == 0);
+            }
+        }
     }
     CHECK(context->healthy());
     CHECK(context->takeErrors().empty());

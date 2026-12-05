@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <limits>
 #include <utility>
+#include <vector>
 
 #include "buffer.h"
 #include "context.h"
@@ -144,7 +145,62 @@ LitMeshPipeline::initialize(const Options& options, std::string& error)
     wgpu::ShaderModuleDescriptor shaderDescriptor;
     shaderDescriptor.label = "Celestia diffuse mesh";
     shaderDescriptor.nextInChain = &source;
-    auto shader = m_context.device().CreateShaderModule(&shaderDescriptor);
+    m_shader = m_context.device().CreateShaderModule(&shaderDescriptor);
+    std::array<wgpu::BindGroupLayoutEntry, 22> entries{};
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+        auto& entry = entries[i];
+        entry.binding = static_cast<std::uint32_t>(i);
+        entry.visibility = wgpu::ShaderStage::Fragment;
+        if (i == 0)
+        {
+            entry.visibility |= wgpu::ShaderStage::Vertex;
+            entry.buffer.type = wgpu::BufferBindingType::Uniform;
+            entry.buffer.hasDynamicOffset = true;
+            entry.buffer.minBindingSize = sizeof(Uniforms);
+        }
+        else if (i == 1 || (i >= 3 && i <= 8))
+        {
+            entry.texture.sampleType = wgpu::TextureSampleType::Float;
+            entry.texture.viewDimension = wgpu::TextureViewDimension::e2DArray;
+        }
+        else if (i == 2 || i == 9 || (i >= 16 && i <= 20))
+            entry.sampler.type = wgpu::SamplerBindingType::Filtering;
+        else
+            entry.buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
+    }
+    wgpu::BindGroupLayoutDescriptor groupLayout;
+    groupLayout.entryCount = entries.size();
+    groupLayout.entries = entries.data();
+    m_bindGroupLayout = m_context.device().CreateBindGroupLayout(&groupLayout);
+    wgpu::PipelineLayoutDescriptor layout;
+    layout.bindGroupLayoutCount = 1;
+    layout.bindGroupLayouts = &m_bindGroupLayout;
+    m_pipelineLayout = m_context.device().CreatePipelineLayout(&layout);
+    auto pipeline = createPipeline(options, {}, {});
+    if (!m_context.healthy())
+    {
+        error = "Could not initialize the WebGPU lit mesh pipeline.";
+        return false;
+    }
+    m_pipeline = std::move(pipeline);
+    const std::array<std::byte, 64> emptyMapping{};
+    m_emptyVirtualMapping = uploadBuffer(m_context, emptyMapping, wgpu::BufferUsage::Storage, error);
+    if (m_emptyVirtualMapping == nullptr)
+        return false;
+    m_options = options;
+    m_materialPipelines.clear();
+    m_bindGroup = nullptr;
+    m_bindGroupResources.fill(nullptr);
+    m_topology = options.topology;
+    return true;
+}
+
+wgpu::RenderPipeline
+LitMeshPipeline::createPipeline(const Options& options,
+                                std::span<const wgpu::ConstantEntry> vertexConstants,
+                                std::span<const wgpu::ConstantEntry> fragmentConstants) const
+{
     std::array<wgpu::VertexAttribute, 5> attributes{};
     attributes[0] = { .format = wgpu::VertexFormat::Float32x3,
                       .offset = offsetof(MeshVertex, position), .shaderLocation = 0 };
@@ -178,8 +234,10 @@ LitMeshPipeline::initialize(const Options& options, std::string& error)
     target.format = options.colorFormat;
     target.blend = options.alphaBlend || options.blend != Options::Blend::Opaque ? &blend : nullptr;
     wgpu::FragmentState fragment;
-    fragment.module = shader;
+    fragment.module = m_shader;
     fragment.entryPoint = "fs";
+    fragment.constantCount = fragmentConstants.size();
+    fragment.constants = fragmentConstants.data();
     fragment.targetCount = 1;
     fragment.targets = &target;
     wgpu::DepthStencilState depth;
@@ -188,8 +246,11 @@ LitMeshPipeline::initialize(const Options& options, std::string& error)
     depth.depthCompare = options.depthTest ? wgpu::CompareFunction::LessEqual : wgpu::CompareFunction::Always;
     wgpu::RenderPipelineDescriptor descriptor;
     descriptor.label = "Celestia lit textured mesh";
-    descriptor.vertex.module = shader;
+    descriptor.layout = m_pipelineLayout;
+    descriptor.vertex.module = m_shader;
     descriptor.vertex.entryPoint = "vs";
+    descriptor.vertex.constantCount = vertexConstants.size();
+    descriptor.vertex.constants = vertexConstants.data();
     descriptor.vertex.bufferCount = 1;
     descriptor.vertex.buffers = &vertices;
     descriptor.fragment = &fragment;
@@ -197,19 +258,7 @@ LitMeshPipeline::initialize(const Options& options, std::string& error)
     descriptor.multisample.count = options.samples;
     descriptor.primitive.cullMode = options.cullMode;
     descriptor.primitive.topology = options.topology;
-    auto pipeline = m_context.device().CreateRenderPipeline(&descriptor);
-    if (!m_context.healthy())
-    {
-        error = "Could not initialize the WebGPU lit mesh pipeline.";
-        return false;
-    }
-    m_pipeline = std::move(pipeline);
-    const std::array<std::byte, 64> emptyMapping{};
-    m_emptyVirtualMapping = uploadBuffer(m_context, emptyMapping, wgpu::BufferUsage::Storage, error);
-    if (m_emptyVirtualMapping == nullptr)
-        return false;
-    m_topology = options.topology;
-    return true;
+    return m_context.device().CreateRenderPipeline(&descriptor);
 }
 
 bool
@@ -229,6 +278,8 @@ LitMeshPipeline::draw(const wgpu::RenderPassEncoder& pass, const Mesh& mesh, con
         !std::isfinite(parameters.lightApparentSize) || parameters.lightApparentSize < 0 ||
         !finite(parameters.lightColor) || !finite(parameters.diffuseColor) ||
         parameters.additionalLightCount > parameters.additionalLights.size() ||
+        static_cast<std::uint32_t>(parameters.lighting) >
+            static_cast<std::uint32_t>(Parameters::Lighting::Unlit) ||
         !std::ranges::all_of(parameters.additionalLights, [](const auto& light) { return light.valid(); }) ||
         !finite(parameters.uvTransform) || !std::isfinite(parameters.cloudHorizon) ||
         parameters.cloudHorizon < 0 || parameters.cloudHorizon > 1 ||
@@ -292,13 +343,72 @@ LitMeshPipeline::draw(const wgpu::RenderPassEncoder& pass, const Mesh& mesh, con
         parameters.raster,
         parameters.additionalLights,
     };
-    auto buffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
-                               wgpu::BufferUsage::Uniform, error);
-    if (buffer == nullptr)
+    ScatteringSpecialization scattering(parameters.atmosphere);
+    auto primaryEclipses = parameters.eclipses.activeSpan();
+    std::uint32_t otherEclipses = 0;
+    bool rings = parameters.ringShadow.geometry[2] != 0;
+    for (const auto& light : std::span(parameters.additionalLights).first(parameters.additionalLightCount))
+    {
+        otherEclipses = std::max(otherEclipses, light.eclipses.activeSpan());
+        rings |= light.rings.geometry[2] != 0;
+    }
+    bool specular = std::ranges::any_of(parameters.specularColor, [](float value) { return value != 0; });
+    bool lunar = parameters.lunarLambert != 0;
+    bool eclipses = primaryEclipses != 0 || otherEclipses != 0;
+    std::uint64_t materialKey = uniforms.maps[0] |
+        (static_cast<std::uint64_t>(uniforms.maps[1]) << 7) |
+        (static_cast<std::uint64_t>(uniforms.maps[2]) << 8) |
+        (static_cast<std::uint64_t>(uniforms.maps[3]) << 11) |
+        (static_cast<std::uint64_t>(uniforms.virtualMaps[0]) << 14) |
+        (static_cast<std::uint64_t>(scattering.key) << 20) |
+        (static_cast<std::uint64_t>(eclipses) << 38) |
+        (static_cast<std::uint64_t>(rings) << 39) |
+        (static_cast<std::uint64_t>(specular) << 40) |
+        (static_cast<std::uint64_t>(lunar) << 41) |
+        (static_cast<std::uint64_t>(primaryEclipses) << 42) |
+        (static_cast<std::uint64_t>(otherEclipses) << 45);
+    auto found = m_materialPipelines.find(materialKey);
+    if (found == m_materialPipelines.end())
+    {
+        const std::array<wgpu::ConstantEntry, 2> vertexConstants{
+            wgpu::ConstantEntry{ .key = "specializeMaterial", .value = 1 },
+            wgpu::ConstantEntry{ .key = "materialLighting", .value = static_cast<double>(uniforms.maps[2]) },
+        };
+        std::vector<wgpu::ConstantEntry> fragmentConstants{
+            vertexConstants[0],
+            vertexConstants[1],
+            wgpu::ConstantEntry{ .key = "materialFeatures", .value = static_cast<double>(uniforms.maps[0]) },
+            wgpu::ConstantEntry{ .key = "materialNightMap", .value = static_cast<double>(uniforms.maps[1]) },
+            wgpu::ConstantEntry{ .key = "materialLightCount", .value = static_cast<double>(uniforms.maps[3]) },
+            wgpu::ConstantEntry{ .key = "materialVirtualMaps", .value = static_cast<double>(uniforms.virtualMaps[0]) },
+            wgpu::ConstantEntry{ .key = "materialEclipses", .value = static_cast<double>(eclipses) },
+            wgpu::ConstantEntry{ .key = "materialRings", .value = static_cast<double>(rings) },
+            wgpu::ConstantEntry{ .key = "materialSpecular", .value = static_cast<double>(specular) },
+            wgpu::ConstantEntry{ .key = "materialLunar", .value = static_cast<double>(lunar) },
+            wgpu::ConstantEntry{ .key = "materialPrimaryEclipses", .value = static_cast<double>(primaryEclipses) },
+            wgpu::ConstantEntry{ .key = "materialOtherEclipses", .value = static_cast<double>(otherEclipses) },
+        };
+        fragmentConstants.insert(fragmentConstants.end(), scattering.constants.begin(), scattering.constants.end());
+        auto pipeline = createPipeline(m_options, vertexConstants, fragmentConstants);
+        if (!m_context.healthy())
+        {
+            error = "Could not specialize the WebGPU mesh material pipeline.";
+            return false;
+        }
+        found = m_materialPipelines.emplace(materialKey, std::move(pipeline)).first;
+    }
+    const auto& pipeline = found->second;
+    auto buffer = uploadUniforms(m_context, std::as_bytes(std::span(&uniforms, 1)), error);
+    if (buffer.buffer == nullptr)
         return false;
+    if (buffer.offset > std::numeric_limits<std::uint32_t>::max())
+    {
+        error = "WebGPU mesh uniform offset exceeds the dynamic binding limit.";
+        return false;
+    }
     std::array<wgpu::BindGroupEntry, 22> entries{};
     entries[0].binding = 0;
-    entries[0].buffer = buffer;
+    entries[0].buffer = buffer.buffer;
     entries[0].size = sizeof(Uniforms);
     entries[1].binding = 1;
     entries[1].textureView = texture.arrayView();
@@ -338,13 +448,28 @@ LitMeshPipeline::draw(const wgpu::RenderPassEncoder& pass, const Mesh& mesh, con
     entries[21].binding = 21;
     entries[21].buffer = maps != nullptr && maps->ringShadow != nullptr &&
         maps->ringShadow->virtualMapping() != nullptr ? maps->ringShadow->virtualMapping() : m_emptyVirtualMapping;
-    wgpu::BindGroupDescriptor descriptor;
-    descriptor.layout = m_pipeline.GetBindGroupLayout(0);
-    descriptor.entryCount = entries.size();
-    descriptor.entries = entries.data();
-    auto group = m_context.device().CreateBindGroup(&descriptor);
-    pass.SetPipeline(m_pipeline);
-    pass.SetBindGroup(0, group);
+    std::array<const void*, 22> resources{};
+    for (std::size_t i = 0; i < entries.size(); ++i)
+    {
+        if (entries[i].buffer != nullptr)
+            resources[i] = entries[i].buffer.Get();
+        else if (entries[i].textureView != nullptr)
+            resources[i] = entries[i].textureView.Get();
+        else
+            resources[i] = entries[i].sampler.Get();
+    }
+    if (m_bindGroup == nullptr || resources != m_bindGroupResources)
+    {
+        wgpu::BindGroupDescriptor descriptor;
+        descriptor.layout = m_bindGroupLayout;
+        descriptor.entryCount = entries.size();
+        descriptor.entries = entries.data();
+        m_bindGroup = m_context.device().CreateBindGroup(&descriptor);
+        m_bindGroupResources = resources;
+    }
+    pass.SetPipeline(pipeline);
+    auto dynamicOffset = static_cast<std::uint32_t>(buffer.offset);
+    pass.SetBindGroup(0, m_bindGroup, 1, &dynamicOffset);
     if (range.has_value())
         mesh.draw(pass, *range);
     else

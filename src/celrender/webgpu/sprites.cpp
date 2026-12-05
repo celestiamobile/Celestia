@@ -149,12 +149,13 @@ SpritePipeline::draw(const wgpu::RenderPassEncoder& pass, const SpriteBatch& bat
     }
     if (count == 0)
         return true;
-    auto buffer = uploadBuffer(m_context, std::as_bytes(std::span(&parameters, 1)), wgpu::BufferUsage::Uniform, error);
-    if (buffer == nullptr)
+    auto buffer = uploadUniforms(m_context, std::as_bytes(std::span(&parameters, 1)), error);
+    if (buffer.buffer == nullptr)
         return false;
     std::array<wgpu::BindGroupEntry, 3> entries{};
     entries[0].binding = 0;
-    entries[0].buffer = buffer;
+    entries[0].buffer = buffer.buffer;
+    entries[0].offset = buffer.offset;
     entries[0].size = sizeof(Parameters);
     entries[1].binding = 1;
     entries[1].textureView = texture.view();

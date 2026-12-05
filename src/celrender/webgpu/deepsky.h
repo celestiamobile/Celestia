@@ -50,7 +50,8 @@ public:
     DeepSky& operator=(const DeepSky&) = delete;
 
     bool render(const Observer&, const DSODatabase&, const Options&, const RenderTarget&, std::string& error,
-                bool clear = true, const NebulaDraw& drawNebula = {}, bool collectLabels = false);
+                bool clear = true, const NebulaDraw& drawNebula = {}, bool collectLabels = false,
+                const wgpu::RenderPassEncoder& passOverride = nullptr);
     std::size_t visibleGalaxyCount() const;
     std::size_t visibleGlobularCount() const;
     std::size_t visibleNebulaCount() const;

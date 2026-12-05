@@ -105,6 +105,18 @@ public:
 namespace celestia::engine
 {
 
+inline constexpr float PlanetshineDistanceLimitFactor = 100.0f;
+inline constexpr float PlanetshinePixelSizeLimit = 0.1f;
+
+inline bool lightInfluenceIntersectsView(double depth, double perpendicularDistanceSquared,
+                                         float influenceRadius, double sinViewAngle, double invCosViewAngle)
+{
+    if (depth <= -influenceRadius)
+        return false;
+    double maxPerpDist = (influenceRadius + depth * sinViewAngle) * invCosViewAngle;
+    return perpendicularDistanceSquared < maxPerpDist * maxPerpDist;
+}
+
 void setupLightSources(std::span<const Star* const>, const UniversalCoord&, double,
                        std::vector<LightSource>&, float tintSaturation,
                        const ColorTemperatureTable&, bool linear);

@@ -52,6 +52,33 @@ struct Parameters {
 @group(0) @binding(19) var overlayFiltering: sampler;
 @group(0) @binding(20) var cloudFiltering: sampler;
 
+override specializeMaterial: bool = false;
+override materialFeatures: u32 = 0u;
+override materialNightMap: u32 = 0u;
+override materialLighting: u32 = 0u;
+override materialLightCount: u32 = 0u;
+override materialVirtualMaps: u32 = 0u;
+override materialEclipses: bool = true;
+override materialRings: bool = true;
+override materialSpecular: bool = true;
+override materialLunar: bool = true;
+override materialPrimaryEclipses: u32 = 4u;
+override materialOtherEclipses: u32 = 4u;
+
+fn meshMaps() -> vec4u {
+    if specializeMaterial {
+        return vec4u(materialFeatures, materialNightMap, materialLighting, materialLightCount);
+    }
+    return parameters.maps;
+}
+
+fn meshVirtualMaps() -> u32 {
+    if specializeMaterial {
+        return materialVirtualMaps;
+    }
+    return parameters.virtualMaps.x;
+}
+
 fn virtualNode(map: u32, index: u32) -> VirtualTextureNode {
     switch map {
         case 0u: { return diffuseTiles[index]; }
@@ -64,7 +91,7 @@ fn virtualNode(map: u32, index: u32) -> VirtualTextureNode {
 }
 
 fn sampleMapped(image: texture_2d_array<f32>, imageFiltering: sampler, map: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-    if (parameters.virtualMaps.x & (1u << map)) == 0u {
+    if (meshVirtualMaps() & (1u << map)) == 0u {
         return textureSampleGrad(image, imageFiltering, uv, 0, dx, dy);
     }
     let coordinate = virtualCoordinate(uv, virtualNode(map, 0u));
@@ -90,8 +117,12 @@ fn direction(value: vec3f) -> vec3f {
 }
 
 fn eclipseVisibility(index: u32, position: vec3f) -> f32 {
+    if !materialEclipses {
+        return 1.0;
+    }
     var visibility = 1.0;
-    for (var i = 0u; i < 4u; i++) {
+    let count = select(materialPrimaryEclipses, materialOtherEclipses, index != 0u);
+    for (var i = 0u; i < count; i++) {
         if index == 0u {
             if parameters.eclipses.shadows[i].falloffDepth.y > 0.0 {
                 visibility *= eclipseAttenuation(parameters.eclipses.shadows[i].texGenS,
@@ -110,6 +141,9 @@ fn eclipseVisibility(index: u32, position: vec3f) -> f32 {
 
 fn ringVisibility(index: u32, position: vec3f,
                   ringMap: texture_2d_array<f32>, ringFiltering: sampler) -> f32 {
+    if !materialRings {
+        return 1.0;
+    }
     if index == 0u {
         if parameters.ringShadow.geometry.z == 0.0 {
             return 1.0;
@@ -142,7 +176,7 @@ fn vs(@location(0) position: vec3f,
       @location(4) billboard: vec4f) -> Vertex {
     var result: Vertex;
     var modelPosition = position;
-    if parameters.maps.z == 2u {
+    if meshMaps().z == 2u {
         modelPosition *= mix(parameters.effects.y, parameters.effects.z, uv.x);
     }
     var clip = parameters.clipFromModel * vec4f(modelPosition, 1);
@@ -166,16 +200,16 @@ fn vs(@location(0) position: vec3f,
 
 fn diffuseForLight(normal: vec3f, surfaceNormal: vec3f, light: vec3f, view: vec3f) -> vec2f {
     var diffuse = max(dot(normal, light), 0.0);
-    if parameters.maps.z == 4u {
+    if meshMaps().z == 4u {
         diffuse = 1.0;
     }
     let direct = diffuse;
-    if parameters.maps.z == 1u {
+    if meshMaps().z == 1u {
         let twilight = max(0.0, (dot(surfaceNormal, light) + parameters.effects.x) /
                                 (1.0 + parameters.effects.x));
         diffuse = max(diffuse, twilight);
     }
-    if parameters.emissiveColorLunar.w != 0.0 {
+    if materialLunar && parameters.emissiveColorLunar.w != 0.0 {
         let phase = degrees(acos(clamp(dot(view, light), -1.0, 1.0)));
         let limb = 1.0 + phase * (-0.019 + phase * (0.242e-3 - phase * 1.46e-6));
         diffuse = mix(diffuse, 2 * diffuse / (max(dot(normal, view), 0.001) + diffuse),
@@ -185,6 +219,9 @@ fn diffuseForLight(normal: vec3f, surfaceNormal: vec3f, light: vec3f, view: vec3
 }
 
 fn specularForLight(normal: vec3f, light: vec3f, view: vec3f) -> f32 {
+    if !materialSpecular {
+        return 0.0;
+    }
     if parameters.specularColorPower.w == 0.0 {
         return 1.0;
     }
@@ -211,9 +248,9 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
     let positionDy = dpdy(vertex.positionView);
     let uvDx = dpdx(vertex.uv);
     let uvDy = dpdy(vertex.uv);
-    if (parameters.maps.x & 1u) != 0u {
+    if (meshMaps().x & 1u) != 0u {
         var sample = sampleMapped(normalTexture, normalFiltering, 1u, vertex.uv, uvDx, uvDy).xyz * 2 - 1;
-        if (parameters.maps.x & 16u) != 0u {
+        if (meshMaps().x & 16u) != 0u {
             let packed = sampleMapped(normalTexture, normalFiltering, 1u, vertex.uv, uvDx, uvDy).ag * 2 - 1;
             sample = vec3f(packed, sqrt(max(1.0 - dot(packed, packed), 0.0)));
         }
@@ -234,7 +271,7 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
                      ringVisibility(0u, vertex.positionView,
                                     ringShadowTexture, ringShadowFiltering);
     var cloudVisibility = 1.0;
-    if (parameters.maps.x & 64u) != 0u {
+    if (meshMaps().x & 64u) != 0u {
         cloudVisibility = 1.0 - 0.75 * sampleMapped(cloudShadowTexture, cloudFiltering, 5u,
                             vertex.uv + vec2f(parameters.cloudShadow.x, 0), uvDx, uvDy).a;
         visibility *= cloudVisibility;
@@ -242,29 +279,29 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
     var illumination = parameters.lightColor.rgb * diffuse.x * visibility +
                        vec3f(parameters.lightDirectionAmbient.w);
     var base = sampleMapped(diffuseTexture, filtering, 0u, vertex.uv, uvDx, uvDy);
-    if (parameters.maps.x & 8u) != 0u {
+    if (meshMaps().x & 8u) != 0u {
         let overlay = sampleMapped(overlayTexture, overlayFiltering, 4u, vertex.uv, uvDx, uvDy);
         base = vec4f(mix(base.rgb, overlay.rgb, overlay.a), base.a);
     }
     let color = base * parameters.diffuseColor * vertex.color;
-    if parameters.maps.z == 6u {
+    if meshMaps().z == 6u {
         return color;
     }
-    if parameters.maps.z == 5u {
+    if meshMaps().z == 5u {
         return base * vertex.color;
     }
-    if parameters.maps.z == 3u {
+    if meshMaps().z == 3u {
         let mu = clamp(dot(normal, view), 0.0, 1.0);
         return vec4f(color.rgb * (vec3f(1) - (1.0 - mu) * vec3f(0.56, 0.61, 0.72)), color.a);
     }
-    if parameters.maps.z == 2u {
+    if meshMaps().z == 2u {
         let modelLight = normalize(parameters.lightModel.xyz);
         let eye = parameters.eyeModel.xyz;
         let modelView = direction(eye - vertex.positionModel);
         var ringLight = vec3f(parameters.lightDirectionAmbient.w) +
                         parameters.lightColor.rgb * ringForLight(modelLight, modelView, vertex.positionModel, base.a) *
                         visibility;
-        for (var i = 0u; i < parameters.maps.w; i++) {
+        for (var i = 0u; i < meshMaps().w; i++) {
             let source = normalize(parameters.additionalLights[i].modelDirection.xyz);
             ringLight += parameters.additionalLights[i].color.rgb *
                          ringForLight(source, modelView, vertex.positionModel, base.a) *
@@ -283,15 +320,15 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
                       select(color.a, 0.0, drop));
     }
     var specular = parameters.specularColorPower.rgb;
-    if (parameters.maps.x & 2u) != 0u {
+    if (meshMaps().x & 2u) != 0u {
         specular *= sampleMapped(specularTexture, specularFiltering, 2u, vertex.uv, uvDx, uvDy).rgb;
     }
-    if (parameters.maps.x & 32u) != 0u {
+    if (meshMaps().x & 32u) != 0u {
         specular *= base.a;
     }
     var specularLight = parameters.lightColor.rgb * specular * specularForLight(normal, light, view) * visibility *
                         select(0.0, 1.0, diffuse.x > 0);
-    for (var i = 0u; i < parameters.maps.w; i++) {
+    for (var i = 0u; i < meshMaps().w; i++) {
         let extraLight = normalize(parameters.additionalLights[i].direction.xyz);
         let extraDiffuse = diffuseForLight(normal, surfaceNormal, extraLight, view);
         let extraColor = parameters.additionalLights[i].color.rgb;
@@ -304,14 +341,14 @@ fn fs(vertex: Vertex) -> @location(0) vec4f {
                          select(0.0, 1.0, extraDiffuse.x > 0);
     }
     var emission = parameters.emissiveColorLunar.rgb;
-    if (parameters.maps.x & 4u) != 0u {
+    if (meshMaps().x & 4u) != 0u {
         emission *= sampleMapped(emissiveTexture, emissiveFiltering, 3u, vertex.uv, uvDx, uvDy).rgb;
     }
-    if parameters.maps.y != 0u {
+    if meshMaps().y != 0u {
         emission *= pow(clamp(1.0 - directLight, 0.0, 1.0), 4.0);
     }
     let alpha = select(color.a, parameters.diffuseColor.a * vertex.color.a,
-                        (parameters.maps.x & 32u) != 0u);
+                        (meshMaps().x & 32u) != 0u);
     let atmosphere = atmosphereForView(vertex.positionView,
                                        ringShadowTexture, ringShadowFiltering);
     return vec4f((color.rgb * illumination + specularLight + emission) * atmosphere.transmission +

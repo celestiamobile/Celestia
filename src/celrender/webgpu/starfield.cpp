@@ -33,7 +33,7 @@ struct Uniforms
     float psfA;
     float psfB;
     float minimumRadiance;
-    float padding{ 0.0f };
+    float shellRadius;
 };
 
 static_assert(sizeof(Uniforms) == 96);
@@ -151,6 +151,7 @@ StarField::draw(const wgpu::RenderPassEncoder& pass, std::span<const StarInstanc
         (mode == Mode::Glow && parameters.optimization == 0.0f) ||
         parameters.optimization >= std::numbers::pi_v<float> ||
         !std::isfinite(parameters.minimumRadiance) || parameters.minimumRadiance <= 0.0f ||
+        !std::isfinite(parameters.shellRadius) || parameters.shellRadius < 0.0f ||
         !std::ranges::all_of(parameters.viewport, [](float x) { return std::isfinite(x) && x > 0; }) ||
         !std::ranges::all_of(parameters.clipFromWorld, [](float x) { return std::isfinite(x); }) ||
         stars.size() > std::numeric_limits<std::uint32_t>::max() ||
@@ -168,19 +169,18 @@ StarField::draw(const wgpu::RenderPassEncoder& pass, std::span<const StarInstanc
         parameters.optimization / parameters.pointRadius,
         parameters.pointRadius / (std::numbers::pi_v<float> - parameters.optimization),
         parameters.minimumRadiance,
+        parameters.shellRadius,
     };
-    // Each draw owns its uploads: queue writes to a reused buffer would change
-    // earlier draws recorded into the same, not-yet-submitted command buffer.
-    auto uniformBuffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
-                                      wgpu::BufferUsage::Uniform, error);
-    if (uniformBuffer == nullptr)
+    auto uniformBuffer = uploadUniforms(m_context, std::as_bytes(std::span(&uniforms, 1)), error);
+    if (uniformBuffer.buffer == nullptr)
         return false;
-    auto instanceBuffer = uploadBuffer(m_context, std::as_bytes(stars), wgpu::BufferUsage::Vertex, error);
-    if (instanceBuffer == nullptr)
+    auto instanceBuffer = uploadVertices(m_context, std::as_bytes(stars), error);
+    if (instanceBuffer.buffer == nullptr)
         return false;
     wgpu::BindGroupEntry entry;
     entry.binding = 0;
-    entry.buffer = uniformBuffer;
+    entry.buffer = uniformBuffer.buffer;
+    entry.offset = uniformBuffer.offset;
     entry.size = sizeof(Uniforms);
     wgpu::BindGroupDescriptor descriptor;
     descriptor.layout = m_bindGroupLayout;
@@ -189,7 +189,7 @@ StarField::draw(const wgpu::RenderPassEncoder& pass, std::span<const StarInstanc
     auto group = m_context.device().CreateBindGroup(&descriptor);
     pass.SetPipeline(mode == Mode::Point ? m_pointPipeline : m_glowPipeline);
     pass.SetBindGroup(0, group);
-    pass.SetVertexBuffer(0, instanceBuffer);
+    pass.SetVertexBuffer(0, instanceBuffer.buffer, instanceBuffer.offset, stars.size_bytes());
     pass.Draw(6, static_cast<std::uint32_t>(stars.size()));
     if (!m_context.healthy())
     {

@@ -213,8 +213,7 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
         if (targets == nullptr)
             targets = std::make_unique<Impl::ViewTargets>(impl.context);
         targets->used = true;
-        if (!targets->scene.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float) ||
-            !targets->display.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float))
+        if (!targets->scene.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float))
             return false;
         const auto* observer = view->getObserver();
         float faintest = simulation->getFaintestVisible();
@@ -231,20 +230,27 @@ bool CoreRenderer::render(const WindowMetrics& metrics, std::string& error)
         impl.statistics.globulars += impl.scene.visibleGlobularCount();
         impl.statistics.nebulae += impl.scene.visibleNebulaCount();
         impl.statistics.orbits += impl.scene.visibleOrbitCount();
-        auto mappingEncoder = impl.context.device().CreateCommandEncoder();
-        if (!impl.mapping.encode(mappingEncoder, targets->scene.colorView(), targets->display, display, error))
-            return false;
-        auto mappingCommands = mappingEncoder.Finish();
-        impl.context.queue().Submit(1, &mappingCommands);
-        if (!impl.scene.renderAnnotations(*observer, targets->scene, targets->display, error))
-            return false;
+        bool direct = display.curve == DisplayMapping::Curve::None && !impl.scene.hasAnnotations();
+        if (!direct)
+        {
+            if (!targets->display.resize(width, height, sceneSamples, error, wgpu::TextureFormat::RGBA16Float))
+                return false;
+            auto mappingEncoder = impl.context.device().CreateCommandEncoder();
+            if (!impl.mapping.encode(mappingEncoder, targets->scene.colorView(), targets->display, display, error))
+                return false;
+            auto mappingCommands = mappingEncoder.Finish();
+            impl.context.queue().Submit(1, &mappingCommands);
+            if (!impl.scene.renderAnnotations(*observer, targets->scene, targets->display, error))
+                return false;
+        }
         TextureBlitter::Region region{
             static_cast<unsigned int>(view->x * metrics.width),
             metrics.height - static_cast<unsigned int>(view->y * metrics.height) - height,
             width, height,
         };
         auto presentationEncoder = impl.context.device().CreateCommandEncoder();
-        if (!impl.presentation.encodeRegion(presentationEncoder, targets->display.colorView(), impl.output, region, error))
+        const auto& source = direct ? targets->scene.colorView() : targets->display.colorView();
+        if (!impl.presentation.encodeRegion(presentationEncoder, source, impl.output, region, error))
             return false;
         auto presentationCommands = presentationEncoder.Finish();
         impl.context.queue().Submit(1, &presentationCommands);

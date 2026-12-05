@@ -47,6 +47,7 @@
 #include <celengine/simulation.h>
 #include <celengine/solarsys.h>
 #include <celengine/stardbbuilder.h>
+#include <celengine/starcolors.h>
 #include <celengine/texmanager.h>
 #include <celengine/universe.h>
 #include <celengine/urlmanager.h>
@@ -66,6 +67,7 @@
 #include <celestia/viewmanager.h>
 #include <celmodel/model.h>
 #include <celrender/webgpu/blit.h>
+#include <celrender/webgpu/bodyparameters.h>
 #include <celrender/webgpu/atmosphere.h>
 #include <celrender/webgpu/catalogstars.h>
 #include <celrender/webgpu/context.h>
@@ -3509,6 +3511,8 @@ TEST_CASE("WebGPU planetshine lights the night side from an offscreen reflector"
     planets.finish();
     auto* body = fixture.universe.findPath("Fixture/Receiver", {}).body();
     REQUIRE(body != nullptr);
+    auto* reflector = fixture.universe.findPath("Fixture/Reflector", {}).body();
+    REQUIRE(reflector != nullptr);
     Observer observer(std::make_shared<celestia::engine::ObserverSettings>());
     observer.setFOV(0.2f);
     Eigen::Vector3d outward = Eigen::Vector3d::UnitX();
@@ -3522,6 +3526,18 @@ TEST_CASE("WebGPU planetshine lights the night side from an offscreen reflector"
     gpu::Scene::Options options;
     options.showStars = false;
     options.showPlanetPoints = false;
+    std::array<const Star*, 1> stars{ fixture.universe.findPath("Fixture", {}).star() };
+    REQUIRE(stars[0] != nullptr);
+    std::array<gpu::BodyPosition, 1> reflectors{
+        gpu::BodyPosition{ reflector, reflector->getPosition(observer.getTime()) }
+    };
+    ColorTemperatureTable colors(ColorTableType::Enhanced);
+    for (bool eligible : { true, false, true })
+    {
+        reflectors[0].illuminatesView = eligible;
+        auto lighting = gpu::bodyLighting(observer, *body, stars, reflectors, colors, 1, true, true);
+        CHECK(lighting.count == (eligible ? 2 : 1));
+    }
     gpu::RenderTarget target(*context);
     for (auto samples : { 1u, 4u })
     {
@@ -3595,6 +3611,65 @@ TEST_CASE("WebGPU physical atmospheres shade the surface and sky without GL stat
             CHECK(pixels[center + 2] == std::byte{ 0 });
             CHECK(pixels[sky + 2] == std::byte{ 0 });
             options.showAtmospheres = true;
+        }
+    }
+    CHECK(context->healthy());
+    CHECK(context->takeErrors().empty());
+}
+
+TEST_CASE("WebGPU background opaque geometry preserves analytic atmospheric clipping")
+{
+    PlanetFixture fixture;
+    fixture.universe.findPath("Fixture/Planet", {}).body()->setVisible(false);
+    SolarSystemsBuilder planets(fixture.universe, fixture.geometry, fixture.textures,
+                                *fixture.universe.getUrlManager());
+    std::istringstream input(R"ssc(
+        "Air" "Fixture" { Radius 1000 Color [0 0 0] FixedPosition [1 0 0] }
+        "Background" "Fixture" { Radius 500 FixedPosition [1.0001 0 0] }
+    )ssc");
+    REQUIRE(planets.parseSsc(input, {}));
+    planets.finish();
+    auto* body = fixture.universe.findPath("Fixture/Air", {}).body();
+    auto* background = fixture.universe.findPath("Fixture/Background", {}).body();
+    REQUIRE(body != nullptr);
+    REQUIRE(background != nullptr);
+    auto atmosphere = std::make_unique<Atmosphere>();
+    atmosphere->mieScaleHeight = 100;
+    atmosphere->mieCoeff = 0.0001f;
+    atmosphere->rayleighCoeff = Eigen::Vector3f(0.0001f, 0.0003f, 0.001f);
+    GetBodyFeaturesManager()->setAtmosphere(body, std::move(atmosphere));
+    Observer observer(std::make_shared<celestia::engine::ObserverSettings>());
+    observer.setFOV(std::numbers::pi_v<float> / 4.0f);
+    observer.setPosition(body->getPosition(observer.getTime()).offsetKm(Eigen::Vector3d(-6000, 0, 0)));
+    observer.setOrientation(Eigen::Quaterniond::FromTwoVectors(-Eigen::Vector3d::UnitX(),
+                                                              Eigen::Vector3d::UnitZ()));
+    std::string error;
+    auto context = gpu::Context::create({}, error);
+    INFO(error);
+    REQUIRE(context != nullptr);
+    gpu::Scene scene(*context);
+    gpu::Scene::Options options;
+    options.showStars = false;
+    options.showPlanetshine = false;
+    options.showPlanetPoints = false;
+    gpu::RenderTarget target(*context);
+    for (auto samples : { 1u, 4u })
+    {
+        CAPTURE(samples);
+        REQUIRE(target.resize(65, 65, samples, error));
+        std::vector<std::byte> reference;
+        for (bool visible : { false, true, false })
+        {
+            CAPTURE(visible);
+            background->setVisible(visible);
+            REQUIRE(scene.render(observer, fixture.universe, fixture.textures, options, target, error));
+            CHECK(scene.visibleBodyCount() == (visible ? 2 : 1));
+            std::vector<std::byte> pixels;
+            REQUIRE(target.readPixels(pixels, error));
+            if (reference.empty())
+                reference = pixels;
+            else
+                CHECK(std::ranges::equal(pixels, reference));
         }
     }
     CHECK(context->healthy());

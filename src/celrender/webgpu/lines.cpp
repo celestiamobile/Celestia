@@ -131,16 +131,16 @@ LinePipeline::draw(const wgpu::RenderPassEncoder& pass, std::span<const LineSegm
     if (lines.empty())
         return true;
     Uniforms uniforms{ parameters.clipFromWorld, parameters.viewport, parameters.width };
-    auto uniformBuffer = uploadBuffer(m_context, std::as_bytes(std::span(&uniforms, 1)),
-                                      wgpu::BufferUsage::Uniform, error);
-    if (uniformBuffer == nullptr)
+    auto uniformBuffer = uploadUniforms(m_context, std::as_bytes(std::span(&uniforms, 1)), error);
+    if (uniformBuffer.buffer == nullptr)
         return false;
-    auto instanceBuffer = uploadBuffer(m_context, std::as_bytes(lines), wgpu::BufferUsage::Vertex, error);
-    if (instanceBuffer == nullptr)
+    auto instanceBuffer = uploadVertices(m_context, std::as_bytes(lines), error);
+    if (instanceBuffer.buffer == nullptr)
         return false;
     wgpu::BindGroupEntry entry;
     entry.binding = 0;
-    entry.buffer = uniformBuffer;
+    entry.buffer = uniformBuffer.buffer;
+    entry.offset = uniformBuffer.offset;
     entry.size = sizeof(Uniforms);
     wgpu::BindGroupDescriptor descriptor;
     descriptor.layout = m_pipeline.GetBindGroupLayout(0);
@@ -149,7 +149,7 @@ LinePipeline::draw(const wgpu::RenderPassEncoder& pass, std::span<const LineSegm
     auto group = m_context.device().CreateBindGroup(&descriptor);
     pass.SetPipeline(m_pipeline);
     pass.SetBindGroup(0, group);
-    pass.SetVertexBuffer(0, instanceBuffer);
+    pass.SetVertexBuffer(0, instanceBuffer.buffer, instanceBuffer.offset, lines.size_bytes());
     pass.Draw(6, static_cast<std::uint32_t>(lines.size()));
     if (!m_context.healthy())
     {

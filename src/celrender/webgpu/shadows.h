@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 
 namespace celestia::render::webgpu
 {
@@ -24,6 +25,14 @@ struct EclipseShadow
 struct EclipseShadows
 {
     std::array<EclipseShadow, 4> shadows;
+
+    std::uint32_t activeSpan() const
+    {
+        for (auto count = shadows.size(); count > 0; --count)
+            if (shadows[count - 1].falloffDepth[1] > 0)
+                return static_cast<std::uint32_t>(count);
+        return 0;
+    }
 
     bool valid() const
     {

@@ -8,6 +8,9 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+
+#include <webgpu/webgpu_cpp.h>
 
 #include "shadows.h"
 
@@ -33,5 +36,12 @@ struct ScatteringParameters
 };
 
 static_assert(sizeof(ScatteringParameters) == 2800);
+
+struct ScatteringSpecialization
+{
+    explicit ScatteringSpecialization(const ScatteringParameters&);
+    std::uint32_t key;
+    std::array<wgpu::ConstantEntry, 9> constants;
+};
 
 } // namespace celestia::render::webgpu

@@ -59,6 +59,7 @@ public:
     bool render(const Observer&, std::span<const engine::DepthBufferPartition>, const RenderTarget& depth,
                  const RenderTarget& display, std::string& error);
     std::optional<float> nearestZ() const;
+    bool empty() const;
     std::size_t count() const;
     std::size_t markerCount() const;
     std::size_t skyLabelCount() const;

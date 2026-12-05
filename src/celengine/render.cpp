@@ -118,11 +118,11 @@ static constexpr int REF_DISTANCE_TO_SCREEN  = 400; //[mm]
 
 // Contribution from planetshine beyond this distance (in units of object radius)
 // is considered insignificant.
-static constexpr float PLANETSHINE_DISTANCE_LIMIT_FACTOR = 100.0f;
+static constexpr float PLANETSHINE_DISTANCE_LIMIT_FACTOR = celestia::engine::PlanetshineDistanceLimitFactor;
 
 // Planetshine from objects less than this pixel size is treated as insignificant
 // and will be ignored.
-static constexpr float PLANETSHINE_PIXEL_SIZE_LIMIT      =   0.1f;
+static constexpr float PLANETSHINE_PIXEL_SIZE_LIMIT = celestia::engine::PlanetshinePixelSizeLimit;
 
 // Fractional pixel offset used when rendering text as texture mapped
 // quads to ensure consistent mapping of texels to pixels.
@@ -3136,29 +3136,21 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
         if (body->isSecondaryIlluminator())
         {
             float influenceRadius = body->getBoundingRadius() + (body->getRadius() * PLANETSHINE_DISTANCE_LIMIT_FACTOR);
-            if (dist_vn > -influenceRadius)
+            if (celestia::engine::lightInfluenceIntersectsView(
+                    dist_vn, toViewNormal.squaredNorm(), influenceRadius, sinViewAngle, invCosViewAngle))
             {
-                double maxPerpDist = (influenceRadius + dist_vn * sinViewAngle) * invCosViewAngle;
-                double perpDistSq = toViewNormal.squaredNorm();
-                if (perpDistSq < maxPerpDist * maxPerpDist)
+                if ((body->getRadius() / (float) pos_v.norm()) / pixelSize > PLANETSHINE_PIXEL_SIZE_LIMIT)
                 {
-                    if ((body->getRadius() / (float) pos_v.norm()) / pixelSize > PLANETSHINE_PIXEL_SIZE_LIMIT)
-                    {
-                        // add to planetshine list if larger than 1/10 pixel
+                    // add to planetshine list if larger than 1/10 pixel
 #if DEBUG_SECONDARY_ILLUMINATION
-                        clog << "Planetshine: " << body->getName()
-                             << ", " << body->getRadius() / (float) pos_v.length() / pixelSize << endl;
+                    clog << "Planetshine: " << body->getName()
+                         << ", " << body->getRadius() / (float) pos_v.length() / pixelSize << endl;
 #endif
-                        SecondaryIlluminator illum;
-                        illum.body = body;
-                        illum.position_v = pos_v;
-                        illum.radius = body->getRadius();
-                        secondaryIlluminators.push_back(illum);
-                    }
-                }
-                else
-                {
-                    viewConeTestFailed = influenceRadius > cullingRadius;
+                    SecondaryIlluminator illum;
+                    illum.body = body;
+                    illum.position_v = pos_v;
+                    illum.radius = body->getRadius();
+                    secondaryIlluminators.push_back(illum);
                 }
             }
             else

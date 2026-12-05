@@ -15,7 +15,7 @@ struct Parameters {
     psfA: f32,
     psfB: f32,
     minimumRadiance: f32,
-    padding: f32,
+    shellRadius: f32,
 }
 
 @group(0) @binding(0) var<uniform> parameters: Parameters;
@@ -62,7 +62,11 @@ fn vs(@builtin(vertex_index) vertexIndex: u32,
         }
     }
 
-    var clip = parameters.clipFromWorld * vec4f(position, 1);
+    var worldPosition = position;
+    if parameters.shellRadius > 0.0 {
+        worldPosition *= parameters.shellRadius * inverseSqrt(max(dot(position, position), 1e-20));
+    }
+    var clip = parameters.clipFromWorld * vec4f(worldPosition, 1);
     clip.z = 0.5 * (clip.z + clip.w);
     clip = vec4f(clip.xy + corners[vertexIndex] * radius * parameters.pointScale *
                  2.0 / parameters.viewport * clip.w, clip.zw);

@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -134,8 +135,18 @@ public:
               const Maps* = nullptr) const;
 
 private:
+    wgpu::RenderPipeline createPipeline(const Options&,
+                                       std::span<const wgpu::ConstantEntry> vertexConstants,
+                                       std::span<const wgpu::ConstantEntry> fragmentConstants) const;
     Context& m_context;
+    Options m_options;
+    wgpu::ShaderModule m_shader;
+    wgpu::BindGroupLayout m_bindGroupLayout;
+    wgpu::PipelineLayout m_pipelineLayout;
+    mutable wgpu::BindGroup m_bindGroup;
+    mutable std::array<const void*, 22> m_bindGroupResources{};
     wgpu::RenderPipeline m_pipeline;
+    mutable std::unordered_map<std::uint64_t, wgpu::RenderPipeline> m_materialPipelines;
     wgpu::Buffer m_emptyVirtualMapping;
     wgpu::PrimitiveTopology m_topology{ wgpu::PrimitiveTopology::TriangleList };
 };

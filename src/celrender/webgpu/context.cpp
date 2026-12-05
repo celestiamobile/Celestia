@@ -113,6 +113,12 @@ Context::create(const Options& options, std::string& error)
 
     wgpu::DeviceDescriptor descriptor;
     descriptor.label = "Celestia WebGPU";
+    const char* dumpShaders = "dump_shaders";
+    wgpu::DawnTogglesDescriptor toggles;
+    toggles.enabledToggleCount = 1;
+    toggles.enabledToggles = &dumpShaders;
+    if (options.dumpShaders)
+        descriptor.nextInChain = &toggles;
     std::vector<wgpu::FeatureName> features;
     if (options.enableBCCompression && context->m_adapter.HasFeature(wgpu::FeatureName::TextureCompressionBC))
         features.push_back(wgpu::FeatureName::TextureCompressionBC);
@@ -156,6 +162,11 @@ Context::create(const Options& options, std::string& error)
         return nullptr;
     }
     context->m_device = std::move(deviceResult->value);
+    if (options.dumpShaders)
+        context->m_device.SetLoggingCallback([](wgpu::LoggingType, wgpu::StringView message)
+        {
+            std::fprintf(stderr, "%s\n", messageText(message).c_str());
+        });
     context->m_queue = context->m_device.GetQueue();
     if (context->m_device.GetLimits(&context->m_limits) != wgpu::Status::Success)
     {

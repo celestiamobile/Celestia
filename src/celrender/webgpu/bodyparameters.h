@@ -12,6 +12,8 @@
 
 #include <Eigen/Core>
 
+#include <celengine/univcoord.h>
+
 #include "ellipsoid.h"
 #include "mesh.h"
 
@@ -38,8 +40,15 @@ struct BodyLighting
     float ambientLight{ 0 };
 };
 
+struct BodyPosition
+{
+    const Body* body;
+    UniversalCoord position;
+    bool illuminatesView{ true };
+};
+
 BodyLighting bodyLighting(const Observer&, const Body&, std::span<const Star* const>,
-                          std::span<const Body* const>, const ColorTemperatureTable&,
+                          std::span<const BodyPosition>, const ColorTemperatureTable&,
                           float tintSaturation, bool planetshine, bool eclipses);
 bool bodyParameters(const Observer&, const Body&, bool normalizedGeometry,
                      const EllipsoidRenderer::DepthInterval&, float aspectRatio,

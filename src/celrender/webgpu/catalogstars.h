@@ -11,6 +11,7 @@
 #include <memory>
 #include <string>
 #include <span>
+#include <webgpu/webgpu_cpp.h>
 #include <celengine/skylabels.h>
 #include <celengine/renderflags.h>
 #include <celengine/starcolors.h>
@@ -54,7 +55,8 @@ public:
     CatalogStars& operator=(const CatalogStars&) = delete;
 
     bool render(const Observer&, const StarDatabase&, const Options&, RenderTarget&, std::string& error,
-                std::span<const Star* const> excluded = {}, bool clear = true, bool collectLabels = false);
+                std::span<const Star* const> excluded = {}, bool clear = true, bool collectLabels = false,
+                const wgpu::RenderPassEncoder& passOverride = nullptr);
     std::size_t visibleStarCount() const;
     std::span<const engine::StarLabelCandidate> labelCandidates() const;
 

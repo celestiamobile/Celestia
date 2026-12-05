@@ -86,7 +86,7 @@ RenderTarget::resize(std::uint32_t width, std::uint32_t height, std::uint32_t sa
 wgpu::RenderPassEncoder
 RenderTarget::beginPass(const wgpu::CommandEncoder& encoder, const wgpu::Color& clear,
                         bool clearAttachments, bool clearDepth, bool attachDepth,
-                        const wgpu::TextureView& depthOverride) const
+                        const wgpu::TextureView& depthOverride, bool readOnlyDepth) const
 {
     wgpu::RenderPassColorAttachment color;
     color.view = m_samples > 1 ? m_multisampleView : m_colorView;
@@ -96,8 +96,10 @@ RenderTarget::beginPass(const wgpu::CommandEncoder& encoder, const wgpu::Color& 
     color.clearValue = clear;
     wgpu::RenderPassDepthStencilAttachment depth;
     depth.view = depthOverride != nullptr ? depthOverride : m_depthView;
-    depth.depthLoadOp = clearAttachments || clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
-    depth.depthStoreOp = wgpu::StoreOp::Store;
+    depth.depthReadOnly = readOnlyDepth;
+    depth.depthLoadOp = readOnlyDepth ? wgpu::LoadOp::Undefined :
+                        clearAttachments || clearDepth ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+    depth.depthStoreOp = readOnlyDepth ? wgpu::StoreOp::Undefined : wgpu::StoreOp::Store;
     depth.depthClearValue = 1.0f;
     wgpu::RenderPassDescriptor descriptor;
     descriptor.label = "Celestia scene";

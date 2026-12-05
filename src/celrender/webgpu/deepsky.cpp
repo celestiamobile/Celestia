@@ -316,7 +316,7 @@ std::span<const engine::DeepSkyLabelCandidate> DeepSky::labelCandidates() const 
 bool
 DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Options& options,
                 const RenderTarget& target, std::string& error, bool clear, const NebulaDraw& drawNebula,
-                bool collectLabels)
+                bool collectLabels, const wgpu::RenderPassEncoder& passOverride)
 {
     error.clear();
     auto& impl = *m_impl;
@@ -353,8 +353,13 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         return false;
     if (empty && !clear)
         return true;
-    auto encoder = impl.context.device().CreateCommandEncoder();
-    auto pass = target.beginPass(encoder, { 0, 0, 0, 1 }, clear);
+    auto encoder = passOverride == nullptr ? impl.context.device().CreateCommandEncoder() : nullptr;
+    auto pass = passOverride != nullptr ? passOverride : target.beginPass(encoder, { 0, 0, 0, 1 }, clear);
+    auto endPass = [&]
+    {
+        if (passOverride == nullptr)
+            pass.End();
+    };
     float pixelSize = 2 * std::tan(fov * 0.5f) / target.height();
     for (const auto& object : impl.galaxies)
     {
@@ -363,7 +368,7 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         if (!std::isfinite(radius) || radius <= 0 || !std::isfinite(galaxy.getDetail()) ||
             !object.relative.allFinite())
         {
-            pass.End();
+            endPass();
             error = "Invalid WebGPU galaxy radius, detail, or position.";
             return false;
         }
@@ -374,7 +379,7 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         const auto* batch = impl.findForm(galaxy.getFormId(), error);
         if (batch == nullptr)
         {
-            pass.End();
+            endPass();
             return false;
         }
         auto count = galaxyPointCount(batch->size(), galaxy.getDetail(), featureRatio);
@@ -405,7 +410,7 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         parameters.sprite = { 2, brightness, 0.1f, 1.0f / radius };
         if (!impl.pipeline.draw(pass, *batch, static_cast<std::uint32_t>(count), *impl.mask, parameters, error))
         {
-            pass.End();
+            endPass();
             return false;
         }
         ++impl.visible;
@@ -414,13 +419,13 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
     {
         if (!impl.renderGlobular(object, observer, target, pass, pixelSize, error))
         {
-            pass.End();
+            endPass();
             return false;
         }
     }
     if (!impl.nebulae.empty() && !drawNebula)
     {
-        pass.End();
+        endPass();
         error = "No model renderer is available for WebGPU nebulae.";
         return false;
     }
@@ -435,14 +440,17 @@ DeepSky::render(const Observer& observer, const DSODatabase& catalog, const Opti
         if (!drawNebula(static_cast<const Nebula&>(*object.source), object.relative,
                         object.surfaceDistance, pass, error))
         {
-            pass.End();
+            endPass();
             return false;
         }
         ++impl.visibleNebulae;
     }
-    pass.End();
-    auto commands = encoder.Finish();
-    impl.context.queue().Submit(1, &commands);
+    endPass();
+    if (passOverride == nullptr)
+    {
+        auto commands = encoder.Finish();
+        impl.context.queue().Submit(1, &commands);
+    }
     if (!impl.context.healthy())
     {
         error = "WebGPU deep-sky rendering failed.";

@@ -7,7 +7,9 @@
 
 #include "buffer.h"
 
+#include <algorithm>
 #include <cstring>
+#include <utility>
 
 #include "context.h"
 
@@ -45,6 +47,129 @@ uploadBuffer(Context& context, std::span<const std::byte> data, wgpu::BufferUsag
         return nullptr;
     }
     return buffer;
+}
+
+UniformArena::UniformArena(Context& context) :
+    m_context(context), m_previous(context.m_uniformArena)
+{
+    context.m_uniformArena = this;
+}
+
+UniformArena::~UniformArena()
+{
+    finish();
+}
+
+void
+UniformArena::finish()
+{
+    if (m_finished)
+        return;
+    for (auto& chunk : m_chunks)
+        m_context.queue().WriteBuffer(chunk.buffer, 0, chunk.data.data(), chunk.used);
+    m_context.m_uniformArena = m_previous;
+    m_finished = true;
+}
+
+bool
+UniformArena::submit(const wgpu::CommandBuffer& commands, std::string& error)
+{
+    error.clear();
+    if (m_submitted || commands == nullptr || !m_context.healthy())
+    {
+        error = "Cannot submit a reused WebGPU uniform arena, invalid commands, or unhealthy device.";
+        return false;
+    }
+    finish();
+    m_context.queue().Submit(1, &commands);
+    // Queue writes for later arenas follow this submission, including with frames in flight.
+    for (auto& chunk : m_chunks)
+    {
+        if (chunk.data.size() <= 1048576 && m_context.m_uploadBuffers.size() < 16)
+            m_context.m_uploadBuffers.emplace_back(std::move(chunk.buffer), std::move(chunk.data));
+    }
+    m_chunks.clear();
+    m_submitted = true;
+    return true;
+}
+
+BufferSlice
+UniformArena::upload(std::span<const std::byte> data, std::string& error)
+{
+    return allocate(data, m_context.limits().maxUniformBufferBindingSize, error);
+}
+
+BufferSlice
+UniformArena::uploadVertices(std::span<const std::byte> data, std::string& error)
+{
+    return allocate(data, m_context.limits().maxBufferSize, error);
+}
+
+BufferSlice
+UniformArena::allocate(std::span<const std::byte> data, std::uint64_t limit, std::string& error)
+{
+    error.clear();
+    if (m_finished || data.empty() || data.size() % 4 != 0 ||
+        data.size() > limit || !m_context.healthy())
+    {
+        error = "Invalid WebGPU uniform arena upload or unhealthy device.";
+        return {};
+    }
+    std::uint64_t alignment = m_context.limits().minUniformBufferOffsetAlignment;
+    std::uint64_t size = (data.size() + alignment - 1) / alignment * alignment;
+    if (size > m_context.limits().maxBufferSize)
+    {
+        error = "Aligned WebGPU arena upload exceeds the device buffer limit.";
+        return {};
+    }
+    if (m_chunks.empty() || size > m_chunks.back().data.size() - m_chunks.back().used)
+    {
+        auto& available = m_context.m_uploadBuffers;
+        auto recycled = std::find_if(available.begin(), available.end(),
+                                     [size](const auto& chunk) { return chunk.second.size() >= size; });
+        if (recycled != available.end())
+        {
+            m_chunks.push_back({ std::move(recycled->first), std::move(recycled->second) });
+            available.erase(recycled);
+        }
+        else
+        {
+            wgpu::BufferDescriptor descriptor;
+            descriptor.label = "Celestia command upload arena";
+            descriptor.size = std::min<std::uint64_t>((size + 65535) / 65536 * 65536,
+                                                       m_context.limits().maxBufferSize);
+            descriptor.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::Vertex |
+                wgpu::BufferUsage::CopyDst;
+            auto buffer = m_context.device().CreateBuffer(&descriptor);
+            if (buffer == nullptr || !m_context.healthy())
+            {
+                error = "Could not create the WebGPU uniform arena.";
+                return {};
+            }
+            m_chunks.push_back({ std::move(buffer), std::vector<std::byte>(descriptor.size) });
+        }
+    }
+    auto& chunk = m_chunks.back();
+    auto offset = chunk.used;
+    std::memcpy(chunk.data.data() + offset, data.data(), data.size());
+    chunk.used += size;
+    return { chunk.buffer, offset };
+}
+
+BufferSlice
+uploadUniforms(Context& context, std::span<const std::byte> data, std::string& error)
+{
+    if (auto* arena = context.uniformArena(); arena != nullptr)
+        return arena->upload(data, error);
+    return { uploadBuffer(context, data, wgpu::BufferUsage::Uniform, error), 0 };
+}
+
+BufferSlice
+uploadVertices(Context& context, std::span<const std::byte> data, std::string& error)
+{
+    if (auto* arena = context.uniformArena(); arena != nullptr)
+        return arena->uploadVertices(data, error);
+    return { uploadBuffer(context, data, wgpu::BufferUsage::Vertex, error), 0 };
 }
 
 } // namespace celestia::render::webgpu

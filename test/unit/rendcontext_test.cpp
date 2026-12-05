@@ -94,6 +94,19 @@ public:
 
 } // namespace
 
+TEST_CASE("Planetshine influence cones retain offscreen lights but reject distant sources")
+{
+    using celestia::engine::lightInfluenceIntersectsView;
+    constexpr double sinAngle = 0.6;
+    constexpr double invCosAngle = 1.25;
+    CHECK(lightInfluenceIntersectsView(100, 100 * 100, 100, sinAngle, invCosAngle));
+    CHECK_FALSE(lightInfluenceIntersectsView(100, 201 * 201, 100, sinAngle, invCosAngle));
+    CHECK(lightInfluenceIntersectsView(-99, 0, 100, sinAngle, invCosAngle));
+    CHECK_FALSE(lightInfluenceIntersectsView(-100, 0, 100, sinAngle, invCosAngle));
+    CHECK_FALSE(lightInfluenceIntersectsView(-101, 0, 100, sinAngle, invCosAngle));
+    CHECK_FALSE(lightInfluenceIntersectsView(100, 200 * 200, 100, sinAngle, invCosAngle));
+}
+
 TEST_CASE("Shared orbit curves retain double precision time clipping and per-vertex fading")
 {
     CurveSink sink;

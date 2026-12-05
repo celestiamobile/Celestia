@@ -129,21 +129,21 @@ namespace
 
 void
 eclipseParametersForLight(const Observer& observer, const Body& receiver,
-                          std::span<const Body* const> casters,
+                          const UniversalCoord& position, std::span<const BodyPosition> casters,
                           const Eigen::Vector3d& lightPosition, double sunSize, EclipseShadows& result)
 {
     result = {};
-    auto position = receiver.getPosition(observer.getTime());
     if (!std::isfinite(sunSize) || sunSize <= 0 || receiver.getRadius() <= 0)
         return;
     double receiverRadius = receiver.getRadius();
     std::size_t count = 0;
-    for (const auto* caster : casters)
+    for (const auto& state : casters)
     {
+        const auto* caster = state.body;
         if (caster == &receiver || !caster->isEllipsoid() ||
             caster->getRadius() < receiverRadius * 0.005)
             continue;
-        Eigen::Vector3d relative = caster->getPosition(observer.getTime()).offsetFromKm(position);
+        Eigen::Vector3d relative = state.position.offsetFromKm(position);
         double distance = relative.norm() - receiverRadius;
         if (distance <= 0 || !std::isfinite(distance))
             continue;
@@ -161,7 +161,7 @@ eclipseParametersForLight(const Observer& observer, const Body& receiver,
         Eigen::Vector3f u = viewDirection.unitOrthogonal();
         Eigen::Vector3f v = u.cross(viewDirection);
         Eigen::Vector3f center = (observer.getOrientation() *
-            caster->getPosition(observer.getTime()).offsetFromKm(observer.getPosition()) /
+            state.position.offsetFromKm(observer.getPosition()) /
             receiverRadius).cast<float>();
         Eigen::Vector3f s = u * static_cast<float>(0.5 * receiverRadius / penumbra);
         Eigen::Vector3f t = v * static_cast<float>(0.5 * receiverRadius / penumbra);
@@ -186,14 +186,19 @@ eclipseParameters(const Observer& observer, const Body& receiver, std::span<cons
     const auto* star = system == nullptr ? nullptr : system->getStar();
     if (star == nullptr)
         return;
-    Eigen::Vector3d light = star->getPosition(observer.getTime())
-        .offsetFromKm(receiver.getPosition(observer.getTime()));
-    eclipseParametersForLight(observer, receiver, casters, light, star->getRadius() / light.norm(), result);
+    auto position = receiver.getPosition(observer.getTime());
+    Eigen::Vector3d light = star->getPosition(observer.getTime()).offsetFromKm(position);
+    std::vector<BodyPosition> positions;
+    positions.reserve(casters.size());
+    for (const auto* caster : casters)
+        positions.push_back({ caster, caster->getPosition(observer.getTime()) });
+    eclipseParametersForLight(observer, receiver, position, positions,
+                               light, star->getRadius() / light.norm(), result);
 }
 
 BodyLighting
 bodyLighting(const Observer& observer, const Body& body, std::span<const Star* const> stars,
-              std::span<const Body* const> bodies, const ColorTemperatureTable& colors,
+              std::span<const BodyPosition> bodies, const ColorTemperatureTable& colors,
               float saturation, bool planetshine, bool eclipses)
 {
     auto origin = body.getPosition(observer.getTime());
@@ -202,11 +207,12 @@ bodyLighting(const Observer& observer, const Body& body, std::span<const Star* c
     std::vector<SecondaryIlluminator> secondary;
     if (planetshine)
     {
-        for (const auto* reflector : bodies)
+        for (const auto& state : bodies)
         {
-            if (reflector == &body || !reflector->isSecondaryIlluminator())
+            const auto* reflector = state.body;
+            if (reflector == &body || !reflector->isSecondaryIlluminator() || !state.illuminatesView)
                 continue;
-            secondary.push_back({ reflector, reflector->getPosition(observer.getTime()).offsetFromKm(origin),
+            secondary.push_back({ reflector, state.position.offsetFromKm(origin),
                                   reflector->getRadius(), 0 });
         }
         engine::setupSecondaryLightSources(secondary, sources);
@@ -225,7 +231,7 @@ bodyLighting(const Observer& observer, const Body& body, std::span<const Star* c
         Eigen::Vector3f color = source.color.toVector3() * source.irradiance;
         destination.color = { color.x(), color.y(), color.z(), 0 };
         if (eclipses && source.castsShadows)
-            eclipseParametersForLight(observer, body, bodies, source.position,
+            eclipseParametersForLight(observer, body, origin, bodies, source.position,
                                        source.apparentSize, destination.eclipses);
     }
     return result;

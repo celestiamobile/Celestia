@@ -37,4 +37,37 @@ ScatteringParameters::valid() const
           integration[0] >= 1 && integration[0] <= 16));
 }
 
+ScatteringSpecialization::ScatteringSpecialization(const ScatteringParameters& parameters)
+{
+    bool enabled = parameters.radiusScaleHeights[0] != 0;
+    auto primaryEclipses = enabled ? parameters.eclipses.activeSpan() : 0u;
+    std::uint32_t otherEclipses = 0;
+    bool rings = enabled && parameters.rings.geometry[2] != 0;
+    auto lightCount = enabled ? static_cast<std::uint32_t>(parameters.integration[1]) : 0u;
+    for (std::uint32_t i = 0; i < lightCount; ++i)
+    {
+        otherEclipses = std::max(otherEclipses, parameters.additionalLights[i].eclipses.activeSpan());
+        rings |= parameters.additionalLights[i].rings.geometry[2] != 0;
+    }
+    bool separate = enabled && parameters.radiusScaleHeights[2] != parameters.radiusScaleHeights[3];
+    auto segments = enabled ? static_cast<std::uint32_t>(parameters.integration[0]) : 1u;
+    bool eclipses = primaryEclipses != 0 || otherEclipses != 0;
+    key = static_cast<std::uint32_t>(enabled) |
+        (static_cast<std::uint32_t>(eclipses) << 1) |
+        (static_cast<std::uint32_t>(rings) << 2) |
+        (static_cast<std::uint32_t>(separate) << 3) | (segments << 4) | (lightCount << 9) |
+        (primaryEclipses << 12) | (otherEclipses << 15);
+    constants = {
+        wgpu::ConstantEntry{ .key = "specializeAtmosphere", .value = 1 },
+        wgpu::ConstantEntry{ .key = "enableAtmosphere", .value = enabled ? 1.0 : 0.0 },
+        wgpu::ConstantEntry{ .key = "atmosphereEclipses", .value = eclipses ? 1.0 : 0.0 },
+        wgpu::ConstantEntry{ .key = "atmosphereRings", .value = rings ? 1.0 : 0.0 },
+        wgpu::ConstantEntry{ .key = "atmosphereSegments", .value = static_cast<double>(segments) },
+        wgpu::ConstantEntry{ .key = "atmosphereLightCount", .value = static_cast<double>(lightCount) },
+        wgpu::ConstantEntry{ .key = "separateAtmosphereHeights", .value = separate ? 1.0 : 0.0 },
+        wgpu::ConstantEntry{ .key = "atmospherePrimaryEclipses", .value = static_cast<double>(primaryEclipses) },
+        wgpu::ConstantEntry{ .key = "atmosphereOtherEclipses", .value = static_cast<double>(otherEclipses) },
+    };
+}
+
 } // namespace celestia::render::webgpu

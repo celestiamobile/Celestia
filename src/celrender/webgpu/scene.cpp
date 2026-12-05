@@ -21,6 +21,7 @@
 #include <celengine/atmosphere.h>
 #include <celengine/depthpartition.h>
 #include <celengine/frametree.h>
+#include <celengine/lightenv.h>
 #include <celengine/observer.h>
 #include <celengine/pointstarrenderer.h>
 #include <celengine/meshmanager.h>
@@ -39,6 +40,7 @@
 #include <celmodel/material.h>
 
 #include "context.h"
+#include "buffer.h"
 #include "bodyparameters.h"
 #include "ellipsoid.h"
 #include "rendertarget.h"
@@ -318,9 +320,29 @@ struct Scene::Impl
                model->draw(pass, target, *textures, paths, parameters, true, error);
     }
 
+    bool requiresAtmosphereDepth(const Body& body) const
+    {
+        if (body.getGeometry() != engine::GeometryHandle::Invalid ||
+            options.stars.style == StarStyle::ScaledDiscStars)
+            return true;
+        auto receiver = std::ranges::find_if(entries, [&](const auto& entry)
+        {
+            return entry.renderableType == RenderListEntry::RenderableBody && entry.body == &body;
+        });
+        if (receiver == entries.end())
+            return true;
+        return std::ranges::any_of(entries, [&](const auto& entry)
+        {
+            // Geometry wholly behind the atmosphere cannot truncate its optical path.
+            return entry.isOpaque && entry.nearZ > receiver->farZ &&
+                (entry.renderableType != RenderListEntry::RenderableBody || entry.body != &body);
+        });
+    }
+
     bool compositeAtmosphere(const Observer& observer, const Body& body, const engine::TexturePaths& paths,
                               const RenderTarget& target, std::span<const engine::DepthBufferPartition> partitions,
-                              const wgpu::CommandEncoder& encoder, std::string& error)
+                              const wgpu::CommandEncoder& encoder, const wgpu::RenderPassEncoder& pass,
+                              std::string& error)
     {
         LitMeshPipeline::Parameters parameters;
         EllipsoidRenderer::DepthInterval interval{ 1, 2 };
@@ -344,7 +366,7 @@ struct Scene::Impl
                 1.0f - static_cast<float>(i + 1) / count, 1.0f - static_cast<float>(i) / count });
         }
         return atmospheres.encode(encoder, target, scattering, observer.getFOV(), atmosphereDepths, error,
-                                   maps.ringShadow);
+                                   maps.ringShadow, pass, requiresAtmosphereDepth(body));
     }
 
     void collectStar(const Star& star, const Observer& observer,
@@ -403,10 +425,17 @@ struct Scene::Impl
                 });
             if (!body->hasVisibleGeometry() || !engine::isBodyVisible(body, options.bodyMask))
                 continue;
-            casters.push_back(body);
-            Eigen::Vector3d relative = body->getPosition(observer.getTime())
-                .offsetFromKm(observer.getPosition());
+            casters.push_back({ body, body->getPosition(observer.getTime()) });
+            const auto& position = casters.back().position;
+            Eigen::Vector3d relative = position.offsetFromKm(observer.getPosition());
             Eigen::Vector3d camera = observer.getOrientation() * relative;
+            float influenceRadius = body->getBoundingRadius() +
+                body->getRadius() * engine::PlanetshineDistanceLimitFactor;
+            casters.back().illuminatesView = body->isSecondaryIlluminator() &&
+                engine::lightInfluenceIntersectsView(-camera.z(), camera.head<2>().squaredNorm(),
+                    influenceRadius, sinViewAngle, invCosViewAngle) &&
+                (body->getRadius() / static_cast<float>(relative.norm())) / pixelSize >
+                    engine::PlanetshinePixelSizeLimit;
             if (options.showCometTails && body->getClassification() == BodyClassification::Comet)
             {
                 const auto* system = body->getSystem();
@@ -414,7 +443,7 @@ struct Scene::Impl
                 if (star != nullptr)
                 {
                     Eigen::Vector3f sun = star->getPosition(observer.getTime())
-                        .offsetFromKm(body->getPosition(observer.getTime())).cast<float>();
+                        .offsetFromKm(position).cast<float>();
                     float length = cometDustTailLength(sun.norm(), body->getRadius());
                     double bound = length * 1.1 + body->getRadius() * 100.0;
                     double distance = relative.norm();
@@ -475,8 +504,7 @@ struct Scene::Impl
                 {
                     if (!star->getVisibility())
                         continue;
-                    Eigen::Vector3d sun = body->getPosition(observer.getTime())
-                        .offsetFromKm(star->getPosition(observer.getTime()));
+                    Eigen::Vector3d sun = position.offsetFromKm(star->getPosition(observer.getTime()));
                     irradiance = std::max(irradiance, body->getApparentIrradiance(
                         star->getLuminosity(), sun, relative));
                 }
@@ -521,7 +549,7 @@ struct Scene::Impl
     std::unordered_map<const Body*, BodyLighting> bodyLights;
     ColorTemperatureTable lightColors{ ColorTableType::SunWhite };
     std::vector<const Star*> nearStars;
-    std::vector<const Body*> casters;
+    std::vector<BodyPosition> casters;
     std::vector<const Body*> referenceBodies;
     std::vector<RenderListEntry> entries;
     std::vector<const RenderListEntry*> depthEntries;
@@ -533,6 +561,8 @@ struct Scene::Impl
     std::size_t globularCount{ 0 };
     std::size_t nebulaCount{ 0 };
     std::uint64_t frame{ 0 };
+    double sinViewAngle{ 0 };
+    double invCosViewAngle{ 1 };
     Options options;
 };
 
@@ -607,6 +637,10 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
     float aspect = static_cast<float>(target.width()) / static_cast<float>(target.height());
     math::InfiniteFrustum frustum(fov, aspect, 0.001f);
     double pixelSize = 2.0 * std::tan(fov * 0.5) / target.height();
+    double halfHeight = std::tan(fov * 0.5);
+    double halfWidth = halfHeight * aspect;
+    impl.invCosViewAngle = std::sqrt(1.0 + halfHeight * halfHeight + halfWidth * halfWidth);
+    impl.sinViewAngle = std::sqrt(1.0 - 1.0 / (impl.invCosViewAngle * impl.invCosViewAngle));
     const auto* catalog = universe.getStarCatalog();
     if (options.showStars && catalog == nullptr)
     {
@@ -654,6 +688,9 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
                                               RenderLabels::NebulaLabels | RenderLabels::OpenClusterLabels);
     bool deepSky = dsoCatalog != nullptr &&
         (options.deepSky.showGalaxies || options.deepSky.showGlobulars || options.deepSky.showNebulae || dsoLabels);
+    auto skyEncoder = impl.context.device().CreateCommandEncoder();
+    UniformArena skyUniforms(impl.context);
+    auto skyPass = target.beginPass(skyEncoder, { 0, 0, 0, 1 });
     if (deepSky)
     {
         auto drawNebula = [&](const Nebula& nebula, const Eigen::Vector3f& relative, double distance,
@@ -661,26 +698,31 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
         {
             return impl.drawNebula(observer, nebula, relative, distance, paths, target, pass, drawError);
         };
-        if (!impl.deepSky.render(observer, *dsoCatalog, deepSkyOptions, target, error, true, drawNebula, dsoLabels))
+        if (!impl.deepSky.render(observer, *dsoCatalog, deepSkyOptions, target, error,
+                                 true, drawNebula, dsoLabels, skyPass))
+        {
+            skyPass.End();
             return false;
+        }
         impl.galaxyCount = impl.deepSky.visibleGalaxyCount();
         impl.globularCount = impl.deepSky.visibleGlobularCount();
         impl.nebulaCount = impl.deepSky.visibleNebulaCount();
     }
     if (options.showStars)
     {
-        if (!impl.stars.render(observer, *catalog, starOptions, target, error, impl.nearStars, !deepSky, starLabels))
+        if (!impl.stars.render(observer, *catalog, starOptions, target, error,
+                               impl.nearStars, !deepSky, starLabels, skyPass))
+        {
+            skyPass.End();
             return false;
+        }
         impl.starCount += impl.stars.visibleStarCount();
     }
-    else if (!deepSky)
-    {
-        auto encoder = impl.context.device().CreateCommandEncoder();
-        auto pass = target.beginPass(encoder, { 0, 0, 0, 1 });
-        pass.End();
-        auto commands = encoder.Finish();
-        impl.context.queue().Submit(1, &commands);
-    }
+    skyPass.End();
+    skyUniforms.finish();
+    auto skyCommands = skyEncoder.Finish();
+    if (!skyUniforms.submit(skyCommands, error))
+        return false;
     if (!impl.skyLines.render(observer, universe, options.skyLines, target, error))
         return false;
     if (!impl.orbits.prepare(observer, universe, impl.nearStars, options.orbits, target, error))
@@ -709,7 +751,8 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
         impl.lightColors.setType(options.starColors);
     for (const auto& entry : impl.entries)
     {
-        if (entry.renderableType == RenderListEntry::RenderableBody && !impl.bodyLights.contains(entry.body))
+        if (entry.renderableType == RenderListEntry::RenderableBody && entry.discSizeInPixels > 1 &&
+            !impl.bodyLights.contains(entry.body))
         {
             impl.bodyLights.emplace(entry.body,
                 bodyLighting(observer, *entry.body, impl.nearStars, impl.casters, impl.lightColors,
@@ -724,7 +767,17 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
     auto partitions = engine::detail::buildDepthPartitions(
         impl.entries, nearestAnnotation, impl.orbits.farthestZ(), impl.depthEntries, impl.partitions);
     auto groups = engine::detail::partitionRenderList(impl.entries, partitions, impl.groups);
+    bool sceneDepthRequired = options.showAtmospheres &&
+        std::ranges::any_of(impl.entries, [&](const auto& entry)
+        {
+            if (entry.renderableType != RenderListEntry::RenderableBody || entry.discSizeInPixels <= 1)
+                return false;
+            const auto* atmosphere = GetBodyFeaturesManager()->getAtmosphere(entry.body);
+            return atmosphere != nullptr && atmosphere->mieScaleHeight > 0 &&
+                impl.requiresAtmosphereDepth(*entry.body);
+        });
     auto encoder = impl.context.device().CreateCommandEncoder();
+    UniformArena uniforms(impl.context);
     auto pass = target.beginPass(encoder, {}, false, true);
     for (std::size_t i = 0; i < partitions.size(); ++i)
     {
@@ -776,8 +829,11 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
             }
         }
     }
-    pass.End();
-    pass = target.beginPass(encoder, {}, false);
+    if (sceneDepthRequired)
+    {
+        pass.End();
+        pass = target.beginPass(encoder, {}, false, false, true, nullptr, true);
+    }
     for (std::size_t i = 0; i < partitions.size(); ++i)
     {
         float count = static_cast<float>(partitions.size());
@@ -827,13 +883,11 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
                 const auto* atmosphere = GetBodyFeaturesManager()->getAtmosphere(entry->body);
                 if (atmosphere != nullptr && atmosphere->mieScaleHeight > 0)
                 {
-                    pass.End();
-                    if (!impl.compositeAtmosphere(observer, *entry->body, paths, target, partitions, encoder, error))
+                    if (!impl.compositeAtmosphere(observer, *entry->body, paths, target, partitions, encoder, pass, error))
+                    {
+                        pass.End();
                         return false;
-                    pass = target.beginPass(encoder, {}, false);
-                    pass.SetViewport(0, 0, static_cast<float>(target.width()), static_cast<float>(target.height()),
-                                     1.0f - static_cast<float>(i + 1) / count,
-                                     1.0f - static_cast<float>(i) / count);
+                    }
                 }
             }
             if (entry->renderableType == RenderListEntry::RenderableStar)
@@ -907,8 +961,10 @@ Scene::render(const Observer& observer, const Universe& universe, const engine::
         }
     }
     pass.End();
+    uniforms.finish();
     auto commands = encoder.Finish();
-    impl.context.queue().Submit(1, &commands);
+    if (!uniforms.submit(commands, error))
+        return false;
     if (!impl.context.healthy())
     {
         error = "WebGPU reported an error while encoding the scene.";
@@ -933,6 +989,7 @@ std::size_t Scene::visibleNebulaCount() const
 }
 
 std::size_t Scene::visibleStarCount() const { return m_impl->starCount; }
+bool Scene::hasAnnotations() const { return !m_impl->annotations.empty(); }
 bool
 Scene::renderAnnotations(const Observer& observer, const RenderTarget& sceneDepth,
                           const RenderTarget& display, std::string& error)

@@ -99,6 +99,7 @@ public:
     std::size_t visibleSelectionCount() const;
     std::size_t visibleLocationLabelCount() const;
     std::size_t visibleReferenceMarkCount() const;
+    bool hasAnnotations() const;
 
 private:
     struct Impl;

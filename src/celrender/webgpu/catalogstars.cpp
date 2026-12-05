@@ -8,10 +8,13 @@
 #include "catalogstars.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <functional>
 #include <numbers>
 #include <vector>
-#include <unordered_set>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -39,14 +42,25 @@ namespace detail = celestia::engine::detail;
 
 struct CatalogStars::Impl : celestia::engine::StarHandler
 {
+    struct PsfColor
+    {
+        Color source;
+        Color normalized;
+        float greenScale{ 1 };
+    };
+
     explicit Impl(Context& value) : context(value), field(value), legacy(value) {}
 
     void process(const Star& star, float distance, float irradiance) override
     {
-        if (distance > options->distanceLimit || excluded.contains(&star))
+        if (distance > options->distanceLimit ||
+            std::binary_search(excluded.begin(), excluded.end(), &star, std::less<const Star*>{}))
             return;
         Eigen::Vector3f relative = (star.getPosition().cast<double>() - observerPosition).cast<float>();
-        if (distance < 1.0f || star.getOrbitalRadius() > 0.0f)
+        if (relative.dot(viewNormal) <= 0.0f && relative.x() * relative.x() >= 0.1f &&
+            star.getOrbitalRadius() <= 0.0f)
+            return;
+        if (distance < 1.0f || star.getOrbitalRadius() > distance * pixelSize)
         {
             relative = (-observer->getPosition().offsetFromKm(star.getPosition(observer->getTime())) *
                         astro::kilometersToLightYears(1.0)).cast<float>();
@@ -85,12 +99,16 @@ struct CatalogStars::Impl : celestia::engine::StarHandler
             return;
         if (collectLabels)
             labels.push_back({ &star, relative, irradiance });
-        float greenScale = 1.0f;
-        Color color = psfGreenNormalization(colors.lookupColor(star.getTemperature()), 0.1f, greenScale);
-        float peak = peakScale * dimmed * greenScale;
-        // The catalog pass is a background sky; nearby resolved objects will
-        // use the depth-partitioned mesh pass rather than this direction shell.
-        relative = relative.normalized() * 100.0f;
+        Color sourceColor = colors.lookupColor(star.getTemperature());
+        auto key = std::bit_cast<std::uint32_t>(sourceColor);
+        auto& cached = psfColors[(key * 2654435761u) >> 22];
+        if (cached.source != sourceColor)
+        {
+            cached.source = sourceColor;
+            cached.normalized = psfGreenNormalization(sourceColor, 0.1f, cached.greenScale);
+        }
+        Color color = cached.normalized;
+        float peak = peakScale * dimmed * cached.greenScale;
         StarInstance instance{
             { relative.x(), relative.y(), relative.z() },
             peak, { color.red(), color.green(), color.blue() },
@@ -109,18 +127,21 @@ struct CatalogStars::Impl : celestia::engine::StarHandler
     StarField field;
     LegacyStars legacy;
     ColorTemperatureTable colors{ ColorTableType::SunWhite };
+    std::array<PsfColor, 1024> psfColors;
     const Observer* observer{ nullptr };
     const Options* options{ nullptr };
     Eigen::Vector3d observerPosition;
+    Eigen::Vector3f viewNormal;
     std::vector<StarInstance> points;
     std::vector<StarInstance> glows;
     std::vector<SpriteInstance> legacyPoints, legacyGlows;
     detail::LegacyStarResponse response;
     std::vector<engine::StarLabelCandidate> labels;
     bool collectLabels{ false };
-    std::unordered_set<const Star*> excluded;
+    std::vector<const Star*> excluded;
     float peakScale{ 0.0f };
     float minimumIrradiance{ 0.0f };
+    float pixelSize{ 0.0f };
     std::uint32_t samples{ 0 };
     wgpu::TextureFormat format{ wgpu::TextureFormat::Undefined };
 };
@@ -161,7 +182,7 @@ float CatalogStars::Options::minimumIrradiance() const
 bool
 CatalogStars::render(const Observer& observer, const StarDatabase& catalog, const Options& options,
                       RenderTarget& target, std::string& error, std::span<const Star* const> excluded,
-                      bool clear, bool collectLabels)
+                      bool clear, bool collectLabels, const wgpu::RenderPassEncoder& passOverride)
 {
     error.clear();
     float fov = observer.getFOV();
@@ -183,6 +204,8 @@ CatalogStars::render(const Observer& observer, const StarDatabase& catalog, cons
     impl.observer = &observer;
     impl.options = &options;
     impl.observerPosition = observer.getPosition().toLy();
+    impl.viewNormal = observer.getOrientationf().conjugate() * -Eigen::Vector3f::UnitZ();
+    impl.pixelSize = 2.0f * std::tan(fov * 0.5f) / static_cast<float>(target.height());
     impl.points.clear();
     impl.glows.clear();
     impl.legacyPoints.clear();
@@ -192,8 +215,8 @@ CatalogStars::render(const Observer& observer, const StarDatabase& catalog, cons
         impl.colors.setType(options.colors);
     impl.labels.clear();
     impl.collectLabels = collectLabels;
-    impl.excluded.clear();
-    impl.excluded.insert(excluded.begin(), excluded.end());
+    impl.excluded.assign(excluded.begin(), excluded.end());
+    std::ranges::sort(impl.excluded, std::less<const Star*>{});
     impl.peakScale = detail::psfPeakRadianceScale(options.pointRadius, options.exposure, options.atmosphereBrightness);
     impl.minimumIrradiance = detail::psfMinimumIrradiance(
         impl.peakScale, astro::LOWEST_IRRADIATION_SRGB * options.dimClipFactor);
@@ -213,19 +236,26 @@ CatalogStars::render(const Observer& observer, const StarDatabase& catalog, cons
     parameters.pointScale = options.pointScale;
     parameters.optimization = options.optimization;
     parameters.minimumRadiance = astro::LOWEST_IRRADIATION_SRGB;
-    auto encoder = impl.context.device().CreateCommandEncoder();
-    auto pass = target.beginPass(encoder, { 0, 0, 0, 1 }, clear);
+    // Resolved nearby objects use the depth-partitioned geometry pass.
+    parameters.shellRadius = 100.0f;
+    auto encoder = passOverride == nullptr ? impl.context.device().CreateCommandEncoder() : nullptr;
+    auto pass = passOverride != nullptr ? passOverride : target.beginPass(encoder, { 0, 0, 0, 1 }, clear);
+    pass.SetViewport(0, 0, static_cast<float>(target.width()), static_cast<float>(target.height()), 0, 1);
     bool success = options.style == StarStyle::PointSpreadFunction
         ? impl.field.draw(pass, impl.points, parameters, StarField::Mode::Point, error)
         : impl.legacy.draw(pass, impl.legacyPoints, impl.legacyGlows, parameters.clipFromWorld,
                            options.style == StarStyle::PointStars, target, error);
     if (success && options.style == StarStyle::PointSpreadFunction && !impl.glows.empty())
         success = impl.field.draw(pass, impl.glows, parameters, StarField::Mode::Glow, error);
-    pass.End();
+    if (passOverride == nullptr)
+        pass.End();
     if (!success)
         return false;
-    auto commands = encoder.Finish();
-    impl.context.queue().Submit(1, &commands);
+    if (passOverride == nullptr)
+    {
+        auto commands = encoder.Finish();
+        impl.context.queue().Submit(1, &commands);
+    }
     return true;
 }
 

@@ -268,11 +268,35 @@ preloading, screenshots and FFmpeg capture. Resource uploads are budgeted once
 per window frame, including split views. It currently requires calibrated linear
 lighting; the legacy nonlinear option is unavailable. WebGPU scene MSAA supports
 1x and 4x.
-Atmospheric depth reconstruction uses per-sample rays at 4x MSAA and stops at
-the analytic body surface, avoiding artificial darkening from sample/triangle
-depth differences. When the adapter supports dual-source blending, atmospheric
+Atmospheric depth reconstruction uses per-sample rays at silhouettes and depth
+discontinuities at 4x MSAA, with pixel-rate integration in coherent interiors.
+Both paths stop at the analytic body surface, avoiding artificial darkening from
+sample/triangle depth differences. An isolated opaque ellipsoid can use analytic
+surface clipping without scene-depth reads; other opaque geometry, custom models
+and scaled-disc rendering retain depth reconstruction. Atmospheres share the
+transparent render pass with read-only scene depth when reconstruction is needed;
+otherwise opaque geometry, atmospheres and transparent geometry share a pass.
+When the adapter supports dual-source blending, atmospheric
 transmission and scattering compose in one pass without repeating the
 integration; other adapters retain the portable two-pass path.
+Material and scattering pipelines cache specializations for active maps, lighting,
+shadows, integration segments and scale heights without reducing rendering quality.
+Atmospheric lights share view-path optical columns and segment weights while
+retaining independent sun paths, phase functions and shadows.
+Scoped upload arenas retain independent aligned uniforms and transient star/line
+vertices. Queue-ordered writes flush before command submission; bounded buffers
+are recycled only after explicit submission, preserving in-flight draws and
+deferred independent uploads. Mesh materials share an explicit layout and reuse
+resource bindings with dynamic uniform offsets.
+Catalog stars use the GL screen-space orbital-precision threshold
+and project PSF directions onto their background shell in the vertex shader.
+PSF color normalization is cached by exact quantized input color.
+Body positions are refreshed once per scene frame and reused for offscreen
+eclipse casters and secondary illumination. Planetshine uses the shared GL
+influence-cone and minimum projected-size limits without excluding eclipse casters.
+Deep-sky objects
+and background stars share a pass, and identity display mapping is skipped when
+there are no post-map annotations.
 CMOD rendering preserves back-face culling, authored zero
 normals and diffuse-alpha specular masks.
 The native preview uses this same production bridge rather than a separate scene
@@ -404,6 +428,10 @@ By default this only captures images; it does not measure performance. Scenes
 include Earth exterior/close/night, Saturn, stars, M 31, M 13, Sun, ISS and Cassini
 (the spacecraft require the standard extras). Each run writes a PNG, settings
 JSON and log. Inspect representative images before benchmarking.
+Explicit diagnostic scenes `earth-surface`, `earth-no-clouds`,
+`earth-close-surface` and `earth-close-no-clouds` isolate material,
+atmospheric and cloud costs; they are not included in the default scene set.
+Set `CELESTIA_WEBGPU_DUMP_SHADERS=1` for native Dawn shader diagnostics, not timing runs.
 
 As the final validation step, add `--frames 240 --runs 3 --sizes 512 1536`.
 The default 180 warmup frames precede each measurement run. CSVs and
@@ -415,6 +443,11 @@ onscreen FPS or isolated GPU execution time. CPU measurements exclude resource
 workers and driver threads. Keep other GPU workloads closed during these checks.
 The summary records hardware, relevant build options and source provenance;
 all captures from a run use the same installed data directory.
+Use `--in-flight 3` in a separate run to measure bounded, steady-state frame
+throughput rather than serialized completion latency. GL uses completion fences
+and Dawn uses queue-completion futures with the same pipeline depth. The measured
+intervals exclude initial pipeline fill and final drain; they are neither input
+latency nor onscreen FPS. Metadata distinguishes the two measurement modes.
 
 ## Celestia Install instructions for Windows (Visual Studio Code)
 

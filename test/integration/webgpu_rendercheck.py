@@ -7,7 +7,7 @@
 # as published by the Free Software Foundation; either version 2
 # of the License, or (at your option) any later version.
 
-"""Run matched native macOS GL/Dawn captures and optional serialized timings."""
+"""Run matched native macOS GL/Dawn captures and optional latency/throughput timings."""
 
 import argparse
 import csv
@@ -21,6 +21,7 @@ from pathlib import Path
 
 SCENES = ("earth", "earth-close", "earth-night", "saturn", "stars",
           "m31", "m13", "sun", "iss", "cassini")
+DIAGNOSTIC_SCENES = ("earth-surface", "earth-no-clouds", "earth-close-surface", "earth-close-no-clouds")
 
 
 def percentile(values, fraction):
@@ -80,12 +81,14 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--scenes", nargs="+", choices=SCENES, default=SCENES)
+    parser.add_argument("--scenes", nargs="+", choices=SCENES + DIAGNOSTIC_SCENES, default=SCENES)
     parser.add_argument("--sizes", nargs="+", type=int, default=[512])
     parser.add_argument("--samples", nargs="+", type=int, choices=[1, 4], default=[4])
     parser.add_argument("--frames", type=int, default=0,
                         help="Measured frames per run; zero captures without benchmarking.")
     parser.add_argument("--warmup", type=int, default=180)
+    parser.add_argument("--in-flight", type=int, choices=range(1, 9), default=1,
+                        help="1 measures serialized completion; 2..8 measure steady-state frame intervals.")
     parser.add_argument("--runs", type=int,
                         help="Runs per configuration; default 1 for captures, 3 for timings.")
     args = parser.parse_args()
@@ -110,8 +113,12 @@ def main():
         "methodology": (
             "Separate processes, fixed J2000 (Cassini JD2453371.5), RNG seed 2026, "
             "identical camera/assets/settings, warmed caches, alternating backend order. "
-            "Serialized offscreen frame completion includes queue wait; excludes capture "
-            "readback and onscreen presentation. Not isolated GPU time or onscreen FPS. "
+            f"Frames in flight: {args.in_flight}. "
+            + ("Serialized offscreen frame completion includes queue wait. "
+               if args.in_flight == 1 else
+               "Steady-state offscreen frame intervals include queue waits, excluding initial "
+               "pipeline fill and final drain; not input latency. ")
+            + "Excludes capture readback and onscreen presentation. Not isolated GPU time or onscreen FPS. "
             "CPU time covers only the render thread, not workers or driver threads."
         ),
         "results": [],
@@ -126,7 +133,7 @@ def main():
                     for backend in order:
                         prefix = output / f"{backend}-{scene}-{size}-{samples}x-run{run + 1}"
                         command = [str(binary), backend, str(data), scene, str(prefix),
-                                   str(size), str(samples), str(args.frames), str(args.warmup)]
+                                   str(size), str(samples), str(args.frames), str(args.warmup), str(args.in_flight)]
                         with prefix.with_suffix(".log").open("w") as log:
                             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
                                                     check=False)
@@ -162,7 +169,8 @@ def main():
                             for run_rows in series
                         ]
                         mean = entry["timings_ms"][backend]["completed_ms"]["mean"]
-                        entry["timings_ms"][backend]["serialized_fps_from_mean"] = 1000 / mean
+                        key = "serialized_fps_from_mean" if args.in_flight == 1 else "steady_state_fps_from_mean"
+                        entry["timings_ms"][backend][key] = 1000 / mean
                     gl = entry["timings_ms"]["gl"]["completed_ms"]["p50"]
                     webgpu = entry["timings_ms"]["webgpu"]["completed_ms"]["p50"]
                     print(f"{scene:12} {size:4}px {samples}x: "

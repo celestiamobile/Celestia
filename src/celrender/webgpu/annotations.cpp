@@ -352,6 +352,7 @@ Annotations::render(const Observer& observer, std::span<const engine::DepthBuffe
 
 std::optional<float> Annotations::nearestZ() const { return m_impl->nearest; }
 std::size_t Annotations::count() const { return m_impl->bodyCount; }
+bool Annotations::empty() const { return m_impl->labels.empty() && !m_impl->pointer.has_value(); }
 std::size_t Annotations::markerCount() const { return m_impl->markersCount; }
 std::size_t Annotations::skyLabelCount() const { return m_impl->skyCount; }
 std::size_t Annotations::selectionCount() const { return m_impl->selectionCount; }

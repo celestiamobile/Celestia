@@ -11,7 +11,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -83,12 +85,18 @@ struct Scene
     std::string_view target;
     double distance;
     double time{ 2451545.0 };
+    bool atmospheres{ true };
+    bool clouds{ true };
 };
 
 constexpr std::array Scenes{
     Scene{ "earth", "Sol/Earth", 4 },
     Scene{ "earth-close", "Sol/Earth", 1.16 },
     Scene{ "earth-night", "Sol/Earth", -4 },
+    Scene{ "earth-surface", "Sol/Earth", 4, 2451545.0, false, false },
+    Scene{ "earth-no-clouds", "Sol/Earth", 4, 2451545.0, true, false },
+    Scene{ "earth-close-surface", "Sol/Earth", 1.16, 2451545.0, false, false },
+    Scene{ "earth-close-no-clouds", "Sol/Earth", 1.16, 2451545.0, true, false },
     Scene{ "saturn", "Sol/Saturn", 7 },
     Scene{ "stars", "", 0 },
     Scene{ "m31", "M 31", 4 },
@@ -128,20 +136,22 @@ double threadMilliseconds()
 
 int main(int argc, const char* argv[])
 {
-    unsigned int size = 512, samples = 4, frames = 0, warmup = 180;
-    if (argc < 5 || argc > 9 || (std::string_view(argv[1]) != "gl" && std::string_view(argv[1]) != "webgpu") ||
+    unsigned int size = 512, samples = 4, frames = 0, warmup = 180, inFlight = 1;
+    if (argc < 5 || argc > 10 || (std::string_view(argv[1]) != "gl" && std::string_view(argv[1]) != "webgpu") ||
         (argc > 5 && !integer(argv[5], 64, 4096, size)) ||
         (argc > 6 && (!integer(argv[6], 1, 4, samples) || (samples != 1 && samples != 4))) ||
         (argc > 7 && !integer(argv[7], 0, 100000, frames)) ||
-        (argc > 8 && !integer(argv[8], 1, 10000, warmup)))
+        (argc > 8 && !integer(argv[8], 1, 10000, warmup)) ||
+        (argc > 9 && !integer(argv[9], 1, 8, inFlight)))
     {
         std::fprintf(stderr, "Usage: %s gl|webgpu data-dir scene output-prefix [size=512] [scene-samples=4] "
-                     "[measured-frames=0] [warmup-frames=180]\n", argv[0]);
+                     "[measured-frames=0] [warmup-frames=180] [frames-in-flight=1]\n", argv[0]);
         return 1;
     }
     auto scene = std::ranges::find(Scenes, std::string_view(argv[3]), &Scene::name);
     if (scene == Scenes.end())
-        return failure("Unknown scene; use earth, earth-close, earth-night, saturn, stars, m31, m13, sun, iss or cassini.");
+        return failure("Unknown scene; use earth, earth-close, earth-night, earth-surface, earth-no-clouds, "
+                       "earth-close-surface, earth-close-no-clouds, saturn, stars, m31, m13, sun, iss or cassini.");
     std::error_code fileError;
     auto prefix = std::filesystem::absolute(argv[4], fileError);
     if (fileError)
@@ -157,7 +167,14 @@ int main(int argc, const char* argv[])
     std::string adapter;
     if (webgpu)
     {
-        context = gpu::Context::create({}, error);
+        gpu::Context::Options options;
+        if (const char* dump = std::getenv("CELESTIA_WEBGPU_DUMP_SHADERS"); dump != nullptr)
+        {
+            if (std::string_view(dump) != "0" && std::string_view(dump) != "1")
+                return failure("CELESTIA_WEBGPU_DUMP_SHADERS must be 0 or 1.");
+            options.dumpShaders = std::string_view(dump) == "1";
+        }
+        context = gpu::Context::create(options, error);
         if (context == nullptr)
             return failure(error);
         adapter = context->adapterName();
@@ -201,6 +218,11 @@ int main(int argc, const char* argv[])
     auto* settings = core.getRenderer();
     const auto& details = core.getConfig()->renderDetails;
     settings->setRenderFlags(RenderFlags::DefaultRenderFlags & ~RenderFlags::ShowAutoMag);
+    if (!scene->atmospheres)
+        settings->setRenderFlags(settings->getRenderFlags() & ~RenderFlags::ShowAtmospheres);
+    if (!scene->clouds)
+        settings->setRenderFlags(settings->getRenderFlags() &
+                                ~(RenderFlags::ShowCloudMaps | RenderFlags::ShowCloudShadows));
     settings->setLabelMode(RenderLabels::NoLabels);
     settings->setStarStyle(StarStyle::PointSpreadFunction);
     settings->setStarColorTable(ColorTableType::SunWhite);
@@ -309,6 +331,78 @@ int main(int argc, const char* argv[])
     std::ofstream measurements;
     if (frames > 0)
     {
+        struct Completion
+        {
+            bool success{ false };
+            std::string error;
+        };
+        struct PendingFrame
+        {
+            GLsync fence{ nullptr };
+            wgpu::Future future{};
+            std::shared_ptr<Completion> completion;
+        };
+        std::deque<PendingFrame> pending;
+        auto enqueue = [&]()
+        {
+            PendingFrame frame;
+            if (webgpu)
+            {
+                frame.completion = std::make_shared<Completion>();
+                frame.future = context->queue().OnSubmittedWorkDone(wgpu::CallbackMode::WaitAnyOnly,
+                    [result = frame.completion](wgpu::QueueWorkDoneStatus status, wgpu::StringView message)
+                    {
+                        result->success = status == wgpu::QueueWorkDoneStatus::Success;
+                        if (!result->success && message.data != nullptr)
+                            result->error.assign(message.data, message.length);
+                    });
+            }
+            else
+            {
+                frame.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                if (frame.fence == nullptr)
+                {
+                    error = "Could not create the GL frame completion fence.";
+                    return false;
+                }
+                glFlush();
+            }
+            pending.push_back(std::move(frame));
+            return true;
+        };
+        auto retire = [&]()
+        {
+            auto frame = std::move(pending.front());
+            pending.pop_front();
+            if (webgpu)
+            {
+                if (!context->wait(frame.future, error))
+                    return false;
+                if (!frame.completion->success)
+                {
+                    error = "WebGPU pipelined frame completion failed: " + frame.completion->error;
+                    return false;
+                }
+                auto errors = context->takeErrors();
+                if (!errors.empty())
+                {
+                    error = errors.front();
+                    return false;
+                }
+                return context->healthy();
+            }
+            auto status = glClientWaitSync(frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 30'000'000'000);
+            glDeleteSync(frame.fence);
+            if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
+            {
+                error = "GL pipelined frame completion failed or timed out.";
+                return false;
+            }
+            return true;
+        };
+        for (unsigned int frame = 1; frame < inFlight; ++frame)
+            if (!draw() || !enqueue())
+                return failure(error);
         measurements.open(prefix.string() + ".csv");
         if (!measurements)
             return failure("Could not create the timing CSV.");
@@ -322,7 +416,7 @@ int main(int argc, const char* argv[])
             if (!draw())
                 return failure(error);
             auto submitted = Clock::now();
-            if (!complete())
+            if (inFlight == 1 ? !complete() : (!enqueue() || !retire()))
                 return failure(error);
             auto completed = Clock::now();
             double cpuEnd = threadMilliseconds();
@@ -333,6 +427,9 @@ int main(int argc, const char* argv[])
         }
         if (!measurements)
             return failure("Could not write the timing CSV.");
+        while (!pending.empty())
+            if (!retire())
+                return failure(error);
     }
     if (!webgpu && !readback->bind())
         return failure("Could not bind the GL readback framebuffer.");
@@ -351,6 +448,7 @@ int main(int argc, const char* argv[])
              << ",\n  \"time\": " << std::setprecision(16) << scene->time
              << ",\n  \"fov_radians\": " << observer->getFOV()
              << ",\n  \"zoom\": " << observer->getZoom()
+             << ",\n  \"render_flags\": " << static_cast<std::uint64_t>(settings->getRenderFlags())
              << ",\n  \"webgpu_dual_source_blending\": "
              << (webgpu && context->device().HasFeature(wgpu::FeatureName::DualSourceBlending) ? "true" : "false")
              << ",\n  \"texture_anisotropy\": " << std::clamp(details.textures.anisotropy, 1, 16)
@@ -358,9 +456,14 @@ int main(int argc, const char* argv[])
              << ",\n  \"tone_mapping_exposure\": " << details.output.toneMappingExposure
              << ",\n  \"faintest_magnitude\": " << simulation->getFaintestVisible()
              << ",\n  \"warmup_frames\": " << warmup << ",\n  \"measured_frames\": " << frames
-             << ",\n  \"seed\": 2026,\n  \"timing\": \"serialized offscreen frame completion; excludes readback and presentation; "
-                "submit_ms is CPU wall time, completed_ms includes queue wait, not isolated GPU time; "
-                "thread_cpu_ms includes render-thread work only, not worker or driver threads\"\n}\n";
+             << ",\n  \"frames_in_flight\": " << inFlight
+             << ",\n  \"seed\": 2026,\n  \"timing\": "
+             << std::quoted(inFlight == 1
+                ? "Serialized offscreen frame completion including queue wait; not isolated GPU time or onscreen FPS."
+                : "Steady-state offscreen frame intervals with bounded frames in flight; includes queue waits; "
+                  "excludes initial pipeline fill and final drain; not input latency or onscreen FPS.")
+             << ",\n  \"cpu_timing\": \"submit_ms is render-thread CPU wall time; thread_cpu_ms includes "
+                "render-thread work only, not worker or driver threads; excludes capture readback and presentation\"\n}\n";
     if (!metadata)
         return failure("Could not write capture metadata.");
     std::printf("%s %s: %ux%u, %ux scene MSAA, %u measured frames; %s\n",
