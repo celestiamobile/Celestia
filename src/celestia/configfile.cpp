@@ -367,6 +367,7 @@ ReadCelestiaConfig(const std::filesystem::path& filename,
     applyString(config.layoutDirection, *configParams, "LayoutDirection"sv);
     applyString(config.scriptSystemAccessPolicy, *configParams, "ScriptSystemAccessPolicy"sv);
     applyString(config.scriptRunMode, *configParams, "ScriptRunMode"sv);
+    applyString(config.homeObject, *configParams, "HomeObject"sv);
 
     applyNumber(config.consoleLogRows, *configParams, "LogSize"sv);
 
