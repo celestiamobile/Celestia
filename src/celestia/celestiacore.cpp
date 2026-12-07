@@ -2348,11 +2348,10 @@ void CelestiaCore::tick(double dt)
 
     if (dragInertia && dragInertia->motion.coasting())
     {
-        auto pressed = [](bool value) { return value; };
         if (!dragInertia->matches(*sim, viewManager->activeView()) ||
-            std::any_of(std::begin(keysPressed), std::end(keysPressed), pressed) ||
-            std::any_of(std::begin(shiftKeysPressed), std::end(shiftKeysPressed), pressed) ||
-            std::any_of(std::begin(joyButtonsPressed), std::end(joyButtonsPressed), pressed) ||
+            keysPressed.any() ||
+            shiftKeysPressed.any() ||
+            joyButtonsPressed.any() ||
             joystickRotation != Vector3f::Zero() || joystickRightRotation != Vector3f::Zero())
             dragInertia.reset();
         else
