@@ -3243,6 +3243,62 @@ static int celestia_settimeslice(lua_State* l)
     return 0;
 }
 
+static char luaTouchRegionsRegistryKey = 0;
+
+static void pushLuaTouchRegionsTable(lua_State* l)
+{
+    lua_pushlightuserdata(l, &luaTouchRegionsRegistryKey);
+    lua_rawget(l, LUA_REGISTRYINDEX);
+    if (!lua_istable(l, -1))
+    {
+        lua_pop(l, 1);
+        lua_newtable(l);
+        lua_newtable(l);
+        lua_pushliteral(l, "k");
+        lua_setfield(l, -2, "__mode");
+        lua_setmetatable(l, -2);
+        lua_pushlightuserdata(l, &luaTouchRegionsRegistryKey);
+        lua_pushvalue(l, -2);
+        lua_rawset(l, LUA_REGISTRYINDEX);
+    }
+}
+
+static std::vector<std::array<float, 4>> parseLuaTouchRegions(lua_State* l, int idx)
+{
+    std::vector<std::array<float, 4>> regions;
+    if (!lua_istable(l, idx))
+        return regions;
+    if (idx < 0)
+        idx = lua_gettop(l) + idx + 1;
+    for (int i = 1; ; ++i)
+    {
+        lua_rawgeti(l, idx, i);
+        if (lua_isnil(l, -1))
+        {
+            lua_pop(l, 1);
+            break;
+        }
+        if (lua_istable(l, -1))
+        {
+            std::array<float, 4> rect{};
+            bool valid = true;
+            for (int j = 1; j <= 4; ++j)
+            {
+                lua_rawgeti(l, -1, j);
+                if (!lua_isnumber(l, -1))
+                    valid = false;
+                else
+                    rect[static_cast<std::size_t>(j - 1)] = static_cast<float>(lua_tonumber(l, -1));
+                lua_pop(l, 1);
+            }
+            if (valid && rect[2] > 0.0f && rect[3] > 0.0f)
+                regions.push_back(rect);
+        }
+        lua_pop(l, 1);
+    }
+    return regions;
+}
+
 static int celestia_setluahook(lua_State* l)
 {
     Celx_CheckArgs(l, 2, 2, "One argument required for celestia:setluahook()");
@@ -3257,12 +3313,68 @@ static int celestia_setluahook(lua_State* l)
     LuaState* luastate = getLuaStateObject(l);
     if (luastate != nullptr)
     {
+        appCore->cancelActiveLuaTouches(luastate, [luastate, appCore](int id, float x, float y) {
+            return luastate->callLuaHook(appCore, "touchup", x, y, id, true);
+        });
         luastate->setLuaHookEventHandlerEnabled(lua_istable(l, 2));
     }
 
     lua_pushlightuserdata(l, appCore);
-    lua_pushvalue(l, -2);
+    lua_pushvalue(l, 2);
     lua_settable(l, LUA_REGISTRYINDEX);
+
+    if (luastate != nullptr)
+    {
+        if (lua_istable(l, 2))
+        {
+            pushLuaTouchRegionsTable(l);
+            lua_pushvalue(l, 2);
+            lua_rawget(l, -2);
+            appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, -1));
+            lua_pop(l, 2);
+        }
+        else
+        {
+            appCore->setLuaTouchRegions(luastate, {});
+        }
+    }
+
+    return 0;
+}
+
+static int celestia_settouchregions(lua_State* l)
+{
+    Celx_CheckArgs(l, 2, 3, "One or two arguments required for celestia:settouchregions()");
+    CelestiaCore* appCore = this_celestia(l);
+    LuaState* luastate = getLuaStateObject(l);
+
+    if (!lua_isnil(l, 2) && !lua_istable(l, 2))
+    {
+        Celx_DoError(l, "Argument for celestia:settouchregions must be a table or nil");
+        return 0;
+    }
+
+    // Resolve target hook table (explicit 2nd arg or currently active hook).
+    const bool hasExplicitHook = lua_gettop(l) >= 3 && lua_istable(l, 3);
+    lua_pushlightuserdata(l, appCore);
+    lua_gettable(l, LUA_REGISTRYINDEX); // active hook at top
+    const bool matchesActive = hasExplicitHook ? (lua_rawequal(l, 3, -1) != 0) : lua_istable(l, -1);
+
+    if (hasExplicitHook || lua_istable(l, -1))
+    {
+        pushLuaTouchRegionsTable(l); // stack: ..., activeHook, weakTable
+        if (hasExplicitHook)
+            lua_pushvalue(l, 3);
+        else
+            lua_pushvalue(l, -2); // activeHook
+        lua_pushvalue(l, 2);      // regions table or nil
+        lua_rawset(l, -3);
+        lua_pop(l, 1);            // pop weakTable
+    }
+    lua_pop(l, 1); // pop activeHook
+
+    if (luastate != nullptr && matchesActive)
+        appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, 2));
 
     return 0;
 }
@@ -3389,6 +3501,7 @@ void ExtendCelestiaMetaTable(lua_State* l)
     celx.registerMethod("log", celestia_log);
     celx.registerMethod("settimeslice", celestia_settimeslice);
     celx.registerMethod("setluahook", celestia_setluahook);
+    celx.registerMethod("settouchregions", celestia_settouchregions);
     RegisterCelestiaHttpMethods(l);
     RegisterCelestiaHudMethods(l);
     celx.registerMethod("getparamstring", celestia_getparamstring);

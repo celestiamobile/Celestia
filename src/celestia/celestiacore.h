@@ -241,6 +241,17 @@ public:
     void mouseButtonCancel(float, float, int);
     void mouseMove(float, float, int);
     void mouseMove(float, float);
+    bool touchDown(int id, float x, float y);
+    bool touchMove(int id, float x, float y);
+    bool touchUp(int id, float x, float y, bool cancelled = false);
+    using LuaTouchRegionsChangedHandler = std::function<void(std::vector<std::array<float, 4>>)>;
+    void setLuaTouchRegionsChangedHandler(LuaTouchRegionsChangedHandler handler);
+    void setLuaTouchRegions(const void* owner, std::vector<std::array<float, 4>> regions);
+    void setLuaTouchOwner(int id, const void* owner);
+    bool isLuaTouchOwnedBy(int id, const void* owner) const;
+    void cancelActiveLuaTouches(const void* owner, const std::function<bool(int, float, float)>& cancelFn);
+    void clearLuaTouchRegions();
+    bool hasLuaTouchRegionAt(float x, float y) const;
     void joystickAxis(JoyAxis axis, float amount);
     void joystickButton(int button, bool down);
     void pinchUpdate(float focusX, float focusY, float scale, bool zoomFOV);
@@ -420,7 +431,14 @@ public:
     std::string_view getTypedText() const;
     void setTypedText(const char *);
 
-    void setScriptHook(std::unique_ptr<celestia::scripts::IScriptHook> &&hook) { m_scriptHook = std::move(hook); }
+    void setScriptHook(std::unique_ptr<celestia::scripts::IScriptHook> &&hook)
+    {
+        cancelActiveLuaTouches(nullptr, [this](int id, float x, float y) {
+            return m_scriptHook != nullptr && m_scriptHook->call("touchup", x, y, id, true);
+        });
+        m_scriptHook = std::move(hook);
+        clearLuaTouchRegions();
+    }
     celestia::scripts::ScriptMaps& scriptMaps() { return m_scriptMaps; }
 
     void getCaptureInfo(std::span<int, 4> viewport, celestia::engine::PixelFormat& format) const;
@@ -514,6 +532,23 @@ private:
     bool                                                    m_scriptKeyboardRequested{ false };
     std::shared_ptr<const bool>                             m_keyboardCapture;
     std::unique_ptr<celestia::scripts::IScriptHook>         m_scriptHook;
+    struct LuaTouchRegionEntry
+    {
+        const void* owner{ nullptr };
+        std::vector<std::array<float, 4>> regions;
+    };
+    struct ActiveLuaTouch
+    {
+        int id{ 0 };
+        float x{ 0.0f };
+        float y{ 0.0f };
+        const void* owner{ nullptr };
+        bool cancelling{ false };
+    };
+    LuaTouchRegionsChangedHandler                           m_luaTouchRegionsChangedHandler;
+    std::vector<LuaTouchRegionEntry>                        m_luaTouchRegions;
+    std::vector<ActiveLuaTouch>                             m_activeLuaTouches;
+    void notifyLuaTouchRegionsChanged() const;
     std::unique_ptr<celestia::scripts::LegacyScriptPlugin>  m_legacyPlugin;
 #ifdef CELX
     std::unique_ptr<celestia::scripts::LuaScriptPlugin>     m_luaPlugin;
