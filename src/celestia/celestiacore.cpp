@@ -21,7 +21,6 @@
 #include <cctype>
 #include <cwctype>
 #include <cstring>
-#include <cassert>
 #include <ctime>
 #include <cinttypes>
 #include <filesystem>
@@ -207,10 +206,6 @@ CelestiaCore::CelestiaCore() :
 
     CreateLogger();
 
-    std::fill(std::begin(keysPressed), std::end(keysPressed), false);
-    std::fill(std::begin(shiftKeysPressed), std::end(shiftKeysPressed), false);
-    std::fill(std::begin(joyButtonsPressed), std::end(joyButtonsPressed), false);
-
     m_savedClogBuf = clog.rdbuf(console->rdbuf());
     m_savedCerrBuf = cerr.rdbuf(console->rdbuf());
     console->setWindowHeight(Console::PageRows);
@@ -374,9 +369,12 @@ FavoritesList* CelestiaCore::getFavorites()
 }
 
 
-const DestinationList* CelestiaCore::getDestinations()
+std::span<const Destination>
+CelestiaCore::getDestinations() const
 {
-    return destinations;
+    if (!destinations)
+        return {};
+    return *destinations;
 }
 
 
@@ -1404,7 +1402,7 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case 'H':
-        sim->setSelection(sim->getUniverse()->getStarCatalog()->find(0));
+        sim->setSelection(sim->getUniverse()->findPath(config->homeObject, {}));
         break;
 
     case 'I':

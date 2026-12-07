@@ -12,7 +12,11 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <string_view>
+#include <type_traits>
+
+#include <fmt/format.h>
 
 #include <celengine/atmosphere.h>
 #include <celengine/axisarrow.h>
@@ -125,10 +129,11 @@ static celestia::engine::MarkerSymbol parseMarkerSymbol(const string& name)
 // star, planet, or deep-sky object
 int object_new(lua_State* l, const Selection& sel)
 {
-    CelxLua celx(l);
+    static_assert(std::is_trivially_destructible_v<Selection>, "Destructor required: implement __gc");
 
-    Selection* ud = static_cast<Selection*>(lua_newuserdata(l, sizeof(Selection)));
-    *ud = sel;
+    CelxLua celx(l);
+    if (!celx.newUserData(sel))
+        celx.doError("Memory allocation failure");
 
     celx.setClass(Celx_Object);
 
@@ -591,10 +596,9 @@ static int object_spectraltype(lua_State* l)
     Selection* sel = this_object(l);
     if (sel->star() != nullptr)
     {
-        char buf[16];
-        strncpy(buf, sel->star()->getSpectralType(), sizeof buf);
-        buf[sizeof(buf) - 1] = '\0'; // make sure it's zero terminate
-        lua_pushstring(l, buf);
+        fmt::basic_memory_buffer<char, 16> buffer;
+        fmt::format_to(std::back_inserter(buffer), "{}", sel->star()->getSpectralType());
+        lua_pushlstring(l, buffer.data(), buffer.size());
     }
     else
     {
@@ -619,7 +623,10 @@ static int object_getinfo(lua_State* l)
         celx.setTable("name", celx.appCore(AllErrors)->getSimulation()->getUniverse()
                  ->getStarCatalog()->getStarName(*(sel->star())).c_str());
         celx.setTable("catalogNumber", star->getIndex());
-        celx.setTable("stellarClass", star->getSpectralType());
+
+        fmt::basic_memory_buffer<char, 16> buffer;
+        fmt::format_to(std::back_inserter(buffer), "{}", star->getSpectralType());
+        celx.setTable("stellarClass", std::string_view(buffer.data(), buffer.size()));
         celx.setTable("absoluteMagnitude", (lua_Number)star->getAbsoluteMagnitude());
         celx.setTable("luminosity", (lua_Number)star->getLuminosity());
         celx.setTable("radius", (lua_Number)star->getRadius());

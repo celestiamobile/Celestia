@@ -778,7 +778,7 @@ bool LuaState::tick(double dt)
     // this way the script isn't deleted after the second enter, but only
     // when we return from the first enter. OMG.
 
-    // better Solution: defer showing the error-alterter to CelestiaCore, using
+    // better Solution: defer showing the error-alerter to CelestiaCore, using
     // getErrorMessage()
     if (!isAlive())
         return false;
