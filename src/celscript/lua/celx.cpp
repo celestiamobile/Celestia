@@ -228,7 +228,20 @@ LuaState::~LuaState()
     if (m_catalogContext)
         m_catalogContext->state = nullptr;
     if (state != nullptr)
+    {
+        CelestiaCore* appCore = getAppCore(state, NoErrors);
+        if (appCore != nullptr)
+        {
+            appCore->cancelActiveLuaTouches(this, nullptr);
+            appCore->setLuaTouchRegions(this, {});
+        }
         lua_close(state);
+        if (appCore != nullptr)
+        {
+            appCore->cancelActiveLuaTouches(this, nullptr);
+            appCore->setLuaTouchRegions(this, {});
+        }
+    }
 #if 0
     if (costate != nullptr)
         lua_close(costate);
@@ -1358,6 +1371,15 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
     if (!eventHandlerEnabled)
         return false;
 
+    const bool isTouchDown = std::strcmp(method, "touchdown") == 0;
+    const bool isTouchMoveOrUp = !isTouchDown &&
+        (std::strcmp(method, "touchmove") == 0 || std::strcmp(method, "touchup") == 0);
+    auto* appCore = (isTouchDown || isTouchMoveOrUp) ? static_cast<CelestiaCore*>(obj) : nullptr;
+    if (isTouchDown && !appCore->isLuaTouchOwnedBy(b, nullptr))
+        return false;
+    if (isTouchMoveOrUp && !appCore->isLuaTouchOwnedBy(b, this))
+        return false;
+
     lua_pushlightuserdata(costate, obj);
     lua_gettable(costate, LUA_REGISTRYINDEX);
     if (!lua_istable(costate, -1))
@@ -1371,6 +1393,9 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
     lua_gettable(costate, -2);
     if (lua_isfunction(costate, -1))
     {
+        if (isTouchDown)
+            appCore->setLuaTouchOwner(b, this);
+
         lua_pushvalue(costate, -2);          // push the Lua object onto the stack
         lua_remove(costate, -3);        // remove the Lua object from the stack
 
@@ -1380,15 +1405,23 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
         if (cancelled)
             lua_pushboolean(costate, true);
 
-        if (callWithTimeslice(cancelled ? 5 : 4, 1) != 0)
+        bool callOk = callWithTimeslice(cancelled ? 5 : 4, 1) == 0;
+        if (!callOk)
         {
             logHookError(costate);
         }
         else
         {
-           handled = lua_toboolean(costate, -1) == 1;
+            handled = lua_toboolean(costate, -1) == 1;
         }
-        lua_pop(costate, 1);             // pop the return value
+        lua_pop(costate, 1);             // pop the return value or error message
+        if (isTouchDown && !handled && appCore->isLuaTouchOwnedBy(b, this))
+        {
+            if (!callOk)
+                appCore->touchUp(b, x, y, true);
+            else
+                appCore->setLuaTouchOwner(b, nullptr);
+        }
     }
     else
     {

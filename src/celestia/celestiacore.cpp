@@ -249,6 +249,7 @@ CelestiaCore::CelestiaCore() :
 CelestiaCore::~CelestiaCore()
 {
     m_shuttingDown = true;
+    m_luaTouchRegionsChangedHandler = nullptr;
     cancelScript();
     m_scriptHook.reset();
 
@@ -640,6 +641,247 @@ void CelestiaCore::mouseButtonCancel(float x, float y, int button)
 {
     dragInertia.reset();
     finishMouseButton(x, y, button, true);
+}
+
+bool CelestiaCore::touchDown(int id, float x, float y)
+{
+    if (m_scriptHook == nullptr)
+        return false;
+    bool updated = false;
+    for (auto& t : m_activeLuaTouches)
+    {
+        if (t.id == id)
+        {
+            t.x = x;
+            t.y = y;
+            t.owner = nullptr;
+            t.cancelling = false;
+            updated = true;
+            break;
+        }
+    }
+    if (!updated)
+        m_activeLuaTouches.push_back({ id, x, y, nullptr, false });
+    bool handled = m_scriptHook->call("touchdown", x, y, id);
+    if (!handled)
+    {
+        for (auto it = m_activeLuaTouches.begin(); it != m_activeLuaTouches.end(); ++it)
+        {
+            if (it->id == id)
+            {
+                m_activeLuaTouches.erase(it);
+                break;
+            }
+        }
+    }
+    return handled;
+}
+
+bool CelestiaCore::touchMove(int id, float x, float y)
+{
+    bool active = false;
+    for (auto& t : m_activeLuaTouches)
+    {
+        if (t.id == id)
+        {
+            if (!t.cancelling)
+            {
+                t.x = x;
+                t.y = y;
+                active = true;
+            }
+            break;
+        }
+    }
+    return active && m_scriptHook != nullptr && m_scriptHook->call("touchmove", x, y, id);
+}
+
+bool CelestiaCore::touchUp(int id, float x, float y, bool cancelled)
+{
+    bool active = false;
+    for (auto& t : m_activeLuaTouches)
+    {
+        if (t.id == id)
+        {
+            if (!t.cancelling)
+            {
+                t.x = x;
+                t.y = y;
+                t.cancelling = true;
+                active = true;
+            }
+            break;
+        }
+    }
+    if (!active)
+        return false;
+    bool handled = m_scriptHook != nullptr && m_scriptHook->call("touchup", x, y, id, cancelled);
+    for (auto it = m_activeLuaTouches.begin(); it != m_activeLuaTouches.end(); ++it)
+    {
+        if (it->id == id)
+        {
+            m_activeLuaTouches.erase(it);
+            break;
+        }
+    }
+    return handled;
+}
+
+void CelestiaCore::setLuaTouchOwner(int id, const void* owner)
+{
+    for (auto& t : m_activeLuaTouches)
+    {
+        if (t.id == id)
+        {
+            t.owner = owner;
+            break;
+        }
+    }
+}
+
+bool CelestiaCore::isLuaTouchOwnedBy(int id, const void* owner) const
+{
+    for (const auto& t : m_activeLuaTouches)
+    {
+        if (t.id == id)
+            return t.owner == owner;
+    }
+    return false;
+}
+
+void CelestiaCore::cancelActiveLuaTouches(const void* owner, const std::function<bool(int, float, float)>& cancelFn)
+{
+    if (m_activeLuaTouches.empty())
+        return;
+    if (!cancelFn)
+    {
+        for (auto it = m_activeLuaTouches.begin(); it != m_activeLuaTouches.end(); )
+        {
+            if (owner == nullptr || it->owner == owner)
+                it = m_activeLuaTouches.erase(it);
+            else
+                ++it;
+        }
+        return;
+    }
+    // Snapshot IDs so re-entrant callbacks cannot invalidate iteration.
+    std::vector<ActiveLuaTouch> snapshot = m_activeLuaTouches;
+    for (const auto& t : snapshot)
+    {
+        if (owner != nullptr && t.owner != owner)
+            continue;
+        float curX = t.x;
+        float curY = t.y;
+        bool canCancel = false;
+        for (auto& cur : m_activeLuaTouches)
+        {
+            if (cur.id == t.id)
+            {
+                if (!cur.cancelling && (owner == nullptr || cur.owner == owner))
+                {
+                    cur.cancelling = true;
+                    curX = cur.x;
+                    curY = cur.y;
+                    canCancel = true;
+                }
+                break;
+            }
+        }
+        if (!canCancel)
+            continue;
+        cancelFn(t.id, curX, curY);
+        for (auto it = m_activeLuaTouches.begin(); it != m_activeLuaTouches.end(); ++it)
+        {
+            if (it->id == t.id)
+            {
+                m_activeLuaTouches.erase(it);
+                break;
+            }
+        }
+    }
+}
+
+void CelestiaCore::setLuaTouchRegionsChangedHandler(LuaTouchRegionsChangedHandler handler)
+{
+    m_luaTouchRegionsChangedHandler = std::move(handler);
+    notifyLuaTouchRegionsChanged();
+}
+
+void CelestiaCore::notifyLuaTouchRegionsChanged() const
+{
+    if (!m_luaTouchRegionsChangedHandler)
+        return;
+
+    std::vector<std::array<float, 4>> regions;
+    if (m_scriptHook != nullptr)
+    {
+        std::size_t count = 0;
+        for (const auto& entry : m_luaTouchRegions)
+            count += entry.regions.size();
+        regions.reserve(count);
+        for (const auto& entry : m_luaTouchRegions)
+        {
+            for (const auto& r : entry.regions)
+            {
+                if (r[2] > 0.0f && r[3] > 0.0f)
+                    regions.push_back(r);
+            }
+        }
+    }
+    m_luaTouchRegionsChangedHandler(std::move(regions));
+}
+
+void CelestiaCore::setLuaTouchRegions(const void* owner, std::vector<std::array<float, 4>> regions)
+{
+    if (regions.empty())
+    {
+        for (auto it = m_luaTouchRegions.begin(); it != m_luaTouchRegions.end(); )
+        {
+            if (it->owner == owner)
+                it = m_luaTouchRegions.erase(it);
+            else
+                ++it;
+        }
+        notifyLuaTouchRegionsChanged();
+        return;
+    }
+    for (auto& entry : m_luaTouchRegions)
+    {
+        if (entry.owner == owner)
+        {
+            entry.regions = std::move(regions);
+            notifyLuaTouchRegionsChanged();
+            return;
+        }
+    }
+    m_luaTouchRegions.push_back({ owner, std::move(regions) });
+    notifyLuaTouchRegionsChanged();
+}
+
+void CelestiaCore::clearLuaTouchRegions()
+{
+    m_luaTouchRegions.clear();
+    m_activeLuaTouches.clear();
+    notifyLuaTouchRegionsChanged();
+}
+
+bool CelestiaCore::hasLuaTouchRegionAt(float x, float y) const
+{
+    if (m_scriptHook == nullptr)
+        return false;
+    for (const auto& entry : m_luaTouchRegions)
+    {
+        for (const auto& r : entry.regions)
+        {
+            if (r[2] > 0.0f && r[3] > 0.0f &&
+                x >= r[0] && x < r[0] + r[2] &&
+                y >= r[1] && y < r[1] + r[3])
+            {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void CelestiaCore::mouseWheel(float motion, int modifiers)
