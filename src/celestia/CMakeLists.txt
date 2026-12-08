@@ -23,6 +23,7 @@ set(CELESTIA_SOURCES
   loadsso.h
   loadstars.cpp
   loadstars.h
+  luatouchregion.h
   moviecapture.h
   overlaymanager.cpp
   overlaymanager.h

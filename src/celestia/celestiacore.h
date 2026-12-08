@@ -11,8 +11,8 @@
 
 #include <config.h>
 
-#include <array>
 #include <bitset>
+#include <cstddef>
 #include <fstream>
 #include <locale>
 #include <string>
@@ -21,7 +21,9 @@
 #include <string_view>
 #include <tuple>
 #include <optional>
+#include <utility>
 #include <vector>
+#include <celestia/luatouchregion.h>
 #include <celutil/filetype.h>
 #include <celutil/timer.h>
 #include <celengine/solarsys.h>
@@ -244,9 +246,10 @@ public:
     bool touchDown(int id, float x, float y);
     bool touchMove(int id, float x, float y);
     bool touchUp(int id, float x, float y, bool cancelled = false);
-    using LuaTouchRegionsChangedHandler = std::function<void(std::vector<std::array<float, 4>>)>;
+    using LuaTouchRegion = celestia::LuaTouchRegion;
+    using LuaTouchRegionsChangedHandler = std::function<void(std::vector<LuaTouchRegion>)>;
     void setLuaTouchRegionsChangedHandler(LuaTouchRegionsChangedHandler handler);
-    void setLuaTouchRegions(const void* owner, std::vector<std::array<float, 4>> regions);
+    void setLuaTouchRegions(const void* owner, std::vector<LuaTouchRegion> regions);
     void setLuaTouchOwner(int id, const void* owner);
     bool isLuaTouchOwnedBy(int id, const void* owner) const;
     void cancelActiveLuaTouches(const void* owner, const std::function<bool(int, float, float)>& cancelFn);
@@ -535,7 +538,7 @@ private:
     struct LuaTouchRegionEntry
     {
         const void* owner{ nullptr };
-        std::vector<std::array<float, 4>> regions;
+        std::vector<LuaTouchRegion> regions;
     };
     struct ActiveLuaTouch
     {

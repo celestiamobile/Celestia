@@ -10,6 +10,8 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -3245,6 +3247,73 @@ static int celestia_settimeslice(lua_State* l)
 }
 
 static char luaTouchRegionsRegistryKey = 0;
+static char luaTouchRegionKeysRegistryKey = 0;
+
+enum LuaTouchRegionKey
+{
+    TransformKey = 1,
+    AKey,
+    BKey,
+    CKey,
+    DKey,
+    TxKey,
+    TyKey,
+    M11Key,
+    M12Key,
+    M13Key,
+    M21Key,
+    M22Key,
+    M23Key,
+    M31Key,
+    M32Key,
+    M33Key,
+};
+
+static void pushLuaTouchRegionKeysTable(lua_State* l)
+{
+    lua_pushlightuserdata(l, &luaTouchRegionKeysRegistryKey);
+    lua_rawget(l, LUA_REGISTRYINDEX);
+    if (lua_istable(l, -1))
+        return;
+
+    lua_pop(l, 1);
+    lua_createtable(l, M33Key, 0);
+    lua_pushliteral(l, "transform");
+    lua_rawseti(l, -2, TransformKey);
+    lua_pushliteral(l, "a");
+    lua_rawseti(l, -2, AKey);
+    lua_pushliteral(l, "b");
+    lua_rawseti(l, -2, BKey);
+    lua_pushliteral(l, "c");
+    lua_rawseti(l, -2, CKey);
+    lua_pushliteral(l, "d");
+    lua_rawseti(l, -2, DKey);
+    lua_pushliteral(l, "tx");
+    lua_rawseti(l, -2, TxKey);
+    lua_pushliteral(l, "ty");
+    lua_rawseti(l, -2, TyKey);
+    lua_pushliteral(l, "m11");
+    lua_rawseti(l, -2, M11Key);
+    lua_pushliteral(l, "m12");
+    lua_rawseti(l, -2, M12Key);
+    lua_pushliteral(l, "m13");
+    lua_rawseti(l, -2, M13Key);
+    lua_pushliteral(l, "m21");
+    lua_rawseti(l, -2, M21Key);
+    lua_pushliteral(l, "m22");
+    lua_rawseti(l, -2, M22Key);
+    lua_pushliteral(l, "m23");
+    lua_rawseti(l, -2, M23Key);
+    lua_pushliteral(l, "m31");
+    lua_rawseti(l, -2, M31Key);
+    lua_pushliteral(l, "m32");
+    lua_rawseti(l, -2, M32Key);
+    lua_pushliteral(l, "m33");
+    lua_rawseti(l, -2, M33Key);
+    lua_pushlightuserdata(l, &luaTouchRegionKeysRegistryKey);
+    lua_pushvalue(l, -2);
+    lua_rawset(l, LUA_REGISTRYINDEX);
+}
 
 static void pushLuaTouchRegionsTable(lua_State* l)
 {
@@ -3264,9 +3333,88 @@ static void pushLuaTouchRegionsTable(lua_State* l)
     }
 }
 
-static std::vector<std::array<float, 4>> parseLuaTouchRegions(lua_State* l, int idx)
+static bool readTouchRegionTransformField(lua_State* l, int tableIdx, int keysIdx, LuaTouchRegionKey keySlot, int positionalIdx, double defaultVal, double& out)
 {
-    std::vector<std::array<float, 4>> regions;
+    lua_rawgeti(l, keysIdx, keySlot);
+    lua_rawget(l, tableIdx);
+    if (lua_isnil(l, -1))
+    {
+        lua_pop(l, 1);
+        lua_rawgeti(l, tableIdx, positionalIdx);
+    }
+    if (lua_isnil(l, -1))
+    {
+        lua_pop(l, 1);
+        out = defaultVal;
+        return true;
+    }
+    if (lua_type(l, -1) != LUA_TNUMBER)
+    {
+        lua_pop(l, 1);
+        return false;
+    }
+    out = lua_tonumber(l, -1);
+    lua_pop(l, 1);
+    return true;
+}
+
+static bool isMatrix4x4TransformTable(lua_State* l, int tableIdx)
+{
+    for (int pos = 10; pos <= 16; ++pos)
+    {
+        lua_rawgeti(l, tableIdx, pos);
+        const bool present = !lua_isnil(l, -1);
+        lua_pop(l, 1);
+        if (present)
+            return true;
+    }
+    return false;
+}
+
+static bool readPositionalTransformField(lua_State* l, int tableIdx, int pos, double defaultVal, double& out)
+{
+    lua_rawgeti(l, tableIdx, pos);
+    if (lua_isnil(l, -1))
+    {
+        lua_pop(l, 1);
+        out = defaultVal;
+        return true;
+    }
+    if (lua_type(l, -1) != LUA_TNUMBER)
+    {
+        lua_pop(l, 1);
+        return false;
+    }
+    out = lua_tonumber(l, -1);
+    lua_pop(l, 1);
+    return true;
+}
+
+static bool isProjectiveTransformTable(lua_State* l, int tableIdx, int keysIdx)
+{
+    for (int key = M11Key; key <= M33Key; ++key)
+    {
+        lua_rawgeti(l, keysIdx, key);
+        lua_rawget(l, tableIdx);
+        const bool present = !lua_isnil(l, -1);
+        lua_pop(l, 1);
+        if (present)
+            return true;
+    }
+    for (int pos = 7; pos <= 9; ++pos)
+    {
+        lua_rawgeti(l, tableIdx, pos);
+        const bool present = !lua_isnil(l, -1);
+        lua_pop(l, 1);
+        if (present)
+            return true;
+    }
+    return false;
+}
+
+static std::vector<CelestiaCore::LuaTouchRegion> parseLuaTouchRegions(lua_State* l, int idx, int keysIdx)
+{
+    std::vector<CelestiaCore::LuaTouchRegion> regions;
     if (!lua_istable(l, idx))
         return regions;
     if (idx < 0)
@@ -3281,19 +3429,96 @@ static std::vector<std::array<float, 4>> parseLuaTouchRegions(lua_State* l, int 
         }
         if (lua_istable(l, -1))
         {
-            std::array<float, 4> rect{};
+            const int regionIdx = lua_gettop(l);
+            // Lua numbers are read as IEEE-754 binary64 (double) via lua_tonumber.
+            std::array<double, 4> rect{};
             bool valid = true;
             for (int j = 1; j <= 4; ++j)
             {
-                lua_rawgeti(l, -1, j);
-                if (!lua_isnumber(l, -1))
-                    valid = false;
-                else
-                    rect[static_cast<std::size_t>(j - 1)] = static_cast<float>(lua_tonumber(l, -1));
+                lua_rawgeti(l, regionIdx, j);
+                valid = valid && lua_isnumber(l, -1);
+                rect[static_cast<std::size_t>(j - 1)] = lua_tonumber(l, -1);
                 lua_pop(l, 1);
             }
-            if (valid && rect[2] > 0.0f && rect[3] > 0.0f)
-                regions.push_back(rect);
+
+            // Transformed regions need the original Lua precision; LuaTouchRegion
+            // applies legacy float bounds to rectangles without a transform.
+            CelestiaCore::LuaTouchRegion region{};
+            region.x = rect[0];
+            region.y = rect[1];
+            region.width = rect[2];
+            region.height = rect[3];
+
+            if (valid)
+            {
+                lua_rawgeti(l, regionIdx, 5);
+                if (lua_isnil(l, -1))
+                {
+                    lua_pop(l, 1);
+                    lua_rawgeti(l, keysIdx, TransformKey);
+                    lua_rawget(l, regionIdx);
+                }
+                if (!lua_isnil(l, -1))
+                {
+                    if (!lua_istable(l, -1))
+                    {
+                        valid = false;
+                    }
+                    else
+                    {
+                        const int transformIdx = lua_gettop(l);
+                        if (isMatrix4x4TransformTable(l, transformIdx))
+                        {
+                            // OpenGL column-major 4x4: extract rows {1,2,4} x cols {1,2,4}
+                            // for the z=0 plane -> 3x3 planar homography.
+                            // Col 1: [1,2,3,4], Col 2: [5,6,7,8], Col 4: [13,14,15,16]
+                            CelestiaCore::LuaTouchRegion::ProjectiveTransform p{};
+                            valid = readPositionalTransformField(l, transformIdx, 1, 1.0, p.m11) &&
+                                    readPositionalTransformField(l, transformIdx, 5, 0.0, p.m12) &&
+                                    readPositionalTransformField(l, transformIdx, 13, 0.0, p.m13) &&
+                                    readPositionalTransformField(l, transformIdx, 2, 0.0, p.m21) &&
+                                    readPositionalTransformField(l, transformIdx, 6, 1.0, p.m22) &&
+                                    readPositionalTransformField(l, transformIdx, 14, 0.0, p.m23) &&
+                                    readPositionalTransformField(l, transformIdx, 4, 0.0, p.m31) &&
+                                    readPositionalTransformField(l, transformIdx, 8, 0.0, p.m32) &&
+                                    readPositionalTransformField(l, transformIdx, 16, 1.0, p.m33);
+                            if (valid)
+                                region.transform = p;
+                        }
+                        else if (isProjectiveTransformTable(l, transformIdx, keysIdx))
+                        {
+                            CelestiaCore::LuaTouchRegion::ProjectiveTransform p{};
+                            valid = readTouchRegionTransformField(l, transformIdx, keysIdx, M11Key, 1, 1.0, p.m11) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M12Key, 2, 0.0, p.m12) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M13Key, 3, 0.0, p.m13) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M21Key, 4, 0.0, p.m21) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M22Key, 5, 1.0, p.m22) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M23Key, 6, 0.0, p.m23) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M31Key, 7, 0.0, p.m31) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M32Key, 8, 0.0, p.m32) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, M33Key, 9, 1.0, p.m33);
+                            if (valid)
+                                region.transform = p;
+                        }
+                        else
+                        {
+                            CelestiaCore::LuaTouchRegion::AffineTransform af{};
+                            valid = readTouchRegionTransformField(l, transformIdx, keysIdx, AKey, 1, 1.0, af.a) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, BKey, 2, 0.0, af.b) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, CKey, 3, 0.0, af.c) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, DKey, 4, 1.0, af.d) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, TxKey, 5, 0.0, af.tx) &&
+                                    readTouchRegionTransformField(l, transformIdx, keysIdx, TyKey, 6, 0.0, af.ty);
+                            if (valid)
+                                region.transform = af;
+                        }
+                    }
+                }
+                lua_pop(l, 1);
+            }
+
+            if (valid && region.isValid())
+                regions.push_back(region);
         }
         lua_pop(l, 1);
     }
@@ -3312,6 +3537,12 @@ static int celestia_setluahook(lua_State* l)
     }
 
     LuaState* luastate = getLuaStateObject(l);
+    pushLuaTouchRegionKeysTable(l);
+    const int keysIdx = lua_gettop(l);
+    const bool loadRegions = luastate != nullptr && lua_istable(l, 2);
+    if (loadRegions)
+        pushLuaTouchRegionsTable(l);
+
     if (luastate != nullptr)
     {
         appCore->cancelActiveLuaTouches(luastate, [luastate, appCore](int id, float x, float y) {
@@ -3326,12 +3557,11 @@ static int celestia_setluahook(lua_State* l)
 
     if (luastate != nullptr)
     {
-        if (lua_istable(l, 2))
+        if (loadRegions)
         {
-            pushLuaTouchRegionsTable(l);
             lua_pushvalue(l, 2);
             lua_rawget(l, -2);
-            appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, -1));
+            appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, -1, keysIdx));
             lua_pop(l, 2);
         }
         else
@@ -3340,6 +3570,7 @@ static int celestia_setluahook(lua_State* l)
         }
     }
 
+    lua_pop(l, 1); // keys table
     return 0;
 }
 
@@ -3357,26 +3588,28 @@ static int celestia_settouchregions(lua_State* l)
 
     // Resolve target hook table (explicit 2nd arg or currently active hook).
     const bool hasExplicitHook = lua_gettop(l) >= 3 && lua_istable(l, 3);
+    pushLuaTouchRegionKeysTable(l);
+    const int keysIdx = lua_gettop(l);
+    pushLuaTouchRegionsTable(l);
     lua_pushlightuserdata(l, appCore);
-    lua_gettable(l, LUA_REGISTRYINDEX); // active hook at top
+    lua_rawget(l, LUA_REGISTRYINDEX); // active hook at top
     const bool matchesActive = hasExplicitHook ? (lua_rawequal(l, 3, -1) != 0) : lua_istable(l, -1);
 
     if (hasExplicitHook || lua_istable(l, -1))
     {
-        pushLuaTouchRegionsTable(l); // stack: ..., activeHook, weakTable
         if (hasExplicitHook)
             lua_pushvalue(l, 3);
         else
-            lua_pushvalue(l, -2); // activeHook
+            lua_pushvalue(l, -1); // activeHook
         lua_pushvalue(l, 2);      // regions table or nil
-        lua_rawset(l, -3);
-        lua_pop(l, 1);            // pop weakTable
+        lua_rawset(l, -4);
     }
-    lua_pop(l, 1); // pop activeHook
+    lua_pop(l, 2); // active hook and weak table
 
     if (luastate != nullptr && matchesActive)
-        appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, 2));
+        appCore->setLuaTouchRegions(luastate, parseLuaTouchRegions(l, 2, keysIdx));
 
+    lua_pop(l, 1); // keys table
     return 0;
 }
 
@@ -3494,6 +3727,11 @@ static int celestia_setasterisms(lua_State *l)
 void ExtendCelestiaMetaTable(lua_State* l)
 {
     CelxLua celx(l);
+
+    pushLuaTouchRegionKeysTable(l);
+    lua_pop(l, 1);
+    pushLuaTouchRegionsTable(l);
+    lua_pop(l, 1);
 
     celx.pushClassName(Celx_Celestia);
     lua_rawget(l, LUA_REGISTRYINDEX);
