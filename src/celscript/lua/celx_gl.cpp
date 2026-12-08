@@ -356,6 +356,32 @@ static int gl_PushMatrix(lua_State* l)
     return 0;
 }
 
+static int gl_MultMatrix(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "One argument expected for gl.MultMatrix()");
+    if (!lua_istable(l, 1))
+        return luaL_error(l, "argument 1 to gl.MultMatrix must be a table of 16 numbers");
+    std::array<GLfloat, 16> m{};
+    for (int i = 1; i <= 16; ++i)
+    {
+        lua_rawgeti(l, 1, i);
+        if (lua_type(l, -1) != LUA_TNUMBER)
+        {
+            lua_pop(l, 1);
+            return luaL_error(l, "gl.MultMatrix requires 16 numeric entries");
+        }
+        double value = lua_tonumber(l, -1);
+        lua_pop(l, 1);
+        const GLfloat f = static_cast<GLfloat>(value);
+        if (!std::isfinite(value) || !std::isfinite(f))
+            return luaL_error(l, "gl.MultMatrix requires finite float32-range numeric entries");
+        m[static_cast<std::size_t>(i - 1)] = f;
+    }
+    glMultMatrixf(m.data());
+    return 0;
+}
+
 void LoadLuaGraphicsLibrary(lua_State* l)
 {
     CelxLua celx(l);
@@ -379,6 +405,7 @@ void LoadLuaGraphicsLibrary(lua_State* l)
     celx.registerMethod("PopMatrix", gl_PopMatrix);
     celx.registerMethod("LoadIdentity", gl_LoadIdentity);
     celx.registerMethod("PushMatrix", gl_PushMatrix);
+    celx.registerMethod("MultMatrix", gl_MultMatrix);
     celx.registerMethod("PushClip", gl_PushClip);
     celx.registerMethod("PopClip", gl_PopClip);
 

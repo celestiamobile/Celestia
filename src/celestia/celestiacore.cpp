@@ -812,7 +812,7 @@ void CelestiaCore::notifyLuaTouchRegionsChanged() const
     if (!m_luaTouchRegionsChangedHandler)
         return;
 
-    std::vector<std::array<float, 4>> regions;
+    std::vector<LuaTouchRegion> regions;
     if (m_scriptHook != nullptr)
     {
         std::size_t count = 0;
@@ -823,7 +823,7 @@ void CelestiaCore::notifyLuaTouchRegionsChanged() const
         {
             for (const auto& r : entry.regions)
             {
-                if (r[2] > 0.0f && r[3] > 0.0f)
+                if (r.isValid())
                     regions.push_back(r);
             }
         }
@@ -831,7 +831,7 @@ void CelestiaCore::notifyLuaTouchRegionsChanged() const
     m_luaTouchRegionsChangedHandler(std::move(regions));
 }
 
-void CelestiaCore::setLuaTouchRegions(const void* owner, std::vector<std::array<float, 4>> regions)
+void CelestiaCore::setLuaTouchRegions(const void* owner, std::vector<LuaTouchRegion> regions)
 {
     if (regions.empty())
     {
@@ -873,12 +873,8 @@ bool CelestiaCore::hasLuaTouchRegionAt(float x, float y) const
     {
         for (const auto& r : entry.regions)
         {
-            if (r[2] > 0.0f && r[3] > 0.0f &&
-                x >= r[0] && x < r[0] + r[2] &&
-                y >= r[1] && y < r[1] + r[3])
-            {
+            if (r.contains(x, y))
                 return true;
-            }
         }
     }
     return false;
