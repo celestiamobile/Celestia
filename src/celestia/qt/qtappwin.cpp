@@ -102,6 +102,7 @@
 #include <QRect>
 
 #include <windows.h>
+#include "winfontprovider.h"
 #endif
 
 #ifndef CONFIG_DATA_DIR
@@ -294,6 +295,10 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     initAppDataDirectory();
 
     m_appCore = new CelestiaCore();
+
+#ifdef _WIN32
+    m_appCore->setFontProvider(CreateSystemFontProvider());
+#endif
 
     auto* progress = new AppProgressNotifier(this);
     alerter = new AppAlerter(this);

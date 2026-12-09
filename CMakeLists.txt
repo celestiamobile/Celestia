@@ -71,6 +71,7 @@ option(ENABLE_STEAM       "Integrate the Steamworks SDK into the Qt6 frontend (D
 option(ENABLE_SENTRY      "Integrate Sentry crash reporting into the Qt6 frontend (Default: off)" OFF)
 set(SENTRY_DSN          "" CACHE STRING "Sentry DSN baked into the build (empty disables crash reporting at runtime)")
 set(SENTRY_BUILD_NUMBER "" CACHE STRING "Build number appended to the Sentry release version")
+set(CELESTIA_API_VERSION 0 CACHE STRING "Front-end API version exposed to CELX scripts")
 option(USE_WIN_ICU        "Use Windows SDK's ICU implementation (Default: off)" OFF)
 option(USE_MESHOPTIMIZER  "Use meshoptimizer (Default: off)" OFF)
 option(USE_WEFFCPP        "Use the -Weffc++ option when compiling with GCC (Default: off)" OFF)

@@ -107,6 +107,10 @@ set_target_properties(celestia PROPERTIES
   WINDOWS_EXPORT_ALL_SYMBOLS TRUE
 )
 
+if(MINGW)
+  target_link_options(celestia PRIVATE -Wl,--export-all-symbols)
+endif()
+
 if(ENABLE_SPICE)
   target_link_libraries(celestia CSPICE::CSPICE)
 endif()
@@ -127,7 +131,13 @@ if(ENABLE_LTO)
   set_target_properties(celestia PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-if(WIN32)
+if(WIN32 AND CMAKE_CROSSCOMPILING)
+  install(
+    TARGETS celestia
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    COMPONENT core
+  )
+elseif(WIN32)
   install(
     TARGETS celestia
     RUNTIME_DEPENDENCIES

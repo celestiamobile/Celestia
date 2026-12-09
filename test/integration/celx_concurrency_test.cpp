@@ -287,6 +287,17 @@ TEST_CASE("Renderer notifications during script execution")
     }
 }
 
+TEST_CASE("CELX exposes the configured front-end API version to hooks")
+{
+    ScriptFixture fixture("Configuration {}", {{"api.lua", R"(
+        celestia:setluahook({tick = function()
+            celestia:settimescale(celestia_api_version())
+        end})
+    )"}});
+    fixture.tick();
+    CHECK(fixture.value() == CelestiaCore::apiVersion());
+}
+
 TEST_CASE("CELX can format an explicit date before the simulation starts")
 {
     ScriptFixture fixture("Configuration {}", {{"date.lua", R"(

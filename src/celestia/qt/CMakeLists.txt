@@ -60,7 +60,18 @@ set(CELQT6_SOURCES
 )
 
 if(WIN32)
-  list(APPEND CELQT6_SOURCES celestia.rc)
+  set(CELQT6_WINDOWS_RC "${CMAKE_CURRENT_SOURCE_DIR}/celestia.rc")
+  if(MINGW)
+    # windres cannot preprocess the UTF-16 working-tree resource file.
+    file(STRINGS "${CELQT6_WINDOWS_RC}" CELQT6_RC_LINES ENCODING UTF-16LE)
+    list(JOIN CELQT6_RC_LINES "\n" CELQT6_RC_TEXT)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CELQT6_WINDOWS_RC}")
+    set(CELQT6_WINDOWS_RC "${CMAKE_CURRENT_BINARY_DIR}/celestia.rc")
+    file(WRITE "${CELQT6_WINDOWS_RC}" "${CELQT6_RC_TEXT}\n")
+    set_source_files_properties("${CELQT6_WINDOWS_RC}" PROPERTIES
+      INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
+  endif()
+  list(APPEND CELQT6_SOURCES "${CELQT6_WINDOWS_RC}" winfontprovider.cpp winfontprovider.h)
 endif()
 
 # Instruct CMake to run moc automatically when needed
@@ -74,6 +85,10 @@ qt6_add_resources(CELQT6_RC_SRC "../qt/icons.qrc")
 add_executable(celestia-qt6 WIN32 ${CELQT6_SOURCES} ${CELQT6_RC_SRC})
 add_dependencies(celestia-qt6 celestia)
 target_link_libraries(celestia-qt6 PUBLIC Qt6::Widgets Qt6::OpenGLWidgets celestia)
+
+if(WIN32)
+  target_link_libraries(celestia-qt6 PRIVATE dwrite user32)
+endif()
 
 if(ENABLE_STEAM)
   find_package(Steamworks REQUIRED)
@@ -147,7 +162,7 @@ if(APPLE)
   set_property(TARGET celestia-qt6 APPEND_STRING PROPERTY LINK_FLAGS " -framework CoreServices")
 endif()
 
-if(WIN32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
   install(
     TARGETS celestia-qt6
     RUNTIME_DEPENDENCIES
@@ -169,7 +184,7 @@ if(ENABLE_LTO)
   set_target_properties(celestia-qt6 PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-if(WIN32)
+if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
   qt6_generate_deploy_app_script(TARGET celestia-qt6
     OUTPUT_SCRIPT deploy-celestia-qt6
     NO_UNSUPPORTED_PLATFORM_ERROR
