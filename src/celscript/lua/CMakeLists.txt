@@ -42,4 +42,7 @@ add_library(celluascript OBJECT ${CELX_SOURCES})
 if(APPLE AND LUAJIT_FOUND)
   # LuaJIT errors must unwind through native frames to reach protected Lua calls.
   target_compile_options(celluascript PRIVATE -funwind-tables)
+elseif(MSVC AND LUAJIT_FOUND)
+  # LuaJIT unwinds native frames with Windows SEH from extern "C" API calls.
+  target_compile_options(celluascript PRIVATE /EHc-)
 endif()
