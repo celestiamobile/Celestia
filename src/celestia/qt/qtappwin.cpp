@@ -288,10 +288,14 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
         return paths;
     };
 
-    // Keep command-line extras after Workshop content so user overrides win.
+    // Keep command-line extras and hooks after Workshop content so user overrides win.
     auto extrasDirectories = getSteamWorkshopAddonDirs();
     for (const auto& path : toPaths(options.extrasDirectories))
         extrasDirectories.push_back(path);
+
+    auto luaHooks = getSteamWorkshopHookScripts();
+    for (const auto& path : toPaths(options.luaHooks))
+        luaHooks.push_back(path);
 
     initAppDataDirectory();
 
@@ -333,7 +337,7 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
 
     if (!m_appCore->initSimulation(configFileName,
                                    extrasDirectories,
-                                   toPaths(options.luaHooks),
+                                   luaHooks,
                                    progress))
     {
          // Error message is shown by celestiacore so we silently exit here.

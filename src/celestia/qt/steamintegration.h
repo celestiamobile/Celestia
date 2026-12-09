@@ -32,4 +32,9 @@ std::vector<std::filesystem::path> getSteamWorkshopAddonDirs();
 // (description.json type == "script"), sorted ascending by script ID.
 std::vector<std::filesystem::path> getSteamWorkshopScriptDirs();
 
+// Returns the main script paths from subscribed Workshop hook items
+// (description.json type == "hook" with a valid relative mainScriptName),
+// sorted ascending by hook ID.
+std::vector<std::filesystem::path> getSteamWorkshopHookScripts();
+
 } // namespace celestia::qt

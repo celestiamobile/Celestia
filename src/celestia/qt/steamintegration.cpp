@@ -24,6 +24,8 @@
 #include <QString>
 
 #include <steam/steam_api.h>
+
+#include "qtpathutil.h"
 #endif
 
 namespace celestia::qt
@@ -34,15 +36,8 @@ namespace
 {
 bool g_steamInitialized = false;
 
-// Validate a Workshop item's install path and return the path of the
-// content directory if the layout matches `wantType`. A valid Workshop
-// item must contain a description.json at its root with:
-//   * "id"   — a non-empty string, also the name of a sibling directory
-//   * "type" — equal to wantType (currently "addon" or "script")
-// Items whose description.json is missing, malformed, or whose type
-// doesn't match are skipped.
-std::optional<std::filesystem::path>
-extractTypedDir(const std::filesystem::path& installPath, QStringView wantType)
+std::optional<QJsonObject>
+readWorkshopDescription(const std::filesystem::path& installPath)
 {
     std::error_code ec;
     if (!std::filesystem::is_directory(installPath, ec) || ec)
@@ -52,7 +47,7 @@ extractTypedDir(const std::filesystem::path& installPath, QStringView wantType)
     if (!std::filesystem::is_regular_file(descPath, ec) || ec)
         return std::nullopt;
 
-    QFile descFile(QString::fromStdString(descPath.string()));
+    QFile descFile(PathToQString(descPath));
     if (!descFile.open(QIODevice::ReadOnly))
         return std::nullopt;
 
@@ -64,7 +59,12 @@ extractTypedDir(const std::filesystem::path& installPath, QStringView wantType)
     if (parseError.error != QJsonParseError::NoError || !doc.isObject())
         return std::nullopt;
 
-    const QJsonObject obj = doc.object();
+    return doc.object();
+}
+
+std::optional<std::filesystem::path>
+extractContentDir(const std::filesystem::path& installPath, const QJsonObject& obj, QStringView wantType)
+{
     const QJsonValue idValue = obj.value(QStringLiteral("id"));
     const QJsonValue typeValue = obj.value(QStringLiteral("type"));
     if (!idValue.isString() || !typeValue.isString())
@@ -77,11 +77,62 @@ extractTypedDir(const std::filesystem::path& installPath, QStringView wantType)
     if (id.isEmpty())
         return std::nullopt;
 
-    std::filesystem::path candidate = installPath / id.toStdString();
+    std::error_code ec;
+    std::filesystem::path candidate = installPath / QStringToPath(id);
     if (!std::filesystem::is_directory(candidate, ec) || ec)
         return std::nullopt;
 
     return candidate;
+}
+
+// Validate a Workshop item's install path and return the path of the
+// content directory if the layout matches `wantType`. A valid Workshop
+// item must contain a description.json at its root with:
+//   * "id"   — a non-empty string, also the name of a sibling directory
+//   * "type" — equal to wantType ("addon", "script", or "hook")
+// Items whose description.json is missing, malformed, or whose type
+// doesn't match are skipped.
+std::optional<std::filesystem::path>
+extractTypedDir(const std::filesystem::path& installPath, QStringView wantType)
+{
+    auto obj = readWorkshopDescription(installPath);
+    if (!obj.has_value())
+        return std::nullopt;
+
+    return extractContentDir(installPath, *obj, wantType);
+}
+
+struct HookEntry
+{
+    std::filesystem::path id;
+    std::filesystem::path scriptPath;
+};
+
+std::optional<HookEntry>
+extractHook(const std::filesystem::path& installPath)
+{
+    auto obj = readWorkshopDescription(installPath);
+    if (!obj.has_value())
+        return std::nullopt;
+
+    auto contentDir = extractContentDir(installPath, *obj, QStringLiteral("hook"));
+    if (!contentDir.has_value())
+        return std::nullopt;
+
+    const QJsonValue mainScriptValue = obj->value(QStringLiteral("mainScriptName"));
+    if (!mainScriptValue.isString())
+        return std::nullopt;
+
+    const QString mainScriptName = mainScriptValue.toString();
+    if (mainScriptName.isEmpty())
+        return std::nullopt;
+
+    std::error_code ec;
+    std::filesystem::path scriptPath = (*contentDir / QStringToPath(mainScriptName)).lexically_normal();
+    if (!std::filesystem::is_regular_file(scriptPath, ec) || ec)
+        return std::nullopt;
+
+    return HookEntry{contentDir->filename(), std::move(scriptPath)};
 }
 
 // Walk the user's subscribed Workshop items and return the local content
@@ -119,7 +170,7 @@ collectWorkshopDirs(QStringView wantType)
             continue;
         }
 
-        if (auto contentDir = extractTypedDir(std::filesystem::path{installPath}, wantType);
+        if (auto contentDir = extractTypedDir(QStringToPath(QString::fromUtf8(installPath)), wantType);
             contentDir.has_value())
         {
             dirs.push_back(std::move(*contentDir));
@@ -132,6 +183,58 @@ collectWorkshopDirs(QStringView wantType)
                   return a.filename() < b.filename();
               });
     return dirs;
+}
+
+std::vector<std::filesystem::path>
+collectWorkshopHookScripts()
+{
+    std::vector<HookEntry> hooks;
+    if (!g_steamInitialized)
+        return {};
+
+    auto* ugc = SteamUGC();
+    if (ugc == nullptr)
+        return {};
+
+    const uint32 count = ugc->GetNumSubscribedItems();
+    if (count == 0)
+        return {};
+
+    std::vector<PublishedFileId_t> items(count);
+    const uint32 fetched = ugc->GetSubscribedItems(items.data(), count);
+
+    char installPath[1024];
+    for (uint32 i = 0; i < fetched; ++i)
+    {
+        uint64 sizeOnDisk = 0;
+        uint32 timestamp = 0;
+        if (!ugc->GetItemInstallInfo(items[i],
+                                     &sizeOnDisk,
+                                     installPath,
+                                     sizeof(installPath),
+                                     &timestamp))
+        {
+            continue;
+        }
+
+        if (auto hook = extractHook(QStringToPath(QString::fromUtf8(installPath)));
+            hook.has_value())
+        {
+            hooks.push_back(std::move(*hook));
+        }
+    }
+
+    std::sort(hooks.begin(), hooks.end(),
+              [](const HookEntry& a, const HookEntry& b)
+              {
+                  return a.id < b.id;
+              });
+
+    std::vector<std::filesystem::path> scripts;
+    scripts.reserve(hooks.size());
+    for (auto& hook : hooks)
+        scripts.push_back(std::move(hook.scriptPath));
+    return scripts;
 }
 } // anonymous namespace
 #endif
@@ -174,6 +277,16 @@ getSteamWorkshopScriptDirs()
 {
 #ifdef USE_STEAM
     return collectWorkshopDirs(QStringLiteral("script"));
+#else
+    return {};
+#endif
+}
+
+std::vector<std::filesystem::path>
+getSteamWorkshopHookScripts()
+{
+#ifdef USE_STEAM
+    return collectWorkshopHookScripts();
 #else
     return {};
 #endif
