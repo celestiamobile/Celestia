@@ -71,7 +71,10 @@ if(WIN32)
     set_source_files_properties("${CELQT6_WINDOWS_RC}" PROPERTIES
       INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}")
   endif()
-  list(APPEND CELQT6_SOURCES "${CELQT6_WINDOWS_RC}" winfontprovider.cpp winfontprovider.h)
+  list(APPEND CELQT6_SOURCES "${CELQT6_WINDOWS_RC}" winfontprovider.cpp winfontprovider.h winhttprequest.cpp winhttprequest.h)
+  if(NOT MSVC)
+    set_source_files_properties(winhttprequest.cpp PROPERTIES COMPILE_OPTIONS -fexceptions)
+  endif()
 endif()
 
 # Instruct CMake to run moc automatically when needed
@@ -87,7 +90,7 @@ add_dependencies(celestia-qt6 celestia)
 target_link_libraries(celestia-qt6 PUBLIC Qt6::Widgets Qt6::OpenGLWidgets celestia)
 
 if(WIN32)
-  target_link_libraries(celestia-qt6 PRIVATE dwrite user32)
+  target_link_libraries(celestia-qt6 PRIVATE dwrite user32 winhttp shlwapi)
 endif()
 
 if(ENABLE_STEAM)

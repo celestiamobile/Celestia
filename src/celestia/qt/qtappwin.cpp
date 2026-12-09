@@ -103,6 +103,7 @@
 
 #include <windows.h>
 #include "winfontprovider.h"
+#include "winhttprequest.h"
 #endif
 
 #ifndef CONFIG_DATA_DIR
@@ -298,6 +299,7 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
 
 #ifdef _WIN32
     m_appCore->setFontProvider(CreateSystemFontProvider());
+    m_appCore->setHttpRequestHandler(CreateScriptHttpRequestHandler());
 #endif
 
     auto* progress = new AppProgressNotifier(this);
