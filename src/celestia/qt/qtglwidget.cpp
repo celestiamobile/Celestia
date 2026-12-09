@@ -284,7 +284,8 @@ CelestiaGlWidget::mousePressEvent(QMouseEvent* m)
 
     if ((m->buttons() & (Qt::LeftButton | Qt::RightButton)) == m->button())
     {
-        dragWarpsCursor = requestedWarp && dragHandler->supportsCursorWarp();
+        dragWarpsCursor = requestedWarp && dragHandler->supportsCursorWarp()
+            && !appCore->hasLuaTouchRegionAt(x, y);
         dragHandler->begin(*m, scale, 0);
     }
 
