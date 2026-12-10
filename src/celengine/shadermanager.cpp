@@ -40,6 +40,7 @@
 #include <celutil/logger.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "eclipse.h"
 #include "glsupport.h"
 #include "lightenv.h"
 #include "multiscattering.h"
@@ -790,11 +791,11 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
         (props.multipleScattering && light == 0 && props.hasShadowsForLight(light)))
     {
         if (props.hasShadowsForLight(light))
-            source += "shadow = 1.0;\n";
+            source += "shadow = vec3(1.0);\n";
     }
     else
     {
-        source += "shadow = " + SeparateDiffuse(light) + ";\n";
+        source += "shadow = vec3(" + SeparateDiffuse(light) + ");\n";
     }
 
     if (props.hasSelfShadowForLight(light) && !props.multipleScattering)
@@ -824,52 +825,42 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
 }
 
 
-// Calculate the depth of an eclipse shadow at the current fragment. Eclipse
-// shadows are circular, decreasing in depth from maxDepth at the center to
-// zero at the edge of the penumbra.
-// Eclipse shadows are approximate. They assume that the both the sun and
-// occluding body are spherical. An oblate planet is treated as if its polar
-// radius were equal to its equatorial radius. This produces quite accurate
-// eclipses for major moons around giant planets, which orbit close to the
-// equatorial plane of the planet.
-//
-// The radius of the shadow umbra and penumbra are computed accurately
-// (to the limit of the spherical approximation.) The maximum shadow depth
-// is also calculated accurately. However, the shadow falloff from from
-// the umbra to the edge of the penumbra is approximated as linear.
 std::string
-Shadow(unsigned int light,
-       unsigned int shadow,
-       std::string_view position = "position"sv,
-       std::string_view visibility = "shadow"sv,
-       std::string_view center = "shadowCenter"sv,
-       std::string_view radius = "shadowR"sv)
+DeclareEclipseShadows(const ShaderProperties& props)
 {
-    std::string source;
+    if (!props.hasEclipseShadows())
+        return {};
 
-    source += std::string(center) + ".s = dot(vec4(" + std::string(position) + ", 1.0), " +
-        IndexedParameter("shadowTexGenS", light, shadow) + ") - 0.5;\n";
-    source += std::string(center) + ".t = dot(vec4(" + std::string(position) + ", 1.0), " +
-        IndexedParameter("shadowTexGenT", light, shadow) + ") - 0.5;\n";
-
-    // The shadow shadow consists of a circular region of constant depth (maxDepth),
-    // surrounded by a ring of linear falloff from maxDepth to zero. For a total
-    // eclipse, maxDepth is zero. In reality, the falloff function is much more complex:
-    // to calculate the exact amount of sunlight blocked, we need to calculate the
-    // a circle-circle intersection area.
-    // (See http://mathworld.wolfram.com/Circle-CircleIntersection.html)
-
-    // The code generated below will compute:
-    // r = 2 * sqrt(dot(shadowCenter, shadowCenter));
-    // shadowR = clamp((r - 1) * shadowFalloff, 0, shadowMaxDepth)
-    source += std::string(radius) + " = clamp((2.0 * sqrt(dot(" + std::string(center) + ", " +
-        std::string(center) + ")) - 1.0) * " +
-        IndexedParameter("shadowFalloff", light, shadow) + ", 0.0, " +
-        IndexedParameter("shadowMaxDepth", light, shadow) + ");\n";
-
-    source += std::string(visibility) + " *= 1.0 - " + std::string(radius) + ";\n";
-
+    std::string source = celestia::engine::EclipseShaderFunctions();
+    for (unsigned int i = 0; i < props.nLights; ++i)
+    {
+        for (unsigned int j = 0; j < props.getEclipseShadowCountForLight(i); ++j)
+        {
+            source += DeclareUniform(IndexedParameter("shadowTexGenS", i, j), Shader_Vector4);
+            source += DeclareUniform(IndexedParameter("shadowTexGenT", i, j), Shader_Vector4);
+            source += DeclareUniform(IndexedParameter("shadowGeometry", i, j), Shader_Vector4);
+            source += DeclareUniform(IndexedParameter("shadowSourceRadius", i, j), Shader_Vector4);
+        }
+    }
     return source;
+}
+
+std::string
+ShadowCenter(unsigned int light, unsigned int shadow, std::string_view position)
+{
+    return fmt::format("vec2(dot(vec4({0}, 1.0), {1}), dot(vec4({0}, 1.0), {2}))",
+                       position, IndexedParameter("shadowTexGenS", light, shadow),
+                       IndexedParameter("shadowTexGenT", light, shadow));
+}
+
+std::string
+Shadow(unsigned int light, unsigned int shadow,
+       std::string_view position = "position"sv, std::string_view visibility = "shadow"sv)
+{
+    return fmt::format("{} *= eclipseTransmission({}, {}, dot(vec4({}, 1.0), {}));\n",
+                       visibility, ShadowCenter(light, shadow, position),
+                       IndexedParameter("shadowGeometry", light, shadow), position,
+                       IndexedParameter("shadowSourceRadius", light, shadow));
 }
 
 
@@ -1034,22 +1025,8 @@ AtmosphereShadows(const ShaderProperties& props, unsigned int lightIndex)
     if (util::is_set(props.texUsage, TexUsage::MeshScattering) &&
         (props.getEclipseShadowCountForLight(lightIndex) > 0 || props.hasRingShadowForLight(lightIndex)))
         source += "        atmSamplePointSun *= modelUnitsPerRadius;\n";
-    if (props.getEclipseShadowCountForLight(lightIndex) > 0)
-    {
-        source += "        float atmosphereShadow = sunVisibility;\n";
-        source += "        vec2 atmosphereShadowCenter;\n";
-        source += "        float atmosphereShadowR;\n";
-        for (unsigned int i = 0; i < props.getEclipseShadowCountForLight(lightIndex); ++i)
-        {
-            source += Shadow(lightIndex,
-                             i,
-                             "atmSamplePointSun"sv,
-                             "atmosphereShadow"sv,
-                             "atmosphereShadowCenter"sv,
-                             "atmosphereShadowR"sv);
-        }
-        source += "        sunVisibility = atmosphereShadow;\n";
-    }
+    for (unsigned int i = 0; i < props.getEclipseShadowCountForLight(lightIndex); ++i)
+        source += Shadow(lightIndex, i, "atmSamplePointSun"sv, "sunVisibility"sv);
     if (lightIndex == 0 && props.hasRingShadowForLight(0))
     {
         source += "        vec3 atmosphereRingShadowPosition = atmSamplePointSun * ringScale;\n";
@@ -1220,7 +1197,7 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
         float sampleProjection = mix(viewStartProjection, viewEndProjection, sampleFraction);
         rq = tangentSun - sampleProjection * cosTheta;
         float sampleRadiusSq = impactSq + sampleProjection * sampleProjection;
-        float sunVisibility = 1.0;
+        vec3 sunVisibility = vec3(1.0);
 )glsl";
     if (!unshadowed)
         source += "        vec3 atmSamplePointSun = atmEnter + (sampleProjection - originProjection) * viewDirection;\n";
@@ -1319,14 +1296,14 @@ SingleScatteringIntegral(const ShaderProperties& props, unsigned int lightIndex)
     source += "        rq = dot(atmSamplePointSun, " + LightProperty(lightIndex, "direction") + ");\n";
     source += "        float sampleRadiusSq = dot(atmSamplePointSun, atmSamplePointSun);\n";
     if (usesAtmosphericLighting(props))
-        source += "        float sunVisibility = solarVisibility(sampleRadiusSq, rq, shadowWidth);\n";
+        source += "        vec3 sunVisibility = vec3(solarVisibility(sampleRadiusSq, rq, shadowWidth));\n";
     else
     {
         source += "        float horizonDistance = sqrt(max(0.0, sampleRadiusSq - planetRadiusSq));\n";
-        source += "        float sunVisibility = smoothstep(-shadowWidth, shadowWidth, rq + horizonDistance);\n";
+        source += "        vec3 sunVisibility = vec3(smoothstep(-shadowWidth, shadowWidth, rq + horizonDistance));\n";
     }
     source += AtmosphereShadows(props, lightIndex);
-    source += "        if (sunVisibility > 0.0)\n";
+    source += "        if (any(greaterThan(sunVisibility, vec3(0.0))))\n";
     source += "        {\n";
     source += "            qq = sampleRadiusSq - atmosphereRadius.y;\n";
     source += "            d = sqrt(max(rq * rq - qq, 0.0));\n";
@@ -2134,7 +2111,6 @@ buildFragmentShader(const ShaderProperties& props)
         source += DeclareUniform("materialEmissiveScale", Shader_Float);
         source += DeclareUniform("materialEmission", Shader_Vector3);
     }
-
     std::string diffTexCoord("diffTexCoord");
     std::string specTexCoord;
     std::string nightTexCoord;
@@ -2206,20 +2182,7 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.hasSpecular())
         source += DeclareUniform("shininess", Shader_Float);
 
-    // Declare shadow parameters
-    if (props.hasEclipseShadows())
-    {
-        for (unsigned int i = 0; i < props.nLights; i++)
-        {
-            for (unsigned int j = 0; j < props.getEclipseShadowCountForLight(i); j++)
-            {
-                source += DeclareUniform(IndexedParameter("shadowTexGenS", i, j), Shader_Vector4);
-                source += DeclareUniform(IndexedParameter("shadowTexGenT", i, j), Shader_Vector4);
-                source += DeclareUniform(IndexedParameter("shadowFalloff", i, j), Shader_Float);
-                source += DeclareUniform(IndexedParameter("shadowMaxDepth", i, j), Shader_Float);
-            }
-        }
-    }
+    source += DeclareEclipseShadows(props);
 
     if (props.hasRingShadows())
     {
@@ -2350,15 +2313,7 @@ buildFragmentShader(const ShaderProperties& props)
     }
 
     if (props.usesShadows())
-    {
-        // Temporaries required for shadows
-        source += "float shadow;\n";
-        if (props.hasEclipseShadows())
-        {
-            source += "vec2 shadowCenter;\n";
-            source += "float shadowR;\n";
-        }
-    }
+        source += "vec3 shadow;\n";
 
     // Sum the illumination from each light source, computing a total diffuse and specular
     // contributions from all sources.
@@ -2764,12 +2719,7 @@ buildRingsFragmentShader(const ShaderProperties& props)
         source += "color = vec4(1.0);\n";
     source += DeclareLocal("opticalDepth", Shader_Float, "color.a");
     if (props.hasEclipseShadows())
-    {
-        // Temporaries required for shadows
-        source += DeclareLocal("shadow",       Shader_Float);
-        source += DeclareLocal("shadowCenter", Shader_Vector2);
-        source += DeclareLocal("shadowR",      Shader_Float);
-    }
+        source += DeclareLocal("shadow", Shader_Float);
 
     // Sum the contributions from each light source
     source += DeclareLocal("intensity", Shader_Float);
@@ -2785,8 +2735,10 @@ buildRingsFragmentShader(const ShaderProperties& props)
         source += "intensity = mix(intensity, intensity * (1.0 - opticalDepth), litSide);\n";
         if (props.getEclipseShadowCountForLight(i) > 0)
         {
-            source += "shadow = 1.0;\n";
-            source += Shadow(i, 0);
+            // Planet shadows on rings retain their linear falloff.
+            source += fmt::format("shadow = 1.0 - clamp((2.0 * length({} - vec2(0.5)) - 1.0) * {}, 0.0, {});\n",
+                                  ShadowCenter(i, 0, "position"sv), IndexedParameter("shadowFalloff", i, 0),
+                                  IndexedParameter("shadowMaxDepth", i, 0));
             source += "shadow = min(1.0, shadow + step(0.0, " + ShadowDepth(i) + "));\n";
 #if 0
             source += "diff.rgb += (shadow * " + SeparateDiffuse(i) + ") * " +
@@ -2881,6 +2833,7 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
     if (!transmissionOnly && props.applyCameraExposure)
         source += CameraExposureDefine;
     source += FragmentHeader;
+    source += DeclareEclipseShadows(props);
     if (dualSource)
         source += DeclareOutput("atmosphereTransmission", Shader_Vector4);
 
@@ -2890,20 +2843,6 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
 
     // Must match the centroid output in buildAtmosphereVertexShader.
     source += "centroid " + DeclareInput("position", Shader_Vector3);
-
-    if (props.hasEclipseShadows())
-    {
-        for (unsigned int i = 0; i < props.nLights; ++i)
-        {
-            for (unsigned int j = 0; j < props.getEclipseShadowCountForLight(i); ++j)
-            {
-                source += DeclareUniform(IndexedParameter("shadowTexGenS", i, j), Shader_Vector4);
-                source += DeclareUniform(IndexedParameter("shadowTexGenT", i, j), Shader_Vector4);
-                source += DeclareUniform(IndexedParameter("shadowFalloff", i, j), Shader_Float);
-                source += DeclareUniform(IndexedParameter("shadowMaxDepth", i, j), Shader_Float);
-            }
-        }
-    }
 
     if (props.hasRingShadowForLight(0))
     {
@@ -3896,6 +3835,10 @@ CelestiaGLProgram::initParameters()
                 floatParam(IndexedParameter("shadowFalloff", i, j).c_str());
             shadows[i][j].maxDepth =
                 floatParam(IndexedParameter("shadowMaxDepth", i, j).c_str());
+            shadows[i][j].geometry =
+                vec4Param(IndexedParameter("shadowGeometry", i, j).c_str());
+            shadows[i][j].sourceRadius =
+                vec4Param(IndexedParameter("shadowSourceRadius", i, j).c_str());
         }
     }
 
@@ -3951,6 +3894,8 @@ void
 CelestiaGLProgram::initSamplers()
 {
     program.use();
+    if (props.hasEclipseShadows())
+        samplerParam("eclipseProfileTex") = static_cast<int>(celestia::engine::EclipseTextureUnit);
 
     if (props.lightModel == LightingModel::GltfModel)
         celestia::engine::initGltfSamplers(*this);
@@ -4120,12 +4065,8 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
     Eigen::Affine3f rotation(orientation.conjugate());
     Eigen::Matrix4f modelToWorld = (rotation * Eigen::Scaling(scaleFactors)).matrix();
 
-    // The shadow bias matrix maps from
-    Eigen::Matrix4f shadowBias;
-    shadowBias << 0.5f, 0.0f, 0.0f, 0.5f,
-                  0.0f, 0.5f, 0.0f, 0.5f,
-                  0.0f, 0.0f, 0.5f, 0.5f,
-                  0.0f, 0.0f, 0.0f, 1.0f;
+    floatParam("eclipseLinearOutput") = celestia::gl::sRGBRendering ? 1.f : 0.f;
+    std::array<celestia::engine::EclipseTexture::Row, MaxShaderLights * MaxShaderEclipseShadows> rows;
 
     for (unsigned int li = 0;
          li < std::min(ls.nLights, MaxShaderLights);
@@ -4140,12 +4081,15 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                 const EclipseShadow& shadow = (*ls.shadows[li])[i];
                 CelestiaGLProgramShadow& shadowParams = shadows[li][i];
 
-                // Compute shadow parameters: max depth of at the center of the shadow
-                // (always 1 if an eclipse is total) and the linear falloff
-                // rate from the center to the outer endge of the penumbra.
-                float umbra = shadow.umbraRadius / shadow.penumbraRadius;
-                shadowParams.falloff = -shadow.maxDepth / std::max(0.001f, 1.0f - std::fabs(umbra));
-                shadowParams.maxDepth = shadow.maxDepth;
+                const unsigned int row = li * MaxShaderEclipseShadows + i;
+                Eigen::Vector4f geometry(0, shadow.casterRadius, 0, static_cast<float>(row));
+                if (shadow.profile != nullptr)
+                {
+                    rows[row] = shadow.profile;
+                    geometry.x() = shadow.profile->adaptive ? 1.f : 0.f;
+                    geometry.z() = shadow.profile->radius;
+                }
+                shadowParams.geometry = geometry;
 
                 // Compute a transformation that will rotate points in world space to shadow space
                 Eigen::Vector3f u = shadow.direction.unitOrthogonal();
@@ -4158,18 +4102,21 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
 
                 // Compose the world-to-shadow matrix
                 Eigen::Matrix4f worldToShadow = shadowRotation *
-                                                Eigen::Affine3f(Eigen::Scaling(1.0f / shadow.penumbraRadius)).matrix() *
                                                 Eigen::Affine3f(Eigen::Translation3f(-shadow.origin)).matrix();
 
-                // Finally, multiply all the matrices together to get the mapping from
-                // object space to shadow map space.
-                Eigen::Matrix4f m = shadowBias * worldToShadow * modelToWorld;
+                // Keep zero at the axis: adding and subtracting 0.5 loses tiny offsets.
+                Eigen::Matrix4f m = worldToShadow * modelToWorld;
 
                 shadowParams.texGenS = m.row(0);
                 shadowParams.texGenT = m.row(1);
+                // Project the source at the fragment, not the receiver center.
+                Eigen::Vector4f source = m.row(2).transpose() * shadow.sunAngularRadius;
+                source.w() = shadow.sourceRadius;
+                shadowParams.sourceRadius = source;
             }
         }
     }
+    eclipseTexture.bind(rows);
 }
 
 void

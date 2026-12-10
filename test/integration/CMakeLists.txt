@@ -19,3 +19,13 @@ file(COPY "${CMAKE_SOURCE_DIR}/test/data/icosphere.3ds"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 file(COPY "${CMAKE_SOURCE_DIR}/test/data/testmodel.cmod"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+
+if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT ENABLE_GLES)
+  add_executable(eclipse-rendercheck EXCLUDE_FROM_ALL
+    $<TARGET_OBJECTS:doctest_main> eclipse_render_test.cpp)
+  target_include_directories(eclipse-rendercheck PRIVATE "${_CELESTIA_TESTS_BASE_DIR}/doctest")
+  target_compile_options(eclipse-rendercheck PRIVATE -fexceptions)
+  target_compile_definitions(eclipse-rendercheck PRIVATE
+    DOCTEST_CONFIG_USE_STD_HEADERS GL_SILENCE_DEPRECATION)
+  target_link_libraries(eclipse-rendercheck PRIVATE celestia "-framework OpenGL")
+endif()

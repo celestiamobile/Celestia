@@ -3138,117 +3138,61 @@ bool Renderer::testEclipse(const Vector3d& posReceiver,
         float appSunRadius = light.apparentSize;
 
         Vector3d dir = posCaster - posReceiver;
-        double distToCaster = dir.norm() - receiverRadius;
-        if (distToCaster <= 0.0)
+        const double separation = dir.norm();
+        if (separation <= receiverRadius)
             return false;
-        float appOccluderRadius = (float) (caster.getRadius() / distToCaster);
 
-        // The shadow radius is the radius of the occluder plus some additional
-        // amount that depends upon the apparent radius of the sun.  For
-        // a sun that's distant/small and effectively a point, the shadow
-        // radius will be the same as the radius of the occluder.
-        float shadowRadius = (1 + appSunRadius / appOccluderRadius) *
-            caster.getRadius();
-
-        // Test whether a shadow is cast on the receiver.  We want to know
-        // if the receiver lies within the shadow volume of the caster.  Since
-        // we're assuming that everything is a sphere and the sun is far
-        // away relative to the caster, the shadow volume is a
-        // cylinder capped at one end.  Testing for the intersection of a
-        // singly capped cylinder is as simple as checking the distance
-        // from the center of the receiver to the axis of the shadow cylinder.
-        // If the distance is less than the sum of the caster's and receiver's
-        // radii, then we have an eclipse. We also need to verify that the
-        // receiver is behind the caster when seen from the light source.
-        float R = receiverShadowRadius + shadowRadius;
-
-        // The stored light position is receiver-relative; thus the caster-to-light
-        // direction is casterPos - (receiverPos + lightPos)
-        Vector3d lightPosition = posReceiver + light.position;
-        Vector3d lightToCasterDir = posCaster - lightPosition;
-        Vector3d receiverToCasterDir = posReceiver - posCaster;
-
-        double dist = math::distance(posReceiver,
-                                     Eigen::ParametrizedLine<double, 3>(posCaster, lightToCasterDir));
-        if (dist < R && lightToCasterDir.dot(receiverToCasterDir) > 0.0)
+        // Both positions are relative to the receiver.
+        const Vector3d shadowDirection = (dir - light.position).normalized();
+        EclipseShadow eclipse;
+        const auto [axialDistance, dist] = eclipse.setAxis(dir, shadowDirection);
+        const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
+        if (axialDistance > 0.0)
         {
-            Vector3d sunDir = lightToCasterDir.normalized();
+            eclipse.setRadii(caster.getRadius(), axialDistance, appSunRadius);
+            const auto* atmosphere = bodyFeaturesManager->getAtmosphere(&caster);
+            // A low orbiter can be outside the atmosphere even when its
+            // projection on the shadow axis is shorter than the caster radius.
+            if (atmosphere != nullptr &&
+                separation > caster.getRadius() + engine::EclipseAtmosphereHeight(*atmosphere))
+                eclipse.profile = m_eclipseProfiles.find(
+                    *m_resourceSystem, *atmosphere, caster.getRadius(), axialDistance, appSunRadius,
+                    dist - receiverShadowRadius);
 
-            EclipseShadow shadow;
-            shadow.origin = dir.cast<float>();
-            shadow.direction = sunDir.cast<float>();
-            shadow.penumbraRadius = shadowRadius;
-
-            // The umbra radius will be positive if the apparent size of the occluder
-            // is greater than the apparent size of the sun, zero if they're equal,
-            // and negative when the eclipse is partial. The absolute value of the
-            // umbra radius is the radius of the shadow region with constant depth:
-            // for total eclipses, this area is actually the umbra, with a depth of
-            // 1. For annular eclipses and transits, it is less than 1.
-            shadow.umbraRadius = caster.getRadius() *
-                (appOccluderRadius - appSunRadius) / appOccluderRadius;
-            shadow.maxDepth = std::min(1.0f, math::square(appOccluderRadius / appSunRadius));
-            shadow.caster = &caster;
-
-            // Ignore transits that don't produce a visible shadow.
-            if (shadow.maxDepth > 1.0f / 256.0f)
-                shadows.push_back(shadow);
-
-            isReceiverShadowed = true;
+            // The geometric penumbra is a cone; profiles use a fixed receiver plane.
+            const double limit = eclipse.profile
+                ? static_cast<double>(eclipse.profile->radius) + receiverShadowRadius
+                : eclipse.casterRadius + axialDistance * appSunRadius +
+                  receiverShadowRadius * std::hypot(1.0, appSunRadius);
+            if (dist < limit)
+            {
+                eclipse.caster = &caster;
+                // Keep transits that can block more than 1/256 of the disk
+                // on the side of the receiver closest to the caster.
+                if ((axialDistance - receiverShadowRadius) * appSunRadius < 16 * eclipse.casterRadius)
+                    shadows.push_back(eclipse);
+                isReceiverShadowed = true;
+            }
         }
 
         // If the caster has a ring system, see if it casts a shadow on the receiver.
         // Ring shadows are only supported in the OpenGL 2.0 path.
-        const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
         if (auto rings = bodyFeaturesManager->getRings(&caster); rings != nullptr)
         {
-            bool shadowed = false;
-
             // The shadow volume of the rings is an oblique circular cylinder
             if (dist < rings->outerRadius + receiverShadowRadius &&
-                lightToCasterDir.dot(light.position) < 0.0)
+                shadowDirection.dot(light.position) < 0.0)
             {
-                // Possible intersection, but it depends on the orientation of the
-                // rings.
-                Quaterniond casterOrientation = caster.getOrientation(now);
-                Vector3d ringPlaneNormal = casterOrientation * Vector3d::UnitY();
-                Vector3d shadowDirection = lightToCasterDir.normalized();
-                if (receiverToCasterDir.dot(shadowDirection) <= -(rings->outerRadius + receiverShadowRadius))
+                if (axialDistance <= -(rings->outerRadius + receiverShadowRadius))
                     return isReceiverShadowed;
-                Vector3d v = ringPlaneNormal.cross(shadowDirection);
-                if (v.squaredNorm() < 1.0e-6)
+                RingShadow& shadow = lightingState.ringShadows[lightIndex];
+                if (shadow.ringSystem == nullptr ||
+                    dir.squaredNorm() < shadow.origin.cast<double>().squaredNorm())
                 {
-                    // Shadow direction is nearly coincident with ring plane normal, so
-                    // the shadow cross section is close to circular. No additional test
-                    // is required.
-                    shadowed = true;
-                }
-                else
-                {
-                    // minDistance is the cross section of the ring shadows in the plane
-                    // perpendicular to the ring plane and containing the light direction.
-                    Vector3d shadowPlaneNormal = v.normalized().cross(shadowDirection);
-                    Hyperplane<double, 3> shadowPlane(shadowPlaneNormal, posCaster - posReceiver);
-                    double minDistance = receiverShadowRadius +
-                        rings->outerRadius * ringPlaneNormal.dot(shadowDirection);
-                    if (abs(shadowPlane.signedDistance(Vector3d::Zero())) < minDistance)
-                    {
-                        // TODO: Implement this test and only set shadowed to true if it passes
-                    }
-                    shadowed = true;
-                }
-
-                if (shadowed)
-                {
-                    RingShadow& shadow = lightingState.ringShadows[lightIndex];
-                    if (shadow.ringSystem == nullptr ||
-                        dir.squaredNorm() < shadow.origin.cast<double>().squaredNorm())
-                    {
-                        shadow.origin = dir.cast<float>();
-                        shadow.direction = shadowDirection.cast<float>();
-                        shadow.ringSystem = rings;
-                        shadow.casterOrientation = casterOrientation.cast<float>();
-                    }
+                    shadow.origin = dir.cast<float>();
+                    shadow.direction = eclipse.direction;
+                    shadow.ringSystem = rings;
+                    shadow.casterOrientation = caster.getOrientation(now).cast<float>();
                 }
             }
         }

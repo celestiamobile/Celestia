@@ -25,6 +25,7 @@
 
 #include <celengine/body.h>
 #include <celengine/depthpartition.h>
+#include <celengine/eclipse.h>
 #include <celengine/lightenv.h>
 #include <celengine/marker.h>
 #include <celengine/meshmanager.h>
@@ -1037,6 +1038,7 @@ class Renderer
     std::unique_ptr<celestia::engine::RenderGeometryManager> m_geometryManager;
     std::unique_ptr<celestia::engine::TextureManager> m_textureManager;
     std::unique_ptr<celestia::engine::ScatteringCache> m_scatteringCache;
+    celestia::engine::EclipseProfileCache m_eclipseProfiles;
 
     // Location markers
  public:

@@ -22,7 +22,12 @@
 
 #include <doctest.h>
 
+#include <celengine/atmosphere.h>
+#include <celengine/body.h>
+#include <celengine/eclipse.h>
 #include <celengine/galaxy.h>
+#include <celengine/selection.h>
+#include <celengine/simulation.h>
 #include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
@@ -746,6 +751,61 @@ TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
     REQUIRE(ReadCelestiaConfig(path, config, textures));
     CHECK(config.renderDetails.getSceneAASamples() == 2);
     CHECK(config.renderDetails.output.presentAaSamples == 1);
+}
+
+TEST_CASE("SSC atmosphere refraction overrides preserve existing atmosphere data")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    {
+        std::ofstream out(stars);
+        out << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+        REQUIRE(out.good());
+    }
+    {
+        std::ofstream out(planets);
+        out << R"(
+"Earth" "Sol" {
+    Radius 6378.1366
+    EllipticalOrbit { Period 1 SemiMajorAxis 1 }
+    Atmosphere {
+        Height 100
+        Mie 0.0002
+        MieScaleHeight 8.5
+        Rayleigh [ 0.0054 0.0081 0.0167 ]
+        Absorption [ 0.0027 0.0017 0.0002 ]
+    }
+}
+Modify "Earth" "Sol" { Atmosphere { Refractivity 0.000277 RefractionScaleHeight 8 } }
+Modify "Earth" "Sol" { Atmosphere { Refractivity 0.001 RefractionScaleHeight -1 } }
+)";
+        REQUIRE(out.good());
+    }
+    {
+        std::ofstream out(config);
+        out << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+            << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string() << "\" ] }";
+        REQUIRE(out.good());
+    }
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto selection = core.getSimulation()->findObjectFromPath("Sol/Earth");
+    REQUIRE(selection.body() != nullptr);
+    auto* atmosphere = GetBodyFeaturesManager()->getAtmosphere(selection.body());
+    REQUIRE(atmosphere != nullptr);
+    CHECK(atmosphere->refractivity == doctest::Approx(.000277).scale(0));
+    CHECK(atmosphere->refractionScaleHeight == 8);
+    CHECK(atmosphere->mieScaleHeight == 8.5f);
+    CHECK(atmosphere->rayleighScaleHeight == 0);
+    CHECK(atmosphere->height == 100);
+    auto profile = celestia::engine::GetEclipseProfile(*atmosphere, selection.body()->getRadius(),
+                                                        384400, .00465);
+    REQUIRE(profile != nullptr);
+    const auto& center = profile->pixels.front();
+    CHECK(center.x() > center.y());
+    CHECK(center.y() > center.z());
 }
 
 TEST_SUITE_END();
