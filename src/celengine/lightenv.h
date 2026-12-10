@@ -18,6 +18,10 @@
 #include <celutil/color.h>
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <memory>
+#include <utility>
+
+namespace celestia::engine { struct EclipseProfile; }
 
 constexpr inline unsigned int MaxLights = 8;
 
@@ -40,13 +44,31 @@ struct DirectionalLight
 
 struct EclipseShadow
 {
+    void setRadii(double radius, double axialDistance, double angularRadius)
+    {
+        casterRadius = static_cast<float>(radius);
+        sourceRadius = static_cast<float>(axialDistance * angularRadius);
+        sunAngularRadius = static_cast<float>(angularRadius);
+    }
+
+    std::pair<double, double> setAxis(const Eigen::Vector3d& displacement, const Eigen::Vector3d& unitDirection)
+    {
+        // Remove the large axial component before rounding to model precision.
+        const double axialDistance = -displacement.dot(unitDirection);
+        const Eigen::Vector3d offset = displacement + unitDirection * axialDistance;
+        origin = offset.cast<float>();
+        direction = unitDirection.cast<float>();
+        return { axialDistance, offset.norm() };
+    }
+
+    std::shared_ptr<const celestia::engine::EclipseProfile> profile;
     const Body* caster{ nullptr };
     Eigen::Quaternionf casterOrientation{ Eigen::Quaternionf::Identity() };
     Eigen::Vector3f origin{ Eigen::Vector3f::Zero() };
     Eigen::Vector3f direction{ Eigen::Vector3f::UnitZ() };
-    float penumbraRadius{ 0.0f };
-    float umbraRadius{ 0.0f };
-    float maxDepth{ 0.0f };
+    float casterRadius{ 0.0f };
+    float sourceRadius{ 0.0f };
+    float sunAngularRadius{ 0.0f };
 };
 
 struct RingShadow

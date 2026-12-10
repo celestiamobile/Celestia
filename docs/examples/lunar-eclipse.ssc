@@ -1,0 +1,10 @@
+# Clear-sky Earth refraction for the lunar eclipse illumination model.
+# Install as an SSC add-on after the standard solar-system catalog.
+Modify "Earth" "Sol"
+{
+    Atmosphere
+    {
+        Refractivity 0.000277
+        RefractionScaleHeight 8
+    }
+}

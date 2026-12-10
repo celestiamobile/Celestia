@@ -41,6 +41,7 @@
 #include <celutil/tokenizer.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "eclipse.h"
 #include "category.h"
 #include "frame.h"
 #include "frametree.h"
@@ -833,6 +834,7 @@ void ReadAtmosphere(Body* body,
         atmosphere->multipleScattering = false;
     }
 
+    engine::ReadEclipseRefraction(atmosData, *atmosphere, body->getRadius());
     ReadClouds(*atmosphere, atmosData, path, texturePaths);
 
     if (newAtmosphere != nullptr)

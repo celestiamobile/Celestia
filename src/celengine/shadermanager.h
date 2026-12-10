@@ -23,6 +23,7 @@
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celengine/glshader.h>
+#include <celengine/eclipsetexture.h>
 
 struct Atmosphere;
 class LightingState;
@@ -251,6 +252,8 @@ struct CelestiaGLProgramShadow
     Vec4ShaderParameter texGenT;
     FloatShaderParameter falloff;
     FloatShaderParameter maxDepth;
+    Vec4ShaderParameter geometry;
+    Vec4ShaderParameter sourceRadius;
 };
 
 class CelestiaGLProgram
@@ -258,7 +261,6 @@ class CelestiaGLProgram
 public:
     explicit CelestiaGLProgram(GLProgram&& _program);
     CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
-    ~CelestiaGLProgram() = default;
 
     void use() const;
     void setCameraExposure(float exposure);
@@ -439,6 +441,7 @@ private:
     int physicalLightScaleLocation{ -1 };
     float physicalLightScale{ 1.0f };
     mutable bool physicalLightScaleDirty{ true };
+    celestia::engine::EclipseTexture eclipseTexture;
 };
 
 class ShaderManager
