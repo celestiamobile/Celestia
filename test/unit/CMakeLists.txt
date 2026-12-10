@@ -5,6 +5,7 @@ set(UNIT_TEST_SOURCES
   constellation_test.cpp
   date_test.cpp
   depthpartition_test.cpp
+  eclipse_test.cpp
   dsooctree_test.cpp
   fontprovider_test.cpp
   greek_test.cpp

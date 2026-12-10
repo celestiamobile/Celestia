@@ -17,6 +17,7 @@
 #include <fmt/format.h>
 
 #include "atmosphere.h"
+#include "eclipse.h"
 #include "location.h"
 #include "render.h"
 #include "boundaries.h"
@@ -3082,7 +3083,13 @@ bool Renderer::testEclipse(const Body& receiver,
         // If the distance is less than the sum of the caster's and receiver's
         // radii, then we have an eclipse. We also need to verify that the
         // receiver is behind the caster when seen from the light source.
-        float R = receiverShadowRadius + shadowRadius;
+        const auto* casterAtmosphere = GetBodyFeaturesManager()->getAtmosphere(&caster);
+        float atmosphereMargin = 0;
+        if (casterAtmosphere != nullptr && casterAtmosphere->refractivity > 0)
+            atmosphereMargin = 16 * std::max({casterAtmosphere->refractionScaleHeight,
+                casterAtmosphere->rayleighScaleHeight, casterAtmosphere->mieScaleHeight});
+        float R = receiverShadowRadius + shadowRadius + atmosphereMargin
+                + appSunRadius * receiverShadowRadius;
 
         // The stored light position is receiver-relative; thus the caster-to-light
         // direction is casterPos - (receiverPos + lightPos)
@@ -3111,6 +3118,10 @@ bool Renderer::testEclipse(const Body& receiver,
                 (appOccluderRadius - appSunRadius) / appOccluderRadius;
             shadow.maxDepth = std::min(1.0f, math::square(appOccluderRadius / appSunRadius));
             shadow.caster = &caster;
+            if (casterAtmosphere != nullptr)
+                shadow.profile = celestia::engine::GetEclipseProfile(
+                    *casterAtmosphere, caster.getRadius(),
+                    receiverToCasterDir.dot(sunDir), appSunRadius);
 
             // Ignore transits that don't produce a visible shadow.
             if (shadow.maxDepth > 1.0f / 256.0f)

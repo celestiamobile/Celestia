@@ -39,6 +39,8 @@ set(CELENGINE_SOURCES
   dsooctree.h
   dsorenderer.cpp
   dsorenderer.h
+  eclipse.cpp
+  eclipse.h
   fisheyeprojectionmode.cpp
   fisheyeprojectionmode.h
   frame.cpp

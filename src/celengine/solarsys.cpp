@@ -39,6 +39,7 @@
 #include <celutil/tokenizer.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "eclipse.h"
 #include "category.h"
 #include "frame.h"
 #include "frametree.h"
@@ -794,6 +795,7 @@ void ReadAtmosphere(Body* body,
     if (auto absorptionCoeff = atmosData.getVector3<float>("Absorption"); absorptionCoeff.has_value())
         atmosphere->absorptionCoeff = *absorptionCoeff;
 
+    engine::ReadEclipseRefraction(atmosData, *atmosphere);
     ReadClouds(*atmosphere, atmosData, path, texturePaths);
 
     if (newAtmosphere != nullptr)

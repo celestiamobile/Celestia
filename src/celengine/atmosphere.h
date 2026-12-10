@@ -37,6 +37,9 @@ struct Atmosphere
 
     float cloudShadowDepth{ 0.0f };
 
+    float refractivity{ 0.0f };
+    float refractionScaleHeight{ 0.0f };
+
     bool hasValidScaleHeights() const noexcept;
     float getLegacyScaleHeight() const noexcept;
     float getLegacyMieCoeff() const noexcept;

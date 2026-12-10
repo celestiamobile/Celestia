@@ -26,6 +26,7 @@
 
 struct Atmosphere;
 class LightingState;
+namespace celestia::engine { struct EclipseProfile; }
 
 enum class StaticShader
 {
@@ -238,6 +239,7 @@ struct CelestiaGLProgramShadow
     Vec4ShaderParameter texGenT;
     FloatShaderParameter falloff;
     FloatShaderParameter maxDepth;
+    Vec4ShaderParameter geometry;
 };
 
 class CelestiaGLProgram
@@ -245,7 +247,7 @@ class CelestiaGLProgram
 public:
     explicit CelestiaGLProgram(GLProgram&& _program);
     CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
-    ~CelestiaGLProgram() = default;
+    ~CelestiaGLProgram();
 
     void use() const;
     void bindCameraExposure(const float&);
@@ -411,6 +413,9 @@ private:
     const float* physicalLightScale{ nullptr };
     mutable FloatShaderParameter physicalLightScaleParameter;
     mutable float lastPhysicalLightScale{ -1.0f };
+    GLuint eclipseTexture{ 0 };
+    std::array<std::shared_ptr<const celestia::engine::EclipseProfile>,
+        MaxShaderLights * MaxShaderEclipseShadows> eclipseProfiles;
 };
 
 class ShaderManager

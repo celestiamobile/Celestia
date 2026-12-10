@@ -18,6 +18,9 @@
 #include <celutil/color.h>
 #include <Eigen/Core>
 #include <Eigen/Geometry>
+#include <memory>
+
+namespace celestia::engine { struct EclipseProfile; }
 
 constexpr inline unsigned int MaxLights = 8;
 
@@ -40,6 +43,7 @@ struct DirectionalLight
 
 struct EclipseShadow
 {
+    std::shared_ptr<const celestia::engine::EclipseProfile> profile;
     const Body* caster{ nullptr };
     Eigen::Quaternionf casterOrientation{ Eigen::Quaternionf::Identity() };
     Eigen::Vector3f origin{ Eigen::Vector3f::Zero() };

@@ -28,4 +28,12 @@ if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND NOT ENABLE_GLES)
   doctest_discover_tests(autoexposure_gpu
     TEST_PREFIX "Automatic exposure GPU/"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+
+  add_executable(eclipse-rendercheck EXCLUDE_FROM_ALL
+    $<TARGET_OBJECTS:doctest_main> eclipse_render_test.cpp)
+  target_include_directories(eclipse-rendercheck PRIVATE "${_CELESTIA_TESTS_BASE_DIR}/doctest")
+  target_compile_options(eclipse-rendercheck PRIVATE -fexceptions)
+  target_compile_definitions(eclipse-rendercheck PRIVATE
+    DOCTEST_CONFIG_USE_STD_HEADERS GL_SILENCE_DEPRECATION)
+  target_link_libraries(eclipse-rendercheck PRIVATE celestia "-framework OpenGL")
 endif()
