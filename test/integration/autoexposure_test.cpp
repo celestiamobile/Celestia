@@ -190,6 +190,62 @@ struct DustRayFixture : MeterFixture
 
 TEST_SUITE_BEGIN("Automatic exposure GPU");
 
+TEST_CASE("Physical-light metering and ring stencil attachments remain independent with MSAA")
+{
+    Context context;
+    for (int samples : { 1, 4 })
+    {
+        for (bool stencil : { false, true })
+        {
+            for (bool meter : { false, true })
+            {
+                CAPTURE(samples);
+                CAPTURE(stencil);
+                CAPTURE(meter);
+                auto attachments
+                    = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
+                if (stencil)
+                    attachments |= FramebufferObject::Attachment::Stencil;
+                if (meter)
+                    attachments |= FramebufferObject::Attachment::Meter;
+                FramebufferObject target(4, 4, attachments, samples, true);
+                REQUIRE(target.isValid());
+                REQUIRE(target.bind());
+                CHECK((target.meterTexture() != 0) == meter);
+
+                GLint stencilType = GL_NONE;
+                glGetFramebufferAttachmentParameteriv(
+                    GL_DRAW_FRAMEBUFFER,
+                    GL_STENCIL_ATTACHMENT,
+                    GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE,
+                    &stencilType);
+                CHECK((stencilType != GL_NONE) == stencil);
+
+                constexpr std::array<float, 4> display{ .25f, .5f, .75f, 1 };
+                constexpr std::array<float, 4> physical{ .125f, .25f, .5f, 1 };
+                glClearBufferfv(GL_COLOR, 0, display.data());
+                if (meter)
+                    glClearBufferfv(GL_COLOR, 1, physical.data());
+                REQUIRE(target.resolve(Attachments));
+
+                std::array<float, 4 * 4 * 4> pixels;
+                glBindTexture(GL_TEXTURE_2D, target.colorTexture());
+                glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+                for (std::size_t channel = 0; channel < display.size(); ++channel)
+                    CHECK(pixels[channel] == display[channel]);
+                if (meter)
+                {
+                    glBindTexture(GL_TEXTURE_2D, target.meterTexture());
+                    glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_FLOAT, pixels.data());
+                    for (std::size_t channel = 0; channel < physical.size(); ++channel)
+                        CHECK(pixels[channel] == physical[channel]);
+                }
+                REQUIRE(glGetError() == GL_NO_ERROR);
+            }
+        }
+    }
+}
+
 TEST_CASE("Galaxy volumes integrate emission and extinction with independent physical exposure")
 {
     MeterFixture      fixture(true);
