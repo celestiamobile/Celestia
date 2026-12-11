@@ -226,30 +226,10 @@ PsfStarVertexBuffer::finish()
 }
 
 void
-PsfStarVertexBuffer::addStar(const Eigen::Vector3f &pos,
-                             const Color &color,
-                             float peakRadiance,
-                             float limbRadius,
-                             float alpha)
+PsfStarVertexBuffer::addLargePointStar(const Eigen::Vector3f &pos,
+                                       const Color &color,
+                                       float peakRadiance)
 {
-    if (m_useLargePoints)
-    {
-        m_largePointRenderer->addStar(pos, color, peakRadiance);
-        return;
-    }
-
-    assert(m_nStars < m_capacity);
-    m_vertices[m_nStars].position = pos;
-    m_vertices[m_nStars].peakRadiance = peakRadiance;
-    m_vertices[m_nStars].limbRadius = limbRadius;
-    m_vertices[m_nStars].alpha = alpha;
-    color.get(m_vertices[m_nStars].color);
-    ++m_nStars;
-
-    if (m_nStars == m_capacity)
-    {
-        render();
-        m_nStars = 0;
-    }
+    m_largePointRenderer->addStar(pos, color, peakRadiance);
 }
 } // namespace celestia::render

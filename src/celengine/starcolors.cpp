@@ -19,6 +19,8 @@
 #include <Eigen/Core>
 #include <Eigen/Dense>
 
+#include "psfstarvertexbuffer.h"
+
 namespace
 {
 
@@ -700,6 +702,20 @@ ColorTemperatureTable::ColorTemperatureTable(ColorTableType _type)
 }
 
 
+void
+ColorTemperatureTable::rebuildPsfTable()
+{
+    psfColors.clear();
+    psfColors.reserve(colors.size());
+    for (const Color& c : colors)
+    {
+        float greenScale = 1.0f;
+        Color linearColor = celestia::render::psfGreenNormalization(c, 0.1f, greenScale);
+        psfColors.push_back({ linearColor, greenScale });
+    }
+}
+
+
 bool
 ColorTemperatureTable::setType(ColorTableType _type)
 {
@@ -711,22 +727,27 @@ ColorTemperatureTable::setType(ColorTableType _type)
         colors.reserve(StarColors_Enhanced.size());
         std::copy(StarColors_Enhanced.cbegin(), StarColors_Enhanced.cend(), std::back_inserter(colors));
         tempScale = static_cast<float>(StarColors_Enhanced.size() - 1) / MaxTemperature;
+        rebuildPsfTable();
         return true;
 
     case ColorTableType::Illuminant_E:
         createBlackbodyTable(Illuminant_E_XYZ, tempScale, colors);
+        rebuildPsfTable();
         return true;
 
     case ColorTableType::Blackbody_D65:
         createBlackbodyTable(D65_XYZ, tempScale, colors);
+        rebuildPsfTable();
         return true;
 
     case ColorTableType::SunWhite:
         createBlackbodyTable(SunXYZ, tempScale, colors);
+        rebuildPsfTable();
         return true;
 
     case ColorTableType::VegaWhite:
         createBlackbodyTable(VegaXYZ, tempScale, colors);
+        rebuildPsfTable();
         return true;
 
     default:

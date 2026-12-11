@@ -120,5 +120,9 @@ public:
     float cosFOV                                { 1.0f };
 
     StarStyle starStyle                         { StarStyle::FuzzyPointStars };
+    float legacyBaseDiscSize                    { BaseStarDiscSize };
+    float legacyLogExposure                     { 0.0f };
+    float legacyResponseScale                   { 0.0f };
+    float legacyBrightnessBias                  { 0.0f };
     PsfState  psf;
 };

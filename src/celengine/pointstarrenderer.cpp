@@ -166,7 +166,6 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
     // cost of a normalize per star.
     if (relPos.dot(viewNormal) > 0.0f || relPos.x() * relPos.x() < 0.1f || hasOrbit)
     {
-        Color starColor = colorTemp->lookupColor(star.getTemperature());
         float discSizeInPixels = 0.0f;
         float orbitSizeInPixels = 0.0f;
 
@@ -221,14 +220,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                     return;
                 float peakRad = psf.peakRadScale * dimmedIrradiance;
 
-                // Normalise the star colour against its green channel
-                // (with a saturation floor) so the brightest channel
-                // can't blow out the per-vertex UByte attribute.  The
-                // 1/green factor gets folded into peakRadiance so the
-                // shader's color * peak still equals the original
-                // unnormalised (color * peak).
-                float greenScale = 1.0f;
-                Color linearStarColor = psfGreenNormalization(starColor, 0.1f, greenScale);
+                const auto& [linearStarColor, greenScale] = colorTemp->lookupPsfColor(star.getTemperature());
                 float peakRadCol = peakRad * greenScale;
 
                 // Point (cone) contribution
@@ -264,14 +256,19 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
             }
             else
             {
-                float pointSize, alpha, glareSize, glareAlpha;
-                float size = BaseStarDiscSize * static_cast<float>(renderer->getScreenDpi()) / 96.0f;
-                renderer->calculatePointSize(irradiance, size, pointSize, alpha, glareSize, glareAlpha);
+                Color starColor = colorTemp->lookupColor(star.getTemperature());
+                auto appearance = celestia::engine::detail::legacyPointAppearance(
+                    irradiance,
+                    legacyBaseDiscSize,
+                    starStyle == StarStyle::ScaledDiscStars,
+                    legacyLogExposure,
+                    legacyResponseScale,
+                    legacyBrightnessBias);
 
-                if (glareSize != 0.0f)
-                    glareVertexBuffer->addStar(relPos, Color(starColor, glareAlpha), glareSize);
-                if (pointSize != 0.0f)
-                    starVertexBuffer->addStar(relPos, Color(starColor, alpha), pointSize);
+                if (appearance.glareSize != 0.0f)
+                    glareVertexBuffer->addStar(relPos, Color(starColor, appearance.glareAlpha), appearance.glareSize);
+                if (appearance.discSize != 0.0f)
+                    starVertexBuffer->addStar(relPos, Color(starColor, appearance.alpha), appearance.discSize);
             }
 
             // Place labels for stars brighter than the specified label threshold brightness

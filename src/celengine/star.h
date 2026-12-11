@@ -24,6 +24,7 @@
 
 #include <Eigen/Core>
 
+#include <celastro/astro.h>
 #include <celutil/flag.h>
 #include <celutil/texhandle.h>
 #include "astroobj.h"
@@ -275,6 +276,7 @@ public:
     // Vega-normalized visual irradiance; distance is in light years.
     float getApparentIrradiance(float ly) const;
     float getLuminosity() const;
+    double getLuminosityDouble() const;
     float getBolometricLuminosity() const;
 
     // Return the exact position of the star, accounting for its orbit
@@ -306,6 +308,7 @@ private:
     Eigen::Vector3f position{ Eigen::Vector3f::Zero() };
     float absMag{ 4.83f };
     float extinction{ 0.0f };
+    double luminosity{ 0.9817479430199843 };
     boost::intrusive_ptr<StarDetails> details{ nullptr };
 
     friend class StarDatabaseBuilder;
@@ -333,6 +336,22 @@ inline float
 Star::getExtinction() const
 {
     return extinction;
+}
+
+inline double
+Star::getLuminosityDouble() const
+{
+    return luminosity;
+}
+
+inline float
+Star::getApparentIrradiance(float ly) const
+{
+    // Apply extinction before exponentiation using the same conversion as culling.
+    if (extinction == 0.0f)
+        return celestia::astro::detail::lumToIrradiance(luminosity, celestia::astro::lightYearsToKilometers(ly));
+
+    return celestia::astro::absMagToIrradiance(absMag + extinction * ly, celestia::astro::lightYearsToKilometers(ly));
 }
 
 inline float

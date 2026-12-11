@@ -10,15 +10,16 @@
 #pragma once
 
 #include <array>
+#include <cassert>
 #include <memory>
 
 #include <Eigen/Core>
 
 #include <celrender/gl/buffer.h>
 #include <celutil/classops.h>
+#include <celutil/color.h>
 #include "starpipelineowner.h"
 
-class Color;
 class Renderer;
 class CelestiaGLProgram;
 
@@ -90,7 +91,36 @@ private:
 
     void makeCurrent();
     void setupVertexArrayObject();
+    void addLargePointStar(const Eigen::Vector3f &pos, const Color &color, float peakRadiance);
 };
+
+inline void
+PsfStarVertexBuffer::addStar(const Eigen::Vector3f &pos,
+                             const Color &color,
+                             float peakRadiance,
+                             float limbRadius,
+                             float alpha)
+{
+    if (m_useLargePoints)
+    {
+        addLargePointStar(pos, color, peakRadiance);
+        return;
+    }
+
+    assert(m_nStars < m_capacity);
+    StarVertex &vertex = m_vertices[m_nStars++];
+    vertex.position = pos;
+    vertex.peakRadiance = peakRadiance;
+    vertex.limbRadius = limbRadius;
+    vertex.alpha = alpha;
+    color.get(vertex.color);
+
+    if (m_nStars == m_capacity)
+    {
+        render();
+        m_nStars = 0;
+    }
+}
 
 // Normalises linear RGB using green as a V-band proxy, following CSR.py.
 // Desaturates toward `saturationLimit` and returns a max-channel-normalized tint.

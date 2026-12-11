@@ -22,21 +22,6 @@
 namespace celestia::engine
 {
 
-namespace
-{
-
-// Maximum permitted orbital radius for stars, in light years. Orbital
-// radii larger than this value are not guaranteed to give correct
-// results. The problem case is extremely faint stars (such as brown
-// dwarfs.) The distance from the viewer to star's barycenter is used
-// rough estimate of the brightness for the purpose of culling. When the
-// star is very faint, this estimate may not work when the star is
-// far from the barycenter. Thus, the star octree traversal will always
-// render stars with orbits that are closer than MAX_STAR_ORBIT_RADIUS.
-constexpr float MAX_STAR_ORBIT_RADIUS = 1.0f;
-
-} // end unnamed namespace
-
 // The version of cppcheck used by Codacy doesn't seem to detect the field initializer
 
 StarOctreeVisibleObjectsProcessor::StarOctreeVisibleObjectsProcessor(StarHandler* starHandler, // cppcheck-suppress uninitMemberVar
@@ -46,13 +31,18 @@ StarOctreeVisibleObjectsProcessor::StarOctreeVisibleObjectsProcessor(StarHandler
     m_starHandler(starHandler),
     m_obsPosition(obsPosition),
     m_frustumPlanes(frustumPlanes),
-    m_minimumIrradiance(minimumIrradiance),
-    m_limitingMagnitude(minimumIrradiance > 0.0f
-                            ? std::nextafter(astro::irradianceToMag(minimumIrradiance), std::numeric_limits<float>::infinity())
-                            : std::numeric_limits<float>::infinity())
+    m_minimumIrradiance(minimumIrradiance)
 {
     for (int i = 0; i < 5; ++i)
         m_projectedRadiusFactors[i] = m_frustumPlanes[i].normal().cwiseAbs().sum();
+
+    if (minimumIrradiance > 0.0f)
+    {
+        constexpr double tenParsecsInLy = 10.0 * astro::LY_PER_PARSEC<double>;
+        constexpr double lumScale = static_cast<double>(astro::SOLAR_IRRADIANCE_AT_TEN_PARSECS) * tenParsecsInLy * tenParsecsInLy;
+        // Keep a tiny conservative margin so boundary-rounded stars still take the exact path.
+        m_minLumPerLySq = (static_cast<double>(minimumIrradiance) / lumScale) * (1.0 - 1.0e-5);
+    }
 }
 
 bool
@@ -79,41 +69,21 @@ StarOctreeVisibleObjectsProcessor::checkNode(const StarOctree::PointType& center
           || astro::absMagToIrradiance(factor, astro::lightYearsToKilometers(minDistance)) >= m_minimumIrradiance))
         return false;
 
-    m_dimmest = std::numeric_limits<float>::infinity();
+    m_minNodeLum = 0.0;
     if (m_minimumIrradiance > 0.0f)
     {
         // Clamp in catalog coordinates so the lower bound uses the same
         // floating-point subtraction as the final star distance.
         Eigen::Vector3f halfSize = Eigen::Vector3f::Constant(size);
         Eigen::Vector3f nearestPoint = m_obsPosition.cwiseMax(center - halfSize).cwiseMin(center + halfSize);
-        if (float minStarDistance = (m_obsPosition - nearestPoint).norm();
-            minStarDistance > MAX_STAR_ORBIT_RADIUS)
+        if (float minStarDistSq = (m_obsPosition - nearestPoint).squaredNorm();
+            minStarDistSq > MAX_STAR_ORBIT_RADIUS * MAX_STAR_ORBIT_RADIUS)
         {
-            // The magnitude limit is rounded outward at construction; round the
-            // subtraction outward too before validating against the irradiance limit.
-            float dimmest = std::nextafter(m_limitingMagnitude - astro::distanceModulus(minStarDistance),
-                                           std::numeric_limits<float>::infinity());
-            // Keep rounded cutoff cases on the final irradiance path. Only reject
-            // fainter magnitudes if the prefilter boundary is already below it.
-            if (astro::absMagToIrradiance(dimmest, astro::lightYearsToKilometers(minStarDistance)) < m_minimumIrradiance)
-                m_dimmest = dimmest;
+            m_minNodeLum = m_minLumPerLySq * static_cast<double>(minStarDistSq);
         }
     }
 
     return true;
-}
-
-void
-StarOctreeVisibleObjectsProcessor::process(const Star& obj) const
-{
-    if (obj.getAbsoluteMagnitude() > m_dimmest && obj.getExtinction() >= 0.0f)
-        return;
-
-    float distance = (m_obsPosition - obj.getPosition()).norm();
-    float irradiance = obj.getApparentIrradiance(distance);
-
-    if (irradiance >= m_minimumIrradiance || (distance < MAX_STAR_ORBIT_RADIUS && obj.getOrbit()))
-        m_starHandler->process(obj, distance, irradiance);
 }
 
 StarOctreeCloseObjectsProcessor::StarOctreeCloseObjectsProcessor(StarHandler* starHandler,

@@ -54,15 +54,6 @@ negateIf(double& d, bool condition)
         d = -d;
 }
 
-float
-lumToIrradianceImpl(double lum, float km)
-{
-    static const float solarIrradianceAtTenParsecs = magToIrradiance(SOLAR_ABSMAG);
-    // Normalize at ten parsecs; retain double precision until after distance scaling.
-    double distanceRatio = 10.0 * KM_PER_PARSEC<double> / km;
-    return static_cast<float>(lum * solarIrradianceAtTenParsecs * distanceRatio * distanceRatio);
-}
-
 } // end unnamed namespace
 
 
@@ -102,7 +93,7 @@ lumToAppMag(float lum, float lyrs)
 float
 lumToIrradiance(float lum, float km)
 {
-    return lumToIrradianceImpl(lum, km);
+    return detail::lumToIrradiance(static_cast<double>(lum), km);
 }
 
 
@@ -124,7 +115,7 @@ float
 absMagToIrradiance(float mag, float km)
 {
     double luminosity = std::exp((static_cast<double>(SOLAR_ABSMAG) - mag) / LN_MAG);
-    return lumToIrradianceImpl(luminosity, km);
+    return detail::lumToIrradiance(luminosity, km);
 }
 
 

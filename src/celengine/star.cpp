@@ -1095,6 +1095,7 @@ void
 Star::setAbsoluteMagnitude(float mag)
 {
     absMag = mag;
+    luminosity = std::exp((static_cast<double>(astro::SOLAR_ABSMAG) - mag) / astro::LN_MAG);
 }
 
 float
@@ -1104,20 +1105,9 @@ Star::getApparentMagnitude(float ly) const
 }
 
 float
-Star::getApparentIrradiance(float ly) const
-{
-    // Apply extinction before exponentiation using the same conversion as culling.
-    float extinctedMagnitude = absMag;
-    if (extinction != 0.0f)
-        extinctedMagnitude += extinction * ly;
-
-    return astro::absMagToIrradiance(extinctedMagnitude, astro::lightYearsToKilometers(ly));
-}
-
-float
 Star::getLuminosity() const
 {
-    return astro::absMagToLum(absMag);
+    return static_cast<float>(luminosity);
 }
 
 float
