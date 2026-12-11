@@ -80,5 +80,5 @@ void main(void)
     v_alphaFade = pow(v_alpha, fadeExp);
 
     gl_PointSize = 2.0 * rEff * pointScale;
-    set_vp(in_Position);
+    set_point_vp(in_Position);
 }

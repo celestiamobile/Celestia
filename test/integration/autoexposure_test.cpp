@@ -7,12 +7,15 @@
 #include <celengine/atmosphere.h>
 #include <celengine/autoexposure.h>
 #include <celengine/framebuffer.h>
+#include <celengine/fisheyeprojectionmode.h>
 #include <celengine/galaxy.h>
 #include <celengine/galaxyform.h>
 #include <celengine/galaxylight.h>
 #include <celengine/glsupport.h>
 #include <celengine/lightenv.h>
 #include <celengine/pointstarvertexbuffer.h>
+#include <celengine/perspectiveprojectionmode.h>
+#include <celengine/psfstarvertexbuffer.h>
 #include <celengine/radiometry.h>
 #include <celengine/rendcontext.h>
 #include <celengine/render.h>
@@ -20,11 +23,14 @@
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/vertexobject.h>
 #include <celrender/legacylargestarrenderer.h>
+#include <celrender/psfglowlargerenderer.h>
 #include <celutil/logger.h>
 #include <cmath>
 #include <doctest.h>
 #include <numbers>
 #include <span>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -101,6 +107,80 @@ struct MeterFixture
 
 constexpr auto Attachments =
     FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Meter;
+
+struct PsfFixture : MeterFixture
+{
+    PsfFixture() : MeterFixture(true) {}
+
+    ~PsfFixture()
+    {
+        celestia::gl::maxPointSize = savedMaxPointSize;
+    }
+
+    std::array<double, 2> draw(
+        FramebufferObject     &target,
+        const Eigen::Vector3f &position,
+        bool                   glow,
+        bool                   billboard,
+        int                    samples,
+        float                  depth = 1.0f)
+    {
+        REQUIRE(target.bind());
+        renderer.setViewport(0, 0, target.width(), target.height());
+        Renderer::PipelineState state;
+        state.depthMask = true;
+        renderer.setPipelineState(state);
+        const float black[]{ 0, 0, 0, 0 };
+        glClearBufferfv(GL_DEPTH, 0, &depth);
+        glClearBufferfv(GL_COLOR, 0, black);
+        glClearBufferfv(GL_COLOR, 1, black);
+        state.depthMask   = false;
+        state.depthTest   = true;
+        state.multisample = samples > 1;
+        renderer.setPipelineState(state);
+        glDepthFunc(GL_LEQUAL);
+        if (glow && billboard)
+        {
+            celestia::render::PsfGlowLargeRenderer buffer(renderer, 1);
+            buffer.start();
+            buffer.addStar(position, Color::White, 1.0f, 0.0f, 1.0f);
+            buffer.finish();
+        }
+        else
+        {
+            celestia::gl::maxPointSize = billboard ? 1 : savedMaxPointSize;
+            celestia::render::PsfStarVertexBuffer buffer(renderer, 1);
+            buffer.start(
+                glow ? celestia::render::PsfStarVertexBuffer::Mode::Glow :
+                       celestia::render::PsfStarVertexBuffer::Mode::Point);
+            buffer.addStar(position, Color::White, Eigen::Vector2f(1, .25f), 0, 1);
+            buffer.finish();
+        }
+        REQUIRE(target.resolve(Attachments));
+        GLuint readFbo;
+        glGenFramebuffers(1, &readFbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+        std::array<double, 2> flux{};
+        for (int attachment : { 0, 1 })
+        {
+            glFramebufferTexture2D(
+                GL_READ_FRAMEBUFFER,
+                GL_COLOR_ATTACHMENT0,
+                GL_TEXTURE_2D,
+                attachment == 0 ? target.colorTexture() : target.meterTexture(),
+                0);
+            glReadBuffer(GL_COLOR_ATTACHMENT0);
+            std::vector<float> pixels(target.width() * target.height() * 4);
+            glReadPixels(0, 0, target.width(), target.height(), GL_RGBA, GL_FLOAT, pixels.data());
+            for (std::size_t i = 1; i < pixels.size(); i += 4) flux[attachment] += pixels[i];
+        }
+        glDeleteFramebuffers(1, &readFbo);
+        REQUIRE(glGetError() == GL_NO_ERROR);
+        return flux;
+    }
+
+    GLint savedMaxPointSize{ celestia::gl::maxPointSize };
+};
 
 struct DustRayFixture : MeterFixture
 {
@@ -189,6 +269,188 @@ struct DustRayFixture : MeterFixture
 } // namespace
 
 TEST_SUITE_BEGIN("Automatic exposure GPU");
+
+TEST_CASE("PSF sprites survive rounded depth partition boundaries without bypassing occlusion")
+{
+    PsfFixture            fixture;
+    constexpr int         size     = 32;
+    const Eigen::Matrix4f identity = Eigen::Matrix4f::Identity();
+    fixture.renderer.setCurrentProjectionMatrix(identity);
+    fixture.renderer.setCurrentModelViewMatrix(identity);
+    for (int samples : { 1, 4 })
+        for (bool glow : { false, true })
+            for (bool billboard : { false, true })
+            {
+                CAPTURE(samples);
+                CAPTURE(glow);
+                CAPTURE(billboard);
+                FramebufferObject target(
+                    size,
+                    size,
+                    Attachments | FramebufferObject::Attachment::Depth,
+                    samples,
+                    true);
+                REQUIRE(target.isValid());
+                std::array<double, 2> reference{};
+                for (float z : { 0.0f, std::nextafter(1.0f, 2.0f), std::nextafter(-1.0f, -2.0f) })
+                    for (bool occluded : { false, true })
+                    {
+                        if (occluded && z < 0)
+                            continue;
+                        CAPTURE(z);
+                        CAPTURE(occluded);
+                        const float depth = occluded ? .25f : 1.0f;
+                        const auto  flux  = fixture.draw(
+                            target,
+                            Eigen::Vector3f(0, 0, z),
+                            glow,
+                            billboard,
+                            samples,
+                            depth);
+                        for (int attachment : { 0, 1 })
+                        {
+                            if (z == 0 && !occluded)
+                            {
+                                reference[attachment] = flux[attachment];
+                                if (attachment == 0 || !glow)
+                                    CHECK(flux[attachment] > 0);
+                            }
+                            CHECK(
+                                flux[attachment]
+                                == doctest::Approx(occluded ? 0 : reference[attachment]));
+                        }
+                    }
+            }
+}
+
+TEST_CASE("PSF fisheye sprites reject behind-camera anchors while retaining boundary correction")
+{
+    PsfFixture                              fixture;
+    constexpr int                           width = 64, height = 32;
+    celestia::engine::FisheyeProjectionMode fisheye(width, height, 96);
+    fixture.renderer.getShaderManager().setFisheyeEnabled(true);
+    struct Scene
+    {
+        std::string_view name;
+        float            x;
+        float            z;
+        float            farPlane;
+        bool             visible;
+    };
+    const std::array scenes{
+        Scene{ "front", 400, -100, 1e9f, true },
+        Scene{ "behind", 400, 100, 1e9f, false },
+        Scene{ "behind rounded onto near plane", 2, .5f, 1e9f, false },
+        Scene{ "eye plane", 2, 0, 1e9f, false },
+        Scene{ "rounded near boundary", 2, std::nextafter(-.5f, 0.0f), 1, true },
+        Scene{ "rounded far boundary", 2, std::nextafter(-1.0f, -2.0f), 1, true },
+    };
+    for (int samples : { 1, 4 })
+        for (bool glow : { false, true })
+            for (bool billboard : { false, true })
+            {
+                CAPTURE(samples);
+                CAPTURE(glow);
+                CAPTURE(billboard);
+                FramebufferObject target(
+                    width,
+                    height,
+                    Attachments | FramebufferObject::Attachment::Depth,
+                    samples,
+                    true);
+                REQUIRE(target.isValid());
+                for (bool rotated : { false, true })
+                {
+                    CAPTURE(rotated);
+                    Eigen::Matrix4f modelView = Eigen::Matrix4f::Identity();
+                    if (rotated)
+                        modelView(0, 0) = modelView(2, 2) = -1;
+                    fixture.renderer.setCurrentModelViewMatrix(modelView);
+                    for (const auto &scene : scenes)
+                    {
+                        CAPTURE(scene.name);
+                        const Eigen::Matrix4f projection
+                            = fisheye.getProjectionMatrix(.5f, scene.farPlane, 1);
+                        fixture.renderer.setCurrentProjectionMatrix(projection);
+                        const float sign = rotated ? -1.0f : 1.0f;
+                        const auto  flux = fixture.draw(
+                            target,
+                            Eigen::Vector3f(sign * scene.x, 0, sign * scene.z),
+                            glow,
+                            billboard,
+                            samples);
+                        for (int attachment : { 0, 1 })
+                        {
+                            if (scene.visible && (attachment == 0 || !glow))
+                                CHECK(flux[attachment] > 0);
+                            else
+                                CHECK(flux[attachment] == 0);
+                        }
+                    }
+                }
+            }
+}
+
+TEST_CASE("PSF sprite occlusion preserves near, interior and far projection depths")
+{
+    constexpr int width = 64, height = 32;
+    for (bool fisheye : { false, true })
+    {
+        CAPTURE(fisheye);
+        PsfFixture                                  fixture;
+        celestia::engine::FisheyeProjectionMode     fisheyeProjection(width, height, 96);
+        celestia::engine::PerspectiveProjectionMode perspectiveProjection(width, height, 500, 96);
+        const Eigen::Matrix4f projection = fisheye ?
+                                               fisheyeProjection.getProjectionMatrix(.5f, 1, 1) :
+                                               perspectiveProjection.getProjectionMatrix(.5f, 1, 1);
+        const Eigen::Matrix4f modelView  = Eigen::Matrix4f::Identity();
+        fixture.renderer.getShaderManager().setFisheyeEnabled(fisheye);
+        fixture.renderer.setCurrentProjectionMatrix(projection);
+        fixture.renderer.setCurrentModelViewMatrix(modelView);
+        for (int samples : { 1, 4 })
+            for (bool glow : { false, true })
+                for (bool billboard : { false, true })
+                {
+                    CAPTURE(samples);
+                    CAPTURE(glow);
+                    CAPTURE(billboard);
+                    FramebufferObject target(
+                        width,
+                        height,
+                        Attachments | FramebufferObject::Attachment::Depth,
+                        samples,
+                        true);
+                    REQUIRE(target.isValid());
+                    for (float z :
+                         { std::nextafter(-.5f, 0.0f), -.7f, std::nextafter(-1.0f, -2.0f) })
+                    {
+                        CAPTURE(z);
+                        const Eigen::Vector4f clip = projection * Eigen::Vector4f(0, 0, z, 1);
+                        const float           expectedDepth
+                            = std::clamp(.5f * (clip.z() / clip.w() + 1), 0.0f, 1.0f);
+                        for (float blockerDepth : { std::max(0.0f, expectedDepth - .05f),
+                                                    std::min(1.0f, expectedDepth + .05f) })
+                        {
+                            CAPTURE(blockerDepth);
+                            const auto flux = fixture.draw(
+                                target,
+                                Eigen::Vector3f(0, 0, z),
+                                glow,
+                                billboard,
+                                samples,
+                                blockerDepth);
+                            for (int attachment : { 0, 1 })
+                            {
+                                if (expectedDepth <= blockerDepth && (attachment == 0 || !glow))
+                                    CHECK(flux[attachment] > 0);
+                                else
+                                    CHECK(flux[attachment] == 0);
+                            }
+                        }
+                    }
+                }
+    }
+}
 
 TEST_CASE("Physical-light metering and ring stencil attachments remain independent with MSAA")
 {

@@ -180,6 +180,25 @@ VPFunction(bool enabled)
     return enabled ? VPFunctionFishEye : VPFunctionUsual;
 }
 
+constexpr std::string_view PointVPFunction = R"glsl(
+void set_point_vp(vec4 in_Position)
+{
+    set_vp(in_Position);
+#ifdef FISHEYE_PROJECTION
+    // Fisheye's orthographic projection keeps w positive behind the eye.
+    if ((ModelViewMatrix * in_Position).z >= 0.0)
+    {
+        gl_Position.z = -2.0 * gl_Position.w;
+        return;
+    }
+#endif
+    // CPU-assigned depth partitions already contain these sprite anchors.
+    // Projection round-off in wide intervals must not clip the whole sprite.
+    if (gl_Position.w > 0.0)
+        gl_Position.z = clamp(gl_Position.z, -gl_Position.w, gl_Position.w);
+}
+)glsl"sv;
+
 constexpr std::string_view NormalVertexPosition = R"glsl(
     set_vp(in_Position);
 )glsl"sv;
@@ -2756,6 +2775,8 @@ buildProgram(
         toneMapCurveDefine = "#define TONE_MAP_REINHARD\n"sv;
     std::string_view billboardDefine =
         util::is_set(options, StaticShaderOptions::Billboard) ? "#define BILLBOARD\n"sv : ""sv;
+    std::string_view fisheyeDefine =
+        fisheyeEnabled ? "#define FISHEYE_PROJECTION\n"sv : ""sv;
     std::string_view convertToSRGBDefine =
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
@@ -2767,7 +2788,7 @@ buildProgram(
     std::string_view bloomCoarseDefine = util::is_set(options, StaticShaderOptions::BloomCoarse) ?
                                              "#define BLOOM_COARSE\n"sv :
                                              ""sv;
-    std::string vsSrc = fmt::format("{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, VPFunction(fisheyeEnabled), vs);
+    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
     std::string fsSrc = fmt::format(
         "{}{}{}{}{}{}{}{}{}{}{}{}{}\n",
         VersionHeader,

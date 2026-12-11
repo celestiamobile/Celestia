@@ -75,7 +75,7 @@ void main(void)
     v_valLimb   = valLimb;
     v_alphaFade = pow(v_alpha, fadeExp);
 
-    set_vp(vec4(in_Center, 1.0));
+    set_point_vp(vec4(in_Center, 1.0));
 
     float sizePhys = 2.0 * rEff * psfPointScale;
     vec2  extent   = sizePhys * psfViewportRcp;
