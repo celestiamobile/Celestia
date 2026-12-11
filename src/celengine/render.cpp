@@ -6283,7 +6283,9 @@ Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
             glDisable(GL_BLEND);
         m_pipelineState.blending = ps.blending;
     }
-    if (ps.blending && (ps.blendFunc.src != m_pipelineState.blendFunc.src || ps.blendFunc.dst != m_pipelineState.blendFunc.dst))
+    if (ps.blending && (ps.blendFunc.src != m_pipelineState.blendFunc.src ||
+                        ps.blendFunc.dst != m_pipelineState.blendFunc.dst ||
+                        mixedImmersion != m_blendMixedImmersion))
     {
         // Alpha-channel handling for compositing:
         // - In normal opaque rendering the destination alpha is irrelevant
@@ -6307,6 +6309,7 @@ Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
         }
         glBlendFuncSeparate(ps.blendFunc.src, ps.blendFunc.dst, srcAlpha, dstAlpha);
         m_pipelineState.blendFunc = ps.blendFunc;
+        m_blendMixedImmersion = mixedImmersion;
     }
     if (ps.depthTest != m_pipelineState.depthTest)
     {

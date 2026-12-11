@@ -836,6 +836,7 @@ class Renderer
     int currentIntervalIndex{ 0 };
 
     PipelineState m_pipelineState;
+    bool m_blendMixedImmersion{ false };
 
     std::array<int, 4> m_viewport { 0, 0, 0, 0 };
 

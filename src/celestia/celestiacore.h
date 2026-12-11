@@ -274,6 +274,7 @@ public:
     // When variable rasterization rate is enabled, this is smaller than the
     // logical size set via resize(); otherwise pass the same dimensions.
     void setPhysicalSize(int width, int height);
+    void setSceneDepthRequired(bool required);
     void draw();
     void draw(celestia::View*);
     void tick();
@@ -632,6 +633,7 @@ private:
 
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;
     PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
+    bool sceneDepthRequired{ false };
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
     std::optional<GLuint> annotationDepthFramebuffer{ std::nullopt };

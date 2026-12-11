@@ -14,6 +14,7 @@ set(UNIT_TEST_SOURCES
   loader_validation_test.cpp
   logger_test.cpp
   luatouchregion_test.cpp
+  projectionmode_test.cpp
   psf_test.cpp
   r128_test.cpp
   rendcontext_test.cpp
