@@ -50,6 +50,7 @@ public:
     virtual float getNormalizedDeviceZ(float nearZ, float farZ, float z) const = 0;
 
     virtual Eigen::Vector3f getPickRay(float x, float y, float zoom) const = 0;
+    // Normalized device coordinates, with x scaled by the viewport aspect ratio.
     virtual Eigen::Vector2f getRayIntersection(Eigen::Vector3f pickRay, float zoom) const = 0;
 
     void setScreenDpi(int screenDpi);

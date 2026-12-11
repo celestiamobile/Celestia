@@ -1162,7 +1162,7 @@ std::string CelestiaCore::messageText() const
 
 void CelestiaCore::enableHudMessages(bool enabled)
 {
-    hud->hudSettings().showMessage = false;
+    hud->hudSettings().showMessage = enabled;
 }
 
 void CelestiaCore::enableHudOverlayImage(bool enabled)
@@ -1245,6 +1245,7 @@ void CelestiaCore::joystickButton(int button, bool down)
 
 void CelestiaCore::touchDown(const Eigen::Vector3f& focus)
 {
+    dragInertia.reset();
     if (viewManager->views().size() > 1)
         pickView(focus);
 
@@ -1255,7 +1256,7 @@ void CelestiaCore::touchMove(const Eigen::Vector3f& focus, const Eigen::Vector3f
 {
     sim->getActiveObserver()->rotate(Eigen::Quaternionf::FromTwoVectors(from, to));
 
-    float angularChange = std::acos(to.dot(from));
+    float angularChange = std::atan2(from.cross(to).norm(), from.dot(to));
     touchMotion += angularChange;
 }
 
@@ -1329,11 +1330,14 @@ void CelestiaCore::panUpdate(float focusX, float focusY, float dx, float dy, boo
 
 void CelestiaCore::pinchUpdate(const Eigen::Vector3f& focus, float scale)
 {
+    dragInertia.reset();
     auto pickRay = focus;
     if (viewManager->views().size() > 1)
         pickRay = pickView(focus);
 
-    sim->scaleOrbitDistance(scale, focus);
+    auto focusRay = is_set(interactionFlags, InteractionFlags::FocusZooming)
+        ? std::make_optional(pickRay) : std::nullopt;
+    sim->scaleOrbitDistance(scale, focusRay);
 }
 
 
