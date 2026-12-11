@@ -4464,6 +4464,10 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.labelMode         = labelMode;
     starRenderer.SolarSystemMaxDistance = SolarSystemMaxDistance;
     starRenderer.starStyle         = starStyle;
+    starRenderer.legacyBaseDiscSize = BaseStarDiscSize * static_cast<float>(screenDpi) / 96.0f;
+    starRenderer.legacyLogExposure  = legacyLogExposure;
+    starRenderer.legacyResponseScale = brightnessScale;
+    starRenderer.legacyBrightnessBias = brightnessBias;
     starRenderer.psf.pointRadius   = starPointRadius;
     starRenderer.psf.pointScale    = static_cast<float>(screenDpi) / 96.0f;
     starRenderer.psf.optimization  = starOptimization;
