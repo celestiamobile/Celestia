@@ -39,10 +39,10 @@ void main(void)
     v_pointSize = size;
 #ifdef BILLBOARD
     v_uv = in_TexCoord0;
-    set_vp(vec4(in_Center, 1.0));
+    set_point_vp(vec4(in_Center, 1.0));
     gl_Position.xy += in_Position * size * viewportRcp * gl_Position.w;
 #else
     gl_PointSize = size;
-    set_vp(in_Position);
+    set_point_vp(in_Position);
 #endif
 }
