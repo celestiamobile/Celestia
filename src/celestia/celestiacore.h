@@ -135,7 +135,9 @@ public:
         JoyButton6          = 5,
         JoyButton7          = 6,
         JoyButton8          = 7,
-        JoyButtonCount      = 8,
+        JoyButton9          = 8,
+        JoyButton10         = 9,
+        JoyButtonCount      = 10,
     };
 
     enum

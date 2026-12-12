@@ -2530,6 +2530,10 @@ TEST_CASE("Lua joystick axis and button hooks")
                         events = events + 1000
                         return true
                     end
+                    if button == 9 or button == 10 then
+                        events = events + 1000000
+                        return true
+                    end
                     if button == 7 then
                         events = events + 10000
                         return consume
@@ -2560,6 +2564,8 @@ TEST_CASE("Lua joystick axis and button hooks")
     fixture.core.joystickAxis(CelestiaCore::JoyAxis::Z, -0.5f);
     fixture.core.joystickButton(CelestiaCore::JoyButton3, true);
     fixture.core.joystickButton(CelestiaCore::JoyButton3, false);
+    fixture.core.joystickButton(CelestiaCore::JoyButton9, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButton10, true);
     fixture.core.joystickButton(CelestiaCore::JoyButton7, true);
     fixture.core.joystickButton(-1, true);
     fixture.core.joystickButton(CelestiaCore::JoyButtonCount, true);
@@ -2570,7 +2576,7 @@ TEST_CASE("Lua joystick axis and button hooks")
 
     // Releasing Button7 sets timescale=events and disables consume so subsequent input rotates observer.
     fixture.core.joystickButton(CelestiaCore::JoyButton7, false);
-    CHECK(fixture.value() == 111111);
+    CHECK(fixture.value() == 2111111);
 
     fixture.core.joystickAxis(CelestiaCore::JoyAxis::RX, 0.8f);
     fixture.core.tick(0.5);
