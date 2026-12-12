@@ -11,10 +11,8 @@
 #pragma once
 
 #include <cstdint>
-#include <optional>
 
 #include <Eigen/Core>
-#include <Eigen/Geometry>
 
 class Star;
 class Body;
@@ -54,7 +52,6 @@ struct RenderListEntry
     float irradiance;
     RenderableType renderableType;
     bool isOpaque;
-    std::optional<Eigen::Quaternionf> orientation;
 
     // Tie-break rank for co-centered transparent entries. A larger value sorts
     // farther and is drawn earlier: far ring, atmosphere, near ring.

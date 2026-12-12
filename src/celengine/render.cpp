@@ -1352,7 +1352,6 @@ void Renderer::renderItem(const RenderListEntry& rle,
                      rle.position,
                      rle.distance,
                      rle.irradiance,
-                     rle.orientation,
                      observer,
                      nearPlaneDistance, farPlaneDistance,
                      m);
@@ -1504,27 +1503,6 @@ void Renderer::renderScene(const Observer& observer,
     if (util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects | RenderFlags::ShowOrbits))
     {
         buildNearSystemsLists(universe, observer, xfrustum, now);
-    }
-
-    if (auto cockpitObject = observer.getCockpit(); !cockpitObject.empty())
-    {
-        Body *body = cockpitObject.body();
-        const auto& cockpitDefinition = GetBodyFeaturesManager()->getCockpit(body);
-        if (cockpitDefinition.has_value())
-        {
-            const auto& cockpit = cockpitDefinition.value();
-            RenderListEntry rle;
-
-            Quaternionf originalOrientation = (Quaterniond(m_cameraTransform) * observer.getUntransformedOrientation()).cast<float>();
-            Vector3f position = originalOrientation.conjugate() * cockpit.position * body->getRadius();
-            rle.position = position;
-            rle.distance = position.norm();
-            rle.centerZ  = position.dot(originalOrientation.toRotationMatrix().row(2));
-            rle.discSizeInPixels = body->getRadius() / (rle.distance * pixelSize);
-            rle.orientation = cockpit.orientation;
-
-            addRenderListEntries(rle, *body, false);
-        }
     }
 
     addDynamicModelsToRenderList(universe, observer, now);
@@ -2826,7 +2804,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     }
     else
     {
-        setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude, std::nullopt, rp, lsOpt.emplace(), q);
+        setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude, rp, lsOpt.emplace(), q);
     }
 
     // At this point we know the optional is initialized, so the following is safe
@@ -3123,7 +3101,6 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                                    double now,
                                    float nearPlaneDistance,
                                    float altitude,
-                                   const std::optional<Quaternionf>& orientation,
                                    RenderProperties& rp,
                                    LightingState& lights,
                                    Quaterniond& q)
@@ -3150,7 +3127,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         q = body.getRotationModel(now)->spin(now) *
                         body.getEclipticToEquatorial(now);
 
-        rp.orientation = orientation.value_or(body.getGeometryOrientation() * q.cast<float>());
+        rp.orientation = body.getGeometryOrientation() * q.cast<float>();
 
         if (util::is_set(labelMode, RenderLabels::LocationLabels))
             bodyFeaturesManager->computeLocations(&body, *m_geometryManager->geometryManager());
@@ -3336,7 +3313,6 @@ void Renderer::renderPlanet(Body& body,
                             const Vector3f& pos,
                             double distance,
                             float irradiance,
-                            const std::optional<Quaternionf>& orientation,
                             const Observer& observer,
                             float nearPlaneDistance,
                             float farPlaneDistance,
@@ -3355,11 +3331,8 @@ void Renderer::renderPlanet(Body& body,
         RenderProperties rp;
         LightingState lights;
         Quaterniond q;
-        std::optional<Quaternionf> renderOrientation;
-        if (orientation.has_value())
-            renderOrientation = *orientation * observer.getUntransformedOrientation().cast<float>();
         setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
-                            renderOrientation, rp, lights, q);
+                            rp, lights, q);
 
         // Cache this lighting so the atmosphere entry can reuse it this frame;
         // only atmospheric bodies have such an entry. Copy the eclipse shadows
@@ -6431,7 +6404,6 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
             continue;
         rle.discSizeInPixels = discSizeInPixels;
         rle.isOpaque = geometry->isOpaque();
-        rle.orientation = model.orientation.cast<float>();
         renderList.push_back(rle);
         addedDynamicModel = true;
     }

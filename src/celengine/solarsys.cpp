@@ -661,19 +661,6 @@ CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& fr
 }
 
 void
-ReadCockpit(const AssociativeArray& planetData, Body& body)
-{
-    if (const Value* cockpitValue = planetData.getValue("Cockpit"); cockpitValue != nullptr)
-    {
-        const AssociativeArray* cockpitData = cockpitValue->getHash();
-        auto position = cockpitData->getVector3<float>("Position"sv).value_or(Eigen::Vector3f::Zero());
-        auto orientation = cockpitData->getRotation("Orientation"sv).value_or(Eigen::Quaternionf::Identity());
-        auto bodyFeaturesManager = GetBodyFeaturesManager();
-        bodyFeaturesManager->setCockpit(&body, Cockpit(position, orientation));
-    }
-}
-
-void
 ReadMesh(const AssociativeArray& planetData,
          Body& body,
          const std::filesystem::path& path,
@@ -1275,7 +1262,6 @@ SolarSystemsBuilder::createBody(const std::string& name, //NOSONAR
     fillInSurface(planetData, surface, path);
     body->setSurface(surface);
 
-    ReadCockpit(planetData, *body);
     ReadMesh(planetData, *body, path, *m_geometryPaths);
 
     // Read the atmosphere

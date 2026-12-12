@@ -560,7 +560,6 @@ class Renderer
                       const Eigen::Vector3f& pos,
                       double distance,
                       float irradiance,
-                      const std::optional<Eigen::Quaternionf>& orientation,
                       const Observer& observer,
                       float, float,
                       const Matrices&);
@@ -570,7 +569,6 @@ class Renderer
                              double now,
                              float nearPlaneDistance,
                              float altitude,
-                             const std::optional<Eigen::Quaternionf>& orientation,
                              RenderProperties& rp,
                              LightingState& lights,
                              Eigen::Quaterniond& q);
