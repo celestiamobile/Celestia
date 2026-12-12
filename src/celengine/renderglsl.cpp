@@ -432,7 +432,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     auto *shadowBuffer = renderer->getShadowFBO(0);
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
-    if (shadowBuffer != nullptr && shadowBuffer->isValid())
+    if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         std::array<int, 4> viewport;
         renderer->getViewport(viewport);
@@ -500,7 +500,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         rc.setAtmosphere(atmosphere);
     }
 
-    if (shadowBuffer != nullptr && shadowBuffer->isValid())
+    if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         rc.setShadowMap(shadowBuffer->depthTexture(), shadowBuffer->width(), &lightMatrix);
     }

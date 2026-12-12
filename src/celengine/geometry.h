@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <numbers>
 
 #include <Eigen/Geometry>
 
@@ -28,6 +29,7 @@ public:
 
     virtual bool isOpaque() const { return true; }
     virtual bool isNormalized() const { return true; }
+    virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
 
     // Approximate GL memory held by this geometry (VBOs/index buffers).
     virtual std::size_t gpuBytes() const { return 0; }

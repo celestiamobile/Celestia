@@ -49,6 +49,7 @@
 #include "celx_celestia.h"
 #include "celx_gl.h"
 #include "celx_category.h"
+#include "celx_model.h"
 
 using namespace Eigen;
 using namespace std;
@@ -74,6 +75,7 @@ static constexpr std::array CelxClassNames
     "class_texture"sv,
     "class_phase"sv,
     "class_category"sv,
+    "class_model"sv,
 };
 
 // Maximum timeslice a script may run without
@@ -1196,6 +1198,7 @@ static void loadLuaLibs(lua_State* state)
     CreateImageMetaTable(state);
     CreateTextureMetaTable(state);
     CreateCategoryMetaTable(state);
+    CreateModelMetaTable(state);
     ExtendCelestiaMetaTable(state);
     ExtendObjectMetaTable(state);
 

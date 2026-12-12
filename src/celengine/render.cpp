@@ -1403,6 +1403,16 @@ void Renderer::renderItem(const RenderListEntry& rle,
                             m);
         break;
 
+    case RenderListEntry::RenderableModel:
+        renderDynamicModel(rle.modelId,
+                           rle.position,
+                           rle.distance,
+                           observer,
+                           nearPlaneDistance,
+                           farPlaneDistance,
+                           m);
+        break;
+
     default:
         break;
     }
@@ -1477,6 +1487,7 @@ void Renderer::renderScene(const Observer& observer,
     lightSourceList.clear();
     secondaryIlluminators.clear();
     nearStars.clear();
+    dynamicModelCasters.clear();
 
     // See if we want to use AutoMag.
     if (util::is_set(renderFlags, RenderFlags::ShowAutoMag))
@@ -1515,6 +1526,8 @@ void Renderer::renderScene(const Observer& observer,
             addRenderListEntries(rle, *body, false);
         }
     }
+
+    addDynamicModelsToRenderList(universe, observer, now);
 
     setupSecondaryLightSources(secondaryIlluminators, lightSourceList);
 
@@ -1619,6 +1632,8 @@ void Renderer::renderScene(const Observer& observer,
     queueBackgroundAnnotations(FontStyle::Normal);
 
     removeInvisibleItems(frustum);
+
+    updateDynamicModelCasters(universe, observer, now);
 
     // Sort the annotations
     // Operation is reversed because -z axis points into the screen
@@ -2931,6 +2946,26 @@ bool Renderer::testEclipse(const Body& receiver,
                            unsigned int lightIndex,
                            double now)
 {
+    return testEclipse(receiver.getAstrocentricPosition(now),
+                       receiver.getRadius(),
+                       receiverShadowRadius,
+                       caster,
+                       caster.getAstrocentricPosition(now),
+                       lightingState,
+                       lightIndex,
+                       now);
+}
+
+
+bool Renderer::testEclipse(const Vector3d& posReceiver,
+                           float receiverRadius,
+                           float receiverShadowRadius,
+                           const Body& caster,
+                           const Vector3d& posCaster,
+                           LightingState& lightingState,
+                           unsigned int lightIndex,
+                           double now)
+{
     if (!lightingState.lights[lightIndex].castsShadows)
         return false;
 
@@ -2940,7 +2975,7 @@ bool Renderer::testEclipse(const Body& receiver,
     // the receiver, as these shadows aren't likely to be relevant.  Also,
     // ignore eclipses where the caster is not an ellipsoid, since we can't
     // generate correct shadows in this case.
-    if (caster.getRadius() >= receiver.getRadius() * MinRelativeOccluderRadius &&
+    if (caster.getRadius() >= receiverRadius * MinRelativeOccluderRadius &&
         caster.hasVisibleGeometry() &&
         util::is_set(caster.getClassification(), bodyVisibilityMask) &&
         caster.extant(now) &&
@@ -2957,17 +2992,12 @@ bool Renderer::testEclipse(const Body& receiver,
         // less than the distance between the sun and the receiver.  This
         // approximation works everywhere in the solar system, and is likely
         // valid for any orbitally stable pair of objects orbiting a star.
-        Vector3d posReceiver = receiver.getAstrocentricPosition(now);
-        Vector3d posCaster = caster.getAstrocentricPosition(now);
-
-        //const Star* sun = receiver.getSystem()->getStar();
-        //assert(sun != nullptr);
-        //double distToSun = posReceiver.distanceFromOrigin();
-        //float appSunRadius = (float) (sun->getRadius() / distToSun);
         float appSunRadius = light.apparentSize;
 
         Vector3d dir = posCaster - posReceiver;
-        double distToCaster = dir.norm() - receiver.getRadius();
+        double distToCaster = dir.norm() - receiverRadius;
+        if (distToCaster <= 0.0)
+            return false;
         float appOccluderRadius = (float) (caster.getRadius() / distToCaster);
 
         // The shadow radius is the radius of the occluder plus some additional
@@ -3032,13 +3062,16 @@ bool Renderer::testEclipse(const Body& receiver,
             bool shadowed = false;
 
             // The shadow volume of the rings is an oblique circular cylinder
-            if (dist < rings->outerRadius + receiverShadowRadius)
+            if (dist < rings->outerRadius + receiverShadowRadius &&
+                lightToCasterDir.dot(light.position) < 0.0)
             {
                 // Possible intersection, but it depends on the orientation of the
                 // rings.
                 Quaterniond casterOrientation = caster.getOrientation(now);
                 Vector3d ringPlaneNormal = casterOrientation * Vector3d::UnitY();
                 Vector3d shadowDirection = lightToCasterDir.normalized();
+                if (receiverToCasterDir.dot(shadowDirection) <= -(rings->outerRadius + receiverShadowRadius))
+                    return isReceiverShadowed;
                 Vector3d v = ringPlaneNormal.cross(shadowDirection);
                 if (v.squaredNorm() < 1.0e-6)
                 {
@@ -3065,10 +3098,14 @@ bool Renderer::testEclipse(const Body& receiver,
                 if (shadowed)
                 {
                     RingShadow& shadow = lightingState.ringShadows[lightIndex];
-                    shadow.origin = dir.cast<float>();
-                    shadow.direction = shadowDirection.cast<float>();
-                    shadow.ringSystem = rings;
-                    shadow.casterOrientation = casterOrientation.cast<float>();
+                    if (shadow.ringSystem == nullptr ||
+                        dir.squaredNorm() < shadow.origin.cast<double>().squaredNorm())
+                    {
+                        shadow.origin = dir.cast<float>();
+                        shadow.direction = shadowDirection.cast<float>();
+                        shadow.ringSystem = rings;
+                        shadow.casterOrientation = casterOrientation.cast<float>();
+                    }
                 }
             }
         }
@@ -5782,6 +5819,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
         case RenderListEntry::RenderableRingSystem:
         case RenderListEntry::RenderableRingSystemNear:
         case RenderListEntry::RenderableRingSystemFar:
+        case RenderListEntry::RenderableModel:
             radius = ri.radius;
             cullRadius = radius;
             convex = false;
@@ -6307,4 +6345,300 @@ Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
 void Renderer::buildProjectionMatrix(Eigen::Matrix4f &mat, float nearZ, float farZ, float zoom) const
 {
     mat = projectionMode->getProjectionMatrix(nearZ, farZ, zoom);
+}
+
+Renderer::DynamicModelId
+Renderer::addDynamicModel(const DynamicModel& model)
+{
+    DynamicModelId id = nextDynamicModelId++;
+    dynamicModels.emplace(id, model);
+    return id;
+}
+
+bool
+Renderer::removeDynamicModel(DynamicModelId id)
+{
+    return dynamicModels.erase(id) > 0;
+}
+
+void
+Renderer::clearDynamicModels()
+{
+    dynamicModels.clear();
+}
+
+Renderer::DynamicModel*
+Renderer::getDynamicModel(DynamicModelId id)
+{
+    auto it = dynamicModels.find(id);
+    return it != dynamicModels.end() ? &it->second : nullptr;
+}
+
+const Renderer::DynamicModel*
+Renderer::getDynamicModel(DynamicModelId id) const
+{
+    auto it = dynamicModels.find(id);
+    return it != dynamicModels.end() ? &it->second : nullptr;
+}
+
+void
+Renderer::addDynamicModelsToRenderList(const Universe& universe,
+                                       const Observer& observer,
+                                       double now)
+{
+    if (dynamicModels.empty() || m_geometryManager == nullptr)
+        return;
+
+    UniversalCoord observerPos = observer.getPosition();
+    Vector3f viewMatZ = getCameraOrientationf().toRotationMatrix().row(2);
+    bool addedDynamicModel = false;
+    for (const auto& [id, model] : dynamicModels)
+    {
+        if (!model.visible ||
+            model.geometry == engine::GeometryHandle::Invalid ||
+            model.geometry == engine::GeometryHandle::Empty)
+        {
+            continue;
+        }
+
+        const RenderGeometry* geometry = m_geometryManager->find(model.geometry);
+        if (geometry == nullptr)
+            continue;
+
+        Vector3d posD = model.position.offsetFromKm(observerPos);
+        double distance = posD.norm();
+        if (!std::isfinite(distance))
+            continue;
+
+        float radius = std::max(model.radius, 1e-6f);
+        float boundingRadius = radius * std::max(geometry->boundingRadius(), 1e-6f);
+        if (!std::isfinite(boundingRadius))
+            continue;
+        float discSizeInPixels = distance > 0.0
+            ? static_cast<float>(boundingRadius / (distance * pixelSize))
+            : std::numeric_limits<float>::infinity();
+        if (discSizeInPixels <= 1.0f)
+            continue;
+
+        RenderListEntry rle;
+        rle.renderableType = RenderListEntry::RenderableModel;
+        rle.modelId = id;
+        rle.position = posD.cast<float>();
+        rle.distance = distance;
+        rle.radius = boundingRadius;
+        rle.centerZ = rle.position.dot(viewMatZ);
+        if (!rle.position.allFinite() || !std::isfinite(rle.centerZ))
+            continue;
+        rle.discSizeInPixels = discSizeInPixels;
+        rle.isOpaque = geometry->isOpaque();
+        rle.orientation = model.orientation.cast<float>();
+        renderList.push_back(rle);
+        addedDynamicModel = true;
+    }
+
+    if (addedDynamicModel && lightSourceList.empty() &&
+        !util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects))
+    {
+        if (nearStars.empty())
+            universe.getNearStars(observerPos, SolarSystemMaxDistance, nearStars);
+        setupLightSources(nearStars,
+                          observerPos,
+                          now,
+                          lightSourceList,
+                          tintSaturation,
+                          &starColors);
+    }
+}
+
+void
+Renderer::updateDynamicModelCasters(const Universe& universe,
+                                    const Observer& observer,
+                                    double now)
+{
+    bool showDynamicEclipse = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
+                              util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    bool showDynamicRings = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
+                            util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
+                            util::is_set(renderFlags, RenderFlags::ShowRingShadows);
+    if ((showDynamicEclipse || showDynamicRings) &&
+        std::ranges::any_of(renderList, [](const RenderListEntry& rle) {
+            return rle.renderableType == RenderListEntry::RenderableModel;
+        }))
+    {
+        collectDynamicModelCasters(universe, observer, now);
+    }
+}
+
+void
+Renderer::collectDynamicModelCasters(const Universe& universe,
+                                     const Observer& observer,
+                                     double now)
+{
+    UniversalCoord observerPos = observer.getPosition();
+    bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
+
+    auto collectCasters = [&](auto&& self, const FrameTree* tree) -> void
+    {
+        if (tree == nullptr)
+            return;
+        for (unsigned int i = 0, nPhases = tree->childCount(); i < nPhases; ++i)
+        {
+            const auto& phase = tree->getChild(i);
+            if (phase->startTime() > now || phase->endTime() <= now)
+                continue;
+            const Body* body = phase->body();
+            if (body->isEllipsoid() &&
+                body->hasVisibleGeometry() &&
+                util::is_set(body->getClassification(), bodyVisibilityMask) &&
+                (showEclipse || bodyFeaturesManager->getRings(body) != nullptr))
+            {
+                dynamicModelCasters.push_back({ body, body->getPosition(now).offsetFromKm(observerPos) });
+            }
+            self(self, body->getFrameTree());
+        }
+    };
+
+    for (const Star* sun : nearStars)
+    {
+        if (SolarSystem* solarSys = universe.getSolarSystem(sun); solarSys != nullptr)
+            collectCasters(collectCasters, solarSys->getFrameTree());
+    }
+}
+
+void
+Renderer::renderDynamicModel(DynamicModelId id,
+                             const Vector3f& pos,
+                             double distance,
+                             const Observer& observer,
+                             float nearPlaneDistance,
+                             float farPlaneDistance,
+                             const Matrices& m)
+{
+    const DynamicModel* model = getDynamicModel(id);
+    if (model == nullptr || !model->visible || m_geometryManager == nullptr ||
+        model->geometry == engine::GeometryHandle::Invalid ||
+        model->geometry == engine::GeometryHandle::Empty)
+    {
+        return;
+    }
+
+    const RenderGeometry* geometry = m_geometryManager->find(model->geometry);
+    if (geometry == nullptr)
+        return;
+
+    static Surface defaultSurface(Color::White);
+    double now = observer.getTime();
+    float radius = std::max(model->radius, 1e-6f);
+    float boundingRadius = radius * std::max(geometry->boundingRadius(), 1e-6f);
+    float altitude = static_cast<float>(distance - boundingRadius);
+
+    RenderProperties rp;
+    rp.surface = &defaultSurface;
+    rp.atmosphere = nullptr;
+    rp.rings = nullptr;
+    rp.radius = radius;
+    rp.geometry = model->geometry;
+    rp.semiAxes = Vector3f::Ones();
+    rp.geometryScale = radius;
+    rp.orientation = model->orientation.cast<float>();
+
+    Vector3f scaleFactors = Vector3f::Constant(radius);
+    bool isNormalized = geometry->isNormalized();
+
+    LightingState lights;
+    setupObjectLighting(lightSourceList,
+                        secondaryIlluminators,
+                        rp.orientation,
+                        scaleFactors,
+                        pos,
+                        isNormalized,
+                        lights);
+    assert(lights.nLights <= MaxLights);
+    lights.ambientColor = ambientColor.toVector3();
+
+    for (unsigned int li = 0; li < lights.nLights; li++)
+    {
+        eclipseShadows[li].clear();
+        lights.shadows[li] = &eclipseShadows[li];
+    }
+
+    bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    bool showRings = util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
+                     util::is_set(renderFlags, RenderFlags::ShowRingShadows);
+    if (showEclipse || showRings)
+    {
+        Vector3d posReceiver = model->position.offsetFromKm(observer.getPosition());
+        const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
+        for (const auto& caster : dynamicModelCasters)
+        {
+            if (!showEclipse && bodyFeaturesManager->getRings(caster.body) == nullptr)
+                continue;
+            for (unsigned int li = 0; li < lights.nLights; ++li)
+                testEclipse(posReceiver, boundingRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
+        }
+        if (!showEclipse)
+        {
+            for (unsigned int li = 0; li < lights.nLights; ++li)
+                eclipseShadows[li].clear();
+        }
+        if (!showRings)
+        {
+            for (unsigned int li = 0; li < lights.nLights; ++li)
+                lights.ringShadows[li].ringSystem = nullptr;
+        }
+    }
+
+    if (showRings)
+    {
+        for (unsigned int li = 0; li < lights.nLights; li++)
+        {
+            const RingSystem* rings = lights.ringShadows[li].ringSystem;
+            if (!rings)
+                continue;
+
+            if (lights.shadowingRingSystem == nullptr)
+            {
+                lights.shadowingRingSystem = rings;
+                lights.ringPlaneNormal = (rp.orientation * lights.ringShadows[li].casterOrientation.conjugate()) * Vector3f::UnitY();
+                lights.ringCenter = rp.orientation * lights.ringShadows[li].origin;
+            }
+
+            float ringWidth = rings->outerRadius - rings->innerRadius;
+            float projectedRingSize = std::abs(lights.lights[li].direction_obj.dot(lights.ringPlaneNormal)) * ringWidth;
+            float projectedRingSizeInPixels = projectedRingSize / (max(nearPlaneDistance, altitude) * pixelSize);
+            const Texture* ringsTex = m_textureManager->find(rings->texture);
+            if (!ringsTex)
+            {
+                lights.ringShadows[li].texLod = 0.0f;
+                continue;
+            }
+
+            Hyperplane<float, 3> ringPlane(lights.ringPlaneNormal, lights.ringCenter);
+            float cosLightAngle = lights.lights[li].direction_obj.dot(ringPlane.normal());
+            float approxRingDistance = rings->innerRadius;
+            if (abs(cosLightAngle) < 0.99999f)
+                approxRingDistance = abs(ringPlane.offset() / cosLightAngle);
+            if (lights.ringCenter.norm() < rings->innerRadius)
+                approxRingDistance = max(approxRingDistance, rings->innerRadius - lights.ringCenter.norm());
+
+            float ringTextureWidth = ringsTex->getWidth();
+            float ringFeatureSize = (projectedRingSize / ringTextureWidth) / max(approxRingDistance, 1e-6f);
+            float relativeFeatureSize = ringFeatureSize > 0.0f
+                ? lights.lights[li].apparentSize / ringFeatureSize
+                : std::numeric_limits<float>::infinity();
+            float areaLightLod = std::log2(max(relativeFeatureSize, 1.0f));
+            float texelToPixelRatio = ringTextureWidth / max(projectedRingSizeInPixels, 1e-6f);
+            float gpuLod = std::log2(texelToPixelRatio);
+            float lod = max(areaLightLod, gpuLod);
+            float maxLod = std::log2(ringTextureWidth);
+            if (maxLod > 1.0f)
+                maxLod -= 1.0f;
+            lights.ringShadows[li].texLod = min(lod, maxLod);
+        }
+    }
+
+    renderObject(pos, distance, observer,
+                 nearPlaneDistance, farPlaneDistance,
+                 rp, lights, m);
 }

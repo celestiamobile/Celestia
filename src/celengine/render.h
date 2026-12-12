@@ -258,6 +258,23 @@ class Renderer
                       const Color &color,
                       const Matrices &m);
 
+    using DynamicModelId = std::uint64_t;
+
+    struct DynamicModel
+    {
+        celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
+        UniversalCoord position;
+        Eigen::Quaterniond orientation{ Eigen::Quaterniond::Identity() };
+        float radius{ 1.0f };
+        bool visible{ true };
+    };
+
+    DynamicModelId addDynamicModel(const DynamicModel& model);
+    bool removeDynamicModel(DynamicModelId id);
+    void clearDynamicModels();
+    DynamicModel* getDynamicModel(DynamicModelId id);
+    const DynamicModel* getDynamicModel(DynamicModelId id) const;
+
     std::span<const Star* const> getNearStars() const
     {
         return nearStars;
@@ -642,9 +659,38 @@ class Renderer
                     float farPlaneDistance,
                     const Matrices&);
 
+    void addDynamicModelsToRenderList(const Universe& universe,
+                                      const Observer& observer,
+                                      double now);
+
+    void updateDynamicModelCasters(const Universe& universe,
+                                   const Observer& observer,
+                                   double now);
+
+    void collectDynamicModelCasters(const Universe& universe,
+                                    const Observer& observer,
+                                    double now);
+
+    void renderDynamicModel(DynamicModelId id,
+                            const Eigen::Vector3f& pos,
+                            double distance,
+                            const Observer& observer,
+                            float nearPlaneDistance,
+                            float farPlaneDistance,
+                            const Matrices&);
+
     bool testEclipse(const Body& receiver,
                      const Body& caster,
                      float receiverShadowRadius,
+                     LightingState& lightingState,
+                     unsigned int lightIndex,
+                     double now);
+
+    bool testEclipse(const Eigen::Vector3d& posReceiver,
+                     float receiverRadius,
+                     float receiverShadowRadius,
+                     const Body& caster,
+                     const Eigen::Vector3d& posCaster,
                      LightingState& lightingState,
                      unsigned int lightIndex,
                      double now);
@@ -813,6 +859,15 @@ class Renderer
     std::vector<const Star*> nearStars;
 
     std::vector<LightSource> lightSourceList;
+
+    struct DynamicModelCaster
+    {
+        const Body* body;
+        Eigen::Vector3d position;
+    };
+    std::vector<DynamicModelCaster> dynamicModelCasters;
+    std::unordered_map<DynamicModelId, DynamicModel> dynamicModels;
+    DynamicModelId nextDynamicModelId{ 1 };
 
     Eigen::Matrix4f m_modelMatrix;
     Eigen::Matrix4f m_projMatrix;

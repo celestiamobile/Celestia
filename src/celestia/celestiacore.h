@@ -66,6 +66,7 @@ namespace celestia
 namespace engine
 {
 class GeometryManager;
+class GeometryPaths;
 class ResourceSystem;
 class TexturePaths;
 }
@@ -491,6 +492,7 @@ public:
     void setLayoutDirection(celestia::LayoutDirection);
 
     celestia::engine::TexturePaths* getTexturePaths() const noexcept { return texturePaths.get(); }
+    celestia::engine::GeometryPaths* getGeometryPaths() const noexcept { return m_geometryPaths.get(); }
 
 private:
     void finishMouseButton(float x, float y, int button, bool cancelled);
@@ -640,6 +642,7 @@ private:
     std::vector<celestia::astro::LeapSecondRecord> leapSeconds;
 
     std::shared_ptr<celestia::engine::ResourceSystem> resourceSystem;
+    std::shared_ptr<celestia::engine::GeometryPaths> m_geometryPaths;
     std::shared_ptr<celestia::engine::GeometryManager> geometryManager;
     std::shared_ptr<celestia::engine::TexturePaths> texturePaths;
 

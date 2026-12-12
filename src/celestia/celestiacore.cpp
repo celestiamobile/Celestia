@@ -3030,6 +3030,27 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
             GetLogger()->warn("Unknown script system access policy {}\n", config->scriptSystemAccessPolicy);
     }
 
+    struct PendingResources
+    {
+        std::shared_ptr<engine::ResourceSystem> system{ std::make_shared<engine::ResourceSystem>() };
+        std::shared_ptr<engine::GeometryPaths> geometryPaths{ std::make_shared<engine::GeometryPaths>() };
+        std::shared_ptr<engine::GeometryManager> geometry;
+        std::unique_ptr<Universe> universe;
+    };
+
+    PendingResources pendingResources;
+    auto& geometryPaths = pendingResources.geometryPaths;
+    pendingResources.geometry = std::make_shared<engine::GeometryManager>(
+        geometryPaths, texturePaths, *pendingResources.system);
+    pendingResources.universe = std::make_unique<Universe>(
+        pendingResources.geometry, std::make_unique<engine::UrlManager>());
+    auto& universe = pendingResources.universe;
+
+    auto previousGeometryPaths = m_geometryPaths;
+    if (renderer != nullptr)
+        renderer->clearDynamicModels();
+    m_geometryPaths = geometryPaths;
+
 #ifdef CELX
     initLuaHook(progressNotifier);
 #endif
@@ -3041,6 +3062,9 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
 #ifdef CELX
         m_scriptHook.reset();
 #endif
+        if (renderer != nullptr)
+            renderer->clearDynamicModels();
+        m_geometryPaths = std::move(previousGeometryPaths);
         fatalError(message, false);
         return false;
     };
@@ -3054,21 +3078,6 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     // an empty list.
     if (favorites == nullptr)
         favorites = std::make_unique<FavoritesList>();
-
-    struct PendingResources
-    {
-        std::shared_ptr<engine::ResourceSystem> system{ std::make_shared<engine::ResourceSystem>() };
-        std::shared_ptr<engine::GeometryManager> geometry;
-        std::unique_ptr<Universe> universe;
-    };
-
-    auto geometryPaths = std::make_shared<engine::GeometryPaths>();
-    PendingResources pendingResources;
-    pendingResources.geometry = std::make_shared<engine::GeometryManager>(
-        geometryPaths, texturePaths, *pendingResources.system);
-    pendingResources.universe = std::make_unique<Universe>(
-        pendingResources.geometry, std::make_unique<engine::UrlManager>());
-    auto& universe = pendingResources.universe;
 
     /***** Load star catalogs *****/
 

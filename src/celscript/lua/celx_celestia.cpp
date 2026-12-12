@@ -42,6 +42,7 @@
 #include "celx_celestia.h"
 #include "celx_frame.h"
 #include "celx_misc.h"
+#include "celx_model.h"
 #include "celx_observer.h"
 #include "celx_object.h"
 #include "celx_position.h"
@@ -3038,6 +3039,7 @@ void CreateCelestiaMetaTable(lua_State* l)
     // New CELX command for Star Color
     Celx_RegisterMethod(l, "getstarcolor", celestia_getstarcolor);
     Celx_RegisterMethod(l, "setstarcolor", celestia_setstarcolor);
+    Celx_RegisterMethod(l, "loadmodel", celestia_loadmodel);
 
     Celx_RegisterMethod(l, "gettextureresolution", celestia_gettextureresolution);
     Celx_RegisterMethod(l, "settextureresolution", celestia_settextureresolution);

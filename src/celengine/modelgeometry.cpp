@@ -112,6 +112,7 @@ public:
 
     bool isOpaque() const override { return m_model->isOpaque(); }
     bool isNormalized() const override { return m_model->isNormalized(); }
+    float boundingRadius() const override { return m_boundingRadius; }
     std::size_t gpuBytes() const override { return m_gpuBytes; }
 
 private:
@@ -119,6 +120,7 @@ private:
     std::vector<gl::VertexObject> m_vaos;
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
+    float m_boundingRadius{ 1.0f };
 };
 
 ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> model) :
@@ -131,10 +133,12 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
     // the possibility of deleting the original data.  We can always map
     // read-only later on for things like picking, but this could be a low
     // performance path.
+    Eigen::AlignedBox<float, 3> bbox;
     std::vector<cmod::Index32> indices;
     for (unsigned int i = 0; i < model->getMeshCount(); ++i)
     {
         const cmod::Mesh* mesh = model->getMesh(i);
+        bbox.extend(mesh->getBoundingBox());
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
         const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
@@ -157,6 +161,13 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         setVertexArrays(vao, vbo, mesh->getVertexDescription());
         vao.setIndexBuffer(indexBuffer, 0, gl::VertexObject::IndexType::UnsignedInt);
         ++m_vboCount;
+    }
+
+    if (!bbox.isEmpty())
+    {
+        Eigen::Vector3f maxAbs = bbox.min().cwiseAbs().cwiseMax(bbox.max().cwiseAbs());
+        float norm = maxAbs.norm();
+        m_boundingRadius = std::isfinite(norm) ? std::max(norm, 1e-6f) : 1.0f;
     }
 }
 

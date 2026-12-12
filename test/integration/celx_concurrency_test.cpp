@@ -2374,4 +2374,107 @@ TEST_CASE("HTTP numeric callback errors cannot panic during allocation failure")
     CHECK(fixture.errors.empty());
 }
 
+TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX")
+{
+    ScriptFixture fixture;
+    const auto modelsDir = fixture.directory / "models";
+    REQUIRE(std::filesystem::create_directories(modelsDir));
+    const auto cmodPath = modelsDir / "ship.cmod";
+    {
+        std::ofstream out(cmodPath);
+        REQUIRE(out.good());
+        out << "#celmodel__ascii\n"
+               "material\n"
+               "diffuse 1 1 1\n"
+               "end_material\n"
+               "mesh\n"
+               "vertexdesc\n"
+               "position f3\n"
+               "end_vertexdesc\n"
+               "vertices 3\n"
+               "0 0 0\n"
+               "1 0 0\n"
+               "0 1 0\n"
+               "trilist 0 3\n"
+               "0 1 2\n"
+               "end_mesh\n";
+    }
+
+    const auto dirU8 = fixture.directory.generic_u8string();
+    const std::string dir(reinterpret_cast<const char*>(dirU8.data()), dirU8.size());
+    fixture.core.runScript(fixture.write("model.celx", "local dir=[[" + dir + "]]\n" + R"(
+        assert(celestia:loadmodel("missing.cmod", dir) == nil)
+        assert(celestia:loadmodel("missing.cmod", { radius = 2.0 }, nil) == nil)
+        assert(celestia:loadmodel("../ship.cmod", dir) == nil)
+        assert(not pcall(celestia.loadmodel, celestia, ""))
+        assert(not pcall(celestia.loadmodel, celestia, "ship.cmod", dir, { radius = -1 }))
+        assert(not pcall(celestia.loadmodel, celestia, "ship.cmod", dir, { visible = "yes" }))
+
+        local m = celestia:loadmodel("ship.cmod", dir, { radius = 2.5, visible = false })
+        assert(m ~= nil)
+        assert(m:getradius() == 2.5)
+        assert(m:visible() == false)
+
+        local obs = celestia:getobserver()
+        local pos = obs:getposition() + celestia:newvector(0.01, -0.02, 0.03)
+        local rot = celestia:newrotation(celestia:newvector(0, 1, 0), math.pi / 2)
+        m:setposition(pos)
+        m:setorientation(rot)
+        m:setradius(4.0)
+        m:setvisible(true)
+
+        assert(m:getposition():distanceto(pos) < 1e-6)
+        local gotRot = m:getorientation()
+        assert(math.abs(gotRot.w - rot.w) < 1e-6 and math.abs(gotRot.y - rot.y) < 1e-6)
+        assert(m:getradius() == 4.0)
+        assert(m:visible() == true)
+
+        assert(not pcall(m.setradius, m, 0))
+        assert(not pcall(m.setposition, m, 123))
+        assert(not pcall(m.setorientation, m, 123))
+        assert(not pcall(m.setorientation, m, celestia:newrotation(0, 0, 0, 0)))
+
+        -- Verify explicit destroy is idempotent and clears accessors
+        m:destroy()
+        m:destroy()
+        assert(m:visible() == false)
+        assert(m:getposition() == nil and m:getorientation() == nil and m:getradius() == nil)
+
+        -- Second model left for __gc on script completion (resolved relative to script directory)
+        local m2 = celestia:loadmodel("ship.cmod")
+        assert(m2 ~= nil and m2:visible() == true and m2:getradius() == 1.0)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.core.getRenderer()->getDynamicModel(1) == nullptr);
+    CHECK(fixture.core.getRenderer()->getDynamicModel(2) == nullptr);
+
+    // Verify Lua allocation failure inside loadmodel does not leak a Renderer::DynamicModel
+    LuaState oomState;
+    REQUIRE(oomState.init(&fixture.core));
+    LuaAllocationFailure failure(oomState.getState());
+    lua_pushlightuserdata(oomState.getState(), &failure);
+    lua_pushcclosure(
+        oomState.getState(),
+        +[](lua_State* l)
+        {
+            static_cast<LuaAllocationFailure*>(lua_touserdata(l, lua_upvalueindex(1)))->enabled
+                = lua_toboolean(l, 1) != 0;
+            return 0;
+        },
+        1);
+    lua_setglobal(oomState.getState(), "failAllocations");
+    REQUIRE(oomState.loadScript("local dir=[[" + dir + "]]\n" + R"(
+        failAllocations(true)
+        local ok = pcall(celestia.loadmodel, celestia, "ship.cmod", dir)
+        failAllocations(false)
+        assert(not ok)
+    )") == 0);
+    REQUIRE(oomState.createThread());
+    REQUIRE(oomState.runHookInitialization());
+    CHECK(fixture.core.getRenderer()->getDynamicModel(3) == nullptr);
+}
+
 TEST_SUITE_END();
