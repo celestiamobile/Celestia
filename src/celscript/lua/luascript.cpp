@@ -283,7 +283,7 @@ static bool loadHook(LuaState& state, CelestiaCore& appCore, const std::filesyst
             return false;
         }
         if (progressNotifier != nullptr)
-            progressNotifier->update(util::PathToString(path));
+            progressNotifier->update(util::PathToString(path.filename()));
         status = state.loadScript(scriptfile, path);
     }
 
