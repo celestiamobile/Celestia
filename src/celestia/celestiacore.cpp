@@ -1127,8 +1127,36 @@ void CelestiaCore::interactionUpdate(InteractionPhase phase, double timestamp, d
     }
 }
 
+static const char* joyAxisName(CelestiaCore::JoyAxis axis)
+{
+    switch (axis)
+    {
+    case CelestiaCore::JoyAxis::X:
+        return "x";
+    case CelestiaCore::JoyAxis::Y:
+        return "y";
+    case CelestiaCore::JoyAxis::Z:
+        return "z";
+    case CelestiaCore::JoyAxis::RX:
+        return "rx";
+    case CelestiaCore::JoyAxis::RY:
+        return "ry";
+    case CelestiaCore::JoyAxis::RZ:
+        return "rz";
+    default:
+        return nullptr;
+    }
+}
+
 void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 {
+    if (m_scriptHook != nullptr)
+    {
+        if (const char* axisName = joyAxisName(axis);
+            axisName != nullptr && m_scriptHook->call("joystickaxis", axisName, amount))
+            amount = 0.0f;
+    }
+
     float deadZone = 0.25f;
 
     if (abs(amount) < deadZone)
@@ -1162,6 +1190,15 @@ void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 
 void CelestiaCore::joystickButton(int button, bool down)
 {
+    if (button >= 0 && button < JoyButtonCount &&
+        m_scriptHook != nullptr &&
+        m_scriptHook->call(down ? "joystickbuttondown" : "joystickbuttonup", button + 1))
+    {
+        if (!down)
+            joyButtonsPressed[button] = false;
+        return;
+    }
+
     if (down)
         dragInertia.reset();
     if (button >= 0 && button < JoyButtonCount)

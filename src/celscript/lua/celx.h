@@ -98,6 +98,8 @@ public:
     bool callLuaHook(void* obj, const char* method, float x, float y);
     bool callLuaHook(void* obj, const char* method, float x, float y, int b, bool cancelled);
     bool callLuaHook(void* obj, const char* method, double dt);
+    bool callLuaHook(void* obj, const char* method, int value);
+    bool callLuaHook(void* obj, const char* method, const char* name, float value);
 
     enum class IOMode
     {

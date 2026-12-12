@@ -76,6 +76,8 @@ class LuaHook : public IScriptHook
     bool call(const char *method, float x, float y) const override;
     bool call(const char *method, float x, float y, int b, bool cancelled) const override;
     bool call(const char *method, double dt) const override;
+    bool call(const char *method, int value) const override;
+    bool call(const char *method, const char *name, float value) const override;
     bool wantsKeyboard() const override;
     void restrictCatalogContext() override;
 

@@ -2502,4 +2502,79 @@ TEST_CASE("Lua posttick hook runs after simulation update")
     CHECK(fixture.value() == 42);
 }
 
+TEST_CASE("Lua joystick axis and button hooks")
+{
+    ScriptFixture fixture("Configuration {}", {{
+        "hook.lua",
+        R"(
+            local consume = true
+            local events = 0
+            celestia:setluahook({
+                joystickaxis = function(self, axis, amount)
+                    if axis == "x" and math.abs(amount - 0.1) < 1e-4 then
+                        events = events + 1
+                        return consume
+                    end
+                    if axis == "rx" and math.abs(amount - 0.8) < 1e-4 then
+                        events = events + 10
+                        return consume
+                    end
+                    if axis == "z" and math.abs(amount + 0.5) < 1e-4 then
+                        events = events + 100
+                        return true
+                    end
+                    return false
+                end,
+                joystickbuttondown = function(self, button)
+                    if button == 3 then
+                        events = events + 1000
+                        return true
+                    end
+                    if button == 7 then
+                        events = events + 10000
+                        return consume
+                    end
+                    return false
+                end,
+                joystickbuttonup = function(self, button)
+                    if button == 3 then
+                        events = events + 100000
+                        return true
+                    end
+                    if button == 7 then
+                        consume = false
+                        celestia:settimescale(events)
+                        return true
+                    end
+                    return false
+                end,
+            })
+        )"
+    }});
+
+    const auto initialOrientation = fixture.core.getSimulation()->getObserver().getOrientation();
+
+    // Raw sub-deadzone value (0.1) and Z axis reach Lua; consumed RX/Button7 do not rotate observer.
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::X, 0.1f);
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::RX, 0.8f);
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::Z, -0.5f);
+    fixture.core.joystickButton(CelestiaCore::JoyButton3, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButton3, false);
+    fixture.core.joystickButton(CelestiaCore::JoyButton7, true);
+    fixture.core.joystickButton(-1, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButtonCount, true);
+    fixture.core.tick(0.5);
+
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.core.getSimulation()->getObserver().getOrientation().coeffs() == initialOrientation.coeffs());
+
+    // Releasing Button7 sets timescale=events and disables consume so subsequent input rotates observer.
+    fixture.core.joystickButton(CelestiaCore::JoyButton7, false);
+    CHECK(fixture.value() == 111111);
+
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::RX, 0.8f);
+    fixture.core.tick(0.5);
+    CHECK(fixture.core.getSimulation()->getObserver().getOrientation().coeffs() != initialOrientation.coeffs());
+}
+
 TEST_SUITE_END();

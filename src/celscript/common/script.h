@@ -72,6 +72,8 @@ class IScriptHook
     virtual bool call(const char *method, float x, float y) const = 0;
     virtual bool call(const char *method, float x, float y, int b, bool cancelled = false) const = 0;
     virtual bool call(const char *method, double dt) const = 0;
+    virtual bool call(const char *method, int value) const = 0;
+    virtual bool call(const char *method, const char *name, float value) const = 0;
     virtual bool wantsKeyboard() const { return false; }
     virtual void restrictCatalogContext()
     {

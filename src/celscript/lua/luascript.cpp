@@ -200,6 +200,16 @@ bool LuaHook::call(const char *method, double dt) const
     return dispatch(method, Dispatch::Broadcast, dt);
 }
 
+bool LuaHook::call(const char *method, int value) const
+{
+    return dispatch(method, Dispatch::Input, value);
+}
+
+bool LuaHook::call(const char *method, const char *name, float value) const
+{
+    return dispatch(method, Dispatch::Input, name, value);
+}
+
 class LuaPathFinder
 {
     set<std::filesystem::path> dirs;

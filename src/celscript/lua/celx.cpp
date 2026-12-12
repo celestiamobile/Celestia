@@ -1478,6 +1478,89 @@ bool LuaState::callLuaHook(void* obj, const char* method, double dt)
 }
 
 
+bool LuaState::callLuaHook(void* obj, const char* method, int value)
+{
+    if (!eventHandlerEnabled)
+        return false;
+
+    lua_pushlightuserdata(costate, obj);
+    lua_gettable(costate, LUA_REGISTRYINDEX);
+    if (!lua_istable(costate, -1))
+    {
+        lua_pop(costate, 1);
+        return false;
+    }
+    bool handled = false;
+
+    lua_pushstring(costate, method);
+    lua_gettable(costate, -2);
+    if (lua_isfunction(costate, -1))
+    {
+        lua_pushvalue(costate, -2);
+        lua_remove(costate, -3);
+        lua_pushinteger(costate, value);
+
+        if (callWithTimeslice(2, 1) != 0)
+        {
+            logHookError(costate);
+        }
+        else
+        {
+            handled = lua_toboolean(costate, -1) == 1;
+        }
+        lua_pop(costate, 1);
+    }
+    else
+    {
+        lua_pop(costate, 2);
+    }
+
+    return handled;
+}
+
+
+bool LuaState::callLuaHook(void* obj, const char* method, const char* name, float value)
+{
+    if (!eventHandlerEnabled)
+        return false;
+
+    lua_pushlightuserdata(costate, obj);
+    lua_gettable(costate, LUA_REGISTRYINDEX);
+    if (!lua_istable(costate, -1))
+    {
+        lua_pop(costate, 1);
+        return false;
+    }
+    bool handled = false;
+
+    lua_pushstring(costate, method);
+    lua_gettable(costate, -2);
+    if (lua_isfunction(costate, -1))
+    {
+        lua_pushvalue(costate, -2);
+        lua_remove(costate, -3);
+        lua_pushstring(costate, name);
+        lua_pushnumber(costate, value);
+
+        if (callWithTimeslice(3, 1) != 0)
+        {
+            logHookError(costate);
+        }
+        else
+        {
+            handled = lua_toboolean(costate, -1) == 1;
+        }
+        lua_pop(costate, 1);
+    }
+    else
+    {
+        lua_pop(costate, 2);
+    }
+
+    return handled;
+}
+
+
 /**** Implementation of Celx LuaState wrapper ****/
 
 bool CelxLua::isValid(int i) const
