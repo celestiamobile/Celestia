@@ -109,7 +109,7 @@ PsfStarVertexBuffer::render()
 
     makeCurrent();
 
-    m_bo->invalidateData().setSubData(0, std::as_bytes(std::span(m_vertices.get(), m_nStars)));
+    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gl::Buffer::BufferUsage::StreamDraw);
 
 #ifndef GL_ES
     // makeCurrent() may flush another buffer, so enable only after it returns.

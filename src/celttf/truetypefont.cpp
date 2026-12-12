@@ -807,7 +807,7 @@ TextureFontPrivate::flush()
     if (m_instanceCount == 0)
         return;
 
-    m_vbo->invalidateData().setSubData(0, std::as_bytes(std::span{m_instances.data(), m_instanceCount}));
+    m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gl::Buffer::BufferUsage::StreamDraw);
     m_vao.drawInstances(m_instanceCount);
     m_vbo->unbind();
 

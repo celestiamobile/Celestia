@@ -73,8 +73,9 @@ LargeStarRenderer::render()
 
     makeCurrent();
 
-    m_bo->invalidateData().setSubData(0, std::as_bytes(std::span(m_instances.get(),
-                                                                 static_cast<std::size_t>(m_nStars))));
+    m_bo->setData(std::as_bytes(std::span(m_instances.get(),
+                                          static_cast<std::size_t>(m_nStars))),
+                  gl::Buffer::BufferUsage::StreamDraw);
 
     m_vo->drawInstances(static_cast<GLsizei>(m_nStars));
     m_nStars = 0;

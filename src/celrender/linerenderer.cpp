@@ -160,7 +160,7 @@ LineRenderer::setup_vbo_lines()
     {
         if (m_storageType != StorageType::Static)
         {
-            m_lnBO->invalidateData().setData(std::as_bytes(std::span{m_vertices}));
+            m_lnBO->setData(std::as_bytes(std::span{m_vertices}), static_cast<gl::Buffer::BufferUsage>(m_storageType));
         }
     }
     else
@@ -263,15 +263,14 @@ LineRenderer::setup_vbo_triangles()
     {
         if (m_storageType != StorageType::Static)
         {
-            m_trBO->invalidateData();
-
+            const auto usage = static_cast<gl::Buffer::BufferUsage>(m_storageType);
             if (m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0)
             {
-                m_trBO->setData(std::as_bytes(std::span{m_segments}));
+                m_trBO->setData(std::as_bytes(std::span{m_segments}), usage);
             }
             else
             {
-                m_trBO->setData(std::as_bytes(std::span{m_verticesTr}));
+                m_trBO->setData(std::as_bytes(std::span{m_verticesTr}), usage);
             }
         }
     }
