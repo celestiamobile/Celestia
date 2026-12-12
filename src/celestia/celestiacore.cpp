@@ -2406,6 +2406,22 @@ void CelestiaCore::tick(double dt)
             }
         }
     }
+
+    if (m_scriptHook != nullptr)
+    {
+        std::optional<UniversalCoord> positionBeforePostTick;
+        Quaterniond orientationBeforePostTick;
+        if (dragInertia)
+        {
+            positionBeforePostTick = sim->getObserver().getPosition();
+            orientationBeforePostTick = sim->getObserver().getOrientation();
+        }
+        m_scriptHook->call("posttick", dt);
+        if (dragInertia && positionBeforePostTick.has_value() &&
+            (!positionBeforePostTick->offsetFromKm(sim->getObserver().getPosition()).isZero(0.0) ||
+             orientationBeforePostTick.coeffs() != sim->getObserver().getOrientation().coeffs()))
+            dragInertia.reset();
+    }
 }
 
 

@@ -2477,4 +2477,29 @@ TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX
     CHECK(fixture.core.getRenderer()->getDynamicModel(3) == nullptr);
 }
 
+TEST_CASE("Lua posttick hook runs after simulation update")
+{
+    ScriptFixture fixture("Configuration {}", {{
+        "hook.lua",
+        R"(
+            local tickTime
+            local tickDt
+            celestia:setluahook({
+                tick = function(self, dt)
+                    tickTime = celestia:gettime()
+                    tickDt = dt
+                end,
+                posttick = function(self, dt)
+                    assert(tickTime ~= nil and dt == tickDt)
+                    assert(celestia:gettime() > tickTime)
+                    celestia:settimescale(42)
+                end,
+            })
+        )"
+    }});
+    fixture.core.tick(1.0);
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+}
+
 TEST_SUITE_END();
