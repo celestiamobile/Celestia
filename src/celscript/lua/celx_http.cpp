@@ -496,8 +496,8 @@ readHttpRequestOptions(lua_State *l, HttpRequestOptions &options)
         if (lua_type(l, -1) != LUA_TNUMBER)
             return "HTTP timeout must be a number of seconds";
         const auto seconds = lua_tonumber(l, -1);
-        if (!(seconds >= 0.001 && seconds <= 15.0))
-            return "HTTP timeout must be between 0.001 and 15 seconds";
+        if (!(seconds >= 0.001 && seconds <= 600.0))
+            return "HTTP timeout must be between 0.001 and 600 seconds";
         options.timeout
             = std::chrono::ceil<std::chrono::milliseconds>(std::chrono::duration<double>(seconds));
     }

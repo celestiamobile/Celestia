@@ -1406,7 +1406,7 @@ TEST_CASE("HTTP rejects malformed requests before invoking the transport")
             {url="https://example.com/",boddy="bad"},
             {url="https://example.com/",["method\0ignored"]="POST"},
             {url="https://example.com/",timeout=0/0},
-            {url="https://example.com/",timeout=16},
+            {url="https://example.com/",timeout=601},
             {url="https://example.com/",timeout="1"},
             {url="https://example.com/",headers={["Bad\r\nHeader"]="value"}},
             {url="https://example.com/",headers={["Good"]="value\r\nInjected: true"}},
@@ -1817,7 +1817,7 @@ TEST_CASE("HTTP response size and request deadlines yield explicit errors")
     {
         expected = "HTTP request timed out";
     }
-    const std::string timeout = backend.response ? "15" : "0.001";
+    const std::string timeout = backend.response ? "600" : "0.001";
     fixture.core.runScript(fixture.write(
         "bounds.celx",
         "local expected='" + expected + "'\nlocal timeout=" + timeout + R"(
