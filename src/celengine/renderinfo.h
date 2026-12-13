@@ -38,5 +38,7 @@ struct RenderInfo
     float pixWidth{ 1.0f };
     float pointScale{ 1.0f };
     float emissiveScale{ 1.0f };
+    float nightEmissiveScale{ 1.0f };
+    float materialEmissiveScale{ 1.0f };
     bool isStar{ false };
 };

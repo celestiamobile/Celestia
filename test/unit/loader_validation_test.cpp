@@ -21,6 +21,8 @@
 
 #include <doctest.h>
 
+#include <celengine/body.h>
+#include <celengine/simulation.h>
 #include <celengine/texmanager.h>
 #include <celengine/texture.h>
 #include <celengine/virtualtex.h>
@@ -122,6 +124,64 @@ writeDDS(const std::filesystem::path& path,
 } // namespace
 
 TEST_SUITE_BEGIN("Loader validation");
+
+TEST_CASE("SSC night texture luminance is opt-in and rejects invalid modifications")
+{
+    TemporaryDirectory directory;
+    const auto configPath = directory.getPath("night.cfg");
+    const auto starPath = directory.getPath("night.stc");
+    const auto solarPath = directory.getPath("night.ssc");
+    {
+        std::ofstream out(starPath);
+        out << R"(Star 1 "Night source" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+        REQUIRE(out.good());
+    }
+    {
+        std::ofstream out(configPath);
+        out << "Configuration { StarCatalogs [ \"" << starPath.generic_string()
+            << "\" ] SolarSystemCatalogs [ \"" << solarPath.generic_string() << "\" ] }";
+        REQUIRE(out.good());
+    }
+    std::string modification;
+    float expected = 20.0f;
+    SUBCASE("Zero explicitly disables emission")
+    {
+        modification = "NightTextureLuminance 0";
+        expected = 0.0f;
+    }
+    SUBCASE("Omitted property preserves the previous value")
+    {
+        modification = "Color [1 1 1]";
+    }
+    SUBCASE("Negative luminance is rejected")
+    {
+        modification = "NightTextureLuminance -1";
+    }
+    SUBCASE("Non-numeric luminance is rejected")
+    {
+        modification = R"(NightTextureLuminance "invalid")";
+    }
+    SUBCASE("Overflowing luminance is rejected")
+    {
+        modification = "NightTextureLuminance 1e39";
+    }
+    {
+        std::ofstream out(solarPath);
+        out << R"("Default" "Night source" { Radius 1 EllipticalOrbit { SemiMajorAxis 1 Period 1 } }
+                  "Calibrated" "Night source" { Radius 1 EllipticalOrbit { SemiMajorAxis 1 Period 1 }
+                                              NightTextureLuminance 20 }
+                  Modify "Calibrated" "Night source" { )" << modification << " }";
+        REQUIRE(out.good());
+    }
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(configPath));
+    auto* original = core.getSimulation()->findObjectFromPath("Night source/Default").body();
+    auto* calibrated = core.getSimulation()->findObjectFromPath("Night source/Calibrated").body();
+    REQUIRE(original != nullptr);
+    REQUIRE(calibrated != nullptr);
+    CHECK_FALSE(original->getSurface().nightTextureLuminance.has_value());
+    CHECK(calibrated->getSurface().nightTextureLuminance == expected);
+}
 
 TEST_CASE("DDS loader rejects truncated pixel data")
 {
