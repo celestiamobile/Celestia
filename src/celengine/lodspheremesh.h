@@ -33,7 +33,7 @@ class CelestiaGLProgram;
 class LODSphereMesh
 {
 public:
-    static constexpr std::size_t MAX_SPHERE_MESH_TEXTURES = 6;
+    static constexpr std::size_t MAX_SPHERE_MESH_TEXTURES = 7;
     static constexpr std::size_t NUM_SPHERE_VERTEX_BUFFERS = 2;
 
     LODSphereMesh() = default;

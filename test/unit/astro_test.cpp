@@ -15,10 +15,21 @@
 
 #include <celastro/astro.h>
 #include <celengine/body.h>
+#include <celengine/radiometry.h>
 
 namespace astro = celestia::astro;
 
 TEST_SUITE_BEGIN("Irradiance");
+
+TEST_CASE("Night texture luminance preserves integrated emission across logical resolutions")
+{
+    float coarse = celestia::engine::detail::luminanceToSceneRadiance(20.0f, 0.001f);
+    float fine = celestia::engine::detail::luminanceToSceneRadiance(20.0f, 0.0005f);
+    CHECK(coarse * 10000.0f * 2.54e-6f == doctest::Approx(0.2f).scale(0));
+    CHECK(fine * 40000.0f * 2.54e-6f == doctest::Approx(0.2f).scale(0));
+    CHECK(celestia::engine::detail::luminanceToSceneRadiance(40.0f, 0.001f)
+          == doctest::Approx(coarse * 2.0f).scale(0));
+}
 
 TEST_CASE("Reflected body irradiance retains legacy brightness unless calibration is requested")
 {
@@ -27,16 +38,18 @@ TEST_CASE("Reflected body irradiance retains legacy brightness unless calibratio
     body.setGeomAlbedo(0.3f);
     const Eigen::Vector3d sunPosition(10000.0, 0.0, 0.0);
     const Eigen::Vector3d fullPhaseViewer(50000.0, 0.0, 0.0);
-    float legacy = body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, false);
+    float legacy = body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, false, 0.0f);
     CHECK(legacy == doctest::Approx(astro::lumToIrradiance(0.00075f, 50000.0f)));
-    CHECK(body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, true) / legacy
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, fullPhaseViewer, true, 0.0f) / legacy
           == doctest::Approx(4.0f));
 
     const Eigen::Vector3d quarterPhaseViewer(0.0, 50000.0, 0.0);
-    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, false)
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, false, 0.0f)
           == doctest::Approx(legacy * 0.5f));
-    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, true) / legacy
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, true, 0.0f) / legacy
           == doctest::Approx(4.0f / std::numbers::pi_v<float>));
+    CHECK(body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, true, 1.0f)
+          < body.getApparentIrradiance(1.0f, sunPosition, quarterPhaseViewer, true, 0.0f));
 }
 
 TEST_CASE("Distant irradiance follows inverse-square falloff without overflowing")

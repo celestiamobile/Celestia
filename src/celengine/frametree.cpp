@@ -116,6 +116,7 @@ FrameTree::recomputeBoundingSphere()
 
     m_boundingSphereRadius = 0.0;
     m_maxChildRadius = 0.0;
+    m_maxEmissiveLuminance = 0.0f;
     m_containsSecondaryIlluminators = false;
     m_childClassMask = BodyClassification::EmptyMask;
 
@@ -124,6 +125,7 @@ FrameTree::recomputeBoundingSphere()
         double bodyRadius = phase->body()->getRadius();
         double r = phase->body()->getCullingRadius() + phase->orbit()->getBoundingRadius();
         m_maxChildRadius = std::max(m_maxChildRadius, bodyRadius);
+        m_maxEmissiveLuminance = std::max(m_maxEmissiveLuminance, GetBodyFeaturesManager()->getMaxEmissiveLuminance(phase->body()));
         m_containsSecondaryIlluminators = m_containsSecondaryIlluminators || phase->body()->isSecondaryIlluminator();
         m_childClassMask |= phase->body()->getClassification();
 
@@ -132,6 +134,7 @@ FrameTree::recomputeBoundingSphere()
             tree->recomputeBoundingSphere();
             r += tree->m_boundingSphereRadius;
             m_maxChildRadius = std::max(m_maxChildRadius, tree->m_maxChildRadius);
+            m_maxEmissiveLuminance = std::max(m_maxEmissiveLuminance, tree->m_maxEmissiveLuminance);
             m_containsSecondaryIlluminators = m_containsSecondaryIlluminators || tree->containsSecondaryIlluminators();
             m_childClassMask |= tree->childClassMask();
         }
