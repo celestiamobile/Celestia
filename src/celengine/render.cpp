@@ -1470,6 +1470,8 @@ void Renderer::renderScene(const Observer& observer,
     // Advance the frame, upload finished decodes (within budget), and
     // periodically evict stale cache entries.
     m_resourceSystem->beginFrame();
+    if (m_resourceSystem->currentFrame() == m_resourceSystem->firstViewFrame())
+        m_galaxyRenderer->purgeStale(*m_resourceSystem);
     m_resourceSystem->drainCaches();
     m_resourceSystem->purgeIfDue();
     settingsChanged = false;
@@ -4854,7 +4856,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
 
-    m_galaxyRenderer->render();
+    m_galaxyRenderer->render(*m_resourceSystem);
     m_globularRenderer->render();
     m_nebulaRenderer->render();
     m_openClusterRenderer->render();
@@ -5420,6 +5422,17 @@ void Renderer::setAutoExposureMeteringRate(int hz)
 int Renderer::getAutoExposureMeteringRate() const
 {
     return autoExposureMeteringRate;
+}
+
+void Renderer::preloadGalaxy(const Galaxy& galaxy, engine::ResourceSystem& system)
+{
+    m_galaxyRenderer->preload(galaxy, system);
+}
+
+void Renderer::setVolumetricGalaxies(bool enabled)
+{
+    volumetricGalaxies = enabled;
+    markSettingsChanged();
 }
 
 float Renderer::getEffectiveCameraExposure() const

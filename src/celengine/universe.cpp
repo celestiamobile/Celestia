@@ -28,6 +28,7 @@
 #include "body.h"
 #include "boundaries.h"
 #include "frametree.h"
+#include "galaxy.h"
 #include "location.h"
 #include "meshmanager.h"
 #include "render.h"
@@ -486,7 +487,7 @@ public:
                    const Eigen::Vector3d& dir,
                    RenderFlags renderFlags,
                    double maxDistance,
-                   float);
+                   bool volumeGalaxies);
     ~CloseDSOPicker() = default;
 
     void process(const std::unique_ptr<DeepSkyObject>& dso, double distance, float irradiance); //NOSONAR
@@ -496,6 +497,7 @@ public:
     Eigen::Vector3d  pickDir;
     RenderFlags renderFlags;
     double    maxDistance;
+    bool volumeGalaxies;
 
     const DeepSkyObject* closestDSO;
     double largestCosAngle;
@@ -505,11 +507,12 @@ CloseDSOPicker::CloseDSOPicker(const Eigen::Vector3d& pos,
                                const Eigen::Vector3d& dir,
                                RenderFlags renderFlags,
                                double maxDistance,
-                               float /*unused*/) :
+                               bool volumes) :
     pickOrigin     (pos),
     pickDir        (dir),
     renderFlags    (renderFlags),
     maxDistance    (maxDistance),
+    volumeGalaxies (volumes),
     closestDSO     (nullptr),
     largestCosAngle(-2.0)
 {
@@ -525,7 +528,11 @@ CloseDSOPicker::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
 
     double  distanceToPicker       = 0.0;
     double  cosAngleToBoundCenter  = 0.0;
-    if (dso->pick(Eigen::ParametrizedLine<double, 3>(pickOrigin, pickDir), distanceToPicker, cosAngleToBoundCenter))
+    Eigen::ParametrizedLine<double, 3> ray(pickOrigin, pickDir);
+    bool hit = volumeGalaxies && dso->getObjType() == DeepSkyObjectType::Galaxy
+        ? static_cast<const Galaxy&>(*dso).pick(ray, distanceToPicker, cosAngleToBoundCenter, true)
+        : dso->pick(ray, distanceToPicker, cosAngleToBoundCenter);
+    if (hit)
     {
         // Don't select the object the observer is currently in:
         if ((pickOrigin - dso->getPosition()).norm() > dso->getRadius() &&
@@ -840,12 +847,13 @@ Universe::pickDeepSkyObject(const UniversalCoord& origin,
                             const Eigen::Vector3f& direction,
                             RenderFlags renderFlags,
                             float faintestMag,
-                            float tolerance) const
+                            float tolerance,
+                            bool volumeGalaxies) const
 {
     Eigen::Vector3d orig = origin.toLy();
     Eigen::Vector3d dir = direction.cast<double>();
 
-    CloseDSOPicker closePicker(orig, dir, renderFlags, 1e9, tolerance);
+    CloseDSOPicker closePicker(orig, dir, renderFlags, 1e9, volumeGalaxies);
 
     dsoCatalog->findCloseDSOs(closePicker, orig, 1e9);
     if (closePicker.closestDSO != nullptr)
@@ -870,7 +878,8 @@ Universe::pick(const UniversalCoord& origin,
                double when,
                RenderFlags renderFlags,
                float  faintestMag,
-               float  tolerance)
+               float  tolerance,
+               bool   volumeGalaxies)
 {
     Selection sel;
 
@@ -901,7 +910,7 @@ Universe::pick(const UniversalCoord& origin,
 
     if (sel.empty())
     {
-        sel = pickDeepSkyObject(origin, direction, renderFlags, faintestMag, tolerance);
+        sel = pickDeepSkyObject(origin, direction, renderFlags, faintestMag, tolerance, volumeGalaxies);
     }
 
     return sel;

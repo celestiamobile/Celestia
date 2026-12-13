@@ -61,7 +61,8 @@ public:
                    double when,
                    RenderFlags renderFlags,
                    float faintestMag,
-                   float tolerance = 0.0f);
+                   float tolerance = 0.0f,
+                   bool volumeGalaxies = false);
 
 
     Selection findPath(std::string_view s,
@@ -128,7 +129,8 @@ private:
                                 const Eigen::Vector3f& direction,
                                 RenderFlags renderFlags,
                                 float faintest,
-                                float tolerance = 0.0f) const;
+                                float tolerance,
+                                bool volumeGalaxies) const;
 
     std::unique_ptr<StarDatabase> starCatalog;
     std::unique_ptr<DSODatabase> dsoCatalog;

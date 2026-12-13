@@ -50,6 +50,7 @@ enum class StaticShader
     ExposureTarget,
     BloomDownsample,
     BloomUpsample,
+    GalaxyVolume,
     _Count,
 };
 

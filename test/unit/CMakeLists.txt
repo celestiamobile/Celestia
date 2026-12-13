@@ -8,6 +8,7 @@ set(UNIT_TEST_SOURCES
   depthpartition_test.cpp
   dsooctree_test.cpp
   fontprovider_test.cpp
+  galaxylight_test.cpp
   greek_test.cpp
   interactioninertia_test.cpp
   kepler_test.cpp

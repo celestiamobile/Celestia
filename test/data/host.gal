@@ -1,0 +1,7 @@
+GalaxyModel
+{
+    Version 1
+    BoundaryMagnitude true
+    BranchedArms false
+    DustMultiplier 2
+}

@@ -22,8 +22,12 @@ class Galaxy;
 class Renderer;
 class Texture;
 
+namespace celestia::engine { class ResourceSystem; }
+
 namespace celestia::render
 {
+
+class GalaxyVolumeRenderer;
 
 class GalaxyRenderer
 {
@@ -35,7 +39,9 @@ public:
 
     void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom);
 
-    void render();
+    void preload(const Galaxy&, engine::ResourceSystem&);
+    void purgeStale(const engine::ResourceSystem&);
+    void render(engine::ResourceSystem&);
 
 private:
     struct Object;
@@ -54,6 +60,7 @@ private:
     void initializeGL(const CelestiaGLProgram *prog);
 
     std::vector<RenderData>  m_renderData;
+    std::unique_ptr<GalaxyVolumeRenderer> m_volumeRenderer;
 
     // global state
     std::unique_ptr<Texture> m_galaxyTex;

@@ -47,7 +47,8 @@ public:
     void renderScene(Renderer&);
     void renderScene(Renderer&, Observer&);
 
-    Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f);
+    Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f,
+                         bool volumeGalaxies = false);
 
     Universe* getUniverse() const;
 

@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <optional>
 #include <span>
 
 #include <Eigen/Geometry>
@@ -53,6 +55,18 @@ emittedDiscIrradiance(float luminance, float radius, double distance)
 {
     float angularRadius = static_cast<float>(radius / std::max(distance, static_cast<double>(radius)));
     return std::numbers::pi_v<float> * luminanceToSceneRadiance(luminance, angularRadius);
+}
+
+inline std::optional<float>
+globularLuminosity(double logReferenceIrradiance)
+{
+    if (!std::isfinite(logReferenceIrradiance))
+        return std::nullopt;
+    double luminosity = std::exp(logReferenceIrradiance) *
+                        astro::LY_PER_10PARSEC * astro::LY_PER_10PARSEC;
+    if (!std::isfinite(luminosity) || luminosity > std::numeric_limits<float>::max())
+        return std::nullopt;
+    return static_cast<float>(luminosity);
 }
 
 inline float

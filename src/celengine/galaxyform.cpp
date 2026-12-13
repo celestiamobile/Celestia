@@ -106,7 +106,8 @@ buildGalacticForm(const std::filesystem::path& filename)
 
     // reshuffle the galaxy points randomly...except the first kmin+1 in the center!
     // the higher that number the stronger the central "glow"
-    std::shuffle(galacticPoints.begin() + kmin, galacticPoints.end(), math::getRNG());
+    std::shuffle(galacticPoints.begin() + std::min<std::size_t>(kmin, galacticPoints.size()),
+                 galacticPoints.end(), math::getRNG());
 
     std::optional<celestia::engine::GalacticForm> galacticForm(std::in_place);
     galacticForm->blobs = std::move(galacticPoints);

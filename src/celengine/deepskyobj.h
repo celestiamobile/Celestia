@@ -75,6 +75,7 @@ public:
      *  astronomical definition for the size of the object (e.g. mu25 isophote radius.)
      */
     virtual float getBoundingSphereRadius() const { return radius; }
+    virtual float getCullingRadius() const { return getBoundingSphereRadius(); }
 
     /*! Return the radius of the object. This radius will be displayed in the UI and
      *  should match the conventional astronomical definition of the object size.

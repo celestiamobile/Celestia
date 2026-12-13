@@ -44,6 +44,7 @@
 #include "renderflags.h"
 
 class RendererWatcher;
+class Galaxy;
 class FrameTree;
 class LODSphereMesh;
 class ReferenceMark;
@@ -371,6 +372,10 @@ class Renderer
     float getAutoExposureCompensation() const;
     void  setAutoExposureMeteringRate(int hz);
     int   getAutoExposureMeteringRate() const;
+    void  setVolumetricGalaxies(bool enabled);
+    void  preloadGalaxy(const Galaxy&, celestia::engine::ResourceSystem&);
+    bool  getVolumetricGalaxies() const { return volumetricGalaxies; }
+    bool  usesVolumetricGalaxies() const { return volumetricGalaxies && usesCalibratedLighting() && !getTransparentBackground(); }
     float getEffectiveCameraExposure() const;
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);
@@ -836,6 +841,7 @@ class Renderer
     float autoExposureCompensation{ 0.0f };
     int autoExposureMeteringRate{ 15 };
     ExposureMode exposureMode{ ExposureMode::Legacy };
+    bool volumetricGalaxies{ true };
     float toneMappingExposure{ 1.0f };
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };
     float bloomStrength{ 0.0f };

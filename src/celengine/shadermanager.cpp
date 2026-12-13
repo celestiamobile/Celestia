@@ -85,6 +85,7 @@ constexpr std::array StaticShaderBaseNames
     "exposuretarget"sv,
     "bloomdownsample"sv,
     "bloomupsample"sv,
+    "galaxyvolume"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
@@ -3485,8 +3486,9 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
     if (inserted)
     {
         it->second = loadShader(props);
-        // Exposure and bloom passes cannot use the red error shader.
-        if (!it->second && !isExposureShader(staticShader) && !isBloomShader(staticShader))
+        // Exposure, bloom and volumetric galaxies have their own fallbacks.
+        if (!it->second && !isExposureShader(staticShader) && !isBloomShader(staticShader)
+            && staticShader != StaticShader::GalaxyVolume)
             it->second = getErrorProgram();
     }
 

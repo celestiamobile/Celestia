@@ -18,6 +18,7 @@
 #include <celutil/stringutils.h>
 #include "galaxy.h"
 #include "galaxyform.h"
+#include "galaxylight.h"
 #include "render.h"
 
 using namespace std::string_view_literals;
@@ -114,25 +115,37 @@ bool Galaxy::pick(const Eigen::ParametrizedLine<double, 3>& ray,
                   double& distanceToPicker,
                   double& cosAngleToBoundCenter) const
 {
-    const auto* galacticForm = GalacticFormManager::get()->getForm(form);
-    if (galacticForm == nullptr || !isVisible())
+    return pick(ray, distanceToPicker, cosAngleToBoundCenter, false);
+}
+
+bool Galaxy::pick(const Eigen::ParametrizedLine<double, 3>& ray,
+                  double& distanceToPicker,
+                  double& cosAngleToBoundCenter,
+                  bool volume) const
+{
+    if (!isVisible())
         return false;
 
-    // The ellipsoid should be slightly larger to compensate for the fact
-    // that blobs are considered points when galaxies are built, but have size
-    // when they are drawn.
-    float yscale = (type > GalaxyType::Irr && type < GalaxyType::E0)
-        ? kMaxSpiralThickness
-        : galacticForm->scale.y() + kRadiusCorrection;
-    Eigen::Vector3d ellipsoidAxes(getRadius()*(galacticForm->scale.x() + kRadiusCorrection),
-                                  getRadius()* yscale,
-                                  getRadius()*(galacticForm->scale.z() + kRadiusCorrection));
+    Eigen::Vector3f axes;
+    if (volume && hasVolume())
+    {
+        axes = engine::galaxyLightAxes(type, getAbsoluteMagnitude());
+    }
+    else
+    {
+        const auto* galacticForm = GalacticFormManager::get()->getForm(form);
+        if (galacticForm == nullptr)
+            return false;
+        // Sprite blobs have finite size when drawn.
+        axes = galacticForm->scale.array() + kRadiusCorrection;
+    }
+    if (type > GalaxyType::Irr && type < GalaxyType::E0)
+        axes.y() = kMaxSpiralThickness;
     Eigen::Matrix3d rotation = getOrientation().cast<double>().toRotationMatrix();
-
     return math::testIntersection(
         math::transformRay(Eigen::ParametrizedLine<double, 3>(ray.origin() - getPosition(), ray.direction()),
                            rotation),
-        math::Ellipsoidd(ellipsoidAxes),
+        math::Ellipsoidd((axes * getRadius()).cast<double>()),
         distanceToPicker,
         cosAngleToBoundCenter);
 }
@@ -153,6 +166,7 @@ Galaxy::loadDetails(const util::AssociativeArray* params,
     else
         setForm({});
 
+    model = engine::loadGalaxyModel(*this, *params, resPath);
     return true;
 }
 

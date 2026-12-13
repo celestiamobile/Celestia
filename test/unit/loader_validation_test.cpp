@@ -666,6 +666,8 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
     renderer->setStarExposure(20.0f);
     renderer->setCameraExposure(4.0f);
     renderer->setExposureMode(ExposureMode::Manual);
+    CHECK(renderer->usesCalibratedLighting());
+    CHECK(renderer->getEffectiveCameraExposure() == 4.0f);
     for (auto style : { StarStyle::PointStars, StarStyle::PointSpreadFunction })
     {
         renderer->setStarStyle(style);
@@ -676,6 +678,10 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
         CHECK(renderer->getStarExposure() == 20.0f);
     }
     renderer->setExposureMode(ExposureMode::Auto);
+    CHECK(renderer->usesCalibratedLighting());
+    CHECK(renderer->getEffectiveCameraExposure() == doctest::Approx(4.0f));
+    renderer->setAutoCameraExposure(2.0f);
+    CHECK(renderer->getEffectiveCameraExposure() == 2.0f);
     renderer->setAutoExposureCompensation(0.0f);
     core.charEntered(']');
     CHECK(renderer->getAutoExposureCompensation() == doctest::Approx(0.25f));
@@ -684,7 +690,10 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
     CHECK(renderer->getCameraExposure() == 4.0f);
     CHECK(renderer->getStarExposure() == 20.0f);
 
+    renderer->setExposureMode(ExposureMode::Manual);
+    CHECK(renderer->getEffectiveCameraExposure() == 4.0f);
     renderer->setExposureMode(ExposureMode::Legacy);
+    CHECK_FALSE(renderer->usesCalibratedLighting());
     core.charEntered(']');
     CHECK(renderer->getStarExposure() == doctest::Approx(22.0f));
     core.charEntered('[');

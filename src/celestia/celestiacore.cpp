@@ -51,6 +51,7 @@
 #include <celengine/framebuffer.h>
 #include <celengine/fisheyeprojectionmode.h>
 #include <celengine/frametree.h>
+#include <celengine/galaxy.h>
 #include <celengine/location.h>
 #include <celengine/overlay.h>
 #include <celengine/perspectiveprojectionmode.h>
@@ -602,7 +603,8 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
             Vector3f pickRay = getPickRay(x, y, viewManager->activeView());
 
             Selection oldSel = sim->getSelection();
-            Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+            Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
+                                               renderer->usesVolumetricGalaxies());
             sim->setSelection(newSel);
             if (!oldSel.empty() && oldSel == newSel)
                 sim->centerSelection();
@@ -611,7 +613,8 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
         {
             Eigen::Vector3f pickRay = getPickRay(x, y, viewManager->activeView());
 
-            Selection sel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+            Selection sel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
+                                            renderer->usesVolumetricGalaxies());
             if (!sel.empty())
             {
                 if (contextMenuHandler != nullptr)
@@ -3253,6 +3256,19 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     std::unique_ptr<DSODatabase> dsoCatalog = loadDSO(*config, progressNotifier, *geometryPaths, *universe->getUrlManager());
     if (dsoCatalog == nullptr)
         return failCatalogLoad(_("Cannot read DSO database."));
+    if (config->renderDetails.output.exposureMode != ExposureMode::Legacy)
+    {
+        // Preload volumes containing the catalog origin while other catalogs load.
+        for (std::uint32_t i = 0; i < dsoCatalog->size(); ++i)
+        {
+            const auto* dso = dsoCatalog->getDSO(i);
+            if (dso->getObjType() != DeepSkyObjectType::Galaxy)
+                continue;
+            const auto& galaxy = static_cast<const Galaxy&>(*dso);
+            if (galaxy.getPosition().norm() < galaxy.getRadius())
+                renderer->preloadGalaxy(galaxy, *pendingResources.system);
+        }
+    }
     universe->setDSOCatalog(std::move(dsoCatalog));
     m_policyBeforeCatalogLoad.reset();
 

@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "galaxyrenderer.h"
+#include "galaxyvolumerenderer.h"
 
 #include <cassert>
 #include <cstddef>
@@ -86,6 +87,7 @@ struct GalaxyRenderer::Object
 };
 
 GalaxyRenderer::GalaxyRenderer(Renderer &renderer) :
+    m_volumeRenderer(std::make_unique<GalaxyVolumeRenderer>(renderer)),
     m_renderer(renderer)
 {
     m_objects.reserve(1024);
@@ -110,10 +112,40 @@ GalaxyRenderer::add(const Galaxy *galaxy, const Eigen::Vector3f &offset, float b
 }
 
 void
-GalaxyRenderer::render()
+GalaxyRenderer::preload(const Galaxy& galaxy, engine::ResourceSystem& system)
+{
+    m_volumeRenderer->request(galaxy, system);
+}
+
+void
+GalaxyRenderer::purgeStale(const engine::ResourceSystem& system)
+{
+    m_volumeRenderer->purgeStale(system);
+}
+
+void
+GalaxyRenderer::render(engine::ResourceSystem& system)
 {
     if (m_objects.empty())
         return;
+
+    // Additive emission preserves destination alpha; use sprite coverage for transparent exports.
+    if (m_renderer.usesVolumetricGalaxies())
+    {
+        std::erase_if(m_objects, [&](const Object& obj) {
+            if (!obj.galaxy->hasVolume())
+                return false;
+            Eigen::Matrix4f projection;
+            if (obj.nearZ != 0 && obj.farZ != 0)
+                m_renderer.buildProjectionMatrix(projection, obj.nearZ, obj.farZ, m_zoom);
+            else
+                projection = m_renderer.getProjectionMatrix();
+            return m_volumeRenderer->render(*obj.galaxy, obj.offset, projection, m_pixelSize, system);
+        });
+        m_volumeRenderer->flush();
+        if (m_objects.empty())
+            return;
+    }
 
     CelestiaGLProgram *prog =  m_renderer.getShaderManager().getShader(StaticShader::Galaxy);
     if (prog == nullptr)

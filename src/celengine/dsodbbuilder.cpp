@@ -76,7 +76,7 @@ DSOOctreeTraits::getPosition(const ObjectType& obj) //NOSONAR
 inline double
 DSOOctreeTraits::getRadius(const ObjectType& obj) //NOSONAR
 {
-    return obj->getBoundingSphereRadius();
+    return obj->getCullingRadius();
 }
 
 inline float

@@ -20,6 +20,7 @@
 #include <Eigen/Geometry>
 
 #include "deepskyobj.h"
+#include "galaxymodel.h"
 #include "renderflags.h"
 
 struct Matrices;
@@ -73,6 +74,7 @@ public:
     bool pick(const Eigen::ParametrizedLine<double, 3>& ray,
               double& distanceToPicker,
               double& cosAngleToBoundCenter) const override;
+    bool pick(const Eigen::ParametrizedLine<double, 3>&, double&, double&, bool volume) const;
 
     static void  increaseLightGain();
     static void  decreaseLightGain();
@@ -87,6 +89,15 @@ public:
     int getFormId() const;
 
     GalaxyType getGalaxyType() const;
+    const celestia::engine::GalaxyModel* getGalaxyModel() const { return model.get(); }
+    bool hasVolume() const { return model && getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE; }
+    float getCullingRadius() const override
+    {
+        using celestia::engine::GalaxyModel;
+        if (!model || type == GalaxyType::Irr)
+            return getRadius();
+        return getRadius() * (type >= GalaxyType::E0 ? GalaxyModel::EllipticalExtent : GalaxyModel::DiskExtent);
+    }
 
     float getBrightnessCorrection(const Eigen::Vector3f &) const;
 
@@ -105,6 +116,7 @@ private:
     float       detail{ 1.0f };
     GalaxyType  type{ GalaxyType::Irr };
     int         form{ 0 };
+    std::unique_ptr<celestia::engine::GalaxyModel> model;
 
     static float lightGain;
 };
