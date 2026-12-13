@@ -228,8 +228,8 @@ Renderer::Renderer() :
     m_eclipticLineRenderer(std::make_unique<EclipticLineRenderer>(*this)),
     m_galaxyRenderer(std::make_unique<GalaxyRenderer>(*this)),
     m_globularRenderer(std::make_unique<GlobularRenderer>(*this)),
-    m_legacyLargeStarRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity)),
-    m_legacyLargeGlareRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity)),
+    m_legacyLargeStarRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity, false)),
+    m_legacyLargeGlareRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity, false)),
     m_psfGlowLargeRenderer(std::make_unique<PsfGlowLargeRenderer>(*this, StarBufferCapacity)),
     m_hollowMarkerRenderer(std::make_unique<LineRenderer>(*this, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Static)),
     m_nebulaRenderer(std::make_unique<NebulaRenderer>(*this)),
@@ -1521,7 +1521,7 @@ void Renderer::renderScene(const Observer& observer,
         adjustMagnitudeInsideAtmosphere(faintestMag, saturationMag, now);
     }
     starAtmosphereBrightness =
-        starStyle == StarStyle::PointSpreadFunction
+        (exposureMode == ExposureMode::Manual || starStyle == StarStyle::PointSpreadFunction)
             ? celestia::engine::detail::psfAtmosphereBrightness(
                   faintestMag,
                   faintestMagWithoutAtmosphere)
@@ -1566,6 +1566,14 @@ void Renderer::renderScene(const Observer& observer,
     // Planets also use PSF buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
         preparePsfStarBuffers();
+    else if (exposureMode == ExposureMode::Manual)
+    {
+        pointStarVertexBuffer->setPointScale(static_cast<float>(screenDpi) / 96.0f);
+        if (starStyle == StarStyle::PointStars)
+            pointStarVertexBuffer->startBasicPoints(true);
+        else
+            pointStarVertexBuffer->startSprites(true, false);
+    }
 
     // Render stars
     if (util::is_set(renderFlags, RenderFlags::ShowStars) && universe.getStarCatalog() != nullptr)
@@ -1753,6 +1761,46 @@ Renderer::calculatePointSize(float irradiance,
     glareAlpha = appearance.glareAlpha;
 }
 
+void
+Renderer::addLegacyPointHalo(const Eigen::Vector3f& position,
+                             const Color& color,
+                             float irradiance,
+                             float discSizeInPixels,
+                             float pointFraction,
+                             bool referenceEmission)
+{
+    if (irradiance <= 0.0f)
+        return;
+
+    float scale = static_cast<float>(screenDpi) / 96.0f;
+    float exposure = getCameraExposure() * starAtmosphereBrightness;
+    float greenScale = 1.0f;
+    Color linearColor = psfGreenNormalization(color, 0.1f, greenScale, referenceEmission);
+    float peak = engine::detail::calibratedStarPeakRadiance(starStyle, irradiance, scale)
+                 * exposure * greenScale * linearColor.toVector3().maxCoeff();
+    float onset = engine::detail::calibratedPointHaloOpacity(peak, pointFraction);
+    if (onset <= 0.0f)
+        return;
+
+    float pointSize, alpha, glareSize, glareAlpha;
+    calculatePointSize(irradiance * exposure, BaseStarDiscSize * scale,
+                       pointSize, alpha, glareSize, glareAlpha);
+    if (starStyle == StarStyle::ScaledDiscStars && discSizeInPixels > MaxScaledDiscStarSize)
+        glareAlpha = std::min(glareAlpha,
+                              (MaxScaledDiscStarSize - discSizeInPixels) / MaxScaledDiscStarSize + 1.0f);
+    glareAlpha *= onset;
+    if (glareSize <= 0.0f || glareAlpha <= 0.0f)
+        return;
+    glareSize = std::max(glareSize, pointSize * discSizeInPixels / scale * 3.0f);
+
+    // The legacy halo is display-space decoration, not physical scene light.
+    Color haloColor(color.linearize(gl::sRGBRendering), glareAlpha);
+    if (glareSize > gl::maxPointSize)
+        m_legacyLargeGlareRenderer->addStar(position, haloColor, glareSize);
+    else
+        glareVertexBuffer->addStar(position, haloColor, glareSize, 1.0f);
+}
+
 // If the an object occupies a pixel or less of screen space, we don't
 // render its mesh at all and just display a starlike point instead.
 // Switching between the particle and mesh renderings of an object is
@@ -1774,6 +1822,31 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
     {
         float pointScale = static_cast<float>(screenDpi) / 96.0f;
         addStarAsPsfPoint(info, color, irradiance, pointScale, discSizeInPixels, emissive);
+        return;
+    }
+
+    if (exposureMode == ExposureMode::Manual)
+    {
+        float scale = static_cast<float>(screenDpi) / 96.0f;
+        float fade = engine::detail::calibratedStarPointFade(starStyle, irradiance, discSizeInPixels, scale);
+        if (fade <= 0.0f && (!useHalos || !emissive))
+            return;
+        Renderer::PipelineState ps;
+        ps.blending = true;
+        ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+        ps.depthTest = true;
+        setPipelineState(ps);
+        auto frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
+        if (useHalos)
+            addLegacyPointHalo(frontPos, color, irradiance, discSizeInPixels,
+                               emissive ? 1.0f : fade, info.referenceEmission);
+        if (fade <= 0.0f)
+            return;
+        float greenScale = 1.0f;
+        Color linearColor = psfGreenNormalization(color, 0.1f, greenScale, info.referenceEmission);
+        float size = engine::detail::calibratedStarSize(starStyle, irradiance, scale);
+        pointStarVertexBuffer->addStar(frontPos, linearColor, size,
+                                       irradiance * greenScale * starAtmosphereBrightness * fade);
         return;
     }
 
@@ -1818,7 +1891,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
     if (pointSize > gl::maxPointSize)
         m_legacyLargeStarRenderer->addStar(frontPos, {color, alpha}, pointSize);
     else
-        pointStarVertexBuffer->addStar(frontPos, {color, alpha}, pointSize);
+        pointStarVertexBuffer->addStar(frontPos, {color, alpha}, pointSize, 1.0f);
 
     // If the object is brighter than magnitude 1, add a halo around it to
     // make it appear more brilliant.  This is a hack to compensate for the
@@ -1832,7 +1905,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
         if (glareSize > gl::maxPointSize)
             m_legacyLargeGlareRenderer->addStar(frontPos, {color, glareAlpha}, glareSize);
         else
-            glareVertexBuffer->addStar(frontPos, {color, glareAlpha}, glareSize);
+            glareVertexBuffer->addStar(frontPos, {color, glareAlpha}, glareSize, 1.0f);
     }
 }
 
@@ -3374,7 +3447,8 @@ void Renderer::renderPlanet(Body& body,
     float maxCoeff = surfaceColor.toVector3().maxCoeff();
     bool visibleAsPoint = body.isVisibleAsPoint() && maxCoeff > 0.0f; // Black suppresses points in old addons.
 
-    float maxDiscSize = (starStyle == StarStyle::ScaledDiscStars) ? MaxScaledDiscStarSize : 1.0f;
+    float maxDiscSize = (exposureMode != ExposureMode::Manual && starStyle == StarStyle::ScaledDiscStars)
+        ? MaxScaledDiscStarSize : 1.0f;
     if (discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry())
     {
         auto bodyFeaturesManager = GetBodyFeaturesManager();
@@ -3399,6 +3473,19 @@ void Renderer::renderPlanet(Body& body,
                 float dimming = irradiance > 0.0f ? engine::detail::psfSoftClip(irradiance, minimum) / irradiance : 1.0f;
                 float discScale = (1.0f - pointFade)
                     * std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
+                lights.radianceScale *= discScale;
+                if (emissive)
+                    rp.emissiveScale = discScale;
+            }
+        }
+        else if (lights.calibrated && visibleAsPoint)
+        {
+            float pointScale = static_cast<float>(screenDpi) / 96.0f;
+            float pointFade = engine::detail::calibratedStarPointFade(starStyle, irradiance, discSizeInPixels, pointScale);
+            if (pointFade > 0.0f)
+            {
+                float discScale = (1.0f - pointFade)
+                    * std::lerp(1.0f, starAtmosphereBrightness, pointFade);
                 lights.radianceScale *= discScale;
                 if (emissive)
                     rp.emissiveScale = discScale;
@@ -3639,6 +3726,15 @@ void Renderer::renderStar(const Star& star,
                                                                          astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
                     float clipped = engine::detail::psfSoftClip(irradiance, minimum) * starAtmosphereBrightness;
                     surfaceIrradiance = std::lerp(irradiance, clipped, pointFade);
+                    discFraction = 1.0f - pointFade;
+                }
+            }
+            else
+            {
+                float pointFade = engine::detail::calibratedStarPointFade(starStyle, irradiance, discSizeInPixels, pointScale);
+                if (pointFade > 0.0f)
+                {
+                    surfaceIrradiance = std::lerp(irradiance, irradiance * starAtmosphereBrightness, pointFade);
                     discFraction = 1.0f - pointFade;
                 }
             }
@@ -4602,6 +4698,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.legacyLogExposure  = legacyLogExposure;
     starRenderer.legacyResponseScale = brightnessScale;
     starRenderer.legacyBrightnessBias = brightnessBias;
+    starRenderer.atmosphereBrightness = starAtmosphereBrightness;
     starRenderer.psf.pointRadius   = starPointRadius;
     starRenderer.psf.pointScale    = static_cast<float>(screenDpi) / 96.0f;
     starRenderer.psf.optimization  = starOptimization;
@@ -4667,11 +4764,15 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     }
     else
     {
-        starRenderer.glareVertexBuffer->startSprites();
+        bool calibrated = exposureMode == ExposureMode::Manual;
+        starRenderer.glareVertexBuffer->startSprites(false, calibrated);
+        m_legacyLargeGlareRenderer->setShaderOptions(
+            calibrated ? StaticShaderOptions::VisualOnly : StaticShaderOptions::None);
+        m_legacyLargeGlareRenderer->start();
         if (starStyle == StarStyle::PointStars)
-            starRenderer.starVertexBuffer->startBasicPoints();
+            starRenderer.starVertexBuffer->startBasicPoints(calibrated);
         else
-            starRenderer.starVertexBuffer->startSprites();
+            starRenderer.starVertexBuffer->startSprites(calibrated, false);
 
         ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
     }
@@ -4695,6 +4796,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     {
         starRenderer.starVertexBuffer->finish();
         starRenderer.glareVertexBuffer->finish();
+        m_legacyLargeGlareRenderer->finish();
     }
 
 #ifndef GL_ES
@@ -6309,6 +6411,8 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
     float intervalSize = 1.0f / static_cast<float>(max(1, nIntervals));
     auto intervalEntries = engine::detail::partitionRenderList(renderList, depthPartitions, depthPartitionEntries);
     m_legacyLargeStarRenderer->start();
+    m_legacyLargeGlareRenderer->setShaderOptions(
+        exposureMode == ExposureMode::Manual ? StaticShaderOptions::VisualOnly : StaticShaderOptions::None);
     m_legacyLargeGlareRenderer->start();
     for (int interval = 0; interval < nIntervals; interval++)
     {
@@ -6392,13 +6496,15 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         ps.depthTest = true;
         setPipelineState(ps);
 
-        glareVertexBuffer->startSprites();
+        bool calibratedLegacyStars = exposureMode == ExposureMode::Manual
+            && starStyle != StarStyle::PointSpreadFunction;
+        glareVertexBuffer->startSprites(false, calibratedLegacyStars);
         glareVertexBuffer->render();
         glareVertexBuffer->finish();
         if (starStyle == StarStyle::PointStars)
-            pointStarVertexBuffer->startBasicPoints();
+            pointStarVertexBuffer->startBasicPoints(calibratedLegacyStars);
         else
-            pointStarVertexBuffer->startSprites();
+            pointStarVertexBuffer->startSprites(calibratedLegacyStars, false);
         pointStarVertexBuffer->render();
         pointStarVertexBuffer->finish();
 

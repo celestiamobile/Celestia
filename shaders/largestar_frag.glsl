@@ -7,5 +7,7 @@ in vec4 v_color;
 void main(void)
 {
     fragColor = texture(starTex, texCoord) * v_color;
+#ifndef VISUAL_ONLY
     fragColor.rgb *= cameraExposure;
+#endif
 }

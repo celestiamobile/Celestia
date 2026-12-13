@@ -50,6 +50,7 @@ public:
     void start();
     void render();
     void finish() override;
+    void setShaderOptions(StaticShaderOptions options) { m_shaderOptions = options; }
 
     void addStar(const Eigen::Vector3f &center, const Color &color, float scalar,
                  float limbRadius = 0.0f, float alpha = 1.0f);

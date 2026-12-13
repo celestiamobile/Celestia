@@ -627,6 +627,12 @@ class Renderer
                             float &alpha,
                             float &glareSize,
                             float &glareAlpha) const;
+    void addLegacyPointHalo(const Eigen::Vector3f& position,
+                            const Color& color,
+                            float irradiance,
+                            float discSizeInPixels,
+                            float pointFraction,
+                            bool referenceEmission);
 
     // Geometric description of a renderable point-like body shared by
     // renderObjectAsPoint / addStarAsPsfPoint, so we can thread the

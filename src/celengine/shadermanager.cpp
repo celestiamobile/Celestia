@@ -2724,14 +2724,18 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
         toneMapCurveDefine = "#define TONE_MAP_REINHARD\n"sv;
     std::string_view billboardDefine =
         util::is_set(options, StaticShaderOptions::Billboard) ? "#define BILLBOARD\n"sv : ""sv;
+    std::string_view calibratedDefine =
+        util::is_set(options, StaticShaderOptions::Calibrated) ? "#define CALIBRATED\n"sv : ""sv;
     std::string_view fisheyeDefine =
         fisheyeEnabled ? "#define FISHEYE_PROJECTION\n"sv : ""sv;
     std::string_view convertToSRGBDefine =
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
-    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, convertToSRGBDefine, preserveDepthDefine, fs);
+    std::string_view visualOnlyDefine =
+        util::is_set(options, StaticShaderOptions::VisualOnly) ? "#define VISUAL_ONLY\n"sv : ""sv;
+    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, calibratedDefine, fisheyeDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, calibratedDefine, convertToSRGBDefine, preserveDepthDefine, visualOnlyDefine, fs);
 
     DumpVSSource(vsSrc);
     DumpFSSource(fsSrc);

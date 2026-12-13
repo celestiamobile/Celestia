@@ -55,8 +55,10 @@ enum class StaticShaderOptions : std::uint16_t
     Billboard       = 0x02,
     ConvertToSRGB   = 0x04,
     PreserveDepth   = 0x08,
+    Calibrated      = 0x10,
     ToneMapACES     = 0x100,
     ToneMapReinhard = 0x200,
+    VisualOnly      = 0x400, // Already exposed display-space decoration.
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);
