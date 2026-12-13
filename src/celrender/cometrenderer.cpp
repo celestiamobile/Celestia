@@ -20,6 +20,7 @@
 #include <celengine/body.h>
 #include <celengine/glsupport.h>
 #include <celengine/observer.h>
+#include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
@@ -131,6 +132,7 @@ CometRenderer::render(const Body &body,
     auto nTailSlices = static_cast<int>(MaxCometTailSlices * lod);
 
     float irradiance_max = 0.0f;
+    float visualIrradiance = 0.0f;
     // Find the sun with the largest irrradiance of light onto the comet
     // as function of the comet's position;
     // irradiance = sun's luminosity / square(distanceFromSun);
@@ -142,6 +144,9 @@ CometRenderer::render(const Body &body,
             Eigen::Vector3d p = star->getPosition(now).offsetFromKm(observer.getPosition());
             float distanceFromSun = static_cast<float>((pos.cast<double>() - p).norm());
             float irradiance = star->getBolometricLuminosity() / math::square(distanceFromSun);
+            float distanceAU = astro::kilometersToAU(distanceFromSun);
+            if (distanceAU > 0.0f)
+                visualIrradiance += star->getLuminosity() / math::square(distanceAU);
 
             if (irradiance > irradiance_max)
             {
@@ -246,7 +251,16 @@ CometRenderer::render(const Body &body,
 
     m_prog->use();
     m_prog->setMVPMatrices(*m.projection, (*m.modelview) * math::translate(pos));
-    m_prog->vec3Param("color") = GetBodyFeaturesManager()->getCometTailColor(&body).toVector3();
+    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gl::sRGBRendering).toVector3();
+    if (m_renderer.usesCalibratedLighting())
+    {
+        // Optically thin dust-tail reflectance (~5e-4 per face, ~1e-3 combined front+back).
+        constexpr float CometDustReflectance = 5.0e-4f;
+        float radianceScale = engine::detail::reflectedRadianceScale(m_renderer.getLogicalPixelAngularWidth())
+                              * visualIrradiance * CometDustReflectance;
+        tailColor *= radianceScale;
+    }
+    m_prog->vec3Param("color") = tailColor;
     m_prog->vec3Param("viewDir") = pos.normalized();
     m_prog->floatParam("fadeFactor") = fadeFactor;
 

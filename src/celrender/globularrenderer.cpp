@@ -20,6 +20,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include <celastro/astro.h>
 #include <celengine/globular.h>
 #include <celengine/glsupport.h>
 #include <celengine/render.h>
@@ -410,7 +411,9 @@ public:
 
     const GlobularForm* getForm(int) const;
     Texture* getCenterTex(int);
+    float getCenterTexMeanForForm(int form) const { return centerTexMean[form]; }
     Texture* getGlobularTex();
+    float getGlobularTexMean() const { return globularTexMean; }
     Texture* getColorTex();
 
 private:
@@ -418,7 +421,9 @@ private:
 
     std::array<GlobularForm, Globular::GlobularBuckets> globularForms;
     std::array<std::unique_ptr<Texture>, Globular::GlobularBuckets> centerTex;
+    std::array<float, Globular::GlobularBuckets> centerTexMean{};
     std::unique_ptr<Texture> globularTex;
+    float globularTexMean{ 0.1f };
     std::unique_ptr<Texture> colorTex;
 };
 
@@ -435,6 +440,19 @@ GlobularRenderer::FormManager::getCenterTex(int form)
 {
     if (centerTex[form] == nullptr)
     {
+        double sum = 0.0;
+        for (int y = 0; y < cntrTexHeight; ++y)
+        {
+            for (int x = 0; x < cntrTexWidth; ++x)
+            {
+                std::byte px{};
+                float u = 2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(cntrTexWidth) - 1.0f;
+                float v = 2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(cntrTexHeight) - 1.0f;
+                centerCloudTexEval(u, v, &px);
+                sum += static_cast<double>(std::to_integer<unsigned int>(px)) / 255.0;
+            }
+        }
+        centerTexMean[form] = static_cast<float>(sum / (cntrTexWidth * cntrTexHeight));
         centerTex[form] = ImageTexture::createProcedural(cntrTexWidth, cntrTexHeight,
                                                          engine::PixelFormat::Luminance,
                                                          &centerCloudTexEval);
@@ -449,6 +467,19 @@ GlobularRenderer::FormManager::getGlobularTex()
 {
     if (globularTex == nullptr)
     {
+        double sum = 0.0;
+        for (int y = 0; y < starTexHeight; ++y)
+        {
+            for (int x = 0; x < starTexWidth; ++x)
+            {
+                std::byte px{};
+                float u = 2.0f * (static_cast<float>(x) + 0.5f) / static_cast<float>(starTexWidth) - 1.0f;
+                float v = 2.0f * (static_cast<float>(y) + 0.5f) / static_cast<float>(starTexHeight) - 1.0f;
+                globularTextureEval(u, v, &px);
+                sum += static_cast<double>(std::to_integer<unsigned int>(px)) / 255.0;
+            }
+        }
+        globularTexMean = static_cast<float>(sum / (starTexWidth * starTexHeight));
         globularTex = ImageTexture::createProcedural(starTexWidth, starTexHeight,
                                                      engine::PixelFormat::Luminance,
                                                      &globularTextureEval);
@@ -545,7 +576,7 @@ GlobularRenderer::render()
 
     Renderer::PipelineState ps;
     ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blendFunc = { GL_SRC_ALPHA, static_cast<GLenum>(m_renderer.usesCalibratedLighting() ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA) };
     ps.smoothLines = true;
     m_renderer.setPipelineState(ps);
 
@@ -624,6 +655,8 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
 
     glActiveTexture(GL_TEXTURE1);
     m_formManager->getCenterTex(obj.globular->getFormId())->bind();
+    glActiveTexture(GL_TEXTURE2);
+    m_formManager->getGlobularTex()->bind();
 
     Eigen::Matrix4f mv = math::translate(m_renderer.getModelViewMatrix(), obj.offset);
     Eigen::Matrix4f pr;
@@ -632,43 +665,79 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     else
         pr = m_renderer.getProjectionMatrix();
 
-    tidalProg->use();
-    tidalProg->setMVPMatrices(pr, mv);
-    tidalProg->mat3Param("viewMat")      = m_viewMat;
-    tidalProg->floatParam("brightness")  = obj.brightness;
-    tidalProg->floatParam("pixelWeight") = pixelWeight;
-    tidalProg->floatParam("tidalSize")   = tidalSize;
-    tidalProg->samplerParam("colorTex")  = 0;
-    tidalProg->samplerParam("tidalTex")  = 1;
-
-    vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
-
-    /*! Next, render globular cluster via distinct "star" sprites (globularTex)
-     * for sufficiently large resolution and distance from center of globular.
-     *
-     * This RGBA texture fades away when resolution decreases (e.g. via automag!),
-     * or when distance from globular center decreases.
-     */
-    glActiveTexture(GL_TEXTURE2);
-    m_formManager->getGlobularTex()->bind();
-
-    Eigen::Matrix3f mx = obj.globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
-
     int w, h; // NOSONAR
     m_renderer.getViewport(nullptr, nullptr, &w, &h);
     float size = CalculateSpriteSize(w, h, pr, mv, m_viewMat, m_renderer.getProjectionMode().get());
+    float pointScale = static_cast<float>(m_renderer.getScreenDpi()) / 96.0f;
+    int starCount = CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize);
+
+    float coreRadianceScale = 1.0f;
+    float starRadianceScale = 1.0f;
+    if (m_renderer.usesCalibratedLighting() && globular->getAbsoluteMagnitude() < 90.0f)
+    {
+        float distLy = std::max(obj.offset.norm(), 1.0e-3f);
+        float appMag = astro::absToAppMag(globular->getAbsoluteMagnitude(), distLy);
+        float totalIrradiance = astro::magToIrradiance(appMag);
+        float coreAlpha = std::min(1.0f, 2.0f * obj.brightness * pixelWeight);
+        float tidalLogical = (2.0f * tidalSize / (distLy * m_pixelSize)) / pointScale;
+        float coreArea = std::max(coreAlpha * m_formManager->getCenterTexMeanForForm(globular->getFormId())
+                                  * tidalLogical * tidalLogical, 1.0e-12f);
+        float coreShare = starCount > 0 ? pixelWeight : 1.0f;
+        coreRadianceScale = (totalIrradiance * coreShare) / coreArea;
+
+        if (starCount > 0)
+        {
+            float distMorph = std::min(distLy / 100.0f, 1.0f);
+            float avgStarAlpha = std::min(1.0f, 2.0f * obj.brightness * std::max(0.15f, 1.0f - 0.5f * pixelWeight));
+            double totalStarArea = 0.0;
+            float spriteSize = 0.5f;
+            int drawn = 0;
+            int pow2 = 128;
+            while (drawn < starCount)
+            {
+                int bucketEnd = drawn == 0 ? 128 : pow2;
+                int count = std::min(bucketEnd - drawn, starCount - drawn);
+                float logicalPx = std::max(2.0f * obj.brightness * spriteSize * size * distMorph, 1.0f / pointScale);
+                totalStarArea += static_cast<double>(count) * logicalPx * logicalPx;
+                drawn += count;
+                if (drawn >= bucketEnd)
+                {
+                    pow2 <<= 1;
+                    spriteSize *= kSpriteScaleFactor;
+                }
+            }
+            float starArea = std::max(static_cast<float>(totalStarArea) * avgStarAlpha
+                                      * m_formManager->getGlobularTexMean(), 1.0e-12f);
+            starRadianceScale = (totalIrradiance * (1.0f - coreShare)) / starArea;
+        }
+    }
+
+    tidalProg->use();
+    tidalProg->setMVPMatrices(pr, mv);
+    tidalProg->mat3Param("viewMat")        = m_viewMat;
+    tidalProg->floatParam("brightness")    = obj.brightness;
+    tidalProg->floatParam("pixelWeight")   = pixelWeight;
+    tidalProg->floatParam("tidalSize")     = tidalSize;
+    tidalProg->floatParam("radianceScale") = coreRadianceScale;
+    tidalProg->samplerParam("colorTex")    = 0;
+    tidalProg->samplerParam("tidalTex")    = 1;
+
+    vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
+
+    Eigen::Matrix3f mx = obj.globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
 
     globProg->use();
     globProg->setMVPMatrices(pr, mv);
-    globProg->mat3Param("m")            = mx;
-    globProg->vec3Param("offset")       = obj.offset;
-    globProg->floatParam("brightness")  = obj.brightness;
-    globProg->floatParam("pixelWeight") = pixelWeight;
-    globProg->floatParam("scale")       = size * static_cast<float>(m_renderer.getScreenDpi()) / 96.0f;
-    globProg->samplerParam("colorTex")  = 0;
-    globProg->samplerParam("starTex")   = 2;
+    globProg->mat3Param("m")              = mx;
+    globProg->vec3Param("offset")         = obj.offset;
+    globProg->floatParam("brightness")    = obj.brightness;
+    globProg->floatParam("pixelWeight")   = pixelWeight;
+    globProg->floatParam("scale")         = size * pointScale;
+    globProg->floatParam("radianceScale") = starRadianceScale;
+    globProg->samplerParam("colorTex")    = 0;
+    globProg->samplerParam("starTex")     = 2;
 
-    vo.draw(gl::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 4);
+    vo.draw(gl::VertexObject::Primitive::Points, starCount, 4);
 }
 
 } // namespace celestia::render
