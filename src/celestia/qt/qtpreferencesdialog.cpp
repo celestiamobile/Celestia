@@ -269,6 +269,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
         QSignalBlocker blocker(ui.exposureModeCombo);
         ui.exposureModeCombo->addItem(_("Legacy Exposure"), static_cast<int>(ExposureMode::Legacy));
         ui.exposureModeCombo->addItem(_("Manual Exposure"), static_cast<int>(ExposureMode::Manual));
+        ui.exposureModeCombo->addItem(_("Auto Exposure"), static_cast<int>(ExposureMode::Auto));
         SetComboBoxValue(ui.exposureModeCombo, static_cast<int>(renderer->getExposureMode()));
     }
     {
@@ -1047,11 +1048,31 @@ PreferencesDialog::on_psfDimClipFactorSpinBox_valueChanged(double value) const
 void
 PreferencesDialog::updateExposureControlsVisibility() const
 {
-    bool manual = appCore->getRenderer()->getExposureMode() == ExposureMode::Manual;
-    ui.cameraExposureLabel->setVisible(manual);
-    ui.cameraExposureSpinBox->setVisible(manual);
-    ui.psfExposureLabel->setVisible(!manual);
-    ui.psfExposureSpinBox->setVisible(!manual);
+    auto* renderer = appCore->getRenderer();
+    ExposureMode mode = renderer->getExposureMode();
+    bool legacy = mode == ExposureMode::Legacy;
+    ui.cameraExposureLabel->setVisible(!legacy);
+    ui.cameraExposureSpinBox->setVisible(!legacy);
+    ui.psfExposureLabel->setVisible(legacy);
+    ui.psfExposureSpinBox->setVisible(legacy);
+    if (!legacy)
+    {
+        QSignalBlocker blocker(ui.cameraExposureSpinBox);
+        if (mode == ExposureMode::Auto)
+        {
+            ui.cameraExposureLabel->setText(_("Exposure Compensation (EV)"));
+            ui.cameraExposureSpinBox->setRange(-6.0, 6.0);
+            ui.cameraExposureSpinBox->setSingleStep(0.25);
+            ui.cameraExposureSpinBox->setValue(renderer->getAutoExposureCompensation());
+        }
+        else
+        {
+            ui.cameraExposureLabel->setText(_("Camera Exposure (EV)"));
+            ui.cameraExposureSpinBox->setRange(-40.0, 40.0);
+            ui.cameraExposureSpinBox->setSingleStep(0.5);
+            ui.cameraExposureSpinBox->setValue(std::log2(renderer->getCameraExposure()));
+        }
+    }
 }
 
 void
@@ -1060,6 +1081,10 @@ PreferencesDialog::on_exposureModeCombo_currentIndexChanged(int index) const
     if (index < 0)
         return;
     appCore->getRenderer()->setExposureMode(static_cast<ExposureMode>(ui.exposureModeCombo->itemData(index).toInt()));
+    {
+        QSignalBlocker blocker(ui.exposureModeCombo);
+        SetComboBoxValue(ui.exposureModeCombo, static_cast<int>(appCore->getRenderer()->getExposureMode()));
+    }
     updateExposureControlsVisibility();
 }
 
@@ -1072,7 +1097,11 @@ PreferencesDialog::on_psfExposureSpinBox_valueChanged(double value) const
 void
 PreferencesDialog::on_cameraExposureSpinBox_valueChanged(double value) const
 {
-    appCore->getRenderer()->setCameraExposure(static_cast<float>(std::exp2(value)));
+    auto* renderer = appCore->getRenderer();
+    if (renderer->getExposureMode() == ExposureMode::Auto)
+        renderer->setAutoExposureCompensation(static_cast<float>(value));
+    else
+        renderer->setCameraExposure(static_cast<float>(std::exp2(value)));
 }
 
 void

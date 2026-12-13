@@ -607,6 +607,7 @@ CelestiaAppWindow::writeSettings()
     settings.setValue("StarMaxIrradiance", renderer->getStarMaxIrradiance());
     settings.setValue("StarDimClipFactor", renderer->getStarDimClipFactor());
     settings.setValue("CameraExposure", renderer->getCameraExposure());
+    settings.setValue("AutoExposureCompensation", renderer->getAutoExposureCompensation());
     settings.setValue("ExposureMode", static_cast<int>(renderer->getExposureMode()));
     settings.setValue("StarExposure", renderer->getStarExposure());
     settings.setValue("SeparateRayleighMieScaleHeights", renderer->getSeparateRayleighMieScaleHeights());

@@ -273,7 +273,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (ri.nightTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::NightTexture;
-        if (renderer->getExposureMode() == ExposureMode::Manual)
+        if (renderer->usesCalibratedLighting())
             shadprop.effects = LightingEffects::SurfaceEmission;
         textures.push_back(ri.nightTex);
     }
@@ -538,7 +538,7 @@ void renderGeometry_GLSL_Unlit(RenderGeometry* geometry,
                                Renderer* renderer)
 {
     GLSLUnlit_RenderContext rc(renderer, m.modelview, m.projection);
-    rc.setEmissiveScale(ri.emissiveScale, renderer->getExposureMode() == ExposureMode::Manual);
+    rc.setEmissiveScale(ri.emissiveScale, renderer->usesCalibratedLighting());
     rc.setPointScale(ri.pointScale);
 
     Renderer::PipelineState ps;
