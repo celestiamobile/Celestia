@@ -266,6 +266,11 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     }
     ui.toneMappingExposureSpinBox->setValue(renderer->getToneMappingExposure());
     {
+        QSignalBlocker blocker(ui.bloomStrengthSpinBox);
+        ui.bloomStrengthSpinBox->setValue(renderer->getBloomStrength());
+        ui.bloomStrengthSpinBox->setEnabled(renderer->supportsBloom());
+    }
+    {
         QSignalBlocker blocker(ui.exposureModeCombo);
         ui.exposureModeCombo->addItem(_("Legacy Exposure"), static_cast<int>(ExposureMode::Legacy));
         ui.exposureModeCombo->addItem(_("Manual Exposure"), static_cast<int>(ExposureMode::Manual));
@@ -887,6 +892,12 @@ void
 PreferencesDialog::on_toneMappingExposureSpinBox_valueChanged(double value) const
 {
     appCore->getRenderer()->setToneMappingExposure(static_cast<float>(value));
+}
+
+void
+PreferencesDialog::on_bloomStrengthSpinBox_valueChanged(double value) const
+{
+    appCore->getRenderer()->setBloomStrength(static_cast<float>(value));
 }
 
 // Texture resolution

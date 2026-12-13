@@ -57,12 +57,14 @@ public:
     bool isIdentity() const override { return m_baseOptions == StaticShaderOptions::None; }
     void setPreserveDepth(bool);
     void setMetering(bool enabled) { m_metering = enabled; }
+    void setBloomTexture(GLuint texture) { m_bloomTexture = texture; }
     FramebufferObject::Attachment sourceAttachments() const override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
 
 private:
     bool m_needsFloatSource;
     StaticShaderOptions m_baseOptions;
+    GLuint m_bloomTexture{ 0 };
     bool m_metering{ false };
 
     celestia::gl::VertexObject vo;

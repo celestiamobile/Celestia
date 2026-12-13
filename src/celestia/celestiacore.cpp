@@ -42,6 +42,7 @@
 #include <celastro/date.h>
 #include <celengine/asterism.h>
 #include <celengine/autoexposure.h>
+#include <celengine/bloom.h>
 #include <celengine/axisarrow.h>
 #include <celengine/body.h>
 #include <celengine/boundaries.h>
@@ -2670,6 +2671,9 @@ void CelestiaCore::draw(View* view)
         needsComposition = false;
 
     bool ok = true;
+    sceneDisplayEffect->setBloomTexture(0);
+    if (renderer->getBloomStrength() <= 0.0f)
+        view->bloom.reset();
     for (int i = 0; i < nEffects; i++)
     {
         bool toScreen = !needsComposition && i == nEffects - 1;
@@ -2686,6 +2690,25 @@ void CelestiaCore::draw(View* view)
             {
                 renderer->setExposureMode(ExposureMode::Legacy);
                 view->autoExposure.reset();
+            }
+            prepared = dst->bind();
+            renderer->setViewport(viewport);
+            if (toScreen)
+                renderer->setScissor(x, y, viewWidth, viewHeight);
+        }
+        // Bloom spreads light beyond the scene's alpha coverage.
+        if (prepared && i == 0 && renderer->getBloomStrength() > 0.0f && !renderer->getTransparentBackground())
+        {
+            std::array<int, 4> viewport;
+            renderer->getViewport(viewport);
+            if (view->bloom == nullptr)
+                view->bloom = std::make_unique<Bloom>();
+            if (view->bloom->render(*renderer, *src))
+                sceneDisplayEffect->setBloomTexture(view->bloom->texture());
+            else
+            {
+                renderer->setBloomStrength(0.0f);
+                view->bloom.reset();
             }
             prepared = dst->bind();
             renderer->setViewport(viewport);
@@ -3513,6 +3536,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     renderer->setAutoExposureCompensation(config->renderDetails.output.autoExposureCompensation);
     renderer->setAutoExposureMeteringRate(config->renderDetails.output.autoExposureMeteringRate);
     renderer->setExposureMode(config->renderDetails.output.exposureMode);
+    renderer->setBloomStrength(config->renderDetails.output.bloomStrength);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))
     {

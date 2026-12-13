@@ -5396,6 +5396,29 @@ ToneMappingMode Renderer::getToneMappingMode() const
 }
 
 
+bool Renderer::supportsBloom() const
+{
+    return gl::sRGBRendering && gl::colorBufferHalfFloat;
+}
+
+
+void Renderer::setBloomStrength(float strength)
+{
+    if (!std::isfinite(strength))
+    {
+        GetLogger()->warn("Bloom strength must be finite.\n");
+        return;
+    }
+    if (strength > 0.0f && !supportsBloom())
+    {
+        GetLogger()->warn("Bloom requires linear rendering and half-float color buffers.\n");
+        return;
+    }
+    bloomStrength = std::clamp(strength, 0.0f, 1.0f);
+    markSettingsChanged();
+}
+
+
 void Renderer::loadTextures(Body* body)
 {
     const Surface& surface = body->getSurface();

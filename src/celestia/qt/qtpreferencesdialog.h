@@ -117,6 +117,7 @@ private slots:
     void on_sRGBRenderingCombo_currentIndexChanged(int index);
     void on_toneMappingCombo_currentIndexChanged(int index) const;
     void on_toneMappingExposureSpinBox_valueChanged(double value) const;
+    void on_bloomStrengthSpinBox_valueChanged(double value) const;
     void on_cameraExposureSpinBox_valueChanged(double value) const;
     void on_autoExposureMeteringRateSpinBox_valueChanged(int value) const;
     void on_exposureModeCombo_currentIndexChanged(int index) const;

@@ -81,6 +81,8 @@ constexpr std::array StaticShaderBaseNames
     "exposurehistogram"sv,
     "exposurereduce"sv,
     "exposuretarget"sv,
+    "bloomdownsample"sv,
+    "bloomupsample"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
@@ -88,6 +90,11 @@ static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticSha
 constexpr bool isExposureShader(StaticShader shader)
 {
     return shader >= StaticShader::ExposureSample && shader <= StaticShader::ExposureTarget;
+}
+
+constexpr bool isBloomShader(StaticShader shader)
+{
+    return shader == StaticShader::BloomDownsample || shader == StaticShader::BloomUpsample;
 }
 
 constexpr unsigned int ShadowBitsPerLight = 8;
@@ -2758,8 +2765,14 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
+    std::string_view bloomDefine =
+        util::is_set(options, StaticShaderOptions::Bloom) ? "#define BLOOM\n"sv : ""sv;
+    std::string_view bloomPrefilterDefine =
+        util::is_set(options, StaticShaderOptions::BloomPrefilter) ? "#define BLOOM_PREFILTER\n"sv : ""sv;
+    std::string_view bloomCoarseDefine =
+        util::is_set(options, StaticShaderOptions::BloomCoarse) ? "#define BLOOM_COARSE\n"sv : ""sv;
     std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, convertToSRGBDefine, preserveDepthDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, convertToSRGBDefine, preserveDepthDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, fs);
 
     DumpVSSource(vsSrc);
     DumpFSSource(fsSrc);
@@ -3010,8 +3023,8 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
     if (inserted)
     {
         it->second = loadShader(props);
-        // The red error shader is not a valid exposure measurement.
-        if (!it->second && !isExposureShader(staticShader))
+        // Exposure and bloom passes cannot use the red error shader.
+        if (!it->second && !isExposureShader(staticShader) && !isBloomShader(staticShader))
             it->second = getErrorProgram();
     }
 
