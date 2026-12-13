@@ -456,7 +456,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                  specular.toVector3(),
                                  emissive,
                                  m.opacity,
-                                 true);
+                                 true,
+                                 baseTex != nullptr ? textureCalibrationScale : 1.0f);
     }
     else
     {
@@ -465,7 +466,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                  Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
                                  Color(specular.toVector3()),
                                  Color(emissive),
-                                 true);
+                                 true,
+                                 1.0f);
     }
 
     if (shaderProps.hasEclipseShadows() != 0)

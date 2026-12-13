@@ -2453,6 +2453,8 @@ void Renderer::renderObject(const Vector3f& pos,
     }
 
     // Get the textures . . .
+    if (exposureMode == ExposureMode::Manual)
+        ri.textureCalibrationScale = obj.surface->textureCalibrationScale;
     if (obj.surface->baseTexture != util::TextureHandle::Invalid)
         ri.baseTex = m_textureManager->find(obj.surface->baseTexture);
     if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::ApplyBumpMap) &&

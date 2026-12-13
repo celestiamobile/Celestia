@@ -3352,14 +3352,16 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
                                       Color materialDiffuse,
                                       Color materialSpecular,
                                       Color materialEmissive,
-                                      bool applySurfaceReflectance)
+                                      bool applySurfaceReflectance,
+                                      float textureCalibrationScale)
 {
     setLightParameters(ls,
                        materialDiffuse.toVector3(),
                        materialSpecular.toVector3(),
                        materialEmissive.toVector3(),
                        materialDiffuse.alpha(),
-                       applySurfaceReflectance);
+                       applySurfaceReflectance,
+                       textureCalibrationScale);
 }
 
 void
@@ -3368,10 +3370,13 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
                                       const Eigen::Vector3f& materialSpecular,
                                       const Eigen::Vector3f& materialEmissive,
                                       float materialOpacity,
-                                      bool applySurfaceReflectance)
+                                      bool applySurfaceReflectance,
+                                      float textureCalibrationScale)
 {
     unsigned int nLights = std::min(MaxShaderLights, ls.nLights);
     float reflectanceScale = applySurfaceReflectance ? ls.surfaceReflectanceScale : 1.0f;
+    if (ls.calibrated && applySurfaceReflectance)
+        reflectanceScale *= textureCalibrationScale;
     float totalIrradiance = 0.0f;
     for (unsigned int i = 0; i < nLights; ++i)
         totalIrradiance += ls.lights[i].irradiance;
