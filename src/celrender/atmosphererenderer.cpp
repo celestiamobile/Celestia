@@ -448,7 +448,7 @@ AtmosphereRenderer::render(
         Texture* ringShadowTex = nullptr;
 
         scatteringProg->use();
-        scatteringProg->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false);
+        scatteringProg->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false, 1.0f);
         scatteringProg->ambientColor = Eigen::Vector3f::Zero();
         setupAtmosphereProgram(scatteringProg);
         if (shadprop.hasEclipseShadows())
