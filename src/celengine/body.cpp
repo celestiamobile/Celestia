@@ -528,6 +528,7 @@ void
 Body::setSurface(const Surface& surf)
 {
     surface = surf;
+    markChanged();
 }
 
 void
@@ -1302,6 +1303,30 @@ BodyFeaturesManager::addAlternateSurface(Body* body, std::string_view name, std:
         (*alternateSurfacesIt->second)[std::string(name)] = std::move(altSurface);
         body->features |= BodyFeatures::AlternateSurfaces;
     }
+
+    body->markChanged();
+}
+
+float
+BodyFeaturesManager::getMaxEmissiveLuminance(const Body* body) const
+{
+    float maxLuminance = 0.0f;
+    if (const Surface& surface = body->getSurface();
+        celestia::util::is_set(surface.appearanceFlags, Surface::Flags::Emissive))
+    {
+        maxLuminance = surface.emissiveLuminance;
+    }
+    if (celestia::util::is_set(body->features, BodyFeatures::AlternateSurfaces))
+    {
+        auto it = alternateSurfaces.find(body);
+        assert(it != alternateSurfaces.end());
+        for (const auto& [name, altSurface] : *it->second)
+        {
+            if (celestia::util::is_set(altSurface->appearanceFlags, Surface::Flags::Emissive))
+                maxLuminance = std::max(maxLuminance, altSurface->emissiveLuminance);
+        }
+    }
+    return maxLuminance;
 }
 
 /*! Add a new reference mark.

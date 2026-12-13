@@ -15,10 +15,21 @@
 
 #include <celastro/astro.h>
 #include <celengine/body.h>
+#include <celengine/radiometry.h>
 
 namespace astro = celestia::astro;
 
 TEST_SUITE_BEGIN("Irradiance");
+
+TEST_CASE("Night texture luminance preserves integrated emission across logical resolutions")
+{
+    float coarse = celestia::engine::detail::luminanceToSceneRadiance(20.0f, 0.001f);
+    float fine = celestia::engine::detail::luminanceToSceneRadiance(20.0f, 0.0005f);
+    CHECK(coarse * 10000.0f * 2.54e-6f == doctest::Approx(0.2f).scale(0));
+    CHECK(fine * 40000.0f * 2.54e-6f == doctest::Approx(0.2f).scale(0));
+    CHECK(celestia::engine::detail::luminanceToSceneRadiance(40.0f, 0.001f)
+          == doctest::Approx(coarse * 2.0f).scale(0));
+}
 
 TEST_CASE("Reflected body irradiance retains legacy brightness unless calibration is requested")
 {

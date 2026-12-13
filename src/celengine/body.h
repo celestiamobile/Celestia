@@ -424,6 +424,7 @@ public:
 
     Surface* getAlternateSurface(const Body*, std::string_view) const;
     void addAlternateSurface(Body*, std::string_view, std::unique_ptr<Surface>&&);
+    float getMaxEmissiveLuminance(const Body*) const;
 
     auto getAlternateSurfaceNames(const Body* body) const
     {

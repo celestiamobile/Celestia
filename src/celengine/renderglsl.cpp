@@ -273,6 +273,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (ri.nightTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::NightTexture;
+        if (renderer->getExposureMode() == ExposureMode::Manual)
+            shadprop.effects = LightingEffects::SurfaceEmission;
         textures.push_back(ri.nightTex);
     }
 
@@ -361,6 +363,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
     prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true);
+    prog->nightEmissiveScale = ri.nightEmissiveScale;
 
     prog->eyePosition = ls.eyePos_obj;
     prog->shininess = ri.specularPower;
@@ -510,6 +513,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
     // Handle extended material attributes (per model only, not per submesh)
     rc.setLunarLambert(ri.lunarLambert);
+    rc.setEmissiveScale(ri.materialEmissiveScale);
 
     Renderer::PipelineState ps;
     ps.depthMask = true;
@@ -532,7 +536,7 @@ void renderGeometry_GLSL_Unlit(RenderGeometry* geometry,
                                Renderer* renderer)
 {
     GLSLUnlit_RenderContext rc(renderer, m.modelview, m.projection);
-    rc.setEmissiveScale(ri.emissiveScale, ri.isStar && renderer->getExposureMode() == ExposureMode::Manual);
+    rc.setEmissiveScale(ri.emissiveScale, renderer->getExposureMode() == ExposureMode::Manual);
     rc.setPointScale(ri.pointScale);
 
     Renderer::PipelineState ps;

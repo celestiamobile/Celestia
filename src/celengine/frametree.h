@@ -57,6 +57,10 @@ public:
      */
     double maxChildRadius() const noexcept { return m_maxChildRadius; }
 
+    /*! Get the maximum emissive luminance (cd/m^2) among emissive bodies in the tree.
+     */
+    float maxEmissiveLuminance() const noexcept { return m_maxEmissiveLuminance; }
+
     /*! Return whether any of the children of this frame
      *  are secondary illuminators.
      */
@@ -76,6 +80,7 @@ private:
 
     double m_boundingSphereRadius{ 0.0 };
     double m_maxChildRadius{ 0.0 };
+    float m_maxEmissiveLuminance{ 0.0f };
     bool m_containsSecondaryIlluminators{ false };
     bool m_changed{ true };
     BodyClassification m_childClassMask{ BodyClassification::EmptyMask };

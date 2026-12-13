@@ -36,6 +36,22 @@ limbDarkeningNormalization(float coefficient)
     return 1.0f / (1.0f - coefficient / 3.0f);
 }
 
+// Conventional V-band zero-magnitude illuminance (2.54e-6 lux) approximates
+// photopic calibration; an exact conversion would require emission spectra.
+inline float
+luminanceToSceneRadiance(float luminance, float logicalPixelAngularWidth)
+{
+    double width = logicalPixelAngularWidth;
+    return static_cast<float>(luminance * width * width / 2.54e-6);
+}
+
+inline float
+emittedDiscIrradiance(float luminance, float radius, double distance)
+{
+    float angularRadius = static_cast<float>(radius / std::max(distance, static_cast<double>(radius)));
+    return std::numbers::pi_v<float> * luminanceToSceneRadiance(luminance, angularRadius);
+}
+
 inline float
 reflectedLuminosity(float luminosity, float distance, float radius, float geometricAlbedo)
 {

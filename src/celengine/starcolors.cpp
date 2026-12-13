@@ -710,7 +710,7 @@ ColorTemperatureTable::rebuildPsfTable()
     for (const Color& c : colors)
     {
         float greenScale = 1.0f;
-        Color linearColor = celestia::render::psfGreenNormalization(c, 0.1f, greenScale);
+        Color linearColor = celestia::render::psfGreenNormalization(c, 0.1f, greenScale, false);
         psfColors.push_back({ linearColor, greenScale });
     }
 }
