@@ -370,7 +370,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
-    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true);
+    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true,
+                             ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f);
     prog->nightEmissiveScale = ri.nightEmissiveScale;
     prog->materialEmissiveScale = ri.materialEmissiveScale;
 
@@ -522,6 +523,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
     // Handle extended material attributes (per model only, not per submesh)
     rc.setLunarLambert(ri.lunarLambert);
+    rc.setTextureCalibrationScale(ri.textureCalibrationScale);
     rc.setEmissiveScale(ri.materialEmissiveScale);
 
     Renderer::PipelineState ps;
@@ -632,7 +634,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
-    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false);
+    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false, 1.0f);
     prog->eyePosition = ls.eyePos_obj;
     prog->ambientColor = ri.ambientColor.toVector3();
     prog->textureOffset = texOffset;
