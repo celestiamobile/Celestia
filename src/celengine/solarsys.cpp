@@ -11,6 +11,7 @@
 // of the License, or (at your option) any later version.
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <istream>
@@ -1382,6 +1383,19 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
     if (auto emissive = surfaceData.getBoolean("Emissive"); emissive.has_value())
         util::set_or_unset(surface.appearanceFlags, Surface::Flags::Emissive, *emissive);
 
+    for (const auto& [name, destination] : {
+             std::pair{ "NightLuminance"sv, &surface.nightLuminance },
+             std::pair{ "EmissiveLuminance"sv, &surface.emissiveLuminance } })
+    {
+        if (surfaceData.getValue(name) == nullptr)
+            continue;
+        auto value = surfaceData.getNumber<float>(name);
+        if (value.has_value() && std::isfinite(*value) && *value >= 0.0f)
+            *destination = *value;
+        else
+            GetLogger()->error("Invalid {}: expected a finite nonnegative luminance in cd/m^2\n", name);
+    }
+
     constexpr auto baseFlags = engine::TextureFlags::WrapTexture;
     constexpr auto bumpFlags = engine::TextureFlags::WrapTexture | engine::TextureFlags::LinearColorspace;
     constexpr auto nightFlags = engine::TextureFlags::WrapTexture;
@@ -1402,6 +1416,13 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
         surface.nightTexture = nightTexture->empty()
             ? util::TextureHandle::Invalid
             : m_texturePaths->getHandle(*nightTexture, path, nightFlags);
+    }
+    if (auto emissiveTexture = GetFilename(surfaceData, "EmissiveTexture"sv, "Invalid filename in EmissiveTexture\n");
+        emissiveTexture.has_value())
+    {
+        surface.emissiveTexture = emissiveTexture->empty()
+            ? util::TextureHandle::Invalid
+            : m_texturePaths->getHandle(*emissiveTexture, path, baseFlags);
     }
     if (auto specularTexture = GetFilename(surfaceData, "SpecularTexture"sv, "Invalid filename in SpecularTexture\n");
         specularTexture.has_value())

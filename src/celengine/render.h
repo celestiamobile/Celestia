@@ -211,6 +211,10 @@ class Renderer
     const std::shared_ptr<celestia::font::Provider>& getFontProvider() const { return fontProvider; }
 
     float getScaleFactor() const;
+    float getLogicalPixelAngularWidth() const
+    {
+        return pixelSize * static_cast<float>(screenDpi) / 96.0f;
+    }
     float getPointWidth() const;
     float getPointHeight() const;
 
@@ -635,6 +639,7 @@ class Renderer
         Eigen::Vector3f position;
         float           distance;
         float           radius;
+        bool            referenceEmission{ false };
     };
 
     void renderObjectAsPoint(const PointObjectInfo& info,

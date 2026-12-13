@@ -23,6 +23,7 @@ struct RenderInfo
     Texture* baseTex{ nullptr };
     Texture* bumpTex{ nullptr };
     Texture* nightTex{ nullptr };
+    Texture* emissiveTex{ nullptr };
     Texture* glossTex{ nullptr };
     Texture* overlayTex{ nullptr };
     Color color{ 1.0f, 1.0f, 1.0f };
@@ -38,5 +39,7 @@ struct RenderInfo
     float pixWidth{ 1.0f };
     float pointScale{ 1.0f };
     float emissiveScale{ 1.0f };
+    float nightEmissiveScale{ 1.0f };
+    float materialEmissiveScale{ 1.0f };
     bool isStar{ false };
 };
