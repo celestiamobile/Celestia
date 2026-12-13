@@ -41,6 +41,7 @@ struct Surface
     Color specularColor;
     float specularPower{ 0.0f };
     celestia::util::TextureHandle baseTexture{ celestia::util::TextureHandle::Invalid };    // surface colors
+    float textureCalibrationScale{ 1.0f }; // Manual diffuse-texture reference normalization
     celestia::util::TextureHandle bumpTexture{ celestia::util::TextureHandle::Invalid };    // normal map based on terrain relief
     celestia::util::TextureHandle nightTexture{ celestia::util::TextureHandle::Invalid };   // artificial lights to show on night side
     celestia::util::TextureHandle specularTexture{ celestia::util::TextureHandle::Invalid };// specular mask

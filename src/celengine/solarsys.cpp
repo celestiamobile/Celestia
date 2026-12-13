@@ -1380,6 +1380,15 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
     if (auto blendTexture = surfaceData.getBoolean("BlendTexture"); blendTexture.has_value())
         util::set_or_unset(surface.appearanceFlags, Surface::Flags::BlendTexture, *blendTexture);
 
+    if (surfaceData.getValue("TextureCalibrationScale") != nullptr)
+    {
+        auto scale = surfaceData.getNumber<float>("TextureCalibrationScale");
+        if (scale.has_value() && std::isfinite(*scale) && *scale >= 0.0f)
+            surface.textureCalibrationScale = *scale;
+        else
+            GetLogger()->error("TextureCalibrationScale must be a finite non-negative number.\n");
+    }
+
     if (auto emissive = surfaceData.getBoolean("Emissive"); emissive.has_value())
         util::set_or_unset(surface.appearanceFlags, Surface::Flags::Emissive, *emissive);
 

@@ -245,13 +245,15 @@ public:
                             Color materialDiffuse,
                             Color materialSpecular,
                             Color materialEmissive,
-                            bool applySurfaceReflectance);
+                            bool applySurfaceReflectance,
+                            float textureCalibrationScale);
     void setLightParameters(const LightingState& ls,
                             const Eigen::Vector3f& materialDiffuse,
                             const Eigen::Vector3f& materialSpecular,
                             const Eigen::Vector3f& materialEmissive,
                             float materialOpacity,
-                            bool applySurfaceReflectance);
+                            bool applySurfaceReflectance,
+                            float textureCalibrationScale);
     void setEclipseShadowParameters(const LightingState& ls,
                                     const Eigen::Vector3f& scale,
                                     const Eigen::Quaternionf& orientation);
