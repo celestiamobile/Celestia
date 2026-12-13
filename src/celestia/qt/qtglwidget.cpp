@@ -212,10 +212,11 @@ CelestiaGlWidget::initializeGL()
         (float) settings.value("StarDimClipFactor",
                                appCore->getConfig()->renderDetails.stars.dimClipFactor).toDouble());
     appRenderer->setCameraExposure(static_cast<float>(settings.value("CameraExposure", appCore->getConfig()->renderDetails.output.cameraExposure).toDouble()));
+    appRenderer->setAutoExposureCompensation(static_cast<float>(settings.value("AutoExposureCompensation", appCore->getConfig()->renderDetails.output.autoExposureCompensation).toDouble()));
     int exposureMode = settings.value(
         "ExposureMode", static_cast<int>(appCore->getConfig()->renderDetails.output.exposureMode)).toInt();
     if (exposureMode >= static_cast<int>(ExposureMode::Legacy) &&
-        exposureMode <= static_cast<int>(ExposureMode::Manual))
+        exposureMode <= static_cast<int>(ExposureMode::Auto))
         appRenderer->setExposureMode(static_cast<ExposureMode>(exposureMode));
     else
         util::GetLogger()->warn("Unknown exposure mode in saved preferences: {}.\n", exposureMode);

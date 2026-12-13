@@ -351,7 +351,9 @@ TEST_CASE("Exposure configuration keeps legacy and manual controls independent")
                          ExposureMode::Manual, 40.0f, 8.0f },
              std::tuple{ "ExposureMode \"Legacy\" CameraExposure 0.25",
                          ExposureMode::Legacy, 20.0f, 0.25f },
-             std::tuple{ "ExposureMode \"Auto\" StarExposure 30",
+             std::tuple{ "ExposureMode \"aUtO\" StarExposure 30",
+                         ExposureMode::Auto, 30.0f, 1.0f },
+             std::tuple{ "ExposureMode \"Invalid\" StarExposure 30",
                          ExposureMode::Legacy, 30.0f, 1.0f } })
     {
         CAPTURE(settings);
@@ -383,6 +385,16 @@ TEST_CASE("Exposure configuration keeps legacy and manual controls independent")
     CHECK(config.renderDetails.output.exposureMode == ExposureMode::Legacy);
     CHECK(config.renderDetails.output.cameraExposure == 16.0f);
     CHECK(config.renderDetails.stars.exposure == 35.0f);
+
+    {
+        std::ofstream out(path);
+        out << "Configuration { ExposureMode \"Auto\" AutoExposureCompensation 1.5 }";
+        REQUIRE(out.good());
+    }
+    CelestiaConfig autoConfig;
+    REQUIRE(ReadCelestiaConfig(path, autoConfig, textures));
+    CHECK(autoConfig.renderDetails.output.exposureMode == ExposureMode::Auto);
+    CHECK(autoConfig.renderDetails.output.autoExposureCompensation == doctest::Approx(1.5f));
 }
 
 TEST_CASE("Exposure shortcuts adjust the active mode without changing the other exposure")
@@ -409,6 +421,15 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
         CHECK(renderer->getCameraExposure() == doctest::Approx(4.0f));
         CHECK(renderer->getStarExposure() == 20.0f);
     }
+    renderer->setExposureMode(ExposureMode::Auto);
+    renderer->setAutoExposureCompensation(0.0f);
+    core.charEntered(']');
+    CHECK(renderer->getAutoExposureCompensation() == doctest::Approx(0.25f));
+    core.charEntered('[');
+    CHECK(renderer->getAutoExposureCompensation() == doctest::Approx(0.0f));
+    CHECK(renderer->getCameraExposure() == 4.0f);
+    CHECK(renderer->getStarExposure() == 20.0f);
+
     renderer->setExposureMode(ExposureMode::Legacy);
     core.charEntered(']');
     CHECK(renderer->getStarExposure() == doctest::Approx(22.0f));

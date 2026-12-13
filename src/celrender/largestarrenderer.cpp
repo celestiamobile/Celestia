@@ -169,7 +169,7 @@ LargeStarRenderer::setupVertexArrayObject()
     m_vo->addInstanceBuffer(
         m_bo,
         CelestiaGLProgram::IntensityAttributeIndex,
-        1,
+        2,
         gl::VertexObject::DataType::Float,
         false,
         sizeof(StarInstance),
@@ -200,6 +200,16 @@ void
 LargeStarRenderer::addStar(const Eigen::Vector3f &center,
                            const Color           &color,
                            float                  scalar,
+                           float                  limbRadius,
+                           float                  alpha)
+{
+    addStar(center, color, Eigen::Vector2f(scalar, 0.0f), limbRadius, alpha);
+}
+
+void
+LargeStarRenderer::addStar(const Eigen::Vector3f &center,
+                           const Color           &color,
+                           const Eigen::Vector2f &scalar,
                            float                  limbRadius,
                            float                  alpha)
 {

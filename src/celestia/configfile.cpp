@@ -70,6 +70,8 @@ applyExposureMode(ExposureMode& target, const AssociativeArray& hash)
         target = ExposureMode::Legacy;
     else if (compareIgnoringCase(*str, "Manual") == 0)
         target = ExposureMode::Manual;
+    else if (compareIgnoringCase(*str, "Auto") == 0)
+        target = ExposureMode::Auto;
     else
         GetLogger()->error("Unknown ExposureMode value '{}'.\n", *str);
 }
@@ -284,6 +286,8 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
     renderDetails.stars.exposure = std::clamp(renderDetails.stars.exposure, 1.0e-3f, 1.0e6f);
     applyNumber(renderDetails.output.cameraExposure, hash, "CameraExposure"sv);
     renderDetails.output.cameraExposure = std::clamp(renderDetails.output.cameraExposure, 1.0e-12f, 1.0e12f);
+    applyNumber(renderDetails.output.autoExposureCompensation, hash, "AutoExposureCompensation"sv);
+    renderDetails.output.autoExposureCompensation = std::clamp(renderDetails.output.autoExposureCompensation, -6.0f, 6.0f);
 }
 
 util::TextureHandle&

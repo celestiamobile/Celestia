@@ -344,7 +344,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         }
     }
 
-    bool calibrated = renderer->getExposureMode() == ExposureMode::Manual;
+    bool calibrated = renderer->usesCalibratedLighting();
     if (calibrated && (emissiveTex != nullptr || m.emissive != cmod::Color(0.0f, 0.0f, 0.0f)))
         shaderProps.effects = LightingEffects::SurfaceEmission;
 
@@ -582,7 +582,7 @@ GLSLUnlit_RenderContext::GLSLUnlit_RenderContext(Renderer* renderer,
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
-    if (renderer->getExposureMode() == ExposureMode::Manual)
+    if (renderer->usesCalibratedLighting())
     {
         calibrated = true;
         emissiveScale = engine::detail::luminanceToSceneRadiance(

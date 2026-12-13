@@ -1,6 +1,6 @@
 in vec2 texCoord;
 
-uniform sampler2D tex;
+uniform highp sampler2D tex;
 
 #ifdef PRESERVE_DEPTH
 uniform highp sampler2D depthTex;
