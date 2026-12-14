@@ -6,11 +6,11 @@
 // of the License, or (at your option) any later version.
 
 #include <array>
-#include <cmath>
 #include <vector>
 
 #include <doctest.h>
 
+#include <celengine/curveplot.h>
 #include <celengine/depthpartition.h>
 #include <celmath/geomutil.h>
 
@@ -249,4 +249,38 @@ TEST_CASE("Emitted orbit segments behind ring near bounds render in only one int
             ++visibleIntervals;
     }
     CHECK(visibleIntervals == 1);
+}
+
+TEST_CASE("Orbit clipping assigns each depth to one interval with shared endpoints")
+{
+    // Witness depths that previously failed float projection clipping.
+    const std::array<std::array<float, 3>, 5> witnesses{{
+        {0.0001f, 750.0f, 600.0f},
+        {0.43f, 4300.0f, 4299.14013671875f},
+        {0.0001f, 0.075f, 0.0749998f},
+        {45.0f, 45.000038146972656f, 45.000003814697266f},
+        {0.0001f, 1000.0f, 1001.0f},
+    }};
+    for (const auto& [nearDist, farDist, dist] : witnesses)
+    {
+        Eigen::Vector4d a(-1.0, 0.0, -dist, 0.25);
+        Eigen::Vector4d b(1.0, 0.0, -dist, 0.75);
+        CHECK(celestia::engine::detail::clipOrbitSegment(a, b, -nearDist, -farDist) ==
+              (dist >= nearDist && dist < farDist));
+    }
+
+    // Adjacent intervals share an identical crossing endpoint and interpolate opacity.
+    Eigen::Vector4d s0(7.1, 13.3, -2300.0, 0.2);
+    Eigen::Vector4d e0(-9.7, 2.1, 1.0, 0.8);
+    Eigen::Vector4d fs = s0, fe = e0, bs = s0, be = e0;
+    REQUIRE(celestia::engine::detail::clipOrbitSegment(fs, fe, -0.0001f, -750.0f));
+    REQUIRE(celestia::engine::detail::clipOrbitSegment(bs, be, -750.0f, -2000.0f));
+    CHECK(fs == be);
+    CHECK(fs.z() == -750.0);
+    CHECK(fs.w() == doctest::Approx(0.2 + ((-750.0 - s0.z()) / (e0.z() - s0.z())) * 0.6));
+
+    // Segments touching nearZ from in front belong only to the nearer interval.
+    Eigen::Vector4d ns(0.0, 0.0, -1.0, 0.2), ne(1.0, 0.0, -0.5, 0.8);
+    CHECK_FALSE(celestia::engine::detail::clipOrbitSegment(ns, ne, -1.0, -10.0));
+    CHECK(celestia::engine::detail::clipOrbitSegment(ns, ne, -0.1, -1.0));
 }

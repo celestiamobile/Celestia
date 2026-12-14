@@ -42,6 +42,7 @@ namespace
 constexpr unsigned int VertexBufferCapacity = 4096;
 constexpr unsigned int SubdivisionFactor = 8;
 constexpr double InvSubdivisionFactor = 1.0 / static_cast<double>(SubdivisionFactor);
+constexpr double MinSubdivisionDistance = 1.0e-4;
 constexpr float OrbitThickness = 1.0f;
 
 // Convert a 3-vector to a 4-vector by adding a zero
@@ -145,7 +146,7 @@ public:
             double t = t0 + dt * i;
             Eigen::Vector4d p = coeff * Eigen::Vector4d(1.0, t, t * t, t * t * t);
 
-            double minDistance = std::max(-m_viewFrustum.nearZ(), std::abs(p.z()) - segmentBoundingRadius);
+            double minDistance = std::max(MinSubdivisionDistance, std::abs(p.z()) - segmentBoundingRadius);
 
             if (segmentBoundingRadius >= m_subdivisionThreshold * minDistance)
             {
@@ -205,7 +206,7 @@ public:
             double opacity = (t - fadeStart) * fadeRate;
             opacity = std::clamp(opacity, 0.0, 1.0);
 
-            double minDistance = std::max(-m_viewFrustum.nearZ(), std::abs(p.z()) - segmentBoundingRadius);
+            double minDistance = std::max(MinSubdivisionDistance, std::abs(p.z()) - segmentBoundingRadius);
 
             if (segmentBoundingRadius >= m_subdivisionThreshold * minDistance)
             {
@@ -258,20 +259,23 @@ CurvePlotVertexBuffer::CurvePlotVertexBuffer(const Renderer& _renderer) :
 }
 
 void
-CurvePlotVertexBuffer::setup(const Color& _color)
+CurvePlotVertexBuffer::setup(const Color& _color, double _nearZ, double _farZ)
 {
-    stripLengths.clear();
-    currentStripLength = 0;
+    vertexCount = 0;
     color = _color;
+    nearZ = _nearZ;
+    farZ = _farZ;
+    hasPreviousVertex = false;
 
     if (lr == nullptr)
     {
         lr = std::make_unique<LineRenderer>(*renderer,
                                             OrbitThickness,
-                                            LineRenderer::PrimType::LineStrip,
+                                            LineRenderer::PrimType::Lines,
                                             LineRenderer::StorageType::Stream,
                                             LineRenderer::VertexFormat::P3F_C4UB);
         lr->setVertexCount(VertexBufferCapacity);
+        lr->setHints(LineRenderer::CLAMP_DEPTH);
     }
     lr->startUpdate();
 }
@@ -285,44 +289,45 @@ CurvePlotVertexBuffer::finish()
 void
 CurvePlotVertexBuffer::vertex(const Eigen::Vector4d& v, float opacity)
 {
-    Eigen::Vector3f pos = v.head(3).cast<float>();
-    // Distinct curve samples can round to the same GPU position. A zero-length
-    // tangent there also prevents the preceding wide-line segment from drawing.
-    if (currentStripLength != 0 && pos == lastPosition)
-        return;
-
-    lr->addVertex(pos, {color, color.alpha() * opacity});
-    lastPosition = pos;
-    ++currentStripLength;
+    Eigen::Vector4d current(v.x(), v.y(), v.z(), opacity);
+    if (hasPreviousVertex)
+    {
+        Eigen::Vector4d start = previousVertex;
+        Eigen::Vector4d end = current;
+        if (celestia::engine::detail::clipOrbitSegment(start, end, nearZ, farZ))
+        {
+            Eigen::Vector3f p0 = start.head<3>().cast<float>();
+            Eigen::Vector3f p1 = end.head<3>().cast<float>();
+            if (p0 != p1)
+            {
+                lr->addVertex(p0, {color, color.alpha() * static_cast<float>(start.w())});
+                lr->addVertex(p1, {color, color.alpha() * static_cast<float>(end.w())});
+                vertexCount += 2;
+            }
+        }
+    }
+    previousVertex = current;
+    hasPreviousVertex = true;
 }
 
 void
 CurvePlotVertexBuffer::end()
 {
-    if (currentStripLength > 1)
-        stripLengths.push_back(currentStripLength);
-    else if (currentStripLength == 1)
-        lr->dropLast(); // Abandon line strips that contains only one point
-    currentStripLength = 0;
+    hasPreviousVertex = false;
 }
 
 void
 CurvePlotVertexBuffer::flush()
 {
-    if (currentStripLength > 1)
-        end();
-
-    Matrices m = { &renderer->getCurrentProjectionMatrix(), &ModelViewMatrix };
-    unsigned int startIndex = 0;
-    lr->prerender(); // this will allocate a new GPU buffer if required
-    for (unsigned int lineCount : stripLengths)
+    end();
+    if (vertexCount > 0)
     {
-        lr->render(m, lineCount, startIndex);
-        startIndex += lineCount;
+        Matrices m = { &renderer->getCurrentProjectionMatrix(), &ModelViewMatrix };
+        lr->prerender(); // this will allocate a new GPU buffer if required
+        lr->render(m, vertexCount, 0);
     }
-    stripLengths.clear();
     lr->clear();
-    currentStripLength = 0;
+    vertexCount = 0;
 }
 
 CurvePlot::CurvePlot(CurvePlotVertexBuffer& vbuf) :
@@ -454,7 +459,7 @@ CurvePlot::render(const Eigen::Affine3d& modelview,
                               viewFrustum,
                               subdivisionThreshold);
 
-    m_vbuf.setup(color);
+    m_vbuf.setup(color, nearZ, farZ);
 
     for (unsigned int i = 1; i < m_samples.size(); i++)
     {
@@ -587,7 +592,7 @@ CurvePlot::render(const Eigen::Affine3d& modelview,
     HighPrec_Frustum viewFrustum(nearZ, farZ, viewFrustumPlaneNormals);
     HighPrec_RenderContext rc(m_vbuf, viewFrustum, subdivisionThreshold);
 
-    m_vbuf.setup(color);
+    m_vbuf.setup(color, nearZ, farZ);
 
     bool firstSegment = true;
     bool lastSegment = false;
@@ -757,7 +762,7 @@ CurvePlot::renderFaded(const Eigen::Affine3d& modelview,
     HighPrec_Frustum viewFrustum(nearZ, farZ, viewFrustumPlaneNormals);
     HighPrec_RenderContext rc(m_vbuf, viewFrustum, subdivisionThreshold);
 
-    m_vbuf.setup(color);
+    m_vbuf.setup(color, nearZ, farZ);
 
     bool firstSegment = true;
     bool lastSegment = false;

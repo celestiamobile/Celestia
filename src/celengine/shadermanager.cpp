@@ -206,10 +206,13 @@ constexpr std::string_view LineVertexPosition = R"glsl(
     lineU = in_LineSide;
 )glsl"sv;
 
-std::string_view
+std::string
 VertexPosition(const ShaderProperties& props)
 {
-    return util::is_set(props.texUsage, TexUsage::LineAsTriangles) ? LineVertexPosition : NormalVertexPosition;
+    std::string source(util::is_set(props.texUsage, TexUsage::LineAsTriangles) ? LineVertexPosition : NormalVertexPosition);
+    if (util::is_set(props.texUsage, TexUsage::DepthClamp))
+        source += "    gl_Position.z = clamp(gl_Position.z, -gl_Position.w, gl_Position.w);\n";
+    return source;
 }
 
 constexpr std::string_view FragmentHeader = R"glsl(

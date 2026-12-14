@@ -94,6 +94,8 @@ public:
         PREFER_SIMPLE_TRIANGLES       = 0x0001,
         //! If default rendering mode enables fish eye transformation, then disable it.
         DISABLE_FISHEYE_TRANFORMATION = 0x0002,
+        //! Clamp depth only for geometry already clipped to the physical depth interval.
+        CLAMP_DEPTH                  = 0x0004,
     };
 
     /**

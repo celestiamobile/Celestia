@@ -41,21 +41,63 @@
 class Color;
 class Renderer;
 
+namespace celestia::render
+{
+class LineRenderer;
+}
+
+namespace celestia::engine::detail
+{
+
+// xyz is camera-space position; w carries opacity. Each interval owns its near plane.
+inline bool
+clipOrbitSegment(Eigen::Vector4d& start, Eigen::Vector4d& end, double nearZ, double farZ)
+{
+    if (nearZ <= farZ ||
+        (start.z() >= nearZ && end.z() >= nearZ && (start.z() > nearZ || end.z() > nearZ)) ||
+        (start.z() <= farZ && end.z() <= farZ))
+        return false;
+
+    const Eigen::Vector4d origin = start;
+    const Eigen::Vector4d delta = end - start;
+    auto intersect = [&](double plane)
+    {
+        Eigen::Vector4d point = origin + ((plane - origin.z()) / delta.z()) * delta;
+        point.z() = plane;
+        return point;
+    };
+
+    if (start.z() > nearZ)
+        start = intersect(nearZ);
+    else if (start.z() < farZ)
+        start = intersect(farZ);
+    if (end.z() > nearZ)
+        end = intersect(nearZ);
+    else if (end.z() < farZ)
+        end = intersect(farZ);
+
+    return true;
+}
+
+} // namespace celestia::engine::detail
+
 class CurvePlotVertexBuffer
 {
 public:
     explicit CurvePlotVertexBuffer(const Renderer& _renderer);
 
-    void setup(const Color& _color);
+    void setup(const Color& _color, double nearZ, double farZ);
     void finish();
     void vertex(const Eigen::Vector4d& v, float opacity = 1.0f);
     void end();
     void flush();
 
 private:
-    unsigned int currentStripLength { 0 };
-    Eigen::Vector3f lastPosition;
-    std::vector<unsigned int> stripLengths;
+    unsigned int vertexCount { 0 };
+    Eigen::Vector4d previousVertex;
+    double nearZ { 0.0 };
+    double farZ { 0.0 };
+    bool hasPreviousVertex { false };
     std::unique_ptr<celestia::render::LineRenderer> lr;
     const Renderer *renderer { nullptr };
     Color color;

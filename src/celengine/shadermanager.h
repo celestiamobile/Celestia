@@ -98,6 +98,7 @@ enum class TexUsage : std::uint32_t
     TextureCoordTransform   = 0x40000,
     ClipFarPlane            = 0x80000,
     ScreenRing              = 0x100000,
+    DepthClamp              = 0x200000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
