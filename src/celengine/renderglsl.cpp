@@ -157,7 +157,6 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
 
     // Write only to the depth buffer
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-    glClear(GL_DEPTH_BUFFER_BIT);
     // Render backfaces only in order to reduce self-shadowing artifacts
     glCullFace(GL_FRONT);
 
@@ -165,6 +164,8 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     ps.depthMask = true;
     ps.depthTest = true;
     renderer->setPipelineState(ps);
+    // Depth clears obey the depth write mask.
+    glClear(GL_DEPTH_BUFFER_BIT);
 
     Shadow_RenderContext rc(renderer);
 
