@@ -310,6 +310,14 @@ VirtualTexture::endUsage()
 }
 
 
+std::filesystem::path
+VirtualTexture::tileFile(unsigned int diskLod, unsigned int u, unsigned int v) const
+{
+    auto filename = util::U8Path(fmt::format("{}{}_{}", tilePrefix, u, v));
+    filename += tileExt;
+    return tilePath / fmt::format("level{:d}", diskLod) / filename;
+}
+
 void
 VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsigned int v)
 {
@@ -319,10 +327,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
 
     tile->state = TileState::Loading;
 
-    unsigned int diskLod = lod - baseSplit;
-    auto filename = util::U8Path(fmt::format("{}{}_{}", tilePrefix, u, v));
-    filename += tileExt;
-    auto path = tilePath / fmt::format("level{:d}", diskLod) / filename;
+    auto path = tileFile(lod - baseSplit, u, v);
 
     // Capture the queue by shared_ptr so an in-flight worker can outlive this
     // VirtualTexture; no raw VirtualTexture* is captured.

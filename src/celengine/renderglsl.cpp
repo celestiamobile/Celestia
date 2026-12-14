@@ -32,6 +32,7 @@
 #include "geometry.h"
 #include "glsupport.h"
 #include "lodspheremesh.h"
+#include "terrainrenderer.h"
 #include "rendcontext.h"
 #include "render.h"
 #include "renderglsl.h"
@@ -239,6 +240,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     }
 
     // Set up the textures used by this object
+    if (ri.terrain)
+        shadprop.texUsage |= TexUsage::Terrain;
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;
@@ -375,7 +378,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     prog->nightEmissiveScale = ri.nightEmissiveScale;
     prog->materialEmissiveScale = ri.materialEmissiveScale;
 
-    prog->eyePosition = ls.eyePos_obj;
+    prog->eyePosition = ri.eyePos_obj;
     prog->shininess = ri.specularPower;
     if (util::is_set(shadprop.lightModel, LightingModel::LunarLambertModel))
         prog->lunarLambert = ri.lunarLambert;
@@ -418,9 +421,11 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     textures.erase(endTextures, textures.end());
     // Version of Boost in Ubuntu 22.04 is too old to have the built-in
     // conversion to std::span. So write it manually.
-    lodSphere->render(attributes, frustum, ri.pixWidth,
-                      std::span{textures.data(), textures.size()},
-                      prog);
+    auto maps = std::span{textures.data(), textures.size()};
+    if (ri.terrain)
+        ri.terrain->render(frustum, maps, *prog);
+    else
+        lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog);
 }
 
 

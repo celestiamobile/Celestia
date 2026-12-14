@@ -52,6 +52,7 @@ class CurvePlotVertexBuffer;
 class PointStarVertexBuffer;
 namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner; }
 namespace celestia::engine { class ResourceSystem; }
+namespace celestia::engine { class TerrainRenderer; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -965,6 +966,7 @@ class Renderer
     float legacyLogExposure{ 0.0f };
 
     std::unique_ptr<LODSphereMesh> m_lodSphere;
+    std::unique_ptr<celestia::engine::TerrainRenderer> m_terrain;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;
 

@@ -7,6 +7,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -22,6 +23,7 @@
 #include <doctest.h>
 
 #include <celengine/texmanager.h>
+#include <celengine/terrain.h>
 #include <celengine/texture.h>
 #include <celengine/virtualtex.h>
 #include <celimage/image.h>
@@ -166,6 +168,27 @@ TEST_CASE("Virtual texture loader rejects unsafe dimensions")
 
     auto texture = LoadVirtualTexture(path, Texture::DefaultColorspace);
     CHECK(texture == nullptr);
+}
+
+TEST_CASE("Virtual terrain requires complete base coverage and shares each pole")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("height.ctx");
+    std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+    std::filesystem::create_directory(directory.getPath("level0"));
+    Image tile(PixelFormat::RGB, 64, 64);
+    REQUIRE(tile.save(directory.getPath("level0/tx_0_0.png"), ContentType::PNG));
+    CHECK(TerrainData::load(path) == nullptr);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{200});
+    REQUIRE(tile.save(directory.getPath("level0/tx_1_0.png"), ContentType::PNG));
+    auto data = TerrainData::load(path);
+    REQUIRE(data);
+    REQUIRE(data->tiles);
+    CHECK(data->image->getPixelRow(32)[63] == std::byte{0});
+    CHECK(data->image->getPixelRow(32)[64] == std::byte{200});
+    CHECK(data->image->getPixelRow(0)[0] == std::byte{100});
+    CHECK(data->image->getPixelRow(63)[127] == std::byte{100});
 }
 
 TEST_CASE("Simulation initialization can retry after a failed star catalog")

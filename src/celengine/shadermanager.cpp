@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "shadermanager.h"
+#include "terrainshader.h"
 
 #include <algorithm>
 #include <bit>
@@ -1396,7 +1397,8 @@ R"glsl(
     source += "***************************************************/\n";
     source += CommonHeader;
     source += VertexHeader;
-    source += CommonAttribs;
+    const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
+    source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
     source += TextureTransformUniforms(props);
 
     source += DeclareLights(props);
@@ -1411,7 +1413,8 @@ R"glsl(
 
     if (props.usesTangentSpaceLighting())
     {
-        source += DeclareAttribute("in_Tangent", Shader_Vector3, CelestiaGLProgram::TangentAttributeIndex);
+        if (!terrain)
+            source += DeclareAttribute("in_Tangent", Shader_Vector3, CelestiaGLProgram::TangentAttributeIndex);
         source += DeclareOutput("tangent", Shader_Vector3);
     }
 
@@ -1458,6 +1461,12 @@ R"glsl(
 
     // Begin main() function
     source += "\nvoid main(void)\n{\n";
+    if (terrain)
+    {
+        source += celestia::engine::TerrainVertex;
+        if (!props.usesTangentSpaceLighting() && props.nLights > 0)
+            source += celestia::engine::TerrainNormal;
+    }
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "normal = in_Normal;\n";
 
@@ -3354,6 +3363,16 @@ CelestiaGLProgram::initSamplers()
     program.use();
 
     unsigned int nSamplers = 0;
+
+    if (util::is_set(props.texUsage, TexUsage::Terrain))
+    {
+        samplerParam("heightMap") = 8; // after seven surface maps and ring
+        heightRange = vec2Param("heightRange");
+        terrainAxes = vec3Param("terrainAxes");
+        samplerParam("heightDetail") = 9;
+        heightTile = vec4Param("heightTile");
+        heightWeights = mat4Param("heightWeights");
+    }
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {

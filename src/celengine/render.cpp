@@ -25,6 +25,7 @@
 #include "glshader.h"
 #include "spheremesh.h"
 #include "lodspheremesh.h"
+#include "terrainrenderer.h"
 #include "geometry.h"
 #include "resourcesystem.h"
 #include "texmanager.h"
@@ -2031,6 +2032,8 @@ static void renderSphereUnlit(const RenderInfo& ri,
 
     if (ri.isStar)
         shadprop.lightModel = LightingModel::StarModel;
+    if (ri.terrain)
+        shadprop.texUsage |= TexUsage::Terrain;
 
     // Get a shader for the current rendering configuration
     auto* prog = r->getShaderManager().getShader(shadprop);
@@ -2060,9 +2063,11 @@ static void renderSphereUnlit(const RenderInfo& ri,
 
     // Version of Boost in Ubuntu 22.04 is too old to have the built-in
     // conversion to std::span. So write it manually.
-    lodSphere->render(frustum, ri.pixWidth,
-                      std::span{textures.data(), textures.size()},
-                      prog);
+    auto maps = std::span{textures.data(), textures.size()};
+    if (ri.terrain)
+        ri.terrain->render(frustum, maps, *prog);
+    else
+        lodSphere->render(frustum, ri.pixWidth, maps, prog);
 }
 
 
@@ -2540,7 +2545,10 @@ void Renderer::renderObject(const Vector3f& pos,
     Matrix3f planetRotation = obj.orientation.toRotationMatrix();
 
     ri.eyeDir_obj = -(planetRotation * pos).normalized();
-    ri.eyePos_obj = -(planetRotation * (pos.cwiseQuotient(scaleFactors)));
+    if (obj.isStar)
+        ri.eyePos_obj = -(planetRotation * (pos.cwiseQuotient(scaleFactors)));
+    else
+        ri.eyePos_obj = ls.eyePos_obj;
 
     bool insidePlanet =
         obj.geometry == engine::GeometryHandle::Invalid &&
@@ -2548,9 +2556,36 @@ void Renderer::renderObject(const Vector3f& pos,
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
 
+    // See if the surface should be lit
+    bool lit = !util::is_set(obj.surface->appearanceFlags, Surface::Flags::Emissive);
+    if (lit && obj.geometry == engine::GeometryHandle::Invalid &&
+        obj.surface->emissiveTexture != util::TextureHandle::Invalid)
+    {
+        ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
+    }
+
     ri.orientation = getCameraOrientationf() * obj.orientation.conjugate();
 
     ri.pixWidth = discSizeInPixels;
+    if (obj.geometry == engine::GeometryHandle::Invalid && obj.surface->heightTexture != util::TextureHandle::Invalid)
+    {
+        Vector3f eye = -(planetRotation * pos).cwiseQuotient(scaleFactors);
+        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *obj.surface, ri,
+                                                      scaleFactors, pixelSize, eye);
+        float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
+        // A below-datum observer would see the back of the fallback sphere
+        // while the height map is decoding. Use the lower envelope instead.
+        if (!ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f)
+        {
+            planetMV.leftCols<3>() *= inner;
+            invMV.topRows<3>() /= inner;
+            scaleFactors *= inner;
+            ri.eyePos_obj /= inner;
+            insidePlanet = eye.squaredNorm() < inner * inner;
+        }
+        else if (ri.terrain)
+            insidePlanet = eye.squaredNorm() < inner * inner;
+    }
 
     // Set up the colors
     if (ri.baseTex == nullptr ||
@@ -2577,20 +2612,12 @@ void Renderer::renderObject(const Vector3f& pos,
     ri.specularPower = obj.surface->specularPower;
     ri.lunarLambert = obj.surface->lunarLambert;
 
-    // See if the surface should be lit
-    bool lit = !util::is_set(obj.surface->appearanceFlags, Surface::Flags::Emissive);
-    if (lit && obj.geometry == engine::GeometryHandle::Invalid &&
-        obj.surface->emissiveTexture != util::TextureHandle::Invalid)
-    {
-        ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
-    }
-
     // The sphere rendering code uses the view frustum to determine which
     // patches are visible. In order to avoid rendering patches that can't
     // be seen, make the far plane of the frustum as close to the viewer
     // as possible.
     float frustumFarPlane = farPlaneDistance;
-    if (obj.geometry == engine::GeometryHandle::Invalid)
+    if (obj.geometry == engine::GeometryHandle::Invalid && !ri.terrain)
     {
         // Only adjust the far plane for ellipsoidal objects
         float d = pos.norm();
@@ -2918,6 +2945,11 @@ void Renderer::renderPlanetAtmosphere(Body& body,
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
 
+    if (insidePlanet && rp.surface->heightTexture != util::TextureHandle::Invalid)
+    {
+        float inner = engine::terrainInnerRadius(*rp.surface, scaleFactors);
+        insidePlanet = (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < inner * inner;
+    }
     ri.orientation = getCameraOrientationf() * rp.orientation.conjugate();
     ri.pixWidth = discSizeInPixels;
 
@@ -6020,6 +6052,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
         float cloudHeight = 0.0f;
         float ringOuterRadius = 0.0f;
         float ringInnerRadius = 0.0f;
+        const Surface* terrain = nullptr;
 
         switch (ri.renderableType)
         {
@@ -6057,6 +6090,10 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
 
         case RenderListEntry::RenderableBody:
             radius = ri.body->getBoundingRadius();
+            if (ri.body->isEllipsoid())
+                terrain = engine::terrainSurface(*ri.body, displayedSurface);
+            if (terrain)
+                radius += std::max(0.0f, terrain->heightMaxElevation);
 
             if (const RingSystem* rings = bodyFeaturesManager->getRings(ri.body);
                 rings != nullptr && util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
@@ -6150,7 +6187,11 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
                     // far past the planet horizon; use the back of the cloud-
                     // extended bounding sphere. Without one, the horizon tangent
                     // is tight and continuous in d.
-                    if (cloudHeight > 0.0f)
+                    if (terrain)
+                    {
+                        ri.farZ = center.z() - cullRadius;
+                    }
+                    else if (cloudHeight > 0.0f)
                     {
                         float cloudLayerRadius = eradius + cloudHeight;
                         ri.farZ = center.z() - cloudLayerRadius

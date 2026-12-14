@@ -528,6 +528,7 @@ void
 Body::setSurface(const Surface& surf)
 {
     surface = surf;
+    recomputeCullingRadius();
     markChanged();
 }
 
@@ -1009,6 +1010,8 @@ Body::recomputeCullingRadius()
     if (auto atmosphere = manager->getAtmosphere(this); atmosphere != nullptr)
         r += std::max(atmosphere->height, atmosphere->cloudHeight);
 
+    r = std::max(r, getBoundingRadius() + manager->getMaxElevation(this));
+
     if (auto rings = manager->getRings(this); rings != nullptr)
         r = std::max(r, rings->outerRadius);
 
@@ -1305,6 +1308,7 @@ BodyFeaturesManager::addAlternateSurface(Body* body, std::string_view name, std:
         body->features |= BodyFeatures::AlternateSurfaces;
     }
 
+    body->recomputeCullingRadius();
     body->markChanged();
 }
 

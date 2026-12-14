@@ -15,6 +15,7 @@
 #include <celutil/color.h>
 
 class Texture;
+namespace celestia::engine { class TerrainRenderer; }
 
 struct RenderInfo
 {
@@ -26,6 +27,7 @@ struct RenderInfo
     Texture* emissiveTex{ nullptr };
     Texture* glossTex{ nullptr };
     Texture* overlayTex{ nullptr };
+    celestia::engine::TerrainRenderer* terrain{ nullptr };
     Color color{ 1.0f, 1.0f, 1.0f };
     Color specularColor{ 0.0f, 0.0f, 0.0f };
     float specularPower{ 0.0f };

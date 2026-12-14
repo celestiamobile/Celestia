@@ -23,6 +23,8 @@
 #include <celengine/texture.h>
 #include <celimage/image.h>
 
+namespace celestia::engine { class TerrainTiles; }
+
 class VirtualTexture : public Texture, public celestia::engine::ResourceCacheBase
 {
 public:
@@ -52,6 +54,9 @@ public:
     void purgeStale(std::uint64_t graceFrames) override;
 
 private:
+    friend class celestia::engine::TerrainTiles;
+    std::filesystem::path tileFile(unsigned int diskLod, unsigned int u, unsigned int v) const;
+
     enum class TileState : std::uint8_t
     {
         NotLoaded,

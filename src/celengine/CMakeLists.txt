@@ -148,6 +148,15 @@ set(CELENGINE_SOURCES
   stellarclass.cpp
   stellarclass.h
   surface.h
+  terrain.cpp
+  terrain.h
+  terrainlod.cpp
+  terrainlod.h
+  terrainrenderer.cpp
+  terrainrenderer.h
+  terrainshader.h
+  terraintiles.cpp
+  terraintiles.h
   texmanager.cpp
   texmanager.h
   textlayout.cpp
