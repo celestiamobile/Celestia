@@ -1,0 +1,227 @@
+// Copyright (C) 2026, the Celestia Development Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <cmath>
+#include <limits>
+
+#include <doctest.h>
+
+#include <celengine/atmosphere.h>
+#include <celengine/multiscattering.h>
+#include <celengine/scatteringcache.h>
+#include <celutil/logger.h>
+
+using namespace celestia::engine;
+
+TEST_CASE("Atmospheric scattering remains unavailable until a budgeted render-thread upload")
+{
+    ResourceSystem system(1);
+    ScatteringCache cache(system);
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 8.0f;
+    atmosphere.mieCoeff.setConstant(0.01f);
+
+    system.beginViewGroup();
+    system.beginFrame();
+    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == 0);
+    system.shutdown(); // Finish CPU work without a GL context.
+    CHECK(cache.drainReady(0) == 0);
+    system.beginFrame();
+    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == 0);
+    system.endViewGroup();
+}
+
+TEST_CASE("Scattering rejects shells that cannot be represented at the planet radius")
+{
+    celestia::util::CreateLogger();
+    ResourceSystem system(1);
+    ScatteringCache cache(system);
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 8.0f;
+    system.beginFrame();
+    const float height = -std::log(0.999999f) * atmosphere.mieScaleHeight;
+    CHECK_FALSE(cache.find(atmosphere, 3396.19f, height).has_value());
+    CHECK_FALSE(cache.find(atmosphere, 3396.19f, std::numeric_limits<float>::infinity()).has_value());
+    CHECK(cache.size() == 0);
+    system.shutdown();
+}
+
+TEST_CASE("Scattering queues every visible medium across one or more views")
+{
+    ResourceSystem system(1);
+    ScatteringCache cache(system);
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 8.0f;
+    for (bool split : { true, false })
+    {
+        if (split)
+            system.beginViewGroup();
+        system.beginFrame();
+        for (int i = 0; i < 9; ++i)
+        {
+            if (split && i == 4)
+                system.beginFrame();
+            CHECK(cache.find(atmosphere, 6400.0f + i, 72.0f) == 0);
+        }
+        if (split)
+            system.endViewGroup();
+        CHECK(cache.size() == 9);
+    }
+    system.beginFrame();
+    CHECK(cache.find(atmosphere, 6500.0f, 72.0f) == 0);
+    CHECK(cache.size() == 9);
+    system.shutdown();
+}
+
+TEST_CASE("Scattering accepts a shared height but rejects invalid optical parameters")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 10.0f;
+    CHECK(atmosphere.hasValidScatteringParameters());
+    atmosphere.rayleighScaleHeight = -1.0f;
+    CHECK_FALSE(atmosphere.hasValidScatteringParameters());
+    atmosphere.rayleighScaleHeight = 8.0f;
+    atmosphere.miePhaseAsymmetry = 1.0f;
+    CHECK_FALSE(atmosphere.hasValidScatteringParameters());
+    atmosphere.miePhaseAsymmetry = -0.5f;
+    CHECK(atmosphere.hasValidScatteringParameters());
+    atmosphere.mieCoeff.y() = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(atmosphere.hasValidScatteringParameters());
+}
+
+TEST_CASE("Planetary occultation recedes below the local horizon with altitude")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 10.0f;
+    auto lut = computeSolarTransmission({ atmosphere, 6400.0f, 90.0f });
+    // In vacuum a ray about five degrees below horizontal is blocked at the
+    // surface but clears the planet at the top of this shell.
+    constexpr int x = static_cast<int>(0.35 * (TransmissionSize - 1)); // mu = -0.3^2
+    CHECK(lut[x][0] == 0.0f);
+    CHECK(lut[(TransmissionSize - 1) * TransmissionSize + x][0] == 1.0f);
+}
+
+TEST_CASE("Solar transmission uses full extinction even for forward scattering")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 10.0f;
+    atmosphere.mieCoeff.setConstant(0.1f);
+    atmosphere.miePhaseAsymmetry = 1.0f;
+    ScatteringMedium medium(atmosphere, 6400.0f, 90.0f);
+    auto lut = computeSolarTransmission(medium);
+    CHECK(lut[TransmissionSize - 1][0] == doctest::Approx(std::exp(std::exp(-9.0) - 1.0)));
+    CHECK(lut.back()[0] == doctest::Approx(1.0));
+
+    atmosphere.mieCoeff.setZero();
+    CHECK_FALSE(medium == ScatteringMedium(atmosphere, 6400.0f, 90.0f));
+}
+
+TEST_CASE("Solar transmission integrates gas and haze absorption at independent heights")
+{
+    Atmosphere atmosphere;
+    atmosphere.rayleighScaleHeight = 8.0f;
+    atmosphere.mieScaleHeight = 2.0f;
+    atmosphere.absorptionCoeff = { 0.125f, 0.0f, 0.125f };
+    atmosphere.mieAbsorption = { 0.0f, 0.5f, 0.5f };
+    auto lut = computeSolarTransmission({ atmosphere, 6400.0f, 32.0f });
+
+    // Equal vertical optical depths to infinity, but only the column
+    // above the observer and below the finite shell contributes here.
+    for (int y : { 0, TransmissionSize / 2, TransmissionSize - 1 })
+    {
+        double v = static_cast<double>(y) / (TransmissionSize - 1);
+        double altitude = 32.0 * v * v;
+        double gas = std::exp(std::exp(-4.0) - std::exp(-altitude / 8.0));
+        double haze = std::exp(std::exp(-16.0) - std::exp(-altitude / 2.0));
+        const auto& zenith = lut[(y + 1) * TransmissionSize - 1];
+        CHECK(zenith[0] == doctest::Approx(gas).epsilon(0.0001));
+        CHECK(zenith[1] == doctest::Approx(haze).epsilon(0.0001));
+        CHECK(zenith[2] == doctest::Approx(gas * haze).epsilon(0.0001));
+    }
+}
+
+TEST_CASE("Diffuse return agrees with a unit-optical-depth isotropic slab")
+{
+    // Black ground, vertical incident and outgoing rays. Independent
+    // plane-parallel discrete ordinates (512 layers, 48 nodes/hemisphere)
+    // gives 4*pi*L/E = 1.077434, of which 0.432316 is single scattering.
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 10.0f;
+    atmosphere.mieCoeff.setConstant(0.1f);
+    ScatteringMedium medium(atmosphere, 6400.0f, 90.0f);
+    auto lut = computeMultipleScattering(medium, computeSolarTransmission(medium));
+    double result = 0.0;
+    double previousTransmission = std::exp(std::exp(-9.0) - 1.0);
+    for (int i = 1; i < ScatterLutSize; ++i)
+    {
+        double v = static_cast<double>(i) / (ScatterLutSize - 1);
+        double height = 9.0 * v * v;
+        double transmission = std::exp(std::exp(-9.0) - std::exp(-height));
+        auto index = i * ScatterLutSize - 1;
+        result += 0.5 * (lut[index][0] + lut[index + ScatterLutSize][0]) *
+                  (transmission - previousTransmission);
+        previousTransmission = transmission;
+    }
+    // Allow for curvature and angular quadrature. The final row stores
+    // cosine-weighted downwelling irradiance, excluding the direct beam.
+    CHECK(std::abs(result - 0.645118) < 0.04);
+    CHECK(std::abs(lut.back()[0] - 0.290776) < 0.01);
+    CHECK(lut.back()[3] == 0.0f);
+}
+
+TEST_CASE("Thick conservative haze has a bounded directional component")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 50.0f;
+    atmosphere.mieCoeff.setConstant(0.4f);
+    atmosphere.miePhaseAsymmetry = 0.65f;
+    ScatteringMedium medium(atmosphere, 2575.0f, 450.0f);
+    auto lut = computeMultipleScattering(medium, computeSolarTransmission(medium));
+    for (const auto& sample : lut)
+    {
+        REQUIRE((sample[3] >= 0.0f && sample[3] <= 1.0f));
+        REQUIRE((std::isfinite(sample[0]) && sample[0] >= 0.0f));
+    }
+    CHECK(lut[ScatterLutSize - 1][3] < lut[ScatterLutSize * ScatterLutSize - 1][3]);
+    CHECK(lut.back()[0] > 0.0f);
+}
+
+TEST_CASE("Absorption alone cannot produce diffuse atmospheric illumination")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 10.0f;
+    atmosphere.mieAbsorption = { 0.0f, 0.01f, 1.0f };
+    ScatteringMedium medium(atmosphere, 6400.0f, 90.0f);
+    auto lut = computeMultipleScattering(medium, computeSolarTransmission(medium));
+    for (const auto& sample : lut)
+        for (float value : sample)
+            REQUIRE(value == 0.0f);
+}
+
+TEST_CASE("Multiple scattering preserves spectral symmetry and responds to aerosol absorption")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 50.0f;
+    atmosphere.rayleighScaleHeight = 36.0f;
+    atmosphere.mieCoeff.setConstant(0.1f);
+    atmosphere.mieAbsorption = { 0.0f, 0.0f, 0.03f };
+    ScatteringMedium medium(atmosphere, 2575.0f, 450.0f);
+    auto lut = computeMultipleScattering(medium, computeSolarTransmission(medium));
+    for (const auto& sample : lut)
+    {
+        REQUIRE(sample[0] == sample[1]);
+        for (float value : sample)
+            REQUIRE((std::isfinite(value) && value >= 0.0f));
+    }
+
+    const auto& zenith = lut[ScatterLutSize - 1];
+    CHECK(zenith[0] > zenith[2]);
+    CHECK(zenith[2] > 0.0f);
+    CHECK(lut.front()[0] == 0.0f);
+
+    atmosphere.miePhaseAsymmetry = 0.7f;
+    CHECK_FALSE(medium == ScatteringMedium(atmosphere, 2575.0f, 450.0f));
+    atmosphere.miePhaseAsymmetry = 0.0f;
+    atmosphere.mieAbsorption.x() = 0.01f;
+    CHECK_FALSE(medium == ScatteringMedium(atmosphere, 2575.0f, 450.0f));
+}

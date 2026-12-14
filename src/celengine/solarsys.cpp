@@ -762,8 +762,25 @@ void ReadAtmosphere(Body* body,
     if (auto color = atmosData.getColor("Sunset"); color.has_value())
         atmosphere->sunsetColor = *color;
 
-    if (auto mieCoeff = atmosData.getNumber<float>("Mie"); mieCoeff.has_value())
-        atmosphere->mieCoeff = *mieCoeff;
+    for (const auto& [name, destination] : {
+             std::pair{ "Mie"sv, &atmosphere->mieCoeff },
+             std::pair{ "MieAbsorption"sv, &atmosphere->mieAbsorption },
+         })
+    {
+        if (atmosData.getValue(name) == nullptr)
+            continue;
+        auto rgb = atmosData.getVector3<float>(name);
+        if (auto scalar = atmosData.getNumber<float>(name))
+            rgb = Eigen::Vector3f::Constant(*scalar);
+        if (rgb && rgb->allFinite() && rgb->minCoeff() >= 0.0f)
+            *destination = *rgb;
+        else
+            GetLogger()->error("{} must be a finite non-negative number or RGB vector.\n", name);
+    }
+    if (auto enabled = atmosData.getBoolean("MultipleScattering"))
+        atmosphere->multipleScattering = *enabled;
+    else if (atmosData.getValue("MultipleScattering") != nullptr)
+        GetLogger()->error("MultipleScattering must be a boolean.\n");
     if (auto mieScaleHeight = atmosData.getLength<float>("MieScaleHeight"))
         atmosphere->mieScaleHeight = *mieScaleHeight;
     if (auto miePhaseAsymmetry = atmosData.getNumber<float>("MieHGAnisotropy"); miePhaseAsymmetry.has_value())
@@ -781,6 +798,13 @@ void ReadAtmosphere(Body* body,
         atmosphere->rayleighScaleHeight = *rayleighScaleHeight;
     if (auto absorptionCoeff = atmosData.getVector3<float>("Absorption"); absorptionCoeff.has_value())
         atmosphere->absorptionCoeff = *absorptionCoeff;
+
+    if (atmosphere->multipleScattering && !atmosphere->hasValidScatteringParameters())
+    {
+        GetLogger()->error("Invalid scale height, anisotropy or optical coefficients for multiple scattering on {}.\n",
+                           body->getName());
+        atmosphere->multipleScattering = false;
+    }
 
     ReadClouds(*atmosphere, atmosData, path, texturePaths);
 

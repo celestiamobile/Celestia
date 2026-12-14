@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <thread>
 #include <vector>
@@ -77,6 +78,20 @@ public:
 
     std::uint64_t currentFrame() const noexcept { return m_currentFrame; }
 
+    // Split views advance the resource frame independently but share a display.
+    void beginViewGroup() noexcept { m_firstViewFrame = m_currentFrame + 1; }
+    void endViewGroup() noexcept
+    {
+        if (m_firstViewFrame && *m_firstViewFrame <= m_currentFrame)
+            m_previousViewFrame = *m_firstViewFrame;
+        m_firstViewFrame.reset();
+    }
+    std::uint64_t firstViewFrame() const noexcept { return m_firstViewFrame.value_or(m_currentFrame); }
+    std::uint64_t previousViewFrame() const noexcept
+    {
+        return m_firstViewFrame ? m_previousViewFrame : (m_currentFrame > 0 ? m_currentFrame - 1 : 0);
+    }
+
     // Cache registration. Caches must unregister in their destructor (before
     // ~ResourceSystem) to avoid dangling pointers. Both are safe to call
     // reentrantly from drainCaches()/purgeIfDue() (e.g. a tile cache
@@ -122,6 +137,8 @@ private:
     // Bumped on the render thread, read by workers only as a hint, so a plain
     // counter suffices.
     std::uint64_t m_currentFrame{ 0 };
+    std::optional<std::uint64_t> m_firstViewFrame;
+    std::uint64_t m_previousViewFrame{ 0 };
 
     // Tunables — defaults sized for desktop. Mobile callers should tighten.
     std::size_t   m_uploadBudgetBytes{ 8 * 1024 * 1024 }; // 8 MiB per frame

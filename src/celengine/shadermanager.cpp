@@ -40,6 +40,7 @@
 #include "body.h"
 #include "glsupport.h"
 #include "lightenv.h"
+#include "multiscattering.h"
 
 using celestia::util::GetLogger;
 using namespace std::string_view_literals;
@@ -537,11 +538,45 @@ NightTextureBlend()
 }
 
 
+bool
+usesAtmosphericLighting(const ShaderProperties& props)
+{
+    return props.multipleScattering || util::is_set(props.texUsage, TexUsage::ScatteringFallback);
+}
+
+
+bool
+usesSolarLutOnly(const ShaderProperties& props)
+{
+    return props.multipleScattering &&
+           !util::is_set(props.texUsage, TexUsage::BelowDatum | TexUsage::MeshScattering);
+}
+
+
+bool
+usesDisplacedAtmosphere(const ShaderProperties& props)
+{
+    return util::is_set(props.texUsage, TexUsage::MeshScattering) ||
+           (util::is_set(props.texUsage, TexUsage::Terrain) && usesAtmosphericLighting(props));
+}
+
+
+std::string
+SurfaceLight(unsigned int i, std::string_view property, const ShaderProperties& props)
+{
+    auto light = LightProperty(i, property);
+    // AtmosphericEffects integrates only the primary light.
+    if (i == 0 && usesAtmosphericLighting(props))
+        light += " * solarTransmission";
+    return light;
+}
+
+
 std::string
 AssignDiffuse(unsigned int lightIndex, const ShaderProperties& props)
 {
     if (!props.usesShadows() && !props.hasSpecular())
-        return fmt::format("diff.rgb += {} * ", LightProperty(lightIndex, "diffuse"));
+        return fmt::format("diff.rgb += {} * ", SurfaceLight(lightIndex, "diffuse", props));
     else
         return fmt::format("{} = ", SeparateDiffuse(lightIndex));
 }
@@ -582,6 +617,37 @@ std::string
 AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
 {
     std::string source;
+
+    if (i == 0 && usesAtmosphericLighting(props))
+    {
+        source += "float solarMu = dot(nposition, " + LightProperty(i, "direction") + ");\n";
+        source += usesDisplacedAtmosphere(props)
+            ? "float solarRadius = length(atmospherePosition);\n"
+            : "float solarRadius = 1.0;\n";
+        if (props.effects == LightingEffects::CloudLighting || usesDisplacedAtmosphere(props))
+        {
+            // Preserve the solar ray's impact parameter for surfaces above the shell.
+            source += R"glsl(
+vec3 solarTransmission = vec3(1.0);
+float projection = solarRadius * solarMu;
+float entrySq = projection * projection - (solarRadius * solarRadius - atmosphereRadius.y);
+if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
+{
+    float entryRadius = min(solarRadius, atmosphereRadius.x);
+    float entryMu = solarRadius <= atmosphereRadius.x ? solarMu : -sqrt(max(0.0, entrySq)) / atmosphereRadius.x;
+    solarTransmission = transmittanceToSun(entryRadius, entryMu);
+}
+)glsl";
+        }
+        else
+            source += "vec3 solarTransmission = transmittanceToSun(solarRadius, solarMu);\n";
+
+        if (props.multipleScattering && props.effects != LightingEffects::CloudLighting)
+        {
+            source += "vec3 skyLight = " + LightProperty(i, "diffuse") +
+                      " * groundIrradiance(atmosphereUV(solarRadius, solarMu).x);\n";
+        }
+    }
 
     if (props.lightModel == LightingModel::ParticleDiffuseModel)
     {
@@ -665,9 +731,9 @@ AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
     }
     else
     {
-        source += "diff.rgb += " + LightProperty(i, "diffuse") + " * NL;\n";
+        source += "diff.rgb += " + SurfaceLight(i, "diffuse", props) + " * NL;\n";
         if (props.hasSpecular())
-            source += "spec.rgb += " + LightProperty(i, "specular") + " * (pow(NH, shininess) * NL);\n";
+            source += "spec.rgb += " + SurfaceLight(i, "specular", props) + " * (pow(NH, shininess) * NL);\n";
     }
 
     if (util::is_set(props.texUsage, TexUsage::NightTexture) && !props.usesTangentSpaceLighting())
@@ -677,12 +743,15 @@ AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
 }
 
 
+constexpr std::string_view TerrainSelfShadow = "shadow *= smoothstep(-0.006, 0.006, terrainClearance);\n"sv;
+
 std::string
 BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
 {
     std::string source;
 
-    if (props.usesTangentSpaceLighting())
+    if (props.usesTangentSpaceLighting() ||
+        (props.multipleScattering && light == 0 && props.hasShadowsForLight(light)))
     {
         if (props.hasShadowsForLight(light))
             source += "shadow = 1.0;\n";
@@ -692,8 +761,8 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
         source += "shadow = " + SeparateDiffuse(light) + ";\n";
     }
 
-    if (props.hasSelfShadowForLight(light))
-        source += "shadow *= smoothstep(-0.006, 0.006, terrainClearance);\n";
+    if (props.hasSelfShadowForLight(light) && !props.multipleScattering)
+        source += TerrainSelfShadow;
 
     if (props.hasRingShadowForLight(light))
     {
@@ -776,6 +845,19 @@ ShadowsForLightSource(const ShaderProperties& props, unsigned int light)
     for (unsigned int i = 0; i < props.getEclipseShadowCountForLight(light); i++)
         source += Shadow(light, i);
 
+    // External occluders affect both terms. The surface cosine and terrain
+    // horizon affect only the direct beam, not the diffuse sky irradiance.
+    if (props.multipleScattering && light == 0 && props.hasShadowsForLight(light))
+    {
+        if (props.effects != LightingEffects::CloudLighting)
+            source += "skyLight *= shadow;\n";
+        if (!props.usesTangentSpaceLighting())
+            source += "shadow *= " + SeparateDiffuse(light) + ";\n";
+    }
+
+    if (props.hasSelfShadowForLight(light) && props.multipleScattering)
+        source += TerrainSelfShadow;
+
     return source;
 }
 
@@ -798,7 +880,11 @@ std::string
 ChapmanOpticalDepth(const ShaderProperties& props)
 {
     // Pack Mie (x) and Rayleigh (y) columns to share ray geometry and branches.
-    std::string source = fmt::format(R"glsl({0} chapmanToSpace(float r, float mu)
+    // Rasterized limb rays can dip below the datum even on a smooth ellipsoid.
+    const bool extendBelowDatum = usesAtmosphericLighting(props) &&
+                                  (!usesSolarLutOnly(props) || props.lightModel == LightingModel::AtmosphereModel);
+    std::string_view columnType = props.separateRayleighMieScaleHeights ? "vec2"sv : "float"sv;
+    std::string source = fmt::format(R"glsl({0} {2}(float r, float mu)
 {{
     {0} inverseScaleHeight = {1};
     mu = clamp(mu, -1.0, 1.0);
@@ -813,8 +899,48 @@ ChapmanOpticalDepth(const ShaderProperties& props)
     return max((2.0 * tangentDensity / inverseScaleHeight) * sqrt(1.5707963267948966 * X * sinZenith) - upward, 0.0);
 }}
 )glsl",
-        props.separateRayleighMieScaleHeights ? "vec2" : "float",
-        props.separateRayleighMieScaleHeights ? "vec2(mieH, rayleighH)" : "mieH");
+        columnType,
+        props.separateRayleighMieScaleHeights ? "vec2(mieH, rayleighH)" : "mieH",
+        extendBelowDatum ? "chapmanAboveDatum" : "chapmanToSpace");
+
+    if (extendBelowDatum)
+    {
+        // Below the reference radius density is constant up to the datum crossing.
+        source += fmt::format(R"glsl(
+{0} chapmanToSpace(float r, float mu)
+{{
+    float base = atmosphereRadius.z;
+    if (r >= base)
+        return chapmanAboveDatum(r, mu);
+    float p = r * mu;
+    float q = sqrt(p * p + (base - r) * (base + r));
+    return (q - p) + chapmanAboveDatum(base, q / base);
+}}
+
+float solarVisibility(float radiusSq, float p, float width)
+{{
+    float horizon = sqrt(max(0.0, radiusSq - solidRadius * solidRadius));
+    return smoothstep(-width, width, p + horizon);
+}}
+
+// An inward view ray can cross the datum even when both endpoints are above it.
+{0} viewColumnToSpace(float r, float mu)
+{{
+    if (mu >= 0.0 || r < atmosphereRadius.z)
+        return chapmanToSpace(r, mu);
+    float tangent = r * sqrt(max(0.0, 1.0 - mu * mu));
+    return 2.0 * chapmanToSpace(tangent, 0.0) - chapmanToSpace(r, -mu);
+}}
+
+{0} solarColumn(float r, float mu)
+{{
+    return solidRadius < atmosphereRadius.z ? viewColumnToSpace(r, mu) : chapmanToSpace(r, mu);
+}}
+)glsl", columnType);
+    }
+
+    if (props.multipleScattering)
+        return source;
 
     source += R"glsl(
 float chapmanFromAtmosphereBoundary(float mu, float grazing)
@@ -865,77 +991,265 @@ LegacyAtmosphereScatteringAccumulation()
 
 
 std::string
-AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
+AtmosphereShadows(const ShaderProperties& props, unsigned int lightIndex)
+{
+    std::string source;
+    // Mesh shadow transforms expect model units, not the atmosphere's radius units.
+    if (util::is_set(props.texUsage, TexUsage::MeshScattering) &&
+        (props.getEclipseShadowCountForLight(lightIndex) > 0 || props.hasRingShadowForLight(lightIndex)))
+        source += "        atmSamplePointSun *= modelUnitsPerRadius;\n";
+    if (props.getEclipseShadowCountForLight(lightIndex) > 0)
+    {
+        source += "        float atmosphereShadow = sunVisibility;\n";
+        source += "        vec2 atmosphereShadowCenter;\n";
+        source += "        float atmosphereShadowR;\n";
+        for (unsigned int i = 0; i < props.getEclipseShadowCountForLight(lightIndex); ++i)
+        {
+            source += Shadow(lightIndex,
+                             i,
+                             "atmSamplePointSun"sv,
+                             "atmosphereShadow"sv,
+                             "atmosphereShadowCenter"sv,
+                             "atmosphereShadowR"sv);
+        }
+        source += "        sunVisibility = atmosphereShadow;\n";
+    }
+    if (lightIndex == 0 && props.hasRingShadowForLight(0))
+    {
+        source += "        vec3 atmosphereRingShadowPosition = atmSamplePointSun * ringScale;\n";
+        source += "        float atmosphereRingPlaneDistance = -(dot(atmosphereRingShadowPosition, ringPlane.xyz) + ringPlane.w);\n";
+        source += "        float atmosphereRingShadowDistance = atmosphereRingPlaneDistance / dot("
+                  + LightProperty(lightIndex, "direction") + ", ringPlane.xyz);\n";
+        source += "        if (atmosphereRingShadowDistance >= 0.0)\n";
+        source += "        {\n";
+        source += "            vec3 atmosphereRingShadowProjection = atmosphereRingShadowPosition + "
+                  + LightProperty(lightIndex, "direction") + " * atmosphereRingShadowDistance;\n";
+        source += "            float atmosphereRingShadowTexCoord = (length(atmosphereRingShadowProjection - ringCenter) - ringRadius) * ringWidth;\n";
+        source += "            if (atmosphereRingShadowTexCoord >= 0.0 && atmosphereRingShadowTexCoord <= 1.0)\n";
+        source += "                sunVisibility *= 1.0 - textureLod(ringTex, vec2(atmosphereRingShadowTexCoord, 0.0), ringShadowLOD0).a;\n";
+        source += "        }\n";
+    }
+    return source;
+}
+
+
+std::string
+MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightIndex)
+{
+    std::string_view columnType = props.separateRayleighMieScaleHeights ? "vec2"sv : "float"sv;
+    // Both halves of a ray share the same tangent. Only the segment
+    // crossing it needs the full chord column rather than a difference.
+    std::string source = fmt::format(R"glsl(
+    {0} cachedViewColumn = chapmanToSpace(viewStartRadius, abs(viewStartMu));
+    {0} chord = {0}(0.0);
+)glsl", columnType);
+    source += props.separateRayleighMieScaleHeights
+        ? "    float inverseHeight = min(mieH, rayleighH);\n"
+        : "    float inverseHeight = mieH;\n";
+    const bool dualSource = props.effects == LightingEffects::AtmosphereDualSource;
+    if (dualSource)
+        source += "    bool truncated = false;\n    vec3 fullTransmission = vec3(1.0);\n";
+    // At the solid limb the ray suddenly extends to the far side of the
+    // shell. If the tangent is already opaque, keep sampling the near side
+    // as on the neighboring surface ray instead of doubling the step size.
+    source += R"glsl(
+    float shell = atmosphereRadius.x - atmosphereRadius.z;
+    float impactSq = max(0.0, viewStartRadiusSq - viewStartProjection * viewStartProjection);
+    float exitProjection = dot(atmLeave, viewDirection);
+    if (viewStartProjection < 0.0 && exitProjection > 0.0)
+    {
+        chord = 2.0 * chapmanToSpace(sqrt(impactSq), 0.0);
+)glsl";
+    source += fmt::format("        {} column = 0.5 * chord - cachedViewColumn;\n", columnType);
+    source += props.separateRayleighMieScaleHeights
+        ? "        vec3 tangentTau = mieExtinctionCoeff * column.x + rayleighExtinctionCoeff * column.y;\n"
+        : "        vec3 tangentTau = extinctionCoeff * column;\n";
+    // Even a shallow shell must attenuate every channel before we skip the far side.
+    source += R"glsl(
+        float tauMin = min(tangentTau.r, min(tangentTau.g, tangentTau.b));
+        float limit = max(9.0, shell * inverseHeight);
+        float opaque = smoothstep(0.75 * limit, 1.25 * limit, tauMin);
+)glsl";
+    if (dualSource)
+    {
+        // A shell-to-shell ray is symmetric. From inside, only the far
+        // boundary column is missing from the full chord calculation.
+        source += fmt::format(R"glsl(
+        truncated = opaque > 0.0;
+        if (truncated)
+        {{
+            {0} farColumn = qq < 0.0 ? chapmanToSpace(1.0, exitProjection) : cachedViewColumn;
+            {0} depth = max(chord - cachedViewColumn - farColumn, 0.0);
+)glsl", columnType);
+        source += props.separateRayleighMieScaleHeights
+            ? "            fullTransmission = exp(-mieExtinctionCoeff * depth.x - rayleighExtinctionCoeff * depth.y);\n"
+            : "            fullTransmission = exp(-extinctionCoeff * depth);\n";
+        source += "        }\n";
+    }
+    source += R"glsl(
+        exitProjection *= 1.0 - opaque;
+    }
+    vec3 transmission = vec3(1.0);
+    vec3 indirectLight = vec3(0.0);
+    float exitRadius = sqrt(impactSq + exitProjection * exitProjection);
+    float bias = clamp((viewStartRadius - exitRadius) / shell, -1.0, 1.0);
+)glsl";
+    source += props.separateRayleighMieScaleHeights
+        ? "    vec3 vertical = mieExtinctionCoeff / mieH + rayleighExtinctionCoeff / rayleighH;\n"
+        : "    vec3 vertical = extinctionCoeff / mieH;\n";
+    bool unshadowed = props.getEclipseShadowCountForLight(lightIndex) == 0 && !props.hasRingShadowForLight(lightIndex);
+    if (unshadowed && props.lightModel != LightingModel::AtmosphereModel)
+    {
+        // Away from either horizon, bound the slant depth by the vertical
+        // column divided by the smaller cosine. Merge low-order samples
+        // toward the optical midpoint only below unit optical depth.
+        source += R"glsl(
+    float incidence = min(solarMu, dot(nposition, eyeDir));
+    float cutoff = max(0.25, max(vertical.r, max(vertical.g, vertical.b)));
+    float thin = atmosphereSegmentCount <= 3 ? smoothstep(cutoff, 1.5 * cutoff, incidence) : 0.0;
+)glsl";
+    }
+    else
+        source += "    const float thin = 0.0;\n";
+    // As the planet's shadow rises through the lower half of the shell,
+    // distribute samples farther up the ray. Dense air retains t^3 spacing.
+    source += fmt::format("    float solarElevation = dot(atmEnter, {});\n", LightProperty(lightIndex, "direction"));
+    // Inward rays concentrate samples near the surface or, for a dense grazing path,
+    // nearer the middle. The minimum inward slope is 1/2 - inward^2/6.
+    source += R"glsl(
+    float thick = min(1.0, vertical.g);
+    float inward = 1.5 * mix(1.0, max(0.0, dot(nposition, eyeDir)), thick);
+    float twilight = sqrt(shell * atmosphereRadius.z);
+    float day = (1.0 - thick) * smoothstep(-twilight, 0.0, solarElevation);
+    vec2 spacing = bias * (bias > 0.0 ? vec2(1.0 + inward, -2.0) : vec2(1.0 - 0.5 * day, thick + 2.0 * day));
+    float originProjection = viewStartProjection;
+    float sampleOrigin = mix(originProjection, exitProjection, thin);
+    float tangentSun = solarElevation + originProjection * cosTheta;
+    int steps = thin == 1.0 ? 1 : atmosphereSegmentCount;
+)glsl";
+    if (unshadowed && props.lightModel == LightingModel::AtmosphereModel)
+    {
+        // In dense air, merge the last two outward intervals. Place the
+        // split near the geometric mean of scale height and mean free path,
+        // increasing the distance with the fourth root of the slant factor.
+        // Retain the full path resolution for high layers lit at twilight.
+        source += R"glsl(
+    float altitude = max(0.0, viewStartRadius - atmosphereRadius.z);
+    float depthAtEye = vertical.g * exp(-altitude * inverseHeight);
+    float dense = atmosphereSegmentCount == 3 ? smoothstep(2.0, 4.0, -bias * depthAtEye)
+                                             * smoothstep(-1.5 * twilight, -twilight, solarElevation) : 0.0;
+    float path = shell / max(shell, distAtm);
+    float split = min(1.0, sqrt(1.5 * path * sqrt(path) / max(1.0, depthAtEye)) / (shell * inverseHeight));
+    if (dense == 1.0)
+        steps = 2;
+)glsl";
+    }
+    else
+        source += "    const float dense = 0.0;\n    const float split = 0.0;\n";
+    source += R"glsl(
+    for (int i = 0; i < steps; ++i)
+    {
+        float t = float(i + 1) * inverseSegmentCount;
+        float next = t + (spacing.x + spacing.y * t) * t * (1.0 - t);
+        next = mix(next, i == 0 ? split : 1.0, dense);
+        float viewEndProjection = mix(sampleOrigin, exitProjection, next);
+        float viewEndRadius = sqrt(impactSq + viewEndProjection * viewEndProjection);
+        float viewEndMu = viewEndProjection / viewEndRadius;
+)glsl";
+    source += fmt::format(R"glsl(
+        {0} viewEndColumn = chapmanToSpace(viewEndRadius, abs(viewEndMu));
+        {0} depth = viewStartProjection < 0.0 && viewEndProjection > 0.0
+            ? max(chord - cachedViewColumn - viewEndColumn, 0.0)
+            : abs(cachedViewColumn - viewEndColumn);
+        cachedViewColumn = viewEndColumn;
+)glsl", columnType);
+    if (props.separateRayleighMieScaleHeights)
+        source += R"glsl(
+        vec3 tau = mieExtinctionCoeff * depth.x + rayleighExtinctionCoeff * depth.y;
+        vec3 scatterDepth = mieCoeff * depth.x + rayleighCoeff * depth.y;
+)glsl";
+    else
+        source += R"glsl(
+        vec3 tau = extinctionCoeff * depth;
+        vec3 scatterDepth = (mieCoeff + rayleighCoeff) * depth;
+)glsl";
+    // Approximate the centroid of exp(-a*x) on [0,1] without cancellation
+    // in 1/a - 1/expm1(a). Match 1/2 - a/12 near zero and 1/a at depth.
+    // For a thin exponential column the median lies ln(2) scale heights
+    // above its dense end. Scale the slope by 1/ln(2) in that limit.
+    source += R"glsl(
+        float a = tau.g + (viewEndRadius - viewStartRadius) * inverseHeight * mix(1.0, 1.442695, thin);
+        a *= 1.0 + dense / 3.0;
+        float sampleFraction = 0.5 - 0.5 * a / (2.0 + sqrt(16.0 + a * a));
+        float sampleProjection = mix(viewStartProjection, viewEndProjection, sampleFraction);
+        rq = tangentSun - sampleProjection * cosTheta;
+        float sampleRadiusSq = impactSq + sampleProjection * sampleProjection;
+        float sunVisibility = 1.0;
+)glsl";
+    if (!unshadowed)
+        source += "        vec3 atmSamplePointSun = atmEnter + (sampleProjection - originProjection) * viewDirection;\n";
+    source += AtmosphereShadows(props, lightIndex);
+    // Hillaire eq. 10: direct and diffuse sources share the analytic
+    // integral. Planetary occlusion is already included in Psi_ms.
+    source += R"glsl(
+        float localRadius = sqrt(sampleRadiusSq);
+        float localMu = rq / localRadius;
+        vec2 uv = atmosphereUV(localRadius, localMu);
+        vec4 psi = diffuseTransfer(uv);
+        vec3 tr = exp(-tau);
+        // The linear thin limit is a lower bound for the full integral.
+        vec3 integral = max(1.0 - 0.5 * tau, (1.0 - tr) / max(tau, vec3(1.0e-3)));
+        vec3 weight = sunVisibility * transmission * integral;
+        transmission *= tr;
+        indirectLight += psi.rgb * mix(1.0, phMie, psi.a) * scatterDepth * weight;
+        vec3 direct = transmittanceToSun(localRadius, localMu) * weight;
+)glsl";
+    source += props.separateRayleighMieScaleHeights
+        ? "        mieScatteredLight += direct * depth.x;\n"
+          "        rayleighScatteredLight += direct * depth.y;\n"
+        : "        scatteredLight += direct * depth;\n";
+    source += R"glsl(
+        viewStartRadius = viewEndRadius;
+        viewStartProjection = viewEndProjection;
+    }
+)glsl";
+    source += dualSource
+        ? "    vec3 ex = truncated ? fullTransmission : transmission;\n"
+        : "    vec3 ex = transmission;\n";
+    return source;
+}
+
+
+std::string
+SingleScatteringIntegral(const ShaderProperties& props, unsigned int lightIndex)
 {
     std::string source;
     std::string_view columnType = props.separateRayleighMieScaleHeights ? "vec2"sv : "float"sv;
 
-    source += "{\n";
-    // Compute the intersection of the view direction and the cloud layer (currently assumed to be a sphere)
-    source += "    float rq = dot(eyePosition, eyeDir);\n";
-    source += "    float qq = dot(eyePosition, eyePosition) - atmosphereRadius.y;\n";
-    source += "    float d = sqrt(max(rq * rq - qq, 0.0));\n";
-    source += "    vec3 atmEnter = eyePosition + min(0.0, (-rq + d)) * eyeDir;\n";
-    source += "    vec3 atmLeave = nposition;\n";
-
-    source += "    float distAtm = length(atmEnter - atmLeave);\n";
-    source += "    vec3 viewDirection = -eyeDir;\n";
-    source += "    float inverseSegmentCount = 1.0 / float(atmosphereSegmentCount);\n";
     source += "    vec3 atmStep = (atmLeave - atmEnter) * inverseSegmentCount;\n";
     source += "    float stepLength = distAtm * inverseSegmentCount;\n";
     source += "    vec3 segmentStart = atmEnter;\n";
     source += "    float odAtm = 0.0;\n";
     if (props.separateRayleighMieScaleHeights)
-    {
         source += "    float rayleighOdAtm = 0.0;\n";
-        source += "    vec3 mieScatteredLight = vec3(0.0);\n";
-        source += "    vec3 rayleighScatteredLight = vec3(0.0);\n";
-    }
-    else
-    {
-        source += "    vec3 scatteredLight = vec3(0.0);\n";
-    }
     source += "    float planetRadiusSq = atmosphereRadius.z * atmosphereRadius.z;\n";
     source += "    float shadowAngularWidth = min(0.2, sqrt(2.0 / (atmosphereRadius.z * mieH)));\n";
     source += "    float shadowWidth = (atmosphereRadius.x + atmosphereRadius.z) * 0.5 * shadowAngularWidth;\n";
     source += "    float atmosphereBoundaryGrazing = sqrt(1.5707963267948966 * atmosphereRadius.x * mieH);\n";
-    source += "    float viewStartRadiusSq = dot(segmentStart, segmentStart);\n";
-    source += "    float viewStartProjection = dot(segmentStart, viewDirection);\n";
     source += fmt::format("    {0} cachedViewColumn = {0}(0.0);\n", columnType);
     source += "    bool cachedViewInward = false;\n";
     source += "    bool viewColumnValid = false;\n";
-    source += "    float viewStartRadius = sqrt(viewStartRadiusSq);\n";
-    source += "    float viewStartMu = viewStartProjection / viewStartRadius;\n";
     if (props.separateRayleighMieScaleHeights)
     {
-        source += "    vec3 mieExtinctionCoeff;\n";
-        source += "    vec3 rayleighExtinctionCoeff;\n";
-        source += "    float mieBoundaryColumnScale;\n";
-        source += "    float rayleighBoundaryGrazing;\n";
-        source += "    float rayleighBoundaryColumnScale;\n";
-        source += "    mieExtinctionCoeff = max(vec3(mieCoeff), vec3(0.0));\n";
-        source += "    rayleighExtinctionCoeff = max(extinctionCoeff - mieExtinctionCoeff, vec3(0.0));\n";
         source += "    float mieBoundaryDensity = exp(min((atmosphereRadius.z - atmosphereRadius.x) * mieH, 0.0));\n";
-        source += "    mieBoundaryColumnScale = (mieBoundaryDensity / mieH) * atmosphereBoundaryGrazing;\n";
-        source += "    rayleighBoundaryGrazing = sqrt(1.5707963267948966 * atmosphereRadius.x * rayleighH);\n";
+        source += "    float mieBoundaryColumnScale = (mieBoundaryDensity / mieH) * atmosphereBoundaryGrazing;\n";
+        source += "    float rayleighBoundaryGrazing = sqrt(1.5707963267948966 * atmosphereRadius.x * rayleighH);\n";
         source += "    float rayleighBoundaryDensity = exp(min((atmosphereRadius.z - atmosphereRadius.x) * rayleighH, 0.0));\n";
-        source += "    rayleighBoundaryColumnScale = (rayleighBoundaryDensity / rayleighH) * rayleighBoundaryGrazing;\n";
+        source += "    float rayleighBoundaryColumnScale = (rayleighBoundaryDensity / rayleighH) * rayleighBoundaryGrazing;\n";
     }
     else
     {
         source += "    vec3 invExtinction = 1.0 / max(extinctionCoeff, vec3(1.0e-18));\n";
-    }
-    if (props.getEclipseShadowCountForLight(lightIndex) > 0)
-    {
-        source += "    float atmosphereShadow;\n";
-        source += "    vec2 atmosphereShadowCenter;\n";
-        source += "    float atmosphereShadowR;\n";
-    }
-    if (lightIndex == 0 && props.hasRingShadowForLight(0))
-    {
-        source += "    vec3 atmosphereRingShadowPosition;\n";
-        source += "    vec3 atmosphereRingShadowProjection;\n";
-        source += "    float atmosphereRingShadowTexCoord;\n";
     }
     source += "    for (int i = 0; i < atmosphereSegmentCount; ++i)\n";
     source += "    {\n";
@@ -948,9 +1262,10 @@ AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
     source += "        if (viewColumnValid && viewInward == cachedViewInward)\n";
     source += "            viewStartColumn = cachedViewColumn;\n";
     source += "        else\n";
-    source += "            viewStartColumn = chapmanToSpace(viewStartRadius, viewInward ? -viewStartMu : viewStartMu);\n";
-    source += fmt::format("        {} viewEndColumn = chapmanToSpace(viewEndRadius, "
-                          "viewInward ? -viewEndMu : viewEndMu);\n", columnType);
+    auto viewColumn = usesAtmosphericLighting(props) ? "viewColumnToSpace" : "chapmanToSpace";
+    source += fmt::format("            viewStartColumn = {}(viewStartRadius, viewInward ? -viewStartMu : viewStartMu);\n", viewColumn);
+    source += fmt::format("        {} viewEndColumn = {}(viewEndRadius, "
+                          "viewInward ? -viewEndMu : viewEndMu);\n", columnType, viewColumn);
     source += fmt::format("        {} viewSegmentDepth = max(viewInward ? "
                           "viewEndColumn - viewStartColumn : viewStartColumn - viewEndColumn, 0.0);\n",
                           columnType);
@@ -967,37 +1282,14 @@ AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
     source += "        vec3 atmSamplePointSun = segmentStart + atmStep * 0.5;\n";
     source += "        rq = dot(atmSamplePointSun, " + LightProperty(lightIndex, "direction") + ");\n";
     source += "        float sampleRadiusSq = dot(atmSamplePointSun, atmSamplePointSun);\n";
-    source += "        float horizonDistance = sqrt(max(0.0, sampleRadiusSq - planetRadiusSq));\n";
-    source += "        float sunVisibility = smoothstep(-shadowWidth, shadowWidth, rq + horizonDistance);\n";
-    if (props.getEclipseShadowCountForLight(lightIndex) > 0)
+    if (usesAtmosphericLighting(props))
+        source += "        float sunVisibility = solarVisibility(sampleRadiusSq, rq, shadowWidth);\n";
+    else
     {
-        source += "        atmosphereShadow = sunVisibility;\n";
-        for (unsigned int i = 0; i < props.getEclipseShadowCountForLight(lightIndex); ++i)
-        {
-            source += Shadow(lightIndex,
-                             i,
-                             "atmSamplePointSun"sv,
-                             "atmosphereShadow"sv,
-                             "atmosphereShadowCenter"sv,
-                             "atmosphereShadowR"sv);
-        }
-        source += "        sunVisibility = atmosphereShadow;\n";
+        source += "        float horizonDistance = sqrt(max(0.0, sampleRadiusSq - planetRadiusSq));\n";
+        source += "        float sunVisibility = smoothstep(-shadowWidth, shadowWidth, rq + horizonDistance);\n";
     }
-    if (lightIndex == 0 && props.hasRingShadowForLight(0))
-    {
-        source += "        atmosphereRingShadowPosition = atmSamplePointSun * ringScale;\n";
-        source += "        float atmosphereRingPlaneDistance = -(dot(atmosphereRingShadowPosition, ringPlane.xyz) + ringPlane.w);\n";
-        source += "        float atmosphereRingShadowDistance = atmosphereRingPlaneDistance / dot("
-                  + LightProperty(lightIndex, "direction") + ", ringPlane.xyz);\n";
-        source += "        if (atmosphereRingShadowDistance >= 0.0)\n";
-        source += "        {\n";
-        source += "            atmosphereRingShadowProjection = atmosphereRingShadowPosition + "
-                  + LightProperty(lightIndex, "direction") + " * atmosphereRingShadowDistance;\n";
-        source += "            atmosphereRingShadowTexCoord = (length(atmosphereRingShadowProjection - ringCenter) - ringRadius) * ringWidth;\n";
-        source += "            if (atmosphereRingShadowTexCoord >= 0.0 && atmosphereRingShadowTexCoord <= 1.0)\n";
-        source += "                sunVisibility *= 1.0 - textureLod(ringTex, vec2(atmosphereRingShadowTexCoord, 0.0), ringShadowLOD0).a;\n";
-        source += "        }\n";
-    }
+    source += AtmosphereShadows(props, lightIndex);
     source += "        if (sunVisibility > 0.0)\n";
     source += "        {\n";
     source += "            qq = sampleRadiusSq - atmosphereRadius.y;\n";
@@ -1005,7 +1297,8 @@ AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
     source += "            float sampleRadius = sqrt(sampleRadiusSq);\n";
     source += "            float sampleMu = rq / sampleRadius;\n";
     source += "            float boundaryMu = d / atmosphereRadius.x;\n";
-    source += fmt::format("            {} sunColumn = chapmanToSpace(sampleRadius, sampleMu);\n", columnType);
+    source += fmt::format("            {} sunColumn = {}(sampleRadius, sampleMu);\n", columnType,
+                          usesAtmosphericLighting(props) ? "solarColumn" : "chapmanToSpace");
     source += "            float odSun;\n";
     source += props.separateRayleighMieScaleHeights
         ? SeparateAtmosphereScatteringAccumulation()
@@ -1023,21 +1316,70 @@ AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
     source += props.separateRayleighMieScaleHeights
         ? "    vec3 ex = exp(-mieExtinctionCoeff * odAtm - rayleighExtinctionCoeff * rayleighOdAtm);\n"
         : "    vec3 ex = exp(-extinctionCoeff * odAtm);\n";
+    return source;
+}
+
+
+std::string
+AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
+{
+    std::string source = R"glsl({
+    float rq = dot(eyePosition, eyeDir);
+    float qq = dot(eyePosition, eyePosition) - atmosphereRadius.y;
+    float d = sqrt(max(rq * rq - qq, 0.0));
+    vec3 atmEnter = eyePosition + min(0.0, (-rq + d)) * eyeDir;
+)glsl";
+    source += usesDisplacedAtmosphere(props)
+        ? "    vec3 atmLeave = atmospherePosition;\n"
+        : "    vec3 atmLeave = nposition;\n";
+    if (usesDisplacedAtmosphere(props) ||
+        (usesAtmosphericLighting(props) && props.effects == LightingEffects::CloudLighting))
+    {
+        // A peak or cloud above the shell can be in front of the air or beyond its far edge.
+        source += R"glsl(
+    if (dot(atmLeave, atmLeave) > atmosphereRadius.y)
+        atmLeave = dot(atmLeave, eyeDir) >= 0.0 ? atmEnter : eyePosition - max(0.0, rq + d) * eyeDir;
+)glsl";
+    }
+    source += R"glsl(
+    float distAtm = length(atmEnter - atmLeave);
+    vec3 viewDirection = -eyeDir;
+    float inverseSegmentCount = 1.0 / float(atmosphereSegmentCount);
+    float viewStartRadiusSq = dot(atmEnter, atmEnter);
+    float viewStartProjection = dot(atmEnter, viewDirection);
+    float viewStartRadius = sqrt(viewStartRadiusSq);
+    float viewStartMu = viewStartProjection / viewStartRadius;
+)glsl";
+    if (props.separateRayleighMieScaleHeights)
+    {
+        source += "    vec3 mieScatteredLight = vec3(0.0);\n";
+        source += "    vec3 rayleighScatteredLight = vec3(0.0);\n";
+        source += "    vec3 mieExtinctionCoeff = max(mieExtinction, vec3(0.0));\n";
+        source += "    vec3 rayleighExtinctionCoeff = max(extinctionCoeff - mieExtinctionCoeff, vec3(0.0));\n";
+    }
+    else
+        source += "    vec3 scatteredLight = vec3(0.0);\n";
+
     source += "    vec3 lightColor = " + LightProperty(lightIndex, "color") + ";\n";
     source += "    float cosTheta = dot(eyeDir, " + LightProperty(lightIndex, "direction") + ");\n";
     source += ScatteringPhaseFunctions(props);
+    source += props.multipleScattering
+        ? MultipleScatteringIntegral(props, lightIndex)
+        : SingleScatteringIntegral(props, lightIndex);
     source += props.separateRayleighMieScaleHeights
         ? "    vec3 integratedLight = lightColor * (phRayleigh * rayleighCoeff * rayleighScatteredLight + phMie * mieCoeff * mieScatteredLight);\n"
         : "    vec3 integratedLight = (phRayleigh * rayleighCoeff + phMie * mieCoeff) * lightColor * scatteredLight;\n";
+    // The phase functions integrate to 4*pi; lightColor is irradiance/pi.
+    if (props.multipleScattering)
+        source += "    integratedLight = 0.25 * (integratedLight + lightColor * indirectLight);\n";
+    else if (util::is_set(props.texUsage, TexUsage::ScatteringFallback))
+        source += "    integratedLight *= 0.25;\n";
     source += "    scatterEx = ex;\n";
 
     if (props.lightModel == LightingModel::AtmosphereModel)
         source += "    " + ScatteredColor(lightIndex) + " = integratedLight;\n";
     else
         source += "    scatterColor = integratedLight;\n";
-
-    // Optional exposure control
-    //source += "    1.0 - (scatterIn * exp(-5.0 * max(scatterIn.x, max(scatterIn.y, scatterIn.z))));\n";
 
     source += "}\n";
 
@@ -1059,16 +1401,16 @@ AtmosphericTransmission(const ShaderProperties& props)
     float leaveRadius = max(length(nposition), 1.0e-6);
 )glsl";
     source += fmt::format(R"glsl(
-    {0} enterColumn = chapmanToSpace(enterRadius,
+    {0} enterColumn = {1}(enterRadius,
                                        dot(atmEnter, viewDirection) / enterRadius);
-    {0} leaveColumn = chapmanToSpace(leaveRadius,
+    {0} leaveColumn = {1}(leaveRadius,
                                        dot(nposition, viewDirection) / leaveRadius);
     {0} opticalDepth = max(enterColumn - leaveColumn, 0.0);
-)glsl", columnType);
+)glsl", columnType, usesAtmosphericLighting(props) ? "viewColumnToSpace" : "chapmanToSpace");
     if (props.separateRayleighMieScaleHeights)
     {
         source += R"glsl(
-        vec3 mieExtinctionCoeff = max(vec3(mieCoeff), vec3(0.0));
+        vec3 mieExtinctionCoeff = max(mieExtinction, vec3(0.0));
         vec3 rayleighExtinctionCoeff = max(extinctionCoeff - mieExtinctionCoeff, vec3(0.0));
         scatterEx = exp(-mieExtinctionCoeff * opticalDepth.x -
                         rayleighExtinctionCoeff * opticalDepth.y);
@@ -1089,9 +1431,19 @@ ScatteringConstantDeclarations(const ShaderProperties& props)
     std::string source;
 
     source += DeclareUniform("atmosphereRadius", Shader_Vector3);
+    if (usesAtmosphericLighting(props))
+        source += DeclareUniform("solidRadius", Shader_Float);
+    if (util::is_set(props.texUsage, TexUsage::MeshScattering))
+        source += DeclareUniform("modelUnitsPerRadius", Shader_Float);
+    if (usesDisplacedAtmosphere(props))
+        source += DeclareUniform("hasAtmosphereShell", Shader_Integer);
     source += DeclareUniform("atmosphereSegmentCount", Shader_Integer);
     source += DeclareUniform("atmosphereExtinctionThreshold", Shader_Float);
-    source += DeclareUniform("mieCoeff", Shader_Float);
+    source += DeclareUniform("mieCoeff", Shader_Vector3);
+    if (props.separateRayleighMieScaleHeights)
+        source += DeclareUniform("mieExtinction", Shader_Vector3);
+    if (props.multipleScattering)
+        source += "uniform highp sampler2D multipleScatteringTex;\n";
     source += DeclareUniform("mieH", Shader_Float);
     source += DeclareUniform("mieK", Shader_Float);
     source += DeclareUniform("rayleighCoeff", Shader_Vector3);
@@ -1099,6 +1451,74 @@ ScatteringConstantDeclarations(const ShaderProperties& props)
         source += DeclareUniform("rayleighH", Shader_Float);
     source += DeclareUniform("extinctionCoeff", Shader_Vector3);
     source += ChapmanOpticalDepth(props);
+    if (props.multipleScattering)
+    {
+        source += fmt::format("const float diffuseSize = {}.0;\n", celestia::engine::ScatterLutSize);
+        source += R"glsl(
+vec2 atmosphereUV(float r, float mu)
+{
+    float h = (r - atmosphereRadius.z) / (atmosphereRadius.x - atmosphereRadius.z);
+    return vec2(0.5 + 0.5 * sign(mu) * sqrt(abs(mu)), sqrt(clamp(h, 0.0, 1.0)));
+}
+
+vec3 groundIrradiance(float u)
+{
+    vec2 size = vec2(textureSize(multipleScatteringTex, 0));
+    vec2 pixel = vec2(u * (diffuseSize - 1.0) + 0.5, size.y - 0.5);
+    return textureLod(multipleScatteringTex, pixel / size, 0.0).rgb;
+}
+
+vec4 diffuseTransfer(vec2 uv)
+{
+    vec2 size = vec2(textureSize(multipleScatteringTex, 0));
+    vec2 pixel = uv * (diffuseSize - 1.0) + vec2(0.5, size.x + 0.5);
+    return textureLod(multipleScatteringTex, pixel / size, 0.0);
+}
+
+vec3 lookupSolarTransmission(vec2 uv)
+{
+    vec2 size = vec2(textureSize(multipleScatteringTex, 0));
+    return textureLod(multipleScatteringTex, (uv * (size.x - 1.0) + 0.5) / size, 0.0).rgb;
+}
+)glsl";
+    }
+    if (usesSolarLutOnly(props))
+    {
+        source += R"glsl(
+vec3 transmittanceToSun(float r, float mu)
+{
+    return lookupSolarTransmission(atmosphereUV(r, mu));
+}
+)glsl";
+    }
+    else if (props.multipleScattering || (usesAtmosphericLighting(props) && props.lightModel != LightingModel::AtmosphereModel))
+    {
+        source += R"glsl(
+vec3 transmittanceToSun(float r, float mu)
+{
+    float width = 0.5 * (atmosphereRadius.x + atmosphereRadius.z) * min(0.2, sqrt(2.0 / (atmosphereRadius.z * mieH)));
+)glsl";
+        // The table includes the datum's shadow. With lower terrain, use it
+        // only where that shadow has not yet begun to attenuate sunlight.
+        if (props.multipleScattering)
+            source += R"glsl(
+    float base = atmosphereRadius.z;
+    if (r >= base && (solidRadius == base || r * mu + sqrt(max(0.0, r * r - base * base)) >= width))
+        return lookupSolarTransmission(atmosphereUV(r, mu));
+)glsl";
+        source += R"glsl(
+    float visibility = solarVisibility(r * r, r * mu, width);
+    if (visibility == 0.0)
+        return vec3(0.0);
+    float topMu = sqrt(max(0.0, atmosphereRadius.y - r * r * (1.0 - mu * mu))) / atmosphereRadius.x;
+)glsl";
+        source += props.separateRayleighMieScaleHeights ? "    vec2" : "    float";
+        source += " depth = max(solarColumn(r, mu) - chapmanToSpace(atmosphereRadius.x, topMu), 0.0);\n";
+        source += props.separateRayleighMieScaleHeights
+            ? "    return visibility * exp(-mieExtinction * depth.x - (extinctionCoeff - mieExtinction) * depth.y);\n"
+            : "    return visibility * exp(-extinctionCoeff * depth);\n";
+        source += "}\n";
+    }
 
     return source;
 }
@@ -1786,7 +2206,14 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "vec3 N = normalize(normal);\n";
 
-    if (props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows())
+    if (usesDisplacedAtmosphere(props))
+    {
+        source += util::is_set(props.texUsage, TexUsage::MeshScattering)
+            ? "vec3 atmospherePosition = position / modelUnitsPerRadius;\n"
+            : "vec3 atmospherePosition = position;\n";
+        source += "vec3 nposition = normalize(atmospherePosition);\n";
+    }
+    else if (props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows())
         source += "vec3 nposition = normalize(position);\n";
 
     if (props.lightModel != LightingModel::UnlitModel)
@@ -1818,8 +2245,10 @@ buildFragmentShader(const ShaderProperties& props)
     if (util::is_set(props.texUsage, TexUsage::NightTexture))
         source += "float totalLight = 0.0;\n";
 
-    if (props.isViewDependent() || props.hasScattering())
-            source += "vec3 eyeDir = normalize(eyePosition - nposition);\n";
+    if (usesDisplacedAtmosphere(props))
+        source += "vec3 eyeDir = normalize(eyePosition - atmospherePosition);\n";
+    else if (props.isViewDependent() || props.hasScattering())
+        source += "vec3 eyeDir = normalize(eyePosition - nposition);\n";
 
     if (props.usesTangentSpaceLighting())
     {
@@ -1925,13 +2354,13 @@ buildFragmentShader(const ShaderProperties& props)
                 source += ShadowsForLightSource(props, i);
 
             std::string illum(props.hasShadowsForLight(i) ? "l * shadow" : "l");
-            source += "diff.rgb += " + illum + " * " + LightProperty(i, "diffuse") + ";\n";
+            source += "diff.rgb += " + illum + " * " + SurfaceLight(i, "diffuse", props) + ";\n";
 
             if (props.hasSpecular())
             {
                 source += "H = normalize(eyeDir_tan + " + LightDir_tan(i) + ");\n";
                 source += "NH = max(0.0, dot(n, H));\n";
-                source += "spec.rgb += " + illum + " * pow(NH, shininess) * " + LightProperty(i, "specular") + ";\n";
+                source += "spec.rgb += " + illum + " * pow(NH, shininess) * " + SurfaceLight(i, "specular", props) + ";\n";
             }
         }
     }
@@ -1947,9 +2376,9 @@ buildFragmentShader(const ShaderProperties& props)
                 source += ShadowsForLightSource(props, i);
 
             std::string illum(props.hasShadowsForLight(i) ? "shadow" : SeparateDiffuse(i));
-            source += "diff.rgb += " + illum + " * " + LightProperty(i, "diffuse") + ";\n";
+            source += "diff.rgb += " + illum + " * " + SurfaceLight(i, "diffuse", props) + ";\n";
             source += "NH = max(0.0, dot(N, normalize(" + LightProperty(i, "halfVector") + ")));\n";
-            source += "spec.rgb += " + illum + " * pow(NH, shininess) * " + LightProperty(i, "specular") + ";\n";
+            source += "spec.rgb += " + illum + " * pow(NH, shininess) * " + SurfaceLight(i, "specular", props) + ";\n";
             if (props.hasShadowMap() && i == 0)
                 source += ApplyShadow(true);
         }
@@ -1962,12 +2391,17 @@ buildFragmentShader(const ShaderProperties& props)
         for (unsigned i = 0; i < props.nLights; i++)
         {
             source += ShadowsForLightSource(props, i);
-            source += "diff.rgb += shadow * " + LightProperty(i, "diffuse") + ";\n";
+            source += "diff.rgb += shadow * " + SurfaceLight(i, "diffuse", props) + ";\n";
 
             if (props.hasShadowMap() && i == 0)
                 source += ApplyShadow(false);
         }
     }
+
+    // Mesh shadow maps occlude direct light, not the diffuse sky.
+    if (props.multipleScattering && props.effects != LightingEffects::CloudLighting &&
+        props.lightModel != LightingModel::UnlitModel && props.nLights > 0)
+        source += "diff.rgb += skyLight;\n";
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {
@@ -2040,10 +2474,19 @@ buildFragmentShader(const ShaderProperties& props)
     // Include the effect of atmospheric scattering.
     if (props.hasScattering())
     {
+        bool cloud = props.effects == LightingEffects::CloudLighting && usesAtmosphericLighting(props);
+        bool displaced = usesDisplacedAtmosphere(props);
+        if (cloud)
+            source += "if (atmosphereRadius.x > 1.0 || dot(eyePosition, eyePosition) < 1.0) {\n";
+        else if (displaced)
+            // For geometry beyond the far boundary the depth-tested shell owns the full ray.
+            source += "if (hasAtmosphereShell == 0 || dot(atmospherePosition, atmospherePosition) <= atmosphereRadius.y) {\n";
         source += DeclareLocal("scatterEx", Shader_Vector3);
         source += DeclareLocal("scatterColor", Shader_Vector3);
         source += AtmosphericEffects(props, 0);
         source += "fragColor.rgb = fragColor.rgb * scatterEx + scatterColor;\n";
+        if (cloud || displaced)
+            source += "}\n";
     }
 
     // Limb darkening
@@ -2984,6 +3427,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.fishEyeOverride);
     boost::hash_combine(seed, props.lightModel);
     boost::hash_combine(seed, props.separateRayleighMieScaleHeights);
+    boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
     return seed;
 }
@@ -3262,13 +3706,17 @@ CelestiaGLProgram::initCommonParameters()
 void
 CelestiaGLProgram::initAtmosphereParameters()
 {
-    mieCoeff = floatParam("mieCoeff");
+    mieCoeff = vec3Param("mieCoeff");
+    mieExtinction = vec3Param("mieExtinction");
     mieScaleHeight = floatParam("mieH");
     miePhaseAsymmetry = floatParam("mieK");
     rayleighCoeff = vec3Param("rayleighCoeff");
     if (props.separateRayleighMieScaleHeights)
         rayleighScaleHeight = floatParam("rayleighH");
     atmosphereRadius = vec3Param("atmosphereRadius");
+    solidRadius = floatParam("solidRadius");
+    modelUnitsPerRadius = floatParam("modelUnitsPerRadius");
+    hasAtmosphereShell = intParam("hasAtmosphereShell");
     atmosphereSegmentCount = intParam("atmosphereSegmentCount");
     atmosphereExtinctionThreshold = floatParam("atmosphereExtinctionThreshold");
     extinctionCoeff = vec3Param("extinctionCoeff");
@@ -3458,6 +3906,13 @@ CelestiaGLProgram::initSamplers()
     {
         if (GLint slot = glGetUniformLocation(program.getID(), "shadowMapTex0"); slot != -1)
             glUniform1i(slot, nSamplers);
+        nSamplers++;
+    }
+    if (props.multipleScattering)
+    {
+        // Terrain reserves units 8 and 9 for its base and detail height maps.
+        scatterUnit = util::is_set(props.texUsage, TexUsage::Terrain) ? 10u : nSamplers;
+        glUniform1i(glGetUniformLocation(program.getID(), "multipleScatteringTex"), scatterUnit);
     }
 }
 
@@ -3623,22 +4078,39 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
                                            float objRadius,
                                            float skySphereRadius,
                                            unsigned int segmentCount,
-                                           float extinctionThreshold)
+                                           float extinctionThreshold,
+                                           GLuint scatteringTexture,
+                                           float terrainInnerRadius)
 {
-    float sourceMieCoeff = props.separateRayleighMieScaleHeights
-        ? atmosphere.mieCoeff : atmosphere.getLegacyMieCoeff();
     float sourceMieScaleHeight = props.separateRayleighMieScaleHeights
         ? atmosphere.mieScaleHeight : atmosphere.getLegacyScaleHeight();
-    float tMieCoeff                  = sourceMieCoeff * objRadius;
+    const bool mergeHeights = !props.separateRayleighMieScaleHeights && atmosphere.hasValidScaleHeights();
+    auto scaledMie = [&](Eigen::Vector3f coeff) -> Eigen::Vector3f
+    {
+        if (mergeHeights)
+            coeff = coeff * atmosphere.mieScaleHeight / sourceMieScaleHeight;
+        return coeff * objRadius;
+    };
+    Eigen::Vector3f tMieCoeff = scaledMie(atmosphere.mieCoeff);
+    Eigen::Vector3f tMieExtinction = tMieCoeff + scaledMie(atmosphere.mieAbsorption);
     Eigen::Vector3f tRayleighCoeff   = atmosphere.rayleighCoeff * objRadius;
     Eigen::Vector3f tAbsorptionCoeff = atmosphere.absorptionCoeff * objRadius;
 
     float r = skySphereRadius / objRadius;
     atmosphereRadius = Eigen::Vector3f(r, r * r, atmPlanetRadius / objRadius);
+    if (usesAtmosphericLighting(props))
+        solidRadius = terrainInnerRadius * (atmPlanetRadius / objRadius);
     atmosphereSegmentCount = static_cast<int>(segmentCount);
     atmosphereExtinctionThreshold = extinctionThreshold;
 
     mieCoeff = tMieCoeff;
+    mieExtinction = tMieExtinction;
+    if (props.multipleScattering)
+    {
+        glActiveTexture(GL_TEXTURE0 + scatterUnit);
+        glBindTexture(GL_TEXTURE_2D, scatteringTexture);
+        glActiveTexture(GL_TEXTURE0);
+    }
     mieScaleHeight = objRadius / sourceMieScaleHeight;
 
     // The scattering shaders use the Schlick approximation to the
@@ -3646,14 +4118,14 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
     // to compute. Convert the HG asymmetry parameter to the Schlick
     // parameter.
     float g = atmosphere.miePhaseAsymmetry;
-    miePhaseAsymmetry = 1.55f * g - 0.55f * g * g * g;
+    miePhaseAsymmetry = atmosphere.multipleScattering ? celestia::engine::schlickParameter(g)
+                                                     : 1.55f * g - 0.55f * g * g * g;
 
     rayleighCoeff = tRayleighCoeff;
     if (props.separateRayleighMieScaleHeights)
         rayleighScaleHeight = objRadius / atmosphere.rayleighScaleHeight;
 
-    Eigen::Vector3f tScatterCoeffSum = tRayleighCoeff.array() + tMieCoeff;
-    extinctionCoeff = tScatterCoeffSum + tAbsorptionCoeff;
+    extinctionCoeff = tRayleighCoeff + tMieExtinction + tAbsorptionCoeff;
 }
 
 void

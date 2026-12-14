@@ -28,6 +28,10 @@ struct RenderInfo
     Texture* glossTex{ nullptr };
     Texture* overlayTex{ nullptr };
     celestia::engine::TerrainRenderer* terrain{ nullptr };
+    float planetRadius{ 1.0f };
+    float terrainInnerRadius{ 1.0f };
+    bool hasAtmosphereShell{ false };
+    bool isMesh{ false };
     Color color{ 1.0f, 1.0f, 1.0f };
     Color specularColor{ 0.0f, 0.0f, 0.0f };
     float specularPower{ 0.0f };

@@ -28,6 +28,7 @@
 #include "terrainrenderer.h"
 #include "geometry.h"
 #include "resourcesystem.h"
+#include "scatteringcache.h"
 #include "texmanager.h"
 #include "renderinfo.h"
 #include "renderglsl.h"
@@ -162,6 +163,20 @@ inline float inchesToMm(float in)
 inline float sizeFade(float screenSize, float minScreenSize, float opaqueScale)
 {
     return min(1.0f, (screenSize - minScreenSize) / (minScreenSize * (opaqueScale - 1)));
+}
+
+static bool
+usesMultipleScattering(const Atmosphere* atmosphere, RenderFlags flags)
+{
+    return atmosphere != nullptr && atmosphere->multipleScattering &&
+           util::is_set(flags, RenderFlags::ShowAtmospheres);
+}
+
+static bool
+hasVisibleAtmosphereShell(const Atmosphere& atmosphere, double altitude, float pixelSize)
+{
+    return atmosphere.height > 0.0f &&
+           (altitude <= 0.0 || static_cast<float>(atmosphere.height / (altitude * pixelSize)) > MinAtmosphereThicknessInPixels);
 }
 
 // A planet's atmosphere obscures its ring system when the atmosphere is
@@ -444,6 +459,7 @@ bool Renderer::init(int winWidth, int winHeight,
                     std::shared_ptr<const engine::TexturePaths> texturePaths,
                     std::shared_ptr<engine::ResourceSystem> resourceSystem)
 {
+    m_scatteringCache.reset();
     m_resourceSystem = std::move(resourceSystem);
     m_geometryManager = std::make_unique<RenderGeometryManager>(geometryManager, *m_resourceSystem);
     m_textureManager = std::make_unique<TextureManager>(texturePaths, resolution, *m_resourceSystem);
@@ -2433,14 +2449,14 @@ setupObjectLighting(const vector<LightSource>& suns,
 }
 
 
-void Renderer::renderObject(const Vector3f& pos,
-                            double distance,
-                            const Observer& observer,
-                            float nearPlaneDistance,
-                            float farPlaneDistance,
-                            const RenderProperties& obj,
-                            const LightingState& ls,
-                            const Matrices &m)
+float Renderer::renderObject(const Vector3f& pos,
+                             double distance,
+                             const Observer& observer,
+                             float nearPlaneDistance,
+                             float farPlaneDistance,
+                             const RenderProperties& obj,
+                             const LightingState& ls,
+                             const Matrices &m)
 {
     RenderInfo ri;
     double now = observer.getTime();
@@ -2494,14 +2510,13 @@ void Renderer::renderObject(const Vector3f& pos,
     // support.)
     float radius = obj.radius;
     Vector3f scaleFactors;
-    float ringsScaleFactor;
     float geometryScale;
     Matrix4f invMV;
     if (geometry == nullptr || geometry->isNormalized())
     {
         geometryScale = obj.radius;
         scaleFactors = obj.radius * obj.semiAxes;
-        ringsScaleFactor = obj.radius * obj.semiAxes.maxCoeff();
+        ri.planetRadius = scaleFactors.maxCoeff();
         ri.pointScale = 2.0f * obj.radius / pixelSize;
         // Compute the inverse model/view matrix
         Affine3f invModelView = Scaling(obj.semiAxes).inverse() *
@@ -2514,8 +2529,8 @@ void Renderer::renderObject(const Vector3f& pos,
     {
         geometryScale = obj.geometryScale;
         scaleFactors = Vector3f::Constant(geometryScale);
-        // Ring vertices are normalized by the body radius, not by MeshScale.
-        ringsScaleFactor = radius;
+        // Rings and atmosphere use the body radius, not MeshScale.
+        ri.planetRadius = radius;
         ri.pointScale = 2.0f * geometryScale / pixelSize;
         // Compute the inverse model/view matrix
         Affine3f invModelView = obj.orientation *
@@ -2538,7 +2553,7 @@ void Renderer::renderObject(const Vector3f& pos,
         distance <= obj.rings->innerRadius;
     if (showRings)
     {
-        ringsMV  = (*m.modelview) * (transform * Scaling(ringsScaleFactor)).matrix();
+        ringsMV  = (*m.modelview) * (transform * Scaling(ri.planetRadius)).matrix();
         ringsMVP = { m.projection, &ringsMV };
     }
 
@@ -2593,6 +2608,9 @@ void Renderer::renderObject(const Vector3f& pos,
         ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
     }
 
+    const bool multipleScattering = usesMultipleScattering(obj.atmosphere, renderFlags);
+    ri.hasAtmosphereShell = multipleScattering &&
+                            hasVisibleAtmosphereShell(*obj.atmosphere, distance - obj.radius, pixelSize);
     if (obj.terrainEye)
     {
         const Vector3f& eye = *obj.terrainEye;
@@ -2601,16 +2619,17 @@ void Renderer::renderObject(const Vector3f& pos,
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
         // A below-datum observer would see the back of the fallback sphere
         // while the height map is decoding. Use the lower envelope instead.
-        if (!ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f)
+        const bool lowerFallback = !ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f;
+        if (lowerFallback)
         {
             planetMV.leftCols<3>() *= inner;
             invMV.topRows<3>() /= inner;
             scaleFactors *= inner;
             ri.eyePos_obj /= inner;
-            insidePlanet = eye.squaredNorm() < inner * inner;
         }
-        else if (ri.terrain)
+        if (ri.terrain || lowerFallback)
         {
+            ri.terrainInnerRadius = std::min(inner, 1.0f);
             insidePlanet = eye.squaredNorm() < inner * inner;
         }
     }
@@ -2701,7 +2720,7 @@ void Renderer::renderObject(const Vector3f& pos,
                                 texOverride,
                                 ls,
                                 obj.atmosphere,
-                                geometryScale,
+                                multipleScattering ? scaleFactors : Vector3f::Constant(geometryScale),
                                 renderFlags,
                                 obj.orientation,
                                 astro::daysToSecs(now - astro::J2000),
@@ -2732,6 +2751,7 @@ void Renderer::renderObject(const Vector3f& pos,
                                     0.0f,
                                     nearPlaneDistance, farPlaneDistance);
     }
+    return ri.terrainInnerRadius;
 }
 
 
@@ -2759,21 +2779,8 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
     // If it's only one pixel thick, it can look quite unsightly
     // due to aliasing.  To avoid popping, we gradually fade in the
     // atmosphere as it grows from two to three pixels thick.
-    float fade;
-    float thicknessInPixels = 0.0f;
-    if (distance - radius > 0.0f)
-    {
-        thicknessInPixels = static_cast<float>(atmosphere->height /
-            ((distance - radius) * pixelSize));
-        fade = std::clamp(thicknessInPixels - MinAtmosphereThicknessInPixels, 0.0f, 1.0f);
-    }
-    else
-    {
-        fade = 1.0f;
-    }
-
-    if (fade > 0 && util::is_set(renderFlags, RenderFlags::ShowAtmospheres) && atmosphere->height > 0.0f &&
-        !insidePlanet)
+    if (!insidePlanet && util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
+        hasVisibleAtmosphereShell(*atmosphere, distance - radius, pixelSize))
     {
         // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
         // TODO: convert old style atmopshere parameters
@@ -2792,6 +2799,8 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
         {
             Eigen::Matrix4f modelView = math::rotate(getCameraOrientationf());
             Matrices mvp = { m.projection, &modelView };
+            float thicknessInPixels = distance > radius
+                ? static_cast<float>(atmosphere->height / ((distance - radius) * pixelSize)) : 0.0f;
             m_atmosphereRenderer->renderLegacy(
                 *atmosphere,
                 ls,
@@ -2808,13 +2817,19 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
     // If there's a cloud layer, we'll render it now.
     if (cloudTex != nullptr && !insidePlanet)
     {
-        float cloudScale = 1.0f + atmosphere->cloudHeight / radius;
+        const bool useAtmosphericLighting = usesMultipleScattering(atmosphere, renderFlags);
+        const float bodyRadius = scaleFactors.maxCoeff();
+        const float cloudScale = useAtmosphericLighting
+            ? (bodyRadius + atmosphere->cloudHeight) / bodyRadius
+            : 1.0f + atmosphere->cloudHeight / radius;
         Matrix4f cmv = math::scale(planetMV, cloudScale);
         Matrices mvp = { m.projection, &cmv };
 
         // If we're beneath the cloud level, render the interior of
         // the cloud sphere.
-        const bool insideCloudLayer = distance - radius < atmosphere->cloudHeight;
+        const bool insideCloudLayer = useAtmosphericLighting
+            ? (obj.orientation * pos).cwiseQuotient(scaleFactors).squaredNorm() < cloudScale * cloudScale
+            : distance - radius < atmosphere->cloudHeight;
         if (insideCloudLayer)
             glFrontFace(GL_CW);
 
@@ -2882,12 +2897,14 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     // Use optional to avoid unnecessary initialization if we load from the cache
     std::optional<LightingState> lsOpt;
     Quaterniond q;
+    RenderInfo ri;
     // Reuse the surface pass's lighting if it ran this frame; otherwise compute
     // it (the body disc may have been too small for renderPlanet to draw, e.g.
     // under the ScaledDiscStars star style).
     if (auto it = planetLightingCache.find(&body); it != planetLightingCache.end())
     {
         rp = it->second.rp;
+        ri.terrainInnerRadius = it->second.terrainInnerRadius;
         lsOpt = it->second.lights;
         q = it->second.q;
     }
@@ -2899,7 +2916,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     // At this point we know the optional is initialized, so the following is safe
     LightingState& ls = *lsOpt;
 
-    RenderInfo ri;
+    ri.isMesh = rp.geometry != engine::GeometryHandle::Invalid;
     ri.sunDir_eye = Vector3f::UnitY();
     ri.sunDir_obj = Vector3f::UnitY();
     ri.sunColor = Color::Black;
@@ -2930,7 +2947,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     }
     else
     {
-        scaleFactors = Vector3f::Constant(rp.geometryScale);
+        scaleFactors = Vector3f::Constant(usesMultipleScattering(atmosphere, renderFlags) ? radius : rp.geometryScale);
         Affine3f invModelView = rp.orientation *
                                 Translation3f(-pos / radius) *
                                 getCameraOrientationf().conjugate();
@@ -2945,7 +2962,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     ri.eyePos_obj = -(planetRotation * (pos.cwiseQuotient(scaleFactors)));
 
     bool insidePlanet =
-        rp.geometry == engine::GeometryHandle::Invalid &&
+        !ri.isMesh &&
         (scaleFactors.x() == scaleFactors.y() && scaleFactors.x() == scaleFactors.z()
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
@@ -3238,7 +3255,9 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
         else
         {
-            scaleFactors = Vector3f::Constant(rp.geometryScale);
+            // Raw meshes use body radii for atmospheric lighting and the observer distance clamp.
+            isNormalized = usesMultipleScattering(rp.atmosphere, renderFlags);
+            scaleFactors = Vector3f::Constant(isNormalized ? rp.radius : rp.geometryScale);
         }
 
         float shadowReceiverRadius = std::max(rp.radius, scaleFactors.maxCoeff());
@@ -3476,6 +3495,10 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
+        float terrainInnerRadius = renderObject(pos, distance, observer,
+                                               nearPlaneDistance, farPlaneDistance,
+                                               rp, lights, m);
+
         // Cache this lighting so the atmosphere entry can reuse it this frame;
         // only atmospheric bodies have such an entry. Copy the eclipse shadows
         // and re-point at the copies, since lights.shadows aliases the shared
@@ -3485,6 +3508,7 @@ void Renderer::renderPlanet(Body& body,
         {
             PlanetLightingCacheEntry& cache = planetLightingCache[&body];
             cache.rp = rp;
+            cache.terrainInnerRadius = terrainInnerRadius;
             cache.q = q;
             cache.lights = lights;
             for (unsigned int li = 0; li < lights.nLights; ++li)
@@ -3493,10 +3517,6 @@ void Renderer::renderPlanet(Body& body,
                 cache.lights.shadows[li] = &cache.eclipseShadows[li];
             }
         }
-
-        renderObject(pos, distance, observer,
-                     nearPlaneDistance, farPlaneDistance,
-                     rp, lights, m);
 
         if (bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
         {
@@ -5629,6 +5649,29 @@ Renderer::getAtmosphereShellHeight(const Atmosphere& atmosphere) const noexcept
     return getAtmosphereShellHeight(atmosphere.getLegacyScaleHeight());
 }
 
+GLuint
+Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere, float radius)
+{
+    GLuint texture = 0;
+    if (atmosphere.multipleScattering)
+    {
+        // Registering an unused cache would change the upload rotation for other resources.
+        if (!m_scatteringCache)
+            m_scatteringCache = std::make_unique<engine::ScatteringCache>(*m_resourceSystem);
+        auto result = m_scatteringCache->find(atmosphere, radius, getAtmosphereShellHeight(atmosphere));
+        if (!result)
+            return 0;
+        texture = *result;
+        if (texture == 0)
+            props.texUsage |= TexUsage::ScatteringFallback;
+    }
+
+    props.texUsage |= TexUsage::Scattering;
+    props.multipleScattering = texture != 0;
+    props.separateRayleighMieScaleHeights = getSeparateRayleighMieScaleHeights(atmosphere);
+    return texture;
+}
+
 void
 Renderer::setSeparateRayleighMieScaleHeights(bool enabled) noexcept
 {
@@ -5644,7 +5687,7 @@ Renderer::getSeparateRayleighMieScaleHeights() const noexcept
 bool
 Renderer::getSeparateRayleighMieScaleHeights(const Atmosphere& atmosphere) const noexcept
 {
-    return separateRayleighMieScaleHeights && atmosphere.hasValidScaleHeights();
+    return (separateRayleighMieScaleHeights || atmosphere.multipleScattering) && atmosphere.hasValidScaleHeights();
 }
 
 void Renderer::getViewport(int* x, int* y, int* w, int* h) const
@@ -6356,6 +6399,15 @@ Renderer::adjustMagnitudeInsideAtmosphere(float &faintestMag,
         float ellipDist = eyeVec.cwiseProduct(recipSemiAxes).norm() - 1.0f;
         if (ellipDist >= atmosphere->height / radius)
             continue;
+
+        if (atmosphere->multipleScattering)
+        {
+            // Match the shell's normalized axes without requesting a second texture.
+            const Vector3f axes = ri.body->getSemiAxes() * (1.0f / radius);
+            const float shellRadius = (radius * axes).maxCoeff();
+            if (!engine::ScatteringCache::validShell(shellRadius, getAtmosphereShellHeight(*atmosphere)))
+                continue;
+        }
 
         float density = std::min(1.0f, 1.0f - ellipDist / (atmosphere->height / radius));
 

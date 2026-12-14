@@ -122,7 +122,7 @@ public:
     void setLunarLambert(float);
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
     void setEmissiveScale(float scale) { emissiveScale = scale; }
-    void setAtmosphere(const Atmosphere*);
+    void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
     void setShadowMap(GLuint, GLuint, const Eigen::Matrix4f*);
 
 private:
@@ -130,8 +130,11 @@ private:
 
     const LightingState& lightingState;
     const Atmosphere* atmosphere{ nullptr };
+    GLuint scatteringTexture{ 0 };
     cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
     float objRadius;
+    float atmospherePlanetRadius{ 1.0f };
+    bool hasAtmosphereShell{ false };
     Eigen::Vector3f objScale;
     Eigen::Quaternionf objOrientation;
 
@@ -140,7 +143,7 @@ private:
     float textureCalibrationScale{ 1.0f };
     float emissiveScale{ 1.0f };
 
-    ShaderProperties shaderProps;
+    ShaderProperties modelShaderProps;
     const Eigen::Matrix4f *modelViewMatrix;
     const Eigen::Matrix4f *projectionMatrix;
     const Eigen::Matrix4f *lightMatrix { nullptr };

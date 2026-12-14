@@ -2502,8 +2502,10 @@ void CelestiaCore::draw()
     }
 
     // Render each view
+    resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
         draw(view);
+    resourceSystem->endViewGroup();
 
     if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
         renderer->setAutoCameraExposure(viewManager->activeView()->autoExposure->exposure());

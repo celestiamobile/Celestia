@@ -52,6 +52,7 @@ class CurvePlotVertexBuffer;
 class PointStarVertexBuffer;
 namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner; }
 namespace celestia::engine { class ResourceSystem; }
+namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
 class Observer;
 struct Surface;
@@ -257,6 +258,7 @@ class Renderer
     float getAtmosphereExtinctionThreshold() const noexcept;
     float getAtmosphereShellHeight(float scaleHeight) const noexcept;
     float getAtmosphereShellHeight(const Atmosphere&) const noexcept;
+    GLuint setupScattering(ShaderProperties&, const Atmosphere&, float radius);
     void setSeparateRayleighMieScaleHeights(bool) noexcept;
     bool getSeparateRayleighMieScaleHeights() const noexcept;
     bool getSeparateRayleighMieScaleHeights(const Atmosphere&) const noexcept;
@@ -557,14 +559,15 @@ class Renderer
 
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum);
 
-    void renderObject(const Eigen::Vector3f& pos,
-                      double distance,
-                      const Observer& observer,
-                      float nearPlaneDistance,
-                      float farPlaneDistance,
-                      const RenderProperties& obj,
-                      const LightingState&,
-                      const Matrices&);
+    // Returns the solid radius used by the surface, relative to the planet's datum.
+    float renderObject(const Eigen::Vector3f& pos,
+                       double distance,
+                       const Observer& observer,
+                       float nearPlaneDistance,
+                       float farPlaneDistance,
+                       const RenderProperties& obj,
+                       const LightingState&,
+                       const Matrices&);
 
     void renderAtmosphere(const Atmosphere* atmosphere,
                           const RenderInfo& ri,
@@ -883,6 +886,7 @@ class Renderer
     struct PlanetLightingCacheEntry
     {
         RenderProperties rp;
+        float terrainInnerRadius{ 1.0f };
         LightingState lights;
         Eigen::Quaterniond q;
         std::array<LightingState::EclipseShadowVector, MaxLights> eclipseShadows;
@@ -995,6 +999,7 @@ class Renderer
     std::shared_ptr<celestia::engine::ResourceSystem> m_resourceSystem;
     std::unique_ptr<celestia::engine::RenderGeometryManager> m_geometryManager;
     std::unique_ptr<celestia::engine::TextureManager> m_textureManager;
+    std::unique_ptr<celestia::engine::ScatteringCache> m_scatteringCache;
 
     // Location markers
  public:

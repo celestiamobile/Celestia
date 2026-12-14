@@ -72,6 +72,8 @@ set(CELENGINE_SOURCES
   meshmanager.h
   modelgeometry.cpp
   modelgeometry.h
+  multiscattering.cpp
+  multiscattering.h
   name.cpp
   name.h
   nebula.cpp
@@ -121,6 +123,8 @@ set(CELENGINE_SOURCES
   resourcesystem.h
   rotationmanager.cpp
   rotationmanager.h
+  scatteringcache.cpp
+  scatteringcache.h
   selection.cpp
   selection.h
   shadermanager.cpp
