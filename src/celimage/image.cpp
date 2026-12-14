@@ -412,7 +412,7 @@ bool Image::save(const std::filesystem::path &path, ContentType type) const
     switch (type)
     {
     case ContentType::PNG:
-        return SavePNGImage(path, *this);
+        return SavePNGImage(path, *this, false);
     case ContentType::JPEG:
         return SaveJPEGImage(path, *this);
     default:

@@ -27,6 +27,6 @@ std::unique_ptr<Image> LoadAVIFImage(const std::filesystem::path& filename);
 #endif
 
 bool SaveJPEGImage(const std::filesystem::path& filename, const Image& image);
-bool SavePNGImage(const std::filesystem::path& filename, const Image& image);
+bool SavePNGImage(const std::filesystem::path& filename, const Image& image, bool preserveAlpha);
 
 } // namespace celestia::engine

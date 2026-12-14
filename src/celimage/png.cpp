@@ -204,7 +204,8 @@ SavePNGImage(std::FILE* out,
              std::int32_t height,
              std::int32_t rowStride,
              const std::byte* pixels,
-             bool removeAlpha)
+             bool hasAlpha,
+             bool preserveAlpha)
 {
     png_structp pngPtr = nullptr;
     png_infop infoPtr = nullptr;
@@ -240,14 +241,14 @@ SavePNGImage(std::FILE* out,
                  static_cast<png_uint_32>(width),
                  static_cast<png_uint_32>(height),
                  8,
-                 PNG_COLOR_TYPE_RGB,
+                 hasAlpha && preserveAlpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB,
                  PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT,
                  PNG_FILTER_TYPE_DEFAULT);
 
     png_write_info(pngPtr, infoPtr);
 
-    if (removeAlpha)
+    if (hasAlpha && !preserveAlpha)
         png_set_filler(pngPtr, 0, PNG_FILLER_AFTER);
 
     // We do not use interlacing so we can just write the rows out in order
@@ -285,7 +286,7 @@ LoadPNGImage(const std::filesystem::path& filename)
     return img;
 }
 
-bool SavePNGImage(const std::filesystem::path& filename, const Image& image)
+bool SavePNGImage(const std::filesystem::path& filename, const Image& image, bool preserveAlpha)
 {
     if (auto format = image.getFormat();
         format != PixelFormat::RGB && format != PixelFormat::RGBA)
@@ -310,7 +311,8 @@ bool SavePNGImage(const std::filesystem::path& filename, const Image& image)
                                image.getHeight(),
                                image.getPitch(),
                                image.getPixels(),
-                               image.hasAlpha());
+                               image.hasAlpha(),
+                               preserveAlpha);
 
     std::fclose(out);
     return result;

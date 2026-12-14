@@ -72,6 +72,7 @@
 #include <celestia/progressnotifier.h>
 #include <celestia/textprintposition.h>
 #include <celestia/viewmanager.h>
+#include <celimage/imageformats.h>
 #include <celmath/geomutil.h>
 #include <celscript/legacy/execution.h>
 #include <celscript/legacy/cmdparser.h>
@@ -3954,10 +3955,33 @@ bool CelestiaCore::saveScreenShot(const std::filesystem::path& filename, Content
     std::array<int, 4> viewport;
     PixelFormat format;
     getCaptureInfo(viewport, format);
+    const bool transparent = renderer->getTransparentBackground();
+    if (transparent)
+        format = PixelFormat::RGBA;
     Image image(format, viewport[2], viewport[3]);
     if (!captureImage(image.getPixels(), viewport, format))
         return false;
 
+    if (transparent)
+    {
+        // Display conversion can produce RGB > alpha; clamp instead of wrapping.
+        for (int y = 0; y < viewport[3]; ++y)
+        {
+            auto* pixel = image.getPixelRow(y);
+            for (int x = 0; x < viewport[2]; ++x, pixel += 4)
+            {
+                const auto alpha = std::to_integer<unsigned int>(pixel[3]);
+                for (int channel = 0; channel < 3; ++channel)
+                {
+                    const auto color = std::to_integer<unsigned int>(pixel[channel]);
+                    pixel[channel] = static_cast<std::byte>(alpha == 0 ? 0 :
+                        std::min(255u, (color * 255u + alpha / 2) / alpha));
+                }
+            }
+        }
+        if (type == ContentType::PNG)
+            return SavePNGImage(filename, image, true);
+    }
     return image.save(filename, type);
 }
 
