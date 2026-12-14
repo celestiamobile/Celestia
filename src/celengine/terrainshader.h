@@ -14,6 +14,7 @@ layout(location = 0) in vec4 terrainPatch;
 uniform highp sampler2D heightMap;
 uniform highp sampler2D heightDetail;
 uniform vec4 heightTile;
+uniform float heightWindowFade;
 uniform mat4 heightWeights;
 uniform vec2 heightRange;
 uniform vec3 terrainAxes;
@@ -52,14 +53,15 @@ float elevation(vec2 uv, vec2 texel)
         vec2 coord = uv * vec2(2.0, 1.0) * heightTile.z;
         vec2 p = coord - floor(heightTile.xy);
         p.x = mod(p.x, 2.0 * heightTile.z);
-        // Keep the outer fade centered on the observer, not the tile grid.
-        // At a window shift both the incoming and outgoing strips are zero.
+        // Only rolling windows need an observer-centered fade. A fixed
+        // survey already fades at missing pages through detailWeight.
         vec2 offset = abs(p - fract(heightTile.xy) - 1.5);
         float edge = heightTile.z == 2.0 ? offset.y : max(offset.x, offset.y);
         // Longitudinal detail collapses to a point at the poles. Fade before
         // one entire tile projects to less than a grid cell in latitude.
         float width = sin(terrainPi * clamp(uv.y, 0.0, 1.0)) * heightTile.w;
-        float weight = detailWeight(p) * smoothstep(1.0, 16.0, width) * (1.0 - smoothstep(0.65, 1.0, edge));
+        float weight = detailWeight(p) * smoothstep(1.0, 16.0, width);
+        weight *= 1.0 - heightWindowFade * smoothstep(0.65, 1.0, edge);
         if (weight > 0.0)
             value = mix(value, textureLod(heightDetail, coord * 0.25, 0.0).r, weight);
     }

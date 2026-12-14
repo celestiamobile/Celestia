@@ -52,6 +52,9 @@ struct TerrainView
     float minAxis{ 1.0f };
     TerrainWindow detail{};
     int materialLevel{ 0 };
+    bool shadows{ false };
+
+    float horizonAngle(float eyeDistance) const;
 };
 
 struct TerrainPatch
@@ -70,13 +73,16 @@ public:
     static constexpr int MaxLevel = 17; // 512 samples per level-12 height tile
 
     const std::vector<TerrainPatch>& select(const TerrainView&);
+    void clearHistory() { previous.clear(); }
 
 private:
+    static constexpr int MaxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
     struct Node
     {
         int x, y, level;
         int children{ -1 };
         bool visible{ false };
+        std::int16_t previousChildren{ -1 };
     };
     struct Candidate
     {
@@ -90,6 +96,7 @@ private:
     bool split(const TerrainView&, int);
 
     std::vector<Node> nodes;
+    std::vector<std::int16_t> previous;
     std::vector<Candidate> queue;
     std::vector<TerrainPatch> visible;
     float eyeDistance;

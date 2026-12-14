@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
 #include <celmath/frustum.h>
@@ -119,6 +120,10 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
         error = 1.0e20f / (node.level + 1);
     if (error > 0.75f)
     {
+        // At the patch limit, avoid trading visible splits for nearly equal
+        // candidates. Only bias priority, never the refinement threshold.
+        if (node.previousChildren >= 0 && detail.valid() && node.level >= view.minLevel)
+            error *= std::numbers::sqrt2_v<float>;
         queue.push_back({error, index});
         std::push_heap(queue.begin(), queue.end());
     }
@@ -138,16 +143,27 @@ TerrainLOD::split(const TerrainView& view, int index)
         if (other >= 0 && nodes[other].level < node.level && !split(view, other))
             return false;
     }
-    constexpr int maxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
-    if (nodes.size() + 4 > maxNodes)
+    if (nodes.size() + 4 > MaxNodes)
         return false;
     nodes[index].children = static_cast<int>(nodes.size());
     for (int i = 0; i < 4; ++i)
     {
         nodes.push_back({node.x * 2 + i % 2, node.y * 2 + i / 2, node.level + 1});
+        if (node.previousChildren >= 0)
+            nodes.back().previousChildren = previous[node.previousChildren + i];
         evaluate(view, static_cast<int>(nodes.size()) - 1);
     }
     return true;
+}
+
+float
+TerrainView::horizonAngle(float eyeDistance) const
+{
+    // Allow for the chord of a root grid cell, including its diagonal.
+    const float opaque = (1.0f + std::min(0.0f, low / minAxis)) * 0.99f;
+    const float outer = 1.0f + std::max(0.0f, high / minAxis);
+    return eyeDistance <= opaque ? std::numbers::pi_v<float>
+        : std::acos(opaque / eyeDistance) + std::acos(opaque / outer);
 }
 
 const std::vector<TerrainPatch>&
@@ -157,13 +173,14 @@ TerrainLOD::select(const TerrainView& view)
     queue.clear();
     visible.clear();
     eyeDistance = view.eye.norm();
-    // Allow for the chord of a root grid cell, including its diagonal.
-    const float opaque = (1.0f + std::min(0.0f, view.low / view.minAxis)) * 0.99f;
-    const float outer = 1.0f + std::max(0.0f, view.high / view.minAxis);
-    horizon = eyeDistance <= opaque ? std::numbers::pi_v<float>
-        : std::acos(opaque / eyeDistance) + std::acos(opaque / outer);
+    horizon = view.horizonAngle(eyeDistance);
     nodes.push_back({0, 0, 0});
     nodes.push_back({1, 0, 0});
+    if (!previous.empty())
+    {
+        nodes[0].previousChildren = previous[0];
+        nodes[1].previousChildren = previous[1];
+    }
     evaluate(view, 0);
     evaluate(view, 1);
     while (!queue.empty())
@@ -173,6 +190,15 @@ TerrainLOD::select(const TerrainView& view)
         queue.pop_back();
         if (!split(view, index))
             break;
+    }
+    // Only the topology is needed to match patches on the next draw.
+    previous.clear();
+    if (view.detail.total.valid() && nodes.size() == MaxNodes)
+    {
+        static_assert(MaxNodes <= std::numeric_limits<std::int16_t>::max());
+        previous.reserve(nodes.size());
+        for (const auto& node : nodes)
+            previous.push_back(static_cast<std::int16_t>(node.children));
     }
     for (const Node& node : nodes)
     {

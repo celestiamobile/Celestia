@@ -52,7 +52,7 @@ terrainInnerRadius(const Surface& surface, const Eigen::Vector3f& scale)
 }
 
 TerrainRenderer*
-TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager,
+TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager, const Observer& observer,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
                          const Eigen::Vector3f& position, int viewportSpan)
 {
@@ -87,6 +87,11 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     }
     if (!renderer)
         renderer = std::make_unique<TerrainRenderer>();
+    // Different bodies can share the same height texture.
+    if (renderer->heightMap != map || renderer->historyObserver != &observer || renderer->historySurface != &surface)
+        renderer->lod.clearHistory();
+    renderer->historyObserver = &observer;
+    renderer->historySurface = &surface;
     renderer->heightMap = map;
     renderer->shadows = surface.heightMapShadows;
     renderer->eye = position;
@@ -163,17 +168,19 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         tiled |= texture.getUTileCount(levels[i]) > 1 || texture.getVTileCount(levels[i]) > 1;
     }
 
-    auto detail = heightMap->tiles ? heightMap->tiles->window(pixWidth, eye, viewportSpan) : TerrainWindow{};
+    TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
+                     minLevel, axes.minCoeff(), {}, maxLevel, shadows};
+    if (heightMap->tiles)
+        view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     glActiveTexture(GL_TEXTURE9);
-    if (detail.level > 0)
-        heightMap->tiles->bind(detail, program);
+    if (view.detail.level > 0)
+        heightMap->tiles->bind(view.detail, program);
     else
     {
         heightMap->bind();
         program.heightTile = Eigen::Vector4f::Zero();
     }
-    const auto& patches = lod.select({heightMap->bounds, frustum, eye, pixelSize, low, high,
-                                      minLevel, axes.minCoeff(), detail, maxLevel});
+    const auto& patches = lod.select(view);
     instances.clear();
     draws.clear();
     for (const auto& patch : patches)

@@ -14,6 +14,7 @@
 
 class Body;
 class CelestiaGLProgram;
+class Observer;
 struct RenderInfo;
 struct Surface;
 class Texture;
@@ -33,7 +34,7 @@ public:
     TerrainRenderer(const TerrainRenderer&) = delete;
     TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
-    static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&,
+    static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const Observer&,
                                     const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&);
@@ -49,6 +50,8 @@ private:
     std::vector<Instance> instances;
     GLuint vao{ 0 }, indices{ 0 }, buffer{ 0 };
     TerrainTexture* heightMap{ nullptr };
+    const Observer* historyObserver{ nullptr };
+    const Surface* historySurface{ nullptr };
     bool shadows{ false };
     Eigen::Vector3f eye, axes;
     int viewportSpan{};

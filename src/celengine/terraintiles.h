@@ -6,6 +6,7 @@
 #include <array>
 #include <future>
 #include <memory>
+#include <vector>
 
 #include "virtualtex.h"
 #include "terrainlod.h"
@@ -25,7 +26,7 @@ public:
     ~TerrainTiles() override;
     std::unique_ptr<Image> loadBase() const;
     bool attach(ResourceSystem&);
-    TerrainWindow window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpan) const;
+    TerrainWindow window(float pixWidth, const TerrainView&, int viewportSpan) const;
     void bind(TerrainWindow&, CelestiaGLProgram&);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
@@ -45,11 +46,20 @@ private:
     bool request(Slot&, int level, int x, int y);
 
     std::unique_ptr<VirtualTexture> texture;
+    struct Coverage
+    {
+        int left{}, right{}, top{}, bottom{ -1 };
+        int count{};
+        bool fits() const { return bottom >= 0 && right - left < 4 && bottom - top < 4; }
+        bool covers(const Coverage& coarse, int scale, int columns) const;
+    };
+    std::vector<Coverage> coverage;
     ResourceSystem* system{ nullptr };
     std::array<Slot, 16> slots;
     std::array<bool, 16> wanted{};
     std::array<std::uint8_t, 16> uploadOrder{};
     TerrainWindow requested;
+    int selectedLevel{ 0 };
     TerrainWindow displayed;
     Eigen::Matrix4f displayedWeights;
     int size;

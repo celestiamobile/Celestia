@@ -10,16 +10,52 @@
 #include <numbers>
 #include <utility>
 
+#include <celmath/frustum.h>
 #include <celutil/logger.h>
 #include "glsupport.h"
 #include "shadermanager.h"
 
 namespace celestia::engine
 {
+namespace
+{
+// The four tiles around the eye come first, even across the wrap.
+constexpr std::array TileOrder{5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15};
+}
+
 TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt) :
     texture(std::move(vt)),
+    coverage(texture->nResolutionLevels),
     size(texture->getWidth() / texture->getUTileCount(0))
 {
+    // A whole survey that fits the atlas needs no moving boundary. Unwrap
+    // longitude around the occupied interval so a survey can cross the seam.
+    auto visit = [&](auto& self, const VirtualTexture::TileQuadtreeNode& node, int depth, int x, int y) -> void
+    {
+        if (node.tile && depth > static_cast<int>(texture->baseSplit))
+        {
+            auto& bounds = coverage[depth];
+            if (bounds.bottom < 0)
+                bounds = {x, x, y, y, 1};
+            else if (bounds.fits())
+            {
+                ++bounds.count;
+                int cols = 2 << depth;
+                int dx = (x - bounds.left + cols) % cols;
+                if (cols > 4 && dx > cols / 2)
+                    bounds.left -= cols - dx;
+                else
+                    bounds.right = std::max(bounds.right, bounds.left + dx);
+                bounds.top = std::min(bounds.top, y);
+                bounds.bottom = std::max(bounds.bottom, y);
+            }
+        }
+        for (int i = 0; i < 4; ++i)
+            if (node.children[i])
+                self(self, *node.children[i], depth + 1, x * 2 + i % 2, y * 2 + i / 2);
+    };
+    for (int i = 0; i < 2; ++i)
+        visit(visit, texture->tileTree[i], 0, i, 0);
 }
 
 TerrainTiles::~TerrainTiles()
@@ -71,10 +107,48 @@ TerrainTiles::attach(ResourceSystem& resources)
     return true;
 }
 
-TerrainWindow
-TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpan) const
+bool
+TerrainTiles::Coverage::covers(const Coverage& coarse, int scale, int columns) const
+{
+    // A complete finer rectangle already supplies all of these parent tiles.
+    int offset = (coarse.left * scale - left + columns) % columns;
+    return count == (right - left + 1) * (bottom - top + 1) &&
+           offset + (coarse.right - coarse.left + 1) * scale <= right - left + 1 &&
+           top <= coarse.top * scale && bottom + 1 >= (coarse.bottom + 1) * scale;
+}
+
+static bool
+visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float top, float right, float bottom)
 {
     constexpr float pi = std::numbers::pi_v<float>;
+    float halfTile = pi / (2 * rows);
+    float lon = (left + right) * halfTile;
+    float lat = pi * 0.5f - (top + bottom) * halfTile;
+    float c = std::cos(lat);
+    Eigen::Vector3f axis(c * std::cos(lon), std::sin(lat), -c * std::sin(lon));
+    // The half-diagonal in lat/lon bounds the angular distance to every
+    // point in the survey, including a rectangle crossing longitude zero.
+    float angle = halfTile * std::hypot(right - left, bottom - top);
+    if (view.shadows)
+    {
+        // terrainLight's 24 steps plus refinement reach < 250 texels,
+        // capped at 0.04 radians. Bound the path along parallel + meridian.
+        float spacing = pi / (static_cast<float>(rows) * tileSize);
+        angle += std::numbers::sqrt2_v<float> * std::min(0.04f, 250.0f * spacing);
+    }
+    float height = std::max(std::abs(view.low), std::abs(view.high)) / view.minAxis;
+    if (view.frustum.testSphere(axis, angle + height + 2.0e-6f) == math::FrustumAspect::Outside)
+        return false;
+    float distance = view.eye.norm();
+    float limit = view.horizonAngle(distance) + angle;
+    return limit >= pi || axis.dot(view.eye) >= distance * std::cos(limit);
+}
+
+TerrainWindow
+TerrainTiles::window(float pixWidth, const TerrainView& view, int viewportSpan) const
+{
+    constexpr float pi = std::numbers::pi_v<float>;
+    const auto& eye = view.eye;
     int steps = std::countr_zero(static_cast<unsigned>(size / TerrainLOD::Grid));
     float lon = std::atan2(-eye.z(), eye.x());
     float lat = std::atan2(eye.y(), std::hypot(eye.x(), eye.z()));
@@ -86,31 +160,86 @@ TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpa
     int preferred = static_cast<int>(lod);
     // A small hysteresis band avoids reloading the entire atlas when
     // the camera oscillates around a resolution threshold.
-    int previous = displayed.level - static_cast<int>(texture->baseSplit);
+    int previous = selectedLevel - static_cast<int>(texture->baseSplit);
     if (previous > 0 && lod > previous - 0.05f && lod < previous + 1.05f)
         preferred = previous;
     int level = std::min(texture->getLODCount() - 1, std::max(preferred, static_cast<int>(std::log2(samples))));
-    TerrainWindow fallback;
+    int preferredDepth = preferred + static_cast<int>(texture->baseSplit);
+    TerrainWindow nearby;
+    TerrainWindow distant;
     // Sparse pyramids may skip whole levels or only cover selected areas.
     // Keep a common sampling scale across the window, including at the seam.
     for (; level > 0; --level)
     {
         int depth = level + static_cast<int>(texture->baseSplit);
         int rows = 1 << depth;
+        int maxLevel = std::min(depth + steps, TerrainLOD::MaxLevel);
+        const auto& bounds = coverage[depth];
+        if (bounds.bottom < 0)
+            continue;
+        TerrainWindow anchored{depth, (bounds.left + 2 * rows) % (2 * rows), bounds.top, maxLevel};
         float u = lon * rows / pi + 2 * rows - 1.5f;
         float v = (pi * 0.5f - lat) * rows / pi - 1.5f;
         int x = static_cast<int>(std::floor(u)) % (2 * rows);
         int y = static_cast<int>(std::floor(v));
-        for (int j = std::max(0, y + 1); j <= std::min(rows - 1, y + 2); ++j)
-            for (int i = x + 1; i <= x + 2; ++i)
-                if (texture->findTile(depth, i % (2 * rows), j))
-                {
-                    fallback = {depth, x, y, std::min(depth + steps, TerrainLOD::MaxLevel), u - std::floor(u), v - y};
-                    if (level <= preferred)
-                        return fallback;
-                }
+        float offsetX = u - std::floor(u);
+        float offsetY = v - y;
+        bool local = false;
+        bool visible = false;
+        for (std::size_t k = 0; k < TileOrder.size(); ++k)
+        {
+            // Only search the outer ring if a local rolling tile exists
+            // but is offscreen. Empty slots cannot contribute to the view.
+            if (k == 4 && !local)
+                break;
+            int dx = TileOrder[k] % 4;
+            int dy = TileOrder[k] / 4;
+            int i = (x + dx) % (2 * rows);
+            int j = y + dy;
+            if (j < 0 || j >= rows || !texture->findTile(depth, i, j))
+                continue;
+            local = true;
+            if (bounds.fits())
+                break;
+            // Clip to the one-tile fade radius before testing visibility.
+            // Keep longitude unwrapped within the window across the seam.
+            float left = std::max<float>(dx, offsetX + 0.5f);
+            float top = std::max<float>(dy, offsetY + 0.5f);
+            float right = std::min(dx + 1.0f, offsetX + 2.5f);
+            float bottom = std::min(dy + 1.0f, offsetY + 2.5f);
+            if (left < right && top < bottom &&
+                visibleRegion(view, rows, size, x + left, y + top, x + right, y + bottom))
+            {
+                visible = true;
+                break;
+            }
+        }
+        // A distant survey is only a fallback for missing local relief.
+        if (!local && (nearby.level || !bounds.fits() || (distant.level && distant.level <= preferredDepth)))
+            continue;
+        // Even a neighboring survey can be entirely behind the camera.
+        if (bounds.fits())
+            visible = visibleRegion(view, rows, size, bounds.left, bounds.top, bounds.right + 1, bounds.bottom + 1);
+        if (!visible)
+            continue;
+        if (!local)
+        {
+            distant = anchored;
+            continue;
+        }
+        // Flying beyond a survey can leave only its parents in the local
+        // search. Don't drop detail if they add no geographic coverage.
+        if (distant.level && distant.level <= preferredDepth &&
+            coverage[distant.level].covers(bounds, 1 << (distant.level - depth), 2 << distant.level))
+            return distant;
+        if (bounds.fits())
+            nearby = anchored;
+        else
+            nearby = {depth, x, y, maxLevel, offsetX, offsetY};
+        if (level <= preferred)
+            return nearby;
     }
-    return fallback;
+    return nearby.level ? nearby : distant;
 }
 
 bool
@@ -154,6 +283,8 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
     auto key = [](const TerrainWindow& w) { return std::array{w.level, w.x, w.y}; };
     if (previous.level > 0 && key(previous) < key(view))
         view = previous;
+    // Uploads invalidate the displayed fallback, not the selected level.
+    selectedLevel = view.level;
 
     if (!atlas)
     {
@@ -168,16 +299,13 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
 
     const int rows = 1 << view.level;
     Eigen::Matrix4f weights = Eigen::Matrix4f::Zero();
-    // A full atlas can exceed one frame's upload budget. Load the four
-    // tiles around the eye first, even across the wrap.
-    constexpr std::array order{5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15};
     // Other views advance the resource frame without binding this atlas.
     // Only a new selected window can supersede its pending requests.
     wanted.fill(false);
-    for (std::size_t k = 0; k < order.size(); ++k)
+    for (std::size_t k = 0; k < TileOrder.size(); ++k)
     {
-        int i = order[k] % 4;
-        int j = order[k] / 4;
+        int i = TileOrder[k] % 4;
+        int j = TileOrder[k] / 4;
         int x = (view.x + i) % (2 * rows);
         int y = view.y + j;
         uploadOrder[k] = static_cast<std::uint8_t>(((y + 4) % 4) * 4 + x % 4);
@@ -207,6 +335,7 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
         displayedWeights = weights;
     }
     program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
+    program.heightWindowFade = coverage[view.level].fits() ? 0.0f : 1.0f;
     program.heightWeights = weights;
 }
 

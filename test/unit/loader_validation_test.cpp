@@ -29,6 +29,7 @@
 #include <celengine/virtualtex.h>
 #include <celimage/image.h>
 #include <celimage/imageformats.h>
+#include <celmath/frustum.h>
 #include <celestia/celestiacore.h>
 #include <celestia/configfile.h>
 #include <celestia/progressnotifier.h>
@@ -223,6 +224,16 @@ TEST_CASE("Virtual terrain requires complete base coverage and shares each pole"
     CHECK(data->image->getPixelRow(63)[127] == std::byte{100});
 }
 
+static celestia::math::Frustum surveyFrustum(float z, float x = 1.0f)
+{
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.00001f, 10.0f);
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform(0, 3) = x;
+    transform(2, 3) = z;
+    frustum.transform(transform);
+    return frustum;
+}
+
 TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limit")
 {
     using namespace celestia::engine;
@@ -234,20 +245,147 @@ TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limi
     auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
     REQUIRE(texture);
     TerrainTiles tiles(std::move(texture));
-    auto window = tiles.window(4.0e6f, Eigen::Vector3f::UnitX(), 4096);
+    TerrainBounds bounds(Image(PixelFormat::Luminance, 64, 32));
+    auto frustum = surveyFrustum(0);
+    TerrainView view{bounds, frustum, Eigen::Vector3f::UnitX(), 0.001f, 0, 0, 0};
+    auto window = tiles.window(4.0e6f, view, 4096);
     CHECK(window.level == 12);
     CHECK(window.maxLevel == TerrainLOD::MaxLevel);
     window.total = {0, 255};
     CHECK(window.range(12, 0, 2048).valid());
-    CHECK(tiles.window(4.0e6f, -Eigen::Vector3f::UnitX(), 4096).level == 0);
+    // Fly several tiles past the survey, looking back along -Z.
+    view.eye.z() = 0.005f;
+    frustum = surveyFrustum(view.eye.z());
+    CHECK(tiles.window(4.0e6f, view, 4096).level == 12);
+    view.eye = -Eigen::Vector3f::UnitX();
+    CHECK(tiles.window(4.0e6f, view, 4096).level == 0);
+    view.eye = {1, 0, -0.005f};
+    frustum = surveyFrustum(view.eye.z());
+    CHECK(tiles.window(4.0e6f, view, 4096).level == 0);
 
     std::filesystem::create_directory(directory.getPath("level11"));
     std::ofstream(directory.getPath("level11/tx_0_1024.png"));
     auto pyramid = LoadVirtualTexture(path, Texture::LinearColorspace);
     REQUIRE(pyramid);
     TerrainTiles complete(std::move(pyramid));
-    CHECK(complete.window(4.0e6f, Eigen::Vector3f::UnitX(), 1920).level == 12);
-    CHECK(complete.window(4.0e6f, Eigen::Vector3f::UnitX(), 4096).level == 11);
+    view.eye = Eigen::Vector3f::UnitX();
+    frustum = surveyFrustum(0);
+    CHECK(complete.window(4.0e6f, view, 1920).level == 12);
+    CHECK(complete.window(4.0e6f, view, 4096).level == 11);
+}
+
+TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("height.ctx");
+    std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+    std::filesystem::create_directory(directory.getPath("level8"));
+    std::filesystem::create_directory(directory.getPath("level4"));
+    TerrainBounds bounds(Image(PixelFormat::Luminance, 64, 32));
+    auto frustum = surveyFrustum(0);
+    TerrainView view{bounds, frustum, Eigen::Vector3f::UnitX(), 0.001f, 0, 0.001f, 0};
+    auto selected = [&](float width)
+    {
+        auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
+        REQUIRE(texture);
+        return TerrainTiles(std::move(texture)).window(width, view, 1920).level;
+    };
+
+    SUBCASE("A distant preferred level cannot replace a finer local fallback")
+    {
+        std::ofstream(directory.getPath("level4/tx_1_8.png"));
+        CHECK(selected(12000) == 4);
+        std::ofstream(directory.getPath("level8/tx_0_128.png"));
+        CHECK(selected(12000) == 8);
+    }
+    SUBCASE("An offscreen local survey cannot displace a visible distant one")
+    {
+        view.eye.x() = 1.03f;
+        frustum = surveyFrustum(0, view.eye.x());
+        std::ofstream(directory.getPath("level8/tx_511_128.png"));
+        CHECK(selected(50000) == 0);
+        std::ofstream(directory.getPath("level4/tx_1_8.png"));
+        CHECK(selected(50000) == 4);
+        // An unrelated tile forces a rolling window, but lies outside it.
+        std::ofstream(directory.getPath("level8/tx_100_128.png"));
+        CHECK(selected(50000) == 4);
+        // The outer tile only contributes after crossing the fade boundary.
+        std::ofstream(directory.getPath("level8/tx_1_128.png"));
+        CHECK(selected(50000) == 4);
+        view.eye.z() = -0.0001f;
+        frustum = surveyFrustum(view.eye.z(), view.eye.x());
+        CHECK(selected(50000) == 4);
+        view.eye = {1.012f, 0, -0.005f};
+        frustum = surveyFrustum(view.eye.z(), view.eye.x());
+        CHECK(selected(50000) == 8);
+    }
+    SUBCASE("A fine survey cannot replace a local rolling window")
+    {
+        std::ofstream(directory.getPath("level8/tx_2_128.png"));
+        CHECK(selected(200000) == 8);
+        std::ofstream(directory.getPath("level4/tx_0_8.png"));
+        std::ofstream(directory.getPath("level4/tx_4_8.png"));
+        CHECK(selected(200000) == 4);
+    }
+    SUBCASE("Only complete child coverage can stand in for a local parent")
+    {
+        view.eye.z() = 0.0095f;
+        frustum = surveyFrustum(view.eye.z());
+        std::filesystem::create_directory(directory.getPath("level7"));
+        std::ofstream(directory.getPath("level7/tx_0_64.png"));
+        std::ofstream(directory.getPath("level8/tx_0_128.png"));
+        std::ofstream(directory.getPath("level8/tx_1_128.png"));
+        std::ofstream(directory.getPath("level8/tx_0_129.png"));
+        CHECK(selected(200000) == 7);
+        std::ofstream(directory.getPath("level8/tx_1_129.png"));
+        CHECK(selected(200000) == 8);
+    }
+    SUBCASE("Offscreen shadow casters stay available within trace reach")
+    {
+        std::ofstream(directory.getPath("level8/tx_0_128.png"));
+        view.eye.z() = -0.02f;
+        frustum = surveyFrustum(view.eye.z());
+        CHECK(selected(200000) == 0);
+        view.shadows = true;
+        CHECK(selected(200000) == 8);
+        view.eye.z() = -0.1f;
+        frustum = surveyFrustum(view.eye.z());
+        CHECK(selected(200000) == 0);
+    }
+}
+
+TEST_CASE("Compact virtual heights stay anchored across the longitude seam")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("height.ctx");
+    std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+    std::filesystem::create_directory(directory.getPath("level4"));
+    for (int x : {30, 31, 0, 1})
+        std::ofstream(directory.getPath("level4/tx_" + std::to_string(x) + "_8.png"));
+
+    auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
+    REQUIRE(texture);
+    TerrainTiles tiles(std::move(texture));
+    TerrainBounds bounds(Image(PixelFormat::Luminance, 64, 32));
+    auto frustum = surveyFrustum(0);
+    TerrainView westView{bounds, frustum, {1, 0, 0.2f}, 0.001f, 0, 0, 0};
+    TerrainView eastView{bounds, frustum, {1, 0, -0.2f}, 0.001f, 0, 0, 0};
+    auto west = tiles.window(1.0e5f, westView, 1920);
+    auto east = tiles.window(1.0e5f, eastView, 1920);
+    REQUIRE(west.level == 4);
+    REQUIRE(east.level == 4);
+    CHECK(west.x == 30);
+    CHECK(east.x == west.x);
+    CHECK(east.y == west.y);
+    CHECK(east.offsetX == west.offsetX);
+
+    std::ofstream(directory.getPath("level4/tx_2_8.png"));
+    auto wider = LoadVirtualTexture(path, Texture::LinearColorspace);
+    REQUIRE(wider);
+    TerrainTiles rolling(std::move(wider));
+    CHECK(rolling.window(1.0e5f, westView, 1920).x != rolling.window(1.0e5f, eastView, 1920).x);
 }
 
 TEST_CASE("Simulation initialization can retry after a failed star catalog")

@@ -2570,7 +2570,7 @@ void Renderer::renderObject(const Vector3f& pos,
     if (obj.terrainEye)
     {
         const Vector3f& eye = *obj.terrainEye;
-        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *obj.surface, ri,
+        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
         // A below-datum observer would see the back of the fallback sphere

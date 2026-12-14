@@ -333,6 +333,7 @@ public:
     Vec3ShaderParameter terrainAxes;
     Vec3ShaderParameter terrainEye;
     Vec4ShaderParameter heightTile;
+    FloatShaderParameter heightWindowFade;
     Mat4ShaderParameter heightWeights;
 
     // Parameters for atmospheric scattering; all distances are normalized for

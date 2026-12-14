@@ -81,6 +81,36 @@ TEST_CASE("Terrain budget leaves a complete, balanced sphere across the antimeri
     CHECK(stitched > 0);
 }
 
+TEST_CASE("Small camera movements retain competing terrain splits at the patch limit")
+{
+    TerrainBounds bounds(flatMap());
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.01f, 10.0f);
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform(2, 3) = 4.0f;
+    frustum.transform(transform);
+    TerrainView view{bounds, frustum, {0.989f, 0, -0.0001f}, 1.0e-7f, 0, 0.001f, 0};
+    view.detail = {1, 0, 0, 7};
+    view.detail.total = {0, 255};
+    view.detail.pages.fill(view.detail.total);
+    TerrainLOD lod;
+    auto before = lod.select(view);
+    REQUIRE(before.size() > TerrainLOD::MaxLeaves - 3);
+    view.eye.z() = 0.0001f;
+    auto retained = [&](const std::vector<TerrainPatch>& after)
+    {
+        return std::count_if(before.begin(), before.end(), [&](const TerrainPatch& p)
+        {
+            return std::any_of(after.begin(), after.end(), [&](const TerrainPatch& q)
+            {
+                return p.x == q.x && p.y == q.y && p.level == q.level && p.stitch == q.stitch;
+            });
+        });
+    };
+    auto warm = retained(lod.select(view));
+    lod.clearHistory();
+    CHECK(warm > retained(lod.select(view)));
+}
+
 TEST_CASE("Terrain selection rejects a planet behind the camera")
 {
     TerrainBounds bounds(flatMap());

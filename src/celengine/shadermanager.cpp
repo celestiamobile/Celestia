@@ -3381,6 +3381,7 @@ CelestiaGLProgram::initSamplers()
         terrainEye = vec3Param("terrainEye");
         samplerParam("heightDetail") = 9;
         heightTile = vec4Param("heightTile");
+        heightWindowFade = floatParam("heightWindowFade");
         heightWeights = mat4Param("heightWeights");
     }
 

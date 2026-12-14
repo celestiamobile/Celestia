@@ -46,9 +46,15 @@ Tiles must decode to uncompressed pixels. Keep level zero complete and at
 most 4096 pixels wide, with tiles no larger than 1024 pixels. The base image
 must fit the device texture limit.
 
-The renderer keeps the base and streams one observer-centered 4 by 4 window
-of finer tiles. A missing local level can fall back to a coarser one. Missing
-pages, the window edges and the poles blend back to the base. If the atlas
+The renderer keeps the base and streams one 4 by 4 window of finer tiles.
+If the selected level fits entirely in that window, the window stays fixed
+to the survey. Its geographic bounds are checked against the view frustum
+and horizon, allowing for offscreen shadow casters. When looking back after
+flying past a survey, its detail remains available unless another level
+provides additional terrain near the observer.
+Larger levels use a rolling window with an observer-centered edge fade.
+A missing local level can fall back to a coarser one. Missing pages and
+the poles blend back to the base. If the atlas
 does not fit the device, only the base is used. The atlas uses 16 times the
 square of the tile width in bytes, in addition to the base and pending decodes.
 Two alternating views share one window, preferring the coarser level. A view
@@ -74,7 +80,9 @@ altitude readouts or collisions. Use power-of-two material tile counts up to
   detail atlas above a resident base rather than nested clipmap meshes.
 - [Three.js LOD](https://threejs.org/docs/pages/LOD.html): hysteresis to
   avoid repeated switches at a boundary. Our height window uses a margin
-  of 0.05 levels on either side, a local tuning choice.
+  of 0.05 levels on either side. At the patch limit, previous detail splits
+  get a half-level priority advantage without changing the refinement
+  threshold or the budget. Both margins are local tuning choices.
 - [Driscoll and Braun, sec. 5.5](https://fncbook.com/fd-converge/):
   finite differences amplify sample errors as spacing shrinks. For a
   height increment `q`, rounding can change a centered slope by `q/(2h)`.
