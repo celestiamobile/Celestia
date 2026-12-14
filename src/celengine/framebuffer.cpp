@@ -178,13 +178,11 @@ FramebufferObject::generateColorTexture()
     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     // Set the texture dimensions
-#ifdef GL_ES
     GLenum format = GL_RGBA;
     GLint internalFormat = m_useFloatColor ? GL_RGBA16F : GL_RGBA8;
+#ifdef GL_ES
     GLenum type = m_useFloatColor ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
 #else
-    GLint internalFormat = m_useFloatColor ? GL_RGBA16F : GL_RGB8;
-    GLenum format = m_useFloatColor ? GL_RGBA : GL_RGB;
     GLenum type = m_useFloatColor ? GL_FLOAT : GL_UNSIGNED_BYTE;
 #endif
     if (hasTextureStorage())
@@ -312,11 +310,7 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
     {
         glGenRenderbuffers(1, &m_colorRboId);
         glBindRenderbuffer(GL_RENDERBUFFER, m_colorRboId);
-#ifdef GL_ES
         GLenum fmt = m_useFloatColor ? GL_RGBA16F : GL_RGBA8;
-#else
-        GLenum fmt = m_useFloatColor ? GL_RGBA16F : GL_RGB8;
-#endif
         glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, fmt, m_width, m_height);
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_colorRboId);
     }

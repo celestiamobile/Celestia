@@ -549,6 +549,17 @@ float Renderer::getFaintestAM45deg() const
     return faintestAutoMag45deg;
 }
 
+void Renderer::setTransparentBackground(bool enabled)
+{
+    transparentBackground = enabled;
+    markSettingsChanged();
+}
+
+bool Renderer::getTransparentBackground() const
+{
+    return transparentBackground;
+}
+
 TextureResolution Renderer::getResolution() const
 {
     if (!m_textureManager)
@@ -1550,7 +1561,7 @@ void Renderer::renderScene(const Observer& observer,
     clearPs.depthMask = true;
     setPipelineState(clearPs);
 
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     // Render sky grids first--these will always be in the background
@@ -6327,10 +6338,18 @@ Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
             glDisable(GL_BLEND);
         m_pipelineState.blending = ps.blending;
     }
-    if (ps.blending && (ps.blendFunc.src != m_pipelineState.blendFunc.src || ps.blendFunc.dst != m_pipelineState.blendFunc.dst))
+    if (ps.blending && (ps.blendFunc.src != m_pipelineState.blendFunc.src ||
+                        ps.blendFunc.dst != m_pipelineState.blendFunc.dst ||
+                        transparentBackground != m_blendTransparentBackground))
     {
-        glBlendFuncSeparate(ps.blendFunc.src, ps.blendFunc.dst, GL_ZERO, GL_ONE);
+        // Only source-over draws add coverage. Emission and multiplicative
+        // atmospheric transmission must preserve destination alpha.
+        const bool accumulateAlpha = transparentBackground && ps.blendFunc.dst == GL_ONE_MINUS_SRC_ALPHA;
+        glBlendFuncSeparate(ps.blendFunc.src, ps.blendFunc.dst,
+                            accumulateAlpha ? GL_ONE : GL_ZERO,
+                            accumulateAlpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
         m_pipelineState.blendFunc = ps.blendFunc;
+        m_blendTransparentBackground = transparentBackground;
     }
     if (ps.depthTest != m_pipelineState.depthTest)
     {

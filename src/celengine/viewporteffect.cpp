@@ -50,7 +50,7 @@ bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, Frame
     Renderer::PipelineState pipelineState;
     pipelineState.depthMask = true;
     renderer->setPipelineState(pipelineState);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClearColor(0.0f, 0.0f, 0.0f, renderer->getTransparentBackground() ? 0.0f : 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     return true;
 }

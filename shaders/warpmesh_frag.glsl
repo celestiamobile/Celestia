@@ -5,5 +5,6 @@ uniform sampler2D tex;
 
 void main(void)
 {
-    fragColor = vec4(texture(tex, texCoord).rgb * intensity, 1.0);
+    vec4 color = texture(tex, texCoord);
+    fragColor = vec4(color.rgb * intensity, color.a);
 }

@@ -164,6 +164,9 @@ class Renderer
 
     void setFaintestAM45deg(float);
     float getFaintestAM45deg() const;
+    // Requires an alpha-capable output target. May be changed between frames.
+    void setTransparentBackground(bool);
+    bool getTransparentBackground() const;
     void setRTL(bool);
     bool isRTL() const;
 
@@ -767,6 +770,7 @@ class Renderer
  private:
     std::unique_ptr<ShaderManager> shaderManager{ std::make_unique<ShaderManager>() };
 
+    bool transparentBackground{ false };
     int viewportWidth{ 0 };
     int viewportHeight{ 0 };
     float fov{ celestia::engine::standardFOV };
@@ -894,6 +898,7 @@ class Renderer
     int currentIntervalIndex{ 0 };
 
     PipelineState m_pipelineState;
+    bool m_blendTransparentBackground{ false };
 
     std::array<int, 4> m_viewport { 0, 0, 0, 0 };
 
