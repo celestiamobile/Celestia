@@ -2569,9 +2569,9 @@ void Renderer::renderObject(const Vector3f& pos,
     ri.pixWidth = discSizeInPixels;
     if (obj.geometry == engine::GeometryHandle::Invalid && obj.surface->heightTexture != util::TextureHandle::Invalid)
     {
-        Vector3f eye = -(planetRotation * pos).cwiseQuotient(scaleFactors);
+        Vector3f eye = obj.terrainEye.value_or(-(planetRotation * pos).cwiseQuotient(scaleFactors));
         ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *obj.surface, ri,
-                                                      scaleFactors, pixelSize, eye);
+                                                      scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
         // A below-datum observer would see the back of the fallback sphere
         // while the height map is decoding. Use the lower envelope instead.
@@ -2668,6 +2668,8 @@ void Renderer::renderObject(const Vector3f& pos,
     if (obj.geometry == engine::GeometryHandle::Invalid)
     {
         // A null model indicates that this body is a sphere
+        if (ri.terrain && (!lit || !insidePlanet))
+            planetMV.topRightCorner<3, 1>().setZero(); // TerrainProjection uses camera-relative vertices.
         if (lit)
         {
             renderEllipsoid_GLSL(ri, ls,
@@ -3442,6 +3444,14 @@ void Renderer::renderPlanet(Body& body,
         Quaterniond q;
         setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
                             rp, lights, q);
+        if (rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
+        {
+            // Rotate before narrowing to float. At ground level, rounding a
+            // planet-sized translation first moves the camera as the body spins.
+            Vector3d offset = observer.getPosition().offsetFromKm(body.getPosition(now));
+            Quaterniond orientation = body.getGeometryOrientation().cast<double>() * q;
+            rp.terrainEye = (orientation * offset).cwiseQuotient((rp.semiAxes * rp.radius).cast<double>()).cast<float>();
+        }
 
         if (lights.calibrated && starStyle == StarStyle::PointSpreadFunction && visibleAsPoint)
         {

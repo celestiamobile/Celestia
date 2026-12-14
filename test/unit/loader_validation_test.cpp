@@ -22,6 +22,7 @@
 
 #include <doctest.h>
 
+#include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
 #include <celengine/texture.h>
@@ -34,6 +35,7 @@
 #ifdef CELX
 #include <celephem/scriptobject.h>
 #endif
+#include <celutil/associativearray.h>
 #include <celutil/logger.h>
 
 namespace
@@ -170,6 +172,36 @@ TEST_CASE("Virtual texture loader rejects unsafe dimensions")
     CHECK(texture == nullptr);
 }
 
+TEST_CASE("An invalid height update leaves the previous terrain and shadow setting intact")
+{
+    using namespace celestia;
+    TemporaryDirectory directory;
+    std::filesystem::create_directories(directory.getPath("textures/medres"));
+    std::ofstream(directory.getPath("textures/medres/height.png"));
+    engine::TexturePaths paths;
+    Surface surface;
+    util::AssociativeArray initial;
+    initial.addValue("HeightMapMaxElevation", util::Value(2.0));
+    engine::readTerrain(surface, initial, paths, directory.getPath(""), std::filesystem::path("height.png"));
+    REQUIRE(surface.heightTexture != util::TextureHandle::Invalid);
+
+    util::AssociativeArray update;
+    update.addValue("HeightMapShadows", util::Value(true));
+    engine::readTerrain(surface, update, paths, {}, std::nullopt);
+    REQUIRE(surface.heightMapShadows);
+
+    util::AssociativeArray invalid;
+    invalid.addValue("HeightMapShadows", util::Value(false));
+    invalid.addValue("HeightMapMinElevation", util::Value(3.0));
+    engine::readTerrain(surface, invalid, paths, {}, std::nullopt);
+    CHECK(surface.heightMinElevation == 0.0f);
+    CHECK(surface.heightMapShadows);
+
+    engine::readTerrain(surface, {}, paths, {}, std::filesystem::path{});
+    CHECK(surface.heightTexture == util::TextureHandle::Invalid);
+    CHECK_FALSE(surface.heightMapShadows);
+}
+
 TEST_CASE("Virtual terrain requires complete base coverage and shares each pole")
 {
     using namespace celestia::engine;
@@ -189,6 +221,33 @@ TEST_CASE("Virtual terrain requires complete base coverage and shares each pole"
     CHECK(data->image->getPixelRow(32)[64] == std::byte{200});
     CHECK(data->image->getPixelRow(0)[0] == std::byte{100});
     CHECK(data->image->getPixelRow(63)[127] == std::byte{100});
+}
+
+TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limit")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("height.ctx");
+    std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 1024 TileType \"png\" }";
+    std::filesystem::create_directory(directory.getPath("level12"));
+    std::ofstream(directory.getPath("level12/tx_0_2048.png"));
+    auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
+    REQUIRE(texture);
+    TerrainTiles tiles(std::move(texture));
+    auto window = tiles.window(4.0e6f, Eigen::Vector3f::UnitX(), 4096);
+    CHECK(window.level == 12);
+    CHECK(window.maxLevel == TerrainLOD::MaxLevel);
+    window.total = {0, 255};
+    CHECK(window.range(12, 0, 2048).valid());
+    CHECK(tiles.window(4.0e6f, -Eigen::Vector3f::UnitX(), 4096).level == 0);
+
+    std::filesystem::create_directory(directory.getPath("level11"));
+    std::ofstream(directory.getPath("level11/tx_0_1024.png"));
+    auto pyramid = LoadVirtualTexture(path, Texture::LinearColorspace);
+    REQUIRE(pyramid);
+    TerrainTiles complete(std::move(pyramid));
+    CHECK(complete.window(4.0e6f, Eigen::Vector3f::UnitX(), 1920).level == 12);
+    CHECK(complete.window(4.0e6f, Eigen::Vector3f::UnitX(), 4096).level == 11);
 }
 
 TEST_CASE("Simulation initialization can retry after a failed star catalog")

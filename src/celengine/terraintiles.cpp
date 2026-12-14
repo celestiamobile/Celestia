@@ -58,30 +58,39 @@ TerrainTiles::loadBase() const
     return image;
 }
 
-void
+bool
 TerrainTiles::attach(ResourceSystem& resources)
 {
     if (4 * size > gl::maxTextureSize)
     {
         util::GetLogger()->warn("Height tile atlas exceeds GL texture limit; using base elevations only.\n");
-        return;
+        return false;
     }
     system = &resources;
     system->registerCache(this);
+    return true;
 }
 
 TerrainWindow
-TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye) const
+TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpan) const
 {
-    if (!system)
-        return {};
     constexpr float pi = std::numbers::pi_v<float>;
     int steps = std::countr_zero(static_cast<unsigned>(size / TerrainLOD::Grid));
-    int level = std::min({texture->getLODCount() - 1,
-                          static_cast<int>(std::log2(4 * pixWidth / texture->getWidth())),
-                          TerrainLOD::MaxLevel - steps - static_cast<int>(texture->baseSplit)});
     float lon = std::atan2(-eye.z(), eye.x());
     float lat = std::atan2(eye.y(), std::hypot(eye.x(), eye.z()));
+    // Prefer a window whose unfaded diameter (1.3 tiles) spans the view.
+    // Longitude tiles narrow toward the poles.
+    float samples = 4 * pixWidth / texture->getWidth();
+    float fit = 1.3f * pi * pixWidth * std::cos(lat) / (std::max(1, viewportSpan) * (1 << texture->baseSplit));
+    float lod = std::log2(std::max(1.0f, std::min(samples, fit)));
+    int preferred = static_cast<int>(lod);
+    // A small hysteresis band avoids reloading the entire atlas when
+    // the camera oscillates around a resolution threshold.
+    int previous = displayed.level - static_cast<int>(texture->baseSplit);
+    if (previous > 0 && lod > previous - 0.05f && lod < previous + 1.05f)
+        preferred = previous;
+    int level = std::min(texture->getLODCount() - 1, std::max(preferred, static_cast<int>(std::log2(samples))));
+    TerrainWindow fallback;
     // Sparse pyramids may skip whole levels or only cover selected areas.
     // Keep a common sampling scale across the window, including at the seam.
     for (; level > 0; --level)
@@ -95,9 +104,13 @@ TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye) const
         for (int j = std::max(0, y + 1); j <= std::min(rows - 1, y + 2); ++j)
             for (int i = x + 1; i <= x + 2; ++i)
                 if (texture->findTile(depth, i % (2 * rows), j))
-                    return {depth, x, y, depth + steps, u - std::floor(u), v - y};
+                {
+                    fallback = {depth, x, y, std::min(depth + steps, TerrainLOD::MaxLevel), u - std::floor(u), v - y};
+                    if (level <= preferred)
+                        return fallback;
+                }
     }
-    return {};
+    return fallback;
 }
 
 void
@@ -107,7 +120,7 @@ TerrainTiles::request(Slot& slot, int level, int x, int y)
     // at most one decode, even if it is no longer in the current window.
     if (slot.pending.valid())
         return;
-    slot = {level, x, y, 255, 0, {}};
+    slot = {level, x, y, {}, {}};
     if (!texture->findTile(level, x, y))
         return;
     auto path = texture->tileFile(level - texture->baseSplit, x, y);
@@ -124,13 +137,21 @@ TerrainTiles::request(Slot& slot, int level, int x, int y)
         }
         auto* begin = image->getPixels();
         auto [lo, hi] = std::minmax_element(begin, begin + side * side);
-        result->set_value({std::move(image), std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)});
+        result->set_value({std::move(image), {std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)}});
     });
 }
 
 void
 TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
 {
+    // Two alternating views must not evict each other's tiles every draw.
+    // Prefer the wider window, breaking ties by tile address. A single
+    // moving view waits at most one draw for a new address.
+    auto previous = std::exchange(requested, view);
+    auto key = [](const TerrainWindow& w) { return std::array{w.level, w.x, w.y}; };
+    if (previous.level > 0 && key(previous) < key(view))
+        view = previous;
+
     if (!atlas)
     {
         glGenTextures(1, &atlas);
@@ -142,47 +163,76 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
     glBindTexture(GL_TEXTURE_2D, atlas);
     const int rows = 1 << view.level;
     Eigen::Matrix4f weights = Eigen::Matrix4f::Zero();
-    for (int j = 0; j < 4; ++j)
+    // A full atlas can exceed one frame's upload budget. Load the four
+    // tiles around the eye first, even across the wrap.
+    constexpr std::array order{5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15};
+    for (std::size_t k = 0; k < order.size(); ++k)
     {
+        int i = order[k] % 4;
+        int j = order[k] / 4;
+        int x = (view.x + i) % (2 * rows);
         int y = view.y + j;
+        uploadOrder[k] = static_cast<std::uint8_t>(((y + 4) % 4) * 4 + x % 4);
         if (y < 0 || y >= rows)
             continue;
-        for (int i = 0; i < 4; ++i)
+        auto& slot = slots[uploadOrder[k]];
+        if (slot.level != view.level || slot.x != x || slot.y != y)
+            request(slot, view.level, x, y);
+        else if (slot.range.valid())
         {
-            int x = (view.x + i) % (2 * rows);
-            auto& slot = slots[(y % 4) * 4 + x % 4];
-            if (slot.level != view.level || slot.x != x || slot.y != y)
-                request(slot, view.level, x, y);
-            else if (slot.low <= slot.high)
-            {
-                weights(j, i) = 1.0f;
-                view.low = std::min(view.low, slot.low);
-                view.high = std::max(view.high, slot.high);
-            }
+            weights(j, i) = 1.0f;
+            view.pages[j * 4 + i] = slot.range;
+            view.total.include(slot.range);
         }
+        view.pending |= slot.pending.valid();
     }
-    program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, rows, size);
+    // Requests replace slot metadata before they overwrite the atlas. Keep
+    // drawing the previous level until the first replacement upload.
+    if (!view.total.valid() && view.pending && displayed.total.valid())
+    {
+        view = displayed;
+        weights = displayedWeights;
+    }
+    else
+    {
+        displayed = view;
+        displayedWeights = weights;
+    }
+    program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
     program.heightWeights = weights;
 }
 
 std::size_t
 TerrainTiles::drainReady(std::size_t byteBudget)
 {
-    std::size_t bytes = 0;
-    for (auto& slot : slots)
+    // Don't erase a usable level for a partially decoded replacement.
+    // Poll without blocking; uploads still observe the frame budget.
+    if (displayed.total.valid())
     {
+        for (const auto& slot : slots)
+        {
+            if (slot.level != displayed.level && slot.pending.valid() &&
+                slot.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return 0;
+        }
+    }
+
+    std::size_t bytes = 0;
+    for (auto index : uploadOrder)
+    {
+        auto& slot = slots[index];
         if (bytes >= byteBudget)
             break;
         if (!slot.pending.valid() || slot.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             continue;
         if (auto page = slot.pending.get(); page.image)
         {
+            displayed = {};
             glBindTexture(GL_TEXTURE_2D, atlas);
             glTexSubImage2D(GL_TEXTURE_2D, 0, (slot.x % 4) * size, (slot.y % 4) * size,
                             size, size, GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
             bytes += page.image->getSize();
-            slot.low = page.low;
-            slot.high = page.high;
+            slot.range = page.range;
         }
     }
     return bytes;

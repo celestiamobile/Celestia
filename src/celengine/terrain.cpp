@@ -34,12 +34,14 @@ void
 readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& paths,
             const std::filesystem::path& path, const std::optional<std::filesystem::path>& map)
 {
-    if (!map && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
+    auto shadows = data.getBoolean("HeightMapShadows");
+    if (!map && !shadows && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
         return;
     if (map && map->empty())
     {
         surface.heightTexture = util::TextureHandle::Invalid;
         surface.heightMinElevation = surface.heightMaxElevation = 0.0f;
+        surface.heightMapShadows = false;
         return;
     }
 
@@ -63,6 +65,7 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
     surface.heightTexture = handle;
     surface.heightMinElevation = *low;
     surface.heightMaxElevation = *high;
+    surface.heightMapShadows = shadows.value_or(surface.heightMapShadows);
 }
 
 TerrainBounds::TerrainBounds(const Image& image)
@@ -82,7 +85,7 @@ TerrainBounds::TerrainBounds(const Image& image)
     {
         for (int x = 0; x < 2 * rows; ++x)
         {
-            Range range{255, 0};
+            Range range;
             const int x0 = x * w / (2 * rows) - 1;
             const int x1 = ((x + 1) * w + 2 * rows - 1) / (2 * rows);
             const int y0 = std::max(0, y * h / rows - 1);
@@ -106,13 +109,9 @@ TerrainBounds::TerrainBounds(const Image& image)
         for (int i = 0; i < 2 * rows * rows; ++i)
         {
             int start = 2 * i + (i / (2 * rows)) * 4 * rows;
-            Range range{255, 0};
+            Range range;
             for (int offset : {0, 1, 4 * rows, 4 * rows + 1})
-            {
-                auto child = levels[level + 1][start + offset];
-                range.low = std::min(range.low, child.low);
-                range.high = std::max(range.high, child.high);
-            }
+                range.include(levels[level + 1][start + offset]);
             levels[level][i] = range;
         }
     }
@@ -191,9 +190,7 @@ TerrainData::upload(ResourceSystem* system)
         util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gl::maxTextureSize);
         return nullptr;
     }
-    if (tiles && system)
-        tiles->attach(*system);
-    else
+    if (tiles && (!system || !tiles->attach(*system)))
         tiles.reset();
     return std::make_unique<TerrainTexture>(std::move(*this));
 }

@@ -54,7 +54,7 @@ terrainInnerRadius(const Surface& surface, const Eigen::Vector3f& scale)
 TerrainRenderer*
 TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
-                         const Eigen::Vector3f& position)
+                         const Eigen::Vector3f& position, int viewportSpan)
 {
     if (scale.minCoeff() <= 0.0f || surface.heightMinElevation <= -scale.minCoeff() || pixel <= 0.0f)
         return nullptr;
@@ -88,10 +88,17 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     if (!renderer)
         renderer = std::make_unique<TerrainRenderer>();
     renderer->heightMap = map;
+    renderer->shadows = surface.heightMapShadows;
     renderer->eye = position;
     renderer->axes = scale / radius;
     renderer->pixelSize = pixel;
-    renderer->pixWidth = ri.pixWidth;
+    renderer->viewportSpan = viewportSpan;
+    // The eye can be inside the bounding sphere but well above an oblate
+    // surface. Bound the gap to the highest terrain in ellipsoid space.
+    float minAxis = renderer->axes.minCoeff();
+    float outer = 1.0f + std::max(high, high / minAxis);
+    float distance = minAxis * (position.norm() - outer);
+    renderer->pixWidth = 1.0f / (std::max(distance, 1.0e-6f) * pixel);
     renderer->low = low;
     renderer->high = high;
     return renderer.get();
@@ -137,6 +144,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                         CelestiaGLProgram& program)
 {
     std::array<int, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> levels{};
+    std::array<bool, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> nearTransition{};
     int minLevel = 0;
     int maxLevel = 0;
     bool tiled = false;
@@ -145,14 +153,17 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         auto& texture = *textures[i];
         texture.beginUsage();
         if (texture.getLODCount() > 1)
-            levels[i] = std::clamp(static_cast<int>(std::log2(4 * pixWidth / texture.getWidth())),
-                                   0, texture.getLODCount() - 1);
+        {
+            float lod = std::log2(4 * pixWidth / texture.getWidth());
+            levels[i] = std::clamp(static_cast<int>(lod), 0, texture.getLODCount() - 1);
+            nearTransition[i] = lod < levels[i] + 0.5f;
+        }
         minLevel = std::max(minLevel, tileLevel(texture, 0));
         maxLevel = std::max(maxLevel, tileLevel(texture, levels[i]));
         tiled |= texture.getUTileCount(levels[i]) > 1 || texture.getVTileCount(levels[i]) > 1;
     }
 
-    auto detail = heightMap->tiles ? heightMap->tiles->window(pixWidth, eye) : TerrainWindow{};
+    auto detail = heightMap->tiles ? heightMap->tiles->window(pixWidth, eye, viewportSpan) : TerrainWindow{};
     glActiveTexture(GL_TEXTURE9);
     if (detail.level > 0)
         heightMap->tiles->bind(detail, program);
@@ -162,7 +173,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         program.heightTile = Eigen::Vector4f::Zero();
     }
     const auto& patches = lod.select({heightMap->bounds, frustum, eye, pixelSize, low, high,
-                                      minLevel, axes.minCoeff(), detail});
+                                      minLevel, axes.minCoeff(), detail, maxLevel});
     instances.clear();
     draws.clear();
     for (const auto& patch : patches)
@@ -196,6 +207,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         heightMap->bind();
         program.heightRange = Eigen::Vector2f(low, high - low);
         program.terrainAxes = axes;
+        program.terrainEye = eye;
 
         for (std::size_t start = 0; start < instances.size();)
         {
@@ -215,6 +227,12 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                 int y = tile.y / ((1 << tile.level) / rows);
                 glActiveTexture(GL_TEXTURE0 + i);
                 auto t = texture.getTile(level, x, y);
+                // Starting close to the surface can skip every ancestor. Keep
+                // a base fallback and warm the parent before zooming out.
+                if (level > 0 && t.texID == 0)
+                    texture.getTile(0, x >> level, y >> level);
+                else if (level > 0 && level == levels[i] && nearTransition[i])
+                    texture.getTile(level - 1, x >> 1, y >> 1);
                 glBindTexture(GL_TEXTURE_2D, t.texID);
                 program.texCoordTransforms[i] = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv,
                                                                cols * t.du, rows * t.dv);

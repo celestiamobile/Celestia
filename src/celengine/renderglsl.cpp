@@ -241,7 +241,11 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
 
     // Set up the textures used by this object
     if (ri.terrain)
+    {
         shadprop.texUsage |= TexUsage::Terrain;
+        if (shadprop.nLights > 0 && ls.lights[0].castsShadows && ri.terrain->castsShadows())
+            shadprop.setSelfShadowForLight(0, true);
+    }
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;

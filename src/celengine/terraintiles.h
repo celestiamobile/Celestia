@@ -24,8 +24,8 @@ public:
     explicit TerrainTiles(std::unique_ptr<VirtualTexture>);
     ~TerrainTiles() override;
     std::unique_ptr<Image> loadBase() const;
-    void attach(ResourceSystem&);
-    TerrainWindow window(float pixWidth, const Eigen::Vector3f& eye) const;
+    bool attach(ResourceSystem&);
+    TerrainWindow window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpan) const;
     void bind(TerrainWindow&, CelestiaGLProgram&);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
@@ -34,12 +34,12 @@ private:
     struct Page
     {
         std::unique_ptr<Image> image;
-        std::uint8_t low{}, high{};
+        TerrainRange range;
     };
     struct Slot
     {
         int level{}, x{}, y{};
-        std::uint8_t low{ 255 }, high{ 0 };
+        TerrainRange range;
         std::future<Page> pending;
     };
     void request(Slot&, int level, int x, int y);
@@ -47,6 +47,10 @@ private:
     std::unique_ptr<VirtualTexture> texture;
     ResourceSystem* system{ nullptr };
     std::array<Slot, 16> slots;
+    std::array<std::uint8_t, 16> uploadOrder{};
+    TerrainWindow requested;
+    TerrainWindow displayed;
+    Eigen::Matrix4f displayedWeights;
     int size;
     unsigned int atlas{ 0 };
 };

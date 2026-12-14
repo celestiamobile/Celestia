@@ -35,8 +35,9 @@ public:
 
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&,
                                     const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
-                                    const Eigen::Vector3f& eye);
+                                    const Eigen::Vector3f& eye, int viewportSpan);
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&);
+    bool castsShadows() const { return shadows; }
 
 private:
     void init();
@@ -48,7 +49,9 @@ private:
     std::vector<Instance> instances;
     GLuint vao{ 0 }, indices{ 0 }, buffer{ 0 };
     TerrainTexture* heightMap{ nullptr };
+    bool shadows{ false };
     Eigen::Vector3f eye, axes;
+    int viewportSpan{};
     float low{}, high{}, pixelSize{}, pixWidth{};
 };
 }

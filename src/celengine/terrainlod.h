@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -15,15 +16,28 @@ namespace celestia::engine
 {
 struct TerrainBounds;
 
+struct TerrainRange
+{
+    std::uint8_t low{ 255 }, high{ 0 };
+    bool valid() const { return low <= high; }
+    void include(TerrainRange other)
+    {
+        low = std::min(low, other.low);
+        high = std::max(high, other.high);
+    }
+};
+
 struct TerrainWindow
 {
     int level{ 0 };
     int x{}, y{};
     int maxLevel{};
     float offsetX{}, offsetY{};
-    std::uint8_t low{ 255 }, high{ 0 };
+    TerrainRange total{};
+    std::array<TerrainRange, 16> pages{};
+    bool pending{ false };
 
-    bool contains(int depth, int u, int v) const;
+    TerrainRange range(int depth, int u, int v) const;
 };
 
 struct TerrainView
@@ -37,6 +51,7 @@ struct TerrainView
     int minLevel;
     float minAxis{ 1.0f };
     TerrainWindow detail{};
+    int materialLevel{ 0 };
 };
 
 struct TerrainPatch
@@ -52,7 +67,7 @@ class TerrainLOD
 public:
     static constexpr int Grid = 16;
     static constexpr int MaxLeaves = 1536;
-    static constexpr int MaxLevel = 15;
+    static constexpr int MaxLevel = 17; // 512 samples per level-12 height tile
 
     const std::vector<TerrainPatch>& select(const TerrainView&);
 

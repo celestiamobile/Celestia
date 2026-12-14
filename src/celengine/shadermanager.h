@@ -331,6 +331,7 @@ public:
     std::array<Vec4ShaderParameter, 7> texCoordTransforms;
     Vec2ShaderParameter heightRange;
     Vec3ShaderParameter terrainAxes;
+    Vec3ShaderParameter terrainEye;
     Vec4ShaderParameter heightTile;
     Mat4ShaderParameter heightWeights;
 

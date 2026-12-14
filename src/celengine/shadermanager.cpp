@@ -685,6 +685,9 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
         source += "shadow = " + SeparateDiffuse(light) + ";\n";
     }
 
+    if (props.hasSelfShadowForLight(light))
+        source += "shadow *= smoothstep(-0.006, 0.006, terrainClearance);\n";
+
     if (props.hasRingShadowForLight(light))
     {
         const std::string ringShadowTexCoord = IndexedParameter("ringShadowTexCoord", light);
@@ -1399,6 +1402,8 @@ R"glsl(
     source += VertexHeader;
     const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
     source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
+    if (props.hasSelfShadows())
+        source += celestia::engine::TerrainShadow;
     source += TextureTransformUniforms(props);
 
     source += DeclareLights(props);
@@ -1464,6 +1469,8 @@ R"glsl(
     if (terrain)
     {
         source += celestia::engine::TerrainVertex;
+        if (props.hasSelfShadows())
+            source += "terrainClearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
         if (!props.usesTangentSpaceLighting() && props.nLights > 0)
             source += celestia::engine::TerrainNormal;
     }
@@ -1614,7 +1621,7 @@ R"glsl(
     else if (util::is_set(props.texUsage, TexUsage::StaticPointSize))
         source += StaticPointSize();
 
-    source += VertexPosition(props);
+    source += terrain ? celestia::engine::TerrainProjection : VertexPosition(props);
     source += "}\n";
 
     DumpVSSource(source);
@@ -1671,6 +1678,8 @@ buildFragmentShader(const ShaderProperties& props)
 
     source += TextureSamplerDeclarations(props);
     source += TextureCoordDeclarations(props, Shader_In);
+    if (props.hasSelfShadows())
+        source += DeclareInput("terrainClearance", Shader_Float);
 
     if (props.hasScattering())
         source += ScatteringConstantDeclarations(props);
@@ -3369,6 +3378,7 @@ CelestiaGLProgram::initSamplers()
         samplerParam("heightMap") = 8; // after seven surface maps and ring
         heightRange = vec2Param("heightRange");
         terrainAxes = vec3Param("terrainAxes");
+        terrainEye = vec3Param("terrainEye");
         samplerParam("heightDetail") = 9;
         heightTile = vec4Param("heightTile");
         heightWeights = mat4Param("heightWeights");

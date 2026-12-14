@@ -92,19 +92,60 @@ TEST_CASE("Terrain selection rejects a planet behind the camera")
     CHECK(lod.select({bounds, frustum, {0, 0, -4}, 0.001f, -0.01f, 0.01f, 0}).empty());
 }
 
+TEST_CASE("Flat terrain resolves nearby material tiles and coarsens with distance")
+{
+    TerrainBounds bounds(flatMap());
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.00001f, 10.0f);
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform(2, 3) = 1.003f;
+    frustum.transform(transform);
+    TerrainLOD lod;
+    TerrainView view{bounds, frustum, {0, 0, 1.003f}, 0.001f, 0, 0, 0};
+    auto depth = [&]
+    {
+        const auto& patches = lod.select(view);
+        REQUIRE_FALSE(patches.empty());
+        CHECK(patches.size() < TerrainLOD::MaxLeaves);
+        return std::max_element(patches.begin(), patches.end(), [](const auto& a, const auto& b)
+        {
+            return a.level < b.level;
+        })->level;
+    };
+    CHECK(depth() < 10);
+    view.materialLevel = 10;
+    CHECK(depth() == 10);
+    view.detail = {2, 4, 0, 8};
+    view.detail.pending = true;
+    CHECK(depth() < 10);
+    view.detail.pending = false;
+    CHECK(depth() == 10);
+    view.eye.z() = 2.0f;
+    transform(2, 3) = view.eye.z();
+    frustum = celestia::math::Frustum(1.5f, 1.0f, 0.00001f, 10.0f);
+    frustum.transform(transform);
+    CHECK(depth() < 10);
+}
+
 TEST_CASE("Virtual height detail crosses longitude zero but not a pole")
 {
     TerrainWindow window{4, 30, -2, 8};
-    CHECK(window.contains(4, 31, 0));
-    CHECK(window.contains(6, 127, 7));
-    CHECK_FALSE(window.contains(4, 0, 15));
-    CHECK_FALSE(window.contains(6, 127, 8));
-    CHECK(window.contains(3, 0, 0));
-    CHECK(window.contains(3, 15, 0));
-    CHECK_FALSE(window.contains(3, 1, 0));
-    CHECK_FALSE(window.contains(3, 14, 0));
-    CHECK_FALSE(window.contains(3, 0, 1));
-    CHECK_FALSE(TerrainWindow{}.contains(0, 0, 0));
+    window.total = {10, 220};
+    CHECK(window.range(4, 31, 0).valid());
+    CHECK(window.range(6, 127, 7).valid());
+    CHECK_FALSE(window.range(4, 0, 15).valid());
+    CHECK_FALSE(window.range(6, 127, 8).valid());
+    CHECK(window.range(3, 0, 0).valid());
+    CHECK(window.range(3, 15, 0).valid());
+    CHECK_FALSE(window.range(3, 1, 0).valid());
+    CHECK_FALSE(window.range(3, 14, 0).valid());
+    CHECK_FALSE(window.range(3, 0, 1).valid());
+    CHECK_FALSE(TerrainWindow{}.range(0, 0, 0).valid());
+
+    window.pages[10] = {50, 80};
+    CHECK(window.range(6, 1, 1).high == 80);
+    CHECK(window.range(6, 0, 1).high == 220);
+    CHECK_FALSE(window.range(6, 125, 1).valid());
+    CHECK(window.range(9, 1, 1).high == 220);
 }
 
 TEST_CASE("Virtual terrain refines for resident relief, not pending or flat pages")
@@ -120,8 +161,8 @@ TEST_CASE("Virtual terrain refines for resident relief, not pending or flat page
     REQUIRE(base > 0);
     view.detail = {2, 6, 0, 8};
     CHECK(lod.select(view).size() == base);
-    view.detail.low = view.detail.high = 128;
+    view.detail.total = {128, 128};
     CHECK(lod.select(view).size() == base);
-    view.detail.high = 255;
+    view.detail.total.high = 255;
     CHECK(lod.select(view).size() > base);
 }

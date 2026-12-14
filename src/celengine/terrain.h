@@ -25,7 +25,7 @@ void readTerrain(Surface&, const util::AssociativeArray&, TexturePaths&,
 // Two longitude roots; each level doubles the resolution on both axes.
 struct TerrainBounds
 {
-    struct Range { std::uint8_t low, high; };
+    using Range = TerrainRange;
     std::vector<std::vector<Range>> levels;
 
     explicit TerrainBounds(const Image&);

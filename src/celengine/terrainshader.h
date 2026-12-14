@@ -17,6 +17,7 @@ uniform vec4 heightTile;
 uniform mat4 heightWeights;
 uniform vec2 heightRange;
 uniform vec3 terrainAxes;
+uniform vec3 terrainEye;
 const float terrainPi = 3.141592653589793;
 
 float resident(ivec2 tile)
@@ -33,11 +34,13 @@ float detailWeight(vec2 p)
     // Bilinear coverage cannot exceed 3/4 at a corner of a missing tile.
     // Start blending above that threshold so an absent page is never sampled.
     ivec2 i = ivec2(floor(p - 0.5));
-    vec2 f = fract(p - 0.5);
+    // Keep the interior of even an isolated tile at its measured height.
+    // Interpolate residency only within 1/8 tile of the boundary.
+    vec2 f = clamp(4.0 * fract(p - 0.5) - 1.5, 0.0, 1.0);
     float top = mix(resident(i), resident(i + ivec2(1, 0)), f.x);
     float bottom = mix(resident(i + ivec2(0, 1)), resident(i + ivec2(1, 1)), f.x);
     // Leave room for the half-texel filter footprint on both axes.
-    return smoothstep(0.75 + 0.5 / heightTile.w, 1.0, mix(top, bottom, f.y));
+    return smoothstep(0.75 + 2.0 / heightTile.w, 1.0, mix(top, bottom, f.y));
 }
 
 float elevation(vec2 uv, vec2 texel)
@@ -75,6 +78,12 @@ vec2 terrainUV()
 }
 )glsl";
 
+// Subtract the eye before projection. Combining planet-scale translation
+// with projection loses the small depth differences at overlapping cliffs.
+inline constexpr std::string_view TerrainProjection = R"glsl(
+    set_vp(vec4(in_Position.xyz - terrainEye, 1.0));
+)glsl";
+
 inline constexpr std::string_view TerrainVertex = R"glsl(
     vec2 uv = terrainUV();
     vec4 in_TexCoord0 = vec4(uv, 0.0, 1.0);
@@ -84,8 +93,64 @@ inline constexpr std::string_view TerrainVertex = R"glsl(
     vec3 in_Normal = vec3(c * cos(lon), sin(lat), -c * sin(lon));
     vec3 in_Tangent = vec3(-sin(lon), 0.0, -cos(lon));
     vec2 texel = 1.0 / vec2(textureSize(heightMap, 0));
-    float radius = 1.0 + elevation(uv, texel) / length(terrainAxes * in_Normal);
+    float h = elevation(uv, texel);
+    float radius = 1.0 + h / length(terrainAxes * in_Normal);
     vec4 in_Position = vec4(in_Normal * radius, 1.0);
+)glsl";
+
+// Trace the primary light on the local tangent plane. Use the same filtered
+// height field as the geometry, with close samples and a bounded distant tail.
+inline constexpr std::string_view TerrainShadow = R"glsl(
+out float terrainClearance;
+float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, vec3 light)
+{
+    float vertical = dot(up, light);
+    if (vertical <= 0.0 || vertical > 0.9999 || c < 0.01)
+        return 0.04;
+    vec2 dir = vec2(dot(east, light), -dot(cross(up, east), light));
+    float horizontal = length(dir);
+    float slope = vertical / horizontal;
+    vec2 rate = dir / (horizontal * terrainPi * vec2(2.0 * c, 1.0));
+    float spacing = terrainPi * (heightTile.z > 0.0 ? 1.0 / (heightTile.z * heightTile.w) : texel.y);
+    float clearance = 0.04;
+    float bias = heightRange.y / 510.0;
+    float d = spacing;
+    float best = 0.0;
+    float limit = min(0.04, (heightRange.x + heightRange.y - h) / slope);
+    for (int i = 0; i < 24; ++i)
+    {
+        vec2 sampleUV = uv + d * rate;
+        if (d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
+            break;
+        float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
+        // Choose the closest approach before clamping for interpolation.
+        // Otherwise refinement switches on and off as the light moves.
+        if (best == 0.0 || gap < clearance)
+        {
+            clearance = gap;
+            best = d;
+            if (clearance <= -0.04)
+                return -0.04;
+        }
+        d = d * 1.16 + spacing;
+    }
+    // The coarse march can straddle a narrow crest. Search between its
+    // neighbors before interpolating the signed horizon gap across the mesh.
+    if (best > 0.0)
+    {
+        float stepSize = (best * 0.16 + spacing) * 0.25;
+        for (int i = -3; i <= 3; ++i)
+        {
+            d = best + float(i) * stepSize;
+            vec2 sampleUV = uv + d * rate;
+            if (i == 0 || d < spacing || d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
+                continue;
+            float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
+            clearance = min(clearance, gap);
+        }
+    }
+    return clamp(clearance, -0.04, 0.04);
+}
 )glsl";
 
 // An authored normal map already represents relief in the ellipsoid frame.
@@ -94,6 +159,10 @@ inline constexpr std::string_view TerrainNormal = R"glsl(
     if (c > 0.00001)
     {
         vec2 delta = heightTile.z > 0.0 ? vec2(0.5, 1.0) / (heightTile.z * heightTile.w) : texel;
+        // Aim for four height increments between samples to limit
+        // quantization noise. Cap the longitude step near the poles.
+        float spacing = 2.0 * heightRange.y / (255.0 * terrainPi * radius);
+        delta = max(delta, min(vec2(0.25), spacing * vec2(0.5 / c, 1.0)));
         float du = elevation(uv + vec2(delta.x, 0.0), texel) - elevation(uv - vec2(delta.x, 0.0), texel);
         float dv = elevation(uv + vec2(0.0, delta.y), texel) - elevation(uv - vec2(0.0, delta.y), texel);
         vec3 north = cross(in_Normal, in_Tangent);

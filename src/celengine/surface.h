@@ -50,6 +50,7 @@ struct Surface
     celestia::util::TextureHandle heightTexture{ celestia::util::TextureHandle::Invalid };
     float heightMinElevation{ 0.0f }; // km at black, relative to the reference ellipsoid
     float heightMaxElevation{ 0.0f }; // km at white
+    bool heightMapShadows{ false };
     float lunarLambert{ 0.0f };     // mix between Lambertian and Lommel-Seeliger (lunar-like) photometric functions
     // Reference luminances of linear white texels, in cd/m^2; not measured asset values.
     static constexpr float DefaultNightLuminance = 1.0f;

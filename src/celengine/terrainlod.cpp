@@ -12,20 +12,31 @@
 
 namespace celestia::engine
 {
-bool
-TerrainWindow::contains(int depth, int u, int v) const
+TerrainRange
+TerrainWindow::range(int depth, int u, int v) const
 {
-    if (level == 0)
-        return false;
+    if (!total.valid())
+        return {};
     if (depth < level)
     {
         int span = 1 << (level - depth);
         int dx = (x - u * span + (2 << level)) % (2 << level);
-        return (dx < span || dx + 4 > (2 << level)) && y < (v + 1) * span && y + 4 > v * span;
+        bool overlap = (dx < span || dx + 4 > (2 << level)) && y < (v + 1) * span && y + 4 > v * span;
+        return overlap ? total : TerrainRange{};
     }
-    int dx = ((u >> (depth - level)) - x + (2 << level)) % (2 << level);
-    int dy = (v >> (depth - level)) - y;
-    return dx < 4 && dy >= 0 && dy < 4;
+    int shift = depth - level;
+    int dx = ((u >> shift) - x + (2 << level)) % (2 << level);
+    int dy = (v >> shift) - y;
+    if (dx >= 4 || dy < 0 || dy >= 4)
+        return {};
+
+    // An interior patch is at least one patch width from the page edge.
+    // Beyond the source density or at a border, filtering may touch neighbors.
+    int mask = (1 << shift) - 1;
+    if (depth > maxLevel || (u & mask) == 0 || (u & mask) == mask ||
+        (v & mask) == 0 || (v & mask) == mask)
+        return total;
+    return pages[dy * 4 + dx];
 }
 
 int
@@ -53,14 +64,8 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
     const float c = std::cos(lat);
     const Eigen::Vector3f axis(c * std::cos(lon), std::sin(lat), -c * std::sin(lon));
     auto range = view.bounds.at(node.level, node.x, node.y);
-    // The atlas filter can cross tile borders. Include the resident window's
-    // extrema as well as the base, but don't refine for pending pages.
-    bool detail = view.detail.low <= view.detail.high && view.detail.contains(node.level, node.x, node.y);
-    if (detail)
-    {
-        range.low = std::min(range.low, view.detail.low);
-        range.high = std::max(range.high, view.detail.high);
-    }
+    auto detail = view.detail.range(node.level, node.x, node.y);
+    range.include(detail);
     float scale = (view.high - view.low) / 255.0f;
     float low = view.low + scale * range.low;
     float high = view.low + scale * range.high;
@@ -69,10 +74,21 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
     // The angular distance is bounded by the path length in lat/lon space.
     float maxCos = std::cos(std::max(0.0f, std::abs(lat) - span * 0.5f));
     float angle = span * 0.5f * std::sqrt(1.0f + maxCos * maxCos);
-    float radius = outer * angle + (outer - inner) * 0.5f + 2.0e-6f;
+    float footprint = outer * angle + 2.0e-6f;
+    float halfHeight = (outer - inner) * 0.5f;
+    float radius = footprint + halfHeight;
     Eigen::Vector3f center = axis * ((inner + outer) * 0.5f);
-    if (view.frustum.testSphere(center, radius) == math::FrustumAspect::Outside)
-        return;
+    // At high zoom the height interval can dwarf the patch footprint.
+    // Project the radial segment onto each plane instead of inflating
+    // the patch sideways by the entire elevation range.
+    using Plane = math::FrustumPlane;
+    for (auto side : {Plane::Bottom, Plane::Top, Plane::Left, Plane::Right, Plane::Near, Plane::Far})
+    {
+        const auto& plane = view.frustum.plane(side);
+        float extent = footprint + halfHeight * std::abs(plane.normal().dot(axis));
+        if (plane.signedDistance(center) < -extent)
+            return;
+    }
 
     // Both the eye and the highest point can see beyond the datum horizon.
     // Only reject patches behind the guaranteed opaque inner sphere.
@@ -91,10 +107,14 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
     float curvature = outer * step * step * 0.25f;
     // Stop refining relief at the source sampling density. Below that scale
     // bilinear interpolation adds no new terrain detail.
-    int maxLevel = detail ? view.detail.maxLevel : static_cast<int>(view.bounds.levels.size());
+    int maxLevel = detail.valid() ? view.detail.maxLevel : static_cast<int>(view.bounds.levels.size());
     float relief = node.level < maxLevel
         ? (high - low) * 0.25f : 0.0f;
     float error = std::max(curvature, relief) / (distance * view.pixelSize);
+    // Flat patches still need to resolve material tiles, but wait for the
+    // first height page before requesting imagery that may be occluded.
+    if (node.level < view.materialLevel && (!view.detail.pending || view.detail.total.valid()))
+        error = std::max(error, span / (256.0f * distance * view.pixelSize));
     if (node.level < view.minLevel)
         error = 1.0e20f / (node.level + 1);
     if (error > 0.75f)
