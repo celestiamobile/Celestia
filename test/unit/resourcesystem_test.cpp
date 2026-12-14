@@ -222,6 +222,24 @@ TEST_CASE("ResourceSystem joins workers cleanly on destruction")
     CHECK(true);
 }
 
+TEST_CASE("ResourceSystem preserves the last rendered display across an empty view group")
+{
+    ResourceSystem sys(1);
+    sys.beginViewGroup();
+    sys.beginFrame();
+    const auto firstView = sys.currentFrame();
+    sys.beginFrame();
+    sys.endViewGroup();
+
+    sys.beginViewGroup();
+    sys.endViewGroup();
+
+    sys.beginViewGroup();
+    sys.beginFrame();
+    CHECK(sys.previousViewFrame() == firstView);
+    sys.endViewGroup();
+}
+
 TEST_CASE("ResourceSystem beginFrame increments counter")
 {
     ResourceSystem sys(1);

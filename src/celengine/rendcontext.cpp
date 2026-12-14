@@ -239,17 +239,17 @@ GLSL_RenderContext::initLightingEnvironment()
 {
     // Set the light and shadow environment, which is constant for the entire model.
     // The material properties will be set per mesh.
-    shaderProps.nLights = std::min(lightingState.nLights, MaxShaderLights);
+    modelShaderProps.nLights = std::min(lightingState.nLights, MaxShaderLights);
 
     // Set the shadow information. Only the first MaxShaderLights lights are
     // passed to the shader, so ignore shadows from any additional lights.
-    for (unsigned int li = 0; li < shaderProps.nLights; li++)
+    for (unsigned int li = 0; li < modelShaderProps.nLights; li++)
     {
         if (lightingState.shadows[li] && !lightingState.shadows[li]->empty())
         {
             unsigned int nShadows = static_cast<unsigned int>(std::min(static_cast<std::size_t>(MaxShaderEclipseShadows),
                                                                        lightingState.shadows[li]->size()));
-            shaderProps.setEclipseShadowCountForLight(li, nShadows);
+            modelShaderProps.setEclipseShadowCountForLight(li, nShadows);
         }
     }
 }
@@ -266,9 +266,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* specTex = nullptr;
     Texture* emissiveTex = nullptr;
 
-    shaderProps.texUsage = TexUsage::None;
-    shaderProps.effects = LightingEffects::None;
-    shaderProps.separateRayleighMieScaleHeights = false;
+    ShaderProperties shaderProps = modelShaderProps;
 
     if (useNormals)
     {
@@ -401,16 +399,6 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
 
-    if (atmosphere != nullptr)
-    {
-        // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
-        if (atmosphere->mieScaleHeight > 0.0f)
-        {
-            shaderProps.texUsage |= TexUsage::Scattering;
-            shaderProps.separateRayleighMieScaleHeights = renderer->getSeparateRayleighMieScaleHeights(*atmosphere);
-        }
-    }
-
     bool hasShadowMap = shadowMap != 0 && shadowMapWidth != 0 && lightMatrix != nullptr;
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
@@ -490,11 +478,16 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (atmosphere != nullptr && shaderProps.hasScattering())
     {
         float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
-        float atmosphereRadius = objRadius +
+        float atmosphereRadius = atmospherePlanetRadius +
                                  renderer->getAtmosphereShellHeight(*atmosphere);
-        prog->setAtmosphereParameters(*atmosphere, objRadius, objRadius, atmosphereRadius,
+        prog->setAtmosphereParameters(*atmosphere, atmospherePlanetRadius, atmospherePlanetRadius, atmosphereRadius,
                                       renderer->getAtmosphereSegmentCount(),
-                                      extinctionThreshold);
+                                      extinctionThreshold, scatteringTexture);
+        if (atmosphere->multipleScattering)
+        {
+            prog->modelUnitsPerRadius = atmospherePlanetRadius / objRadius;
+            prog->hasAtmosphereShell = hasAtmosphereShell;
+        }
         disableDepthWriteOnBlend = false;
     }
 
@@ -511,7 +504,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (util::is_set(shaderProps.texUsage, TexUsage::RingShadowTexture))
         prog->setRingShadowParameters(
             lightingState,
-            Eigen::Vector3f::Constant(objRadius));
+            objScale);
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
     if (m.opacity != 1.0f ||
@@ -552,9 +545,21 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 }
 
 void
-GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere)
+GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, float planetRadius, bool hasShell)
 {
     atmosphere = _atmosphere;
+    modelShaderProps.texUsage = TexUsage::None;
+    modelShaderProps.separateRayleighMieScaleHeights = false;
+    modelShaderProps.multipleScattering = false;
+    if (atmosphere != nullptr && atmosphere->mieScaleHeight > 0.0f &&
+        (!atmosphere->multipleScattering || modelShaderProps.nLights > 0))
+    {
+        hasAtmosphereShell = hasShell;
+        atmospherePlanetRadius = atmosphere->multipleScattering ? planetRadius : objRadius;
+        scatteringTexture = renderer->setupScattering(modelShaderProps, *atmosphere, atmospherePlanetRadius);
+        if (atmosphere->multipleScattering && modelShaderProps.hasScattering())
+            modelShaderProps.texUsage |= TexUsage::MeshScattering;
+    }
 }
 
 // Extended material properties -- currently just lunarLambert term

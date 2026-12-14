@@ -19,15 +19,21 @@ Atmosphere::hasValidScaleHeights() const noexcept
            rayleighScaleHeight > 0.0f && std::isfinite(rayleighScaleHeight);
 }
 
+bool
+Atmosphere::hasValidScatteringParameters() const noexcept
+{
+    auto valid = [](const Eigen::Vector3f& coeff)
+    {
+        return coeff.allFinite() && coeff.minCoeff() >= 0.0f;
+    };
+    return mieScaleHeight > 0.0f && std::isfinite(mieScaleHeight) &&
+           (rayleighScaleHeight == 0.0f || hasValidScaleHeights()) &&
+           std::abs(miePhaseAsymmetry) < 1.0f &&
+           valid(mieCoeff) && valid(mieAbsorption) && valid(rayleighCoeff) && valid(absorptionCoeff);
+}
+
 float
 Atmosphere::getLegacyScaleHeight() const noexcept
 {
     return hasValidScaleHeights() ? std::max(mieScaleHeight, rayleighScaleHeight) : mieScaleHeight;
-}
-
-float
-Atmosphere::getLegacyMieCoeff() const noexcept
-{
-    float legacyScaleHeight = getLegacyScaleHeight();
-    return hasValidScaleHeights() ? mieCoeff * mieScaleHeight / legacyScaleHeight : mieCoeff;
 }

@@ -415,6 +415,8 @@ StarTextures
 #   scattering components use the larger scale height and the Mie coefficient
 #   is adjusted to preserve its vertical optical depth. Atmospheres that only
 #   define MieScaleHeight keep the legacy behavior. The default is false.
+#   SSC atmospheres with MultipleScattering true always use independent
+#   heights when available.
 #
 #   ShadowTextureSize defines the size* of shadow texture to be used.
 #   The default value is 256. Maximum useful value is 2048.

@@ -363,13 +363,20 @@ AtmosphereRenderer::render(
     ShaderProperties shadprop;
     shadprop.nLights = static_cast<ushort>(std::min(ls.nLights, MaxShaderLights));
 
-    shadprop.texUsage |= TexUsage::Scattering;
+    GLuint scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius);
+    if (!shadprop.hasScattering())
+        return;
     shadprop.lightModel = LightingModel::AtmosphereModel;
-    shadprop.separateRayleighMieScaleHeights = m_renderer.getSeparateRayleighMieScaleHeights(atmosphere);
 
     ShaderProperties transmissionProps = shadprop;
+    transmissionProps.multipleScattering = false;
+    if (atmosphere.multipleScattering)
+        transmissionProps.texUsage |= TexUsage::ScatteringFallback;
     transmissionProps.nLights = 0;
     transmissionProps.effects = LightingEffects::AtmosphereTransmission;
+
+    if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f))
+        shadprop.texUsage |= TexUsage::BelowDatum;
 
     if (shadprop.nLights > 0 && ls.shadows[0] != nullptr && !ls.shadows[0]->empty())
         shadprop.setEclipseShadowCountForLight(0, std::min(MaxShaderEclipseShadows, static_cast<unsigned int>(ls.shadows[0]->size())));
@@ -421,7 +428,7 @@ AtmosphereRenderer::render(
         prog->eyePosition = ls.eyePos_obj / atmScale;
         prog->setAtmosphereParameters(atmosphere, radius, atmosphereRadius, atmosphereRadius,
                                       m_renderer.getAtmosphereSegmentCount(),
-                                      extinctionThreshold);
+                                      extinctionThreshold, scatteringTexture, ri.terrainInnerRadius);
         prog->setMVPMatrices(*m.projection, (*m.modelview) * math::scale(atmScale));
     };
 

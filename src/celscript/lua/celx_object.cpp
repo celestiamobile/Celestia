@@ -1566,10 +1566,12 @@ static int object_setatmosphere(lua_State* l)
     if (body == nullptr)
         return 0;
 
-    Atmosphere* atmosphere = GetBodyFeaturesManager()->getAtmosphere(body);
-    if (atmosphere == nullptr)
+    Atmosphere* current = GetBodyFeaturesManager()->getAtmosphere(body);
+    if (current == nullptr)
         return 0;
 
+    Atmosphere updated = *current;
+    Atmosphere* atmosphere = &updated;
     lua_pushnil(l);
     while (lua_next(l, -2) != 0)
     {
@@ -1589,7 +1591,7 @@ static int object_setatmosphere(lua_State* l)
         {
             if (!gettablevaluefloat(l, "mie", &value))
                 return 0;
-            atmosphere->mieCoeff = value;
+            atmosphere->mieCoeff.setConstant(value);
         }
         else if (strcmp(key, "miescaleheight") == 0)
         {
@@ -1650,6 +1652,12 @@ static int object_setatmosphere(lua_State* l)
         lua_pop(l, 1);
     }
 
+    if (updated.multipleScattering && !updated.hasValidScatteringParameters())
+    {
+        Celx_DoError(l, "Invalid scale height, anisotropy or optical coefficients for multiple scattering");
+        return 0;
+    }
+    *current = updated;
     body->recomputeCullingRadius();
 
     return 0;

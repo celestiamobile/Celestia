@@ -108,6 +108,9 @@ enum class TexUsage : std::uint32_t
     ClipFarPlane            = 0x80000,
     ScreenRing              = 0x100000,
     Terrain                 = 0x200000,
+    ScatteringFallback      = 0x400000,
+    MeshScattering          = 0x800000,
+    BelowDatum              = 0x1000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -211,6 +214,7 @@ struct ShaderProperties
 
     FisheyeOverrideMode fishEyeOverride { FisheyeOverrideMode::None };
     bool separateRayleighMieScaleHeights{ false };
+    bool multipleScattering{ false };
     bool applyCameraExposure{ true };
 };
 
@@ -275,7 +279,9 @@ public:
                                  float objRadius,
                                  float skySphereRadius,
                                  unsigned int segmentCount,
-                                 float extinctionThreshold);
+                                 float extinctionThreshold,
+                                 GLuint scatteringTexture,
+                                 float terrainInnerRadius = 1.0f);
     void setMVPMatrices(const Eigen::Matrix4f& p, const Eigen::Matrix4f& m = Eigen::Matrix4f::Identity());
 
     enum
@@ -343,7 +349,8 @@ public:
 
     // Parameters for atmospheric scattering; all distances are normalized for
     // a unit sphere.
-    FloatShaderParameter mieCoeff;
+    Vec3ShaderParameter mieCoeff;
+    Vec3ShaderParameter mieExtinction;
     FloatShaderParameter mieScaleHeight;
     // Value of k for Schlick approximation to Henyey-Greenstein phase function
     // A value of 0 is isotropic, negative values a primarily backscattering,
@@ -367,6 +374,9 @@ public:
     //    y = radius^2
     //    z = 1/radius
     Vec3ShaderParameter atmosphereRadius;
+    FloatShaderParameter solidRadius;
+    FloatShaderParameter modelUnitsPerRadius;
+    IntegerShaderParameter hasAtmosphereShell;
     IntegerShaderParameter atmosphereSegmentCount;
     FloatShaderParameter atmosphereExtinctionThreshold;
 
@@ -412,6 +422,7 @@ private:
 
     GLProgram program;
     const ShaderProperties props;
+    unsigned int scatterUnit{ 0 };
     int cameraExposureLocation{ -1 };
     float cameraExposure{ 1.0f };
     mutable bool cameraExposureDirty{ true };

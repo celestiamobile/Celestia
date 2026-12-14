@@ -299,6 +299,9 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         textures.push_back(ri.overlayTex);
     }
 
+    GLuint scatteringTexture = 0;
+    const float planetRadius = atmosphere != nullptr && atmosphere->multipleScattering ? ri.planetRadius : radius;
+    float atmosphereRadius = 0.0f;
     if (atmosphere != nullptr)
     {
         if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))
@@ -307,8 +310,11 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             // ... but don't show atmospheres when there are no light sources.
             if (atmosphere->mieScaleHeight > 0.0f && shadprop.nLights > 0)
             {
-                shadprop.texUsage |= TexUsage::Scattering;
-                shadprop.separateRayleighMieScaleHeights = renderer->getSeparateRayleighMieScaleHeights(*atmosphere);
+                atmosphereRadius = planetRadius + renderer->getAtmosphereShellHeight(*atmosphere);
+                if (planetRadius == radius || atmosphereRadius / radius > planetRadius / radius)
+                    scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius);
+                if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
+                    shadprop.texUsage |= TexUsage::BelowDatum;
             }
         }
 
@@ -401,11 +407,11 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         if (shadprop.hasScattering())
         {
             float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
-            float atmosphereRadius = radius +
-                                     renderer->getAtmosphereShellHeight(*atmosphere);
-            prog->setAtmosphereParameters(*atmosphere, radius, radius, atmosphereRadius,
+            prog->setAtmosphereParameters(*atmosphere, planetRadius, radius, atmosphereRadius,
                                           renderer->getAtmosphereSegmentCount(),
-                                          extinctionThreshold);
+                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius);
+            if (ri.terrain && atmosphere->multipleScattering)
+                prog->hasAtmosphereShell = ri.hasAtmosphereShell;
         }
     }
 
@@ -444,7 +450,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          util::TextureHandle texOverride,
                          const LightingState& ls,
                          const Atmosphere* atmosphere,
-                         float geometryScale,
+                         const Eigen::Vector3f& geometryScale,
                          RenderFlags renderFlags,
                          const Eigen::Quaternionf& planetOrientation,
                          double tsec,
@@ -519,7 +525,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
     if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))
     {
-        rc.setAtmosphere(atmosphere);
+        rc.setAtmosphere(atmosphere, ri.planetRadius, ri.hasAtmosphereShell);
     }
 
     if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
@@ -586,6 +592,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
 {
     const float radius = semiAxes.maxCoeff();
     const float cloudRadius = radius + (atmosphere != nullptr ? atmosphere->cloudHeight : 0.0f);
+    const float cloudPlanetRadius = radius / cloudRadius;
     const float atmosphereRadius = atmosphere != nullptr
         ? radius + renderer->getAtmosphereShellHeight(*atmosphere)
         : radius;
@@ -614,17 +621,19 @@ void renderClouds_GLSL(const RenderInfo& ri,
 
     // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
     // ... but don't show atmospheres when there are no light sources.
-    // A high cloud layer viewed from outside has no atmosphere in front of it.
-    // Keep scattering when inside the cloud layer: foreground air still contributes.
-    // Use the same finite shell as the atmosphere pass, including both scale heights.
+    // High clouds still receive filtered sunlight, but the shell must survive normalization.
+    GLuint scatteringTexture = 0;
     if (atmosphere != nullptr &&
         util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
         atmosphere->mieScaleHeight > 0.0f &&
         shadprop.nLights > 0 &&
-        (cloudRadius < atmosphereRadius || insideCloudLayer))
+        (atmosphere->multipleScattering
+             ? atmosphereRadius / cloudRadius > cloudPlanetRadius
+             : cloudRadius < atmosphereRadius || insideCloudLayer))
     {
-        shadprop.texUsage |= TexUsage::Scattering;
-        shadprop.separateRayleighMieScaleHeights = renderer->getSeparateRayleighMieScaleHeights(*atmosphere);
+        scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius);
+        if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f || cloudRadius < radius))
+            shadprop.texUsage |= TexUsage::BelowDatum;
     }
 
     setEclipseShadowProperties(ls, shadprop);
@@ -644,23 +653,27 @@ void renderClouds_GLSL(const RenderInfo& ri,
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
     prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false, 1.0f);
-    prog->eyePosition = ls.eyePos_obj;
+    const bool useAtmosphericLighting = atmosphere != nullptr && atmosphere->multipleScattering && shadprop.hasScattering();
+    if (useAtmosphericLighting)
+        prog->eyePosition = ls.eyePos_obj * cloudPlanetRadius;
+    else
+        prog->eyePosition = ls.eyePos_obj;
     prog->ambientColor = ri.ambientColor.toVector3();
     prog->textureOffset = texOffset;
 
     if (atmosphere != nullptr)
     {
-        float cloudPlanetRadius = radius / cloudRadius;
-        prog->cloudHorizon = cloudPlanetRadius >= 1.0f
+        const float solidRadius = useAtmosphericLighting ? cloudPlanetRadius * ri.terrainInnerRadius : cloudPlanetRadius;
+        prog->cloudHorizon = solidRadius >= 1.0f
             ? 0.0f
-            : std::sqrt(1.0f - cloudPlanetRadius * cloudPlanetRadius);
+            : std::sqrt(1.0f - solidRadius * solidRadius);
 
         if (shadprop.hasScattering())
         {
             float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
             prog->setAtmosphereParameters(*atmosphere, radius, cloudRadius, atmosphereRadius,
                                           renderer->getCloudSegmentCount(),
-                                          extinctionThreshold);
+                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius);
         }
     }
 
