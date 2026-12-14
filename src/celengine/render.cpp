@@ -2567,9 +2567,9 @@ void Renderer::renderObject(const Vector3f& pos,
     ri.orientation = getCameraOrientationf() * obj.orientation.conjugate();
 
     ri.pixWidth = discSizeInPixels;
-    if (obj.geometry == engine::GeometryHandle::Invalid && obj.surface->heightTexture != util::TextureHandle::Invalid)
+    if (obj.terrainEye)
     {
-        Vector3f eye = obj.terrainEye.value_or(-(planetRotation * pos).cwiseQuotient(scaleFactors));
+        const Vector3f& eye = *obj.terrainEye;
         ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);

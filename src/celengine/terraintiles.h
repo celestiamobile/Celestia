@@ -42,11 +42,12 @@ private:
         TerrainRange range;
         std::future<Page> pending;
     };
-    void request(Slot&, int level, int x, int y);
+    bool request(Slot&, int level, int x, int y);
 
     std::unique_ptr<VirtualTexture> texture;
     ResourceSystem* system{ nullptr };
     std::array<Slot, 16> slots;
+    std::array<bool, 16> wanted{};
     std::array<std::uint8_t, 16> uploadOrder{};
     TerrainWindow requested;
     TerrainWindow displayed;

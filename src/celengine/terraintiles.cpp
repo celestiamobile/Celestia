@@ -113,16 +113,18 @@ TerrainTiles::window(float pixWidth, const Eigen::Vector3f& eye, int viewportSpa
     return fallback;
 }
 
-void
+bool
 TerrainTiles::request(Slot& slot, int level, int x, int y)
 {
+    if (slot.level == level && slot.x == x && slot.y == y)
+        return true;
     // Don't enqueue unbounded work during a fast camera move. Each slot owns
     // at most one decode, even if it is no longer in the current window.
     if (slot.pending.valid())
-        return;
+        return false;
     slot = {level, x, y, {}, {}};
     if (!texture->findTile(level, x, y))
-        return;
+        return true;
     auto path = texture->tileFile(level - texture->baseSplit, x, y);
     auto result = std::make_shared<std::promise<Page>>();
     slot.pending = result->get_future();
@@ -139,6 +141,7 @@ TerrainTiles::request(Slot& slot, int level, int x, int y)
         auto [lo, hi] = std::minmax_element(begin, begin + side * side);
         result->set_value({std::move(image), {std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)}});
     });
+    return true;
 }
 
 void
@@ -160,12 +163,17 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     }
-    glBindTexture(GL_TEXTURE_2D, atlas);
+    else
+        glBindTexture(GL_TEXTURE_2D, atlas);
+
     const int rows = 1 << view.level;
     Eigen::Matrix4f weights = Eigen::Matrix4f::Zero();
     // A full atlas can exceed one frame's upload budget. Load the four
     // tiles around the eye first, even across the wrap.
     constexpr std::array order{5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15};
+    // Other views advance the resource frame without binding this atlas.
+    // Only a new selected window can supersede its pending requests.
+    wanted.fill(false);
     for (std::size_t k = 0; k < order.size(); ++k)
     {
         int i = order[k] % 4;
@@ -175,10 +183,10 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
         uploadOrder[k] = static_cast<std::uint8_t>(((y + 4) % 4) * 4 + x % 4);
         if (y < 0 || y >= rows)
             continue;
-        auto& slot = slots[uploadOrder[k]];
-        if (slot.level != view.level || slot.x != x || slot.y != y)
-            request(slot, view.level, x, y);
-        else if (slot.range.valid())
+        auto index = uploadOrder[k];
+        auto& slot = slots[index];
+        wanted[index] = request(slot, view.level, x, y);
+        if (wanted[index] && slot.range.valid())
         {
             weights(j, i) = 1.0f;
             view.pages[j * 4 + i] = slot.range;
@@ -205,17 +213,26 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
 std::size_t
 TerrainTiles::drainReady(std::size_t byteBudget)
 {
-    // Don't erase a usable level for a partially decoded replacement.
-    // Poll without blocking; uploads still observe the frame budget.
-    if (displayed.total.valid())
+    // Obsolete decodes must neither delay a level change nor overwrite the atlas.
+    std::array<bool, 16> ready{};
+    bool waiting = false;
+    for (std::size_t i = 0; i < slots.size(); ++i)
     {
-        for (const auto& slot : slots)
+        auto& slot = slots[i];
+        if (!slot.pending.valid())
+            continue;
+        bool done = slot.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+        if (!wanted[i])
         {
-            if (slot.level != displayed.level && slot.pending.valid() &&
-                slot.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                return 0;
+            if (done)
+                slot = {};
+            continue;
         }
+        ready[i] = done;
+        waiting |= !done && displayed.total.valid() && slot.level != displayed.level;
     }
+    if (waiting)
+        return 0;
 
     std::size_t bytes = 0;
     for (auto index : uploadOrder)
@@ -223,7 +240,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
         auto& slot = slots[index];
         if (bytes >= byteBudget)
             break;
-        if (!slot.pending.valid() || slot.pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        if (!ready[index])
             continue;
         if (auto page = slot.pending.get(); page.image)
         {
