@@ -2556,36 +2556,9 @@ void Renderer::renderObject(const Vector3f& pos,
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
 
-    // See if the surface should be lit
-    bool lit = !util::is_set(obj.surface->appearanceFlags, Surface::Flags::Emissive);
-    if (lit && obj.geometry == engine::GeometryHandle::Invalid &&
-        obj.surface->emissiveTexture != util::TextureHandle::Invalid)
-    {
-        ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
-    }
-
     ri.orientation = getCameraOrientationf() * obj.orientation.conjugate();
 
     ri.pixWidth = discSizeInPixels;
-    if (obj.terrainEye)
-    {
-        const Vector3f& eye = *obj.terrainEye;
-        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
-                                                      scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
-        float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
-        // A below-datum observer would see the back of the fallback sphere
-        // while the height map is decoding. Use the lower envelope instead.
-        if (!ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f)
-        {
-            planetMV.leftCols<3>() *= inner;
-            invMV.topRows<3>() /= inner;
-            scaleFactors *= inner;
-            ri.eyePos_obj /= inner;
-            insidePlanet = eye.squaredNorm() < inner * inner;
-        }
-        else if (ri.terrain)
-            insidePlanet = eye.squaredNorm() < inner * inner;
-    }
 
     // Set up the colors
     if (ri.baseTex == nullptr ||
@@ -2611,6 +2584,36 @@ void Renderer::renderObject(const Vector3f& pos,
     ri.specularColor = obj.surface->specularColor.linearize(gl::sRGBRendering);
     ri.specularPower = obj.surface->specularPower;
     ri.lunarLambert = obj.surface->lunarLambert;
+
+    // See if the surface should be lit
+    bool lit = !util::is_set(obj.surface->appearanceFlags, Surface::Flags::Emissive);
+    if (lit && obj.geometry == engine::GeometryHandle::Invalid &&
+        obj.surface->emissiveTexture != util::TextureHandle::Invalid)
+    {
+        ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
+    }
+
+    if (obj.terrainEye)
+    {
+        const Vector3f& eye = *obj.terrainEye;
+        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
+                                                      scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
+        float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
+        // A below-datum observer would see the back of the fallback sphere
+        // while the height map is decoding. Use the lower envelope instead.
+        if (!ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f)
+        {
+            planetMV.leftCols<3>() *= inner;
+            invMV.topRows<3>() /= inner;
+            scaleFactors *= inner;
+            ri.eyePos_obj /= inner;
+            insidePlanet = eye.squaredNorm() < inner * inner;
+        }
+        else if (ri.terrain)
+        {
+            insidePlanet = eye.squaredNorm() < inner * inner;
+        }
+    }
 
     // The sphere rendering code uses the view frustum to determine which
     // patches are visible. In order to avoid rendering patches that can't

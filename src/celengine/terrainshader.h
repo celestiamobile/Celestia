@@ -106,15 +106,17 @@ inline constexpr std::string_view TerrainShadow = R"glsl(
 out float terrainClearance;
 float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, vec3 light)
 {
+    // Clipping too close to zero pins steep shadow edges to triangle midpoints.
+    const float maxClearance = 0.4;
     float vertical = dot(up, light);
     if (vertical <= 0.0 || vertical > 0.9999 || c < 0.01)
-        return 0.04;
+        return maxClearance;
     vec2 dir = vec2(dot(east, light), -dot(cross(up, east), light));
     float horizontal = length(dir);
     float slope = vertical / horizontal;
     vec2 rate = dir / (horizontal * terrainPi * vec2(2.0 * c, 1.0));
     float spacing = terrainPi * (heightTile.z > 0.0 ? 1.0 / (heightTile.z * heightTile.w) : texel.y);
-    float clearance = 0.04;
+    float clearance = maxClearance;
     float bias = heightRange.y / 510.0;
     float d = spacing;
     float best = 0.0;
@@ -131,8 +133,8 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
         {
             clearance = gap;
             best = d;
-            if (clearance <= -0.04)
-                return -0.04;
+            if (clearance <= -maxClearance)
+                return -maxClearance;
         }
         d = d * 1.16 + spacing;
     }
@@ -151,7 +153,7 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
             clearance = min(clearance, gap);
         }
     }
-    return clamp(clearance, -0.04, 0.04);
+    return clamp(clearance, -maxClearance, maxClearance);
 }
 )glsl";
 
