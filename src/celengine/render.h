@@ -361,6 +361,11 @@ class Renderer
     void  setExposureMode(ExposureMode mode);
     ExposureMode getExposureMode() const;
     bool  usesCalibratedLighting() const { return exposureMode != ExposureMode::Legacy; }
+    void  setAutoCameraExposure(float e);
+    void  setAutoExposureCompensation(float ev);
+    float getAutoExposureCompensation() const;
+    void  setAutoExposureMeteringRate(int hz);
+    int   getAutoExposureMeteringRate() const;
     float getEffectiveCameraExposure() const;
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);
@@ -816,6 +821,9 @@ class Renderer
     float starDimClipFactor{ 10.0f };
     float starExposure{ 10.0f };
     float cameraExposure{ 1.0f };
+    float autoCameraExposure{ 1.0f };
+    float autoExposureCompensation{ 0.0f };
+    int autoExposureMeteringRate{ 15 };
     ExposureMode exposureMode{ ExposureMode::Legacy };
     float toneMappingExposure{ 1.0f };
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };

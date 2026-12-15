@@ -1955,7 +1955,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '[':
-        if (renderer->getExposureMode() == ExposureMode::Manual)
+        if (renderer->getExposureMode() == ExposureMode::Auto)
+        {
+            renderer->setAutoExposureCompensation(renderer->getAutoExposureCompensation() - 0.25f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Exposure compensation: {:+.2f} EV")), renderer->getAutoExposureCompensation());
+            flash(buf);
+        }
+        else if (renderer->getExposureMode() == ExposureMode::Manual)
         {
             renderer->setCameraExposure(renderer->getCameraExposure() / 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
@@ -1990,7 +1996,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case ']':
-        if (renderer->getExposureMode() == ExposureMode::Manual)
+        if (renderer->getExposureMode() == ExposureMode::Auto)
+        {
+            renderer->setAutoExposureCompensation(renderer->getAutoExposureCompensation() + 0.25f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Exposure compensation: {:+.2f} EV")), renderer->getAutoExposureCompensation());
+            flash(buf);
+        }
+        else if (renderer->getExposureMode() == ExposureMode::Manual)
         {
             renderer->setCameraExposure(renderer->getCameraExposure() * 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
@@ -3441,6 +3453,8 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
     renderer->setCameraExposure(config->renderDetails.output.cameraExposure);
+    renderer->setAutoExposureCompensation(config->renderDetails.output.autoExposureCompensation);
+    renderer->setAutoExposureMeteringRate(config->renderDetails.output.autoExposureMeteringRate);
     renderer->setExposureMode(config->renderDetails.output.exposureMode);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))

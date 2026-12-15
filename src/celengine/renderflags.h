@@ -37,6 +37,7 @@ enum class ExposureMode : std::uint8_t
 {
     Legacy = 0,
     Manual = 1,
+    Auto   = 2,
 };
 
 // Tone curve applied to HDR scene light before sRGB output conversion.

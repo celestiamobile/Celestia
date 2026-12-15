@@ -485,6 +485,13 @@ bool Renderer::init(int winWidth, int winHeight,
 
     resize(winWidth, winHeight);
 
+    if (exposureMode == ExposureMode::Auto && (!gl::sRGBRendering || !gl::colorBufferHalfFloat))
+    {
+        GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers; using Legacy exposure.\n");
+        exposureMode = ExposureMode::Legacy;
+        markSettingsChanged();
+    }
+
     return true;
 }
 
@@ -3408,7 +3415,7 @@ void Renderer::renderPlanet(Body& body,
             float pointFade = engine::detail::psfPointFade(discSizeInPixels, pointRadius, pointScale);
             if (pointFade > 0.0f)
             {
-                float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, cameraExposure,
+                float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, getEffectiveCameraExposure(),
                                                                        starAtmosphereBrightness);
                 float minimum = engine::detail::psfMinimumIrradiance(peakScale,
                                                                      astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
@@ -3649,7 +3656,7 @@ void Renderer::renderStar(const Star& star,
                 float pointFade = engine::detail::psfPointFade(discSizeInPixels, pointRadius, pointScale);
                 if (pointFade > 0.0f)
                 {
-                    float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, cameraExposure,
+                    float peakScale = engine::detail::psfPeakRadianceScale(pointRadius, getEffectiveCameraExposure(),
                                                                           starAtmosphereBrightness);
                     float minimum = engine::detail::psfMinimumIrradiance(peakScale,
                                                                          astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
@@ -5293,6 +5300,13 @@ float Renderer::getCameraExposure() const
 
 void Renderer::setExposureMode(ExposureMode mode)
 {
+    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gl::sRGBRendering || !gl::colorBufferHalfFloat))
+    {
+        GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers.\n");
+        return;
+    }
+    if (mode == ExposureMode::Auto && exposureMode != ExposureMode::Auto)
+        autoCameraExposure = cameraExposure;
     exposureMode = mode;
     markSettingsChanged();
 }
@@ -5302,8 +5316,47 @@ ExposureMode Renderer::getExposureMode() const
     return exposureMode;
 }
 
+void Renderer::setAutoCameraExposure(float e)
+{
+    if (!std::isfinite(e) || e <= 0.0f)
+    {
+        GetLogger()->warn("Auto camera exposure must be finite and positive.\n");
+        return;
+    }
+    autoCameraExposure = std::clamp(e, 1.0e-12f, 1.0e12f);
+}
+
+void Renderer::setAutoExposureCompensation(float ev)
+{
+    if (!std::isfinite(ev))
+    {
+        GetLogger()->warn("Auto exposure compensation must be finite.\n");
+        return;
+    }
+    autoExposureCompensation = std::clamp(ev, -6.0f, 6.0f);
+    markSettingsChanged();
+}
+
+float Renderer::getAutoExposureCompensation() const
+{
+    return autoExposureCompensation;
+}
+
+void Renderer::setAutoExposureMeteringRate(int hz)
+{
+    autoExposureMeteringRate = std::clamp(hz, 1, 30);
+    markSettingsChanged();
+}
+
+int Renderer::getAutoExposureMeteringRate() const
+{
+    return autoExposureMeteringRate;
+}
+
 float Renderer::getEffectiveCameraExposure() const
 {
+    if (exposureMode == ExposureMode::Auto)
+        return autoCameraExposure;
     return exposureMode == ExposureMode::Manual ? cameraExposure : 1.0f;
 }
 

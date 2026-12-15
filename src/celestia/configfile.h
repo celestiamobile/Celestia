@@ -110,6 +110,8 @@ struct CelestiaConfig
             bool sRGB{ false };
             ExposureMode exposureMode{ ExposureMode::Legacy };
             float cameraExposure{ 1.0f };
+            float autoExposureCompensation{ 0.0f };
+            int autoExposureMeteringRate{ 15 };
             float toneMappingExposure{ 1.0f };
             ToneMappingMode toneMapping{ ToneMappingMode::None };
         };
