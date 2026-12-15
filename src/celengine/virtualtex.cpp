@@ -9,6 +9,7 @@
 
 
 #include "virtualtex.h"
+#include "remotetexture.h"
 
 #include <cassert>
 #include <cmath>
@@ -36,6 +37,8 @@ namespace
 {
 
 constexpr int MaxResolutionLevels = 13;
+// Bound the minimum grid to 32 x 16 tiles even when the entire body is visible.
+constexpr unsigned int MaxRemoteBaseSplit = 4;
 constexpr unsigned int MaxBaseSplit =
     std::numeric_limits<int>::digits - MaxResolutionLevels - 1;
 
@@ -48,7 +51,10 @@ isPow2(int x)
 std::unique_ptr<VirtualTexture>
 CreateVirtualTexture(const util::AssociativeArray* texParams,
                      const std::filesystem::path& path,
-                     Texture::Colorspace colorspace)
+                     Texture::Colorspace colorspace,
+                     std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache,
+                     bool remoteDescriptor,
+                     bool validatingRemote)
 {
     const std::string* imageDirectory = texParams->getString("ImageDirectory");
     if (imageDirectory == nullptr)
@@ -97,6 +103,45 @@ CreateVirtualTexture(const util::AssociativeArray* texParams,
         tilePrefix = *tilePrefixVal;
     }
 
+    const bool remote = celestia::engine::IsHttpTextureSource(*imageDirectory);
+    if (remote)
+    {
+        const auto levels = texParams->getNumber<double>("Levels");
+        // The sphere renderer can split at most 8192 ways (2^13).
+        if (!levels || baseSplitValue > MaxRemoteBaseSplit || baseSplitValue + *levels > MaxResolutionLevels ||
+            *levels != std::floor(*levels) || *levels < 1 ||
+            !celestia::engine::IsValidHttpTextureUrl(*imageDirectory) ||
+            imageDirectory->find_first_of("?#") != std::string::npos ||
+            tilePrefix.find_first_of("# ") != std::string::npos ||
+            !util::U8FileName(tilePrefix + "0_0").has_value() ||
+            !util::U8FileName("tile." + tileType).has_value() ||
+            (tileType != "png" && tileType != "jpg" && tileType != "jpeg" &&
+             tileType != "dds" && tileType != "dxt5nm" && tileType != "bmp"
+#ifdef USE_LIBAVIF
+             && tileType != "avif"
+#endif
+            ))
+        {
+            GetLogger()->error("Remote virtual texture needs BaseSplit <= 4, positive Levels with BaseSplit + Levels <= 13, valid tile names, and an HTTP directory without a query\n");
+            return nullptr;
+        }
+        if (!remoteCache && !validatingRemote)
+        {
+            GetLogger()->error("Remote virtual texture loading has not been enabled\n");
+            return nullptr;
+        }
+        return std::make_unique<VirtualTexture>(std::filesystem::path{}, baseSplitValue,
+            static_cast<unsigned int>(*tileSize), tilePrefix, tileType, colorspace,
+            std::move(remoteCache), *imageDirectory, static_cast<unsigned int>(*levels));
+    }
+    if (remoteDescriptor)
+    {
+        // A downloaded descriptor must not resolve paths into the local cache
+        // or filesystem. Absolute tile URLs also avoid redirect-base ambiguity.
+        GetLogger()->error("Downloaded virtual texture requires an absolute HTTP(S) ImageDirectory\n");
+        return nullptr;
+    }
+
     // if absolute directory notation for ImageDirectory used,
     // don't prepend the current add-on path.
     std::filesystem::path directory(*imageDirectory);
@@ -113,7 +158,10 @@ CreateVirtualTexture(const util::AssociativeArray* texParams,
 
 
 std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture::Colorspace colorspace)
+LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture::Colorspace colorspace,
+                   std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache,
+                   bool remoteDescriptor,
+                   bool validatingRemote = false)
 {
     util::Tokenizer tokenizer(in);
     util::Parser parser(&tokenizer);
@@ -124,7 +172,8 @@ LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture:
         return nullptr;
     }
 
-    const util::Value texParamsValue = parser.readValue();
+    // Downloaded descriptors contain one group of scalar fields.
+    const util::Value texParamsValue = remoteDescriptor ? parser.readValue(1) : parser.readValue();
     const util::AssociativeArray* texParams = texParamsValue.getHash();
     if (texParams == nullptr)
     {
@@ -132,7 +181,7 @@ LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture:
         return nullptr;
     }
 
-    return CreateVirtualTexture(texParams, path, colorspace);
+    return CreateVirtualTexture(texParams, path, colorspace, std::move(remoteCache), remoteDescriptor, validatingRemote);
 }
 
 } // end unnamed namespace
@@ -154,16 +203,28 @@ VirtualTexture::VirtualTexture(const std::filesystem::path& _tilePath,
                                unsigned int _tileSize,
                                const std::string& _tilePrefix,
                                const std::string& _tileType,
-                               Colorspace _colorspace) :
+                               Colorspace _colorspace,
+                               std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache,
+                               std::string remoteUrl,
+                               unsigned int remoteLevels) :
     Texture(_tileSize << (_baseSplit + 1), _tileSize << _baseSplit),
     tilePath(_tilePath),
     tilePrefix(_tilePrefix),
     baseSplit(_baseSplit),
-    colorspace(_colorspace)
+    colorspace(_colorspace),
+    m_remoteCache(std::move(remoteCache)),
+    m_remoteUrl(std::move(remoteUrl))
 {
     assert(_tileSize != 0 && isPow2(_tileSize));
     tileExt = fmt::format(".{:s}", _tileType);
-    populateTileTree();
+    if (m_remoteUrl.empty())
+        populateTileTree();
+    else
+    {
+        if (m_remoteUrl.back() != '/')
+            m_remoteUrl += '/';
+        nResolutionLevels = baseSplit + remoteLevels;
+    }
 
     if (DetermineFileType(tileExt, true) == ContentType::DXT5NormalMap)
         setFormatOptions(Texture::DXT5NormalMap);
@@ -202,6 +263,17 @@ VirtualTexture::getTile(int lod, int u, int v)
         return TextureTile(0);
     }
 
+    if (!m_remoteUrl.empty())
+    {
+        for (unsigned int level = baseSplit; level <= static_cast<unsigned int>(lod); ++level)
+        {
+            const auto tileU = static_cast<unsigned int>(u) >> (lod - level);
+            const auto tileV = static_cast<unsigned int>(v) >> (lod - level);
+            if (!findTile(level, tileU, tileV))
+                addTileToTree(std::make_unique<Tile>(), level, tileU, tileV);
+        }
+    }
+
     // Walk the quadtree toward (lod, u, v), tracking the deepest existing
     // tile and the deepest one that's already Loaded.
     const TileQuadtreeNode* node = &tileTree[u >> lod];
@@ -209,17 +281,26 @@ VirtualTexture::getTile(int lod, int u, int v)
     unsigned int deepestExistingLOD = 0;
     Tile* bestResident = nullptr;
     unsigned int bestResidentLOD = 0;
+    bool remotePending = false;
 
     auto consider = [&](Tile* t, unsigned int n)
     {
         if (t == nullptr)
             return;
+        if (!m_remoteUrl.empty())
+            t->lastUsedFrame = m_system->currentFrame();
         deepestExisting    = t;
         deepestExistingLOD = n;
         if (t->state == TileState::Loaded)
         {
             bestResident    = t;
             bestResidentLOD = n;
+        }
+        else if (!m_remoteUrl.empty() && !remotePending && t->state == TileState::NotLoaded)
+        {
+            // Prefer coarse tiles, but skip unavailable ancestors during retry backoff.
+            remotePending = requestTile(t, n, static_cast<unsigned int>(u) >> (lod - n),
+                                        static_cast<unsigned int>(v) >> (lod - n));
         }
     };
     consider(deepestExisting, 0);
@@ -240,7 +321,7 @@ VirtualTexture::getTile(int lod, int u, int v)
         return TextureTile(0);
 
     // Kick off the async load if it hasn't been requested (or was evicted).
-    if (deepestExisting->state == TileState::NotLoaded)
+    if (m_remoteUrl.empty() && deepestExisting->state == TileState::NotLoaded)
     {
         unsigned int tileU = u >> (lod - deepestExistingLOD);
         unsigned int tileV = v >> (lod - deepestExistingLOD);
@@ -310,25 +391,41 @@ VirtualTexture::endUsage()
 }
 
 
-void
+bool
 VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsigned int v)
 {
     assert(tile != nullptr);
     assert(tile->state == TileState::NotLoaded);
     assert(m_system != nullptr);
 
-    tile->state = TileState::Loading;
-
     unsigned int diskLod = lod - baseSplit;
     auto filename = util::U8Path(fmt::format("{}{}_{}", tilePrefix, u, v));
     filename += tileExt;
     auto path = tilePath / fmt::format("level{:d}", diskLod) / filename;
+    std::shared_ptr<const celestia::engine::RemoteTextureCache::File> remoteFile;
+    if (!m_remoteUrl.empty())
+    {
+        auto url = fmt::format("{}level{}/{}{}_{}{}", m_remoteUrl, diskLod, tilePrefix, u, v,
+                               util::PathToString(tileExt));
+        auto result = m_remoteCache->request(url, diskLod, celestia::engine::RemoteTextureCache::Kind::Tile);
+        if (result.status == celestia::engine::RemoteTextureCache::Status::Failed && !result.retryable)
+        {
+            GetLogger()->error("Invalid remote tile source: {}\n", result.error);
+            tile->state = TileState::Failed;
+        }
+        if (result.status != celestia::engine::RemoteTextureCache::Status::Ready)
+            return result.status == celestia::engine::RemoteTextureCache::Status::Pending;
+        remoteFile = std::move(result.file);
+        path = remoteFile->path;
+    }
+    tile->state = TileState::Loading;
 
     // Capture the queue by shared_ptr so an in-flight worker can outlive this
     // VirtualTexture; no raw VirtualTexture* is captured.
     auto queue = m_queue;
     Colorspace cs = colorspace;
-    m_system->submit([queue, path = std::move(path), lod, u, v, cs]()
+    m_system->submit([queue, path = std::move(path), remoteFile = std::move(remoteFile),
+                      cache = m_remoteCache, lod, u, v, cs]()
     {
         ReadyTile ready;
         ready.lod = lod;
@@ -336,12 +433,15 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
         ready.v = v;
         ready.image = celestia::engine::Image::load(path);
         ready.decoded = ready.image != nullptr;
+        if (!ready.decoded && remoteFile)
+            ready.retry = cache->invalidateIfMissing(remoteFile);
         if (ready.decoded && cs == Texture::Colorspace::LinearColorspace)
             ready.image->forceLinear();
 
         std::scoped_lock lock(queue->mutex);
         queue->ready.push_back(std::move(ready));
     });
+    return true;
 }
 
 
@@ -385,7 +485,7 @@ VirtualTexture::drainReady(std::size_t byteBudget)
 
         if (!ready.decoded || !ready.image)
         {
-            tile->state = TileState::Failed;
+            tile->state = ready.retry ? TileState::NotLoaded : TileState::Failed;
             continue;
         }
 
@@ -413,11 +513,20 @@ VirtualTexture::purgeTreeRecursive(TileQuadtreeNode& node,
 {
     // Recurse first so we know whether any finer descendant is still resident.
     bool subtreeLoaded = false;
-    for (const auto& child : node.children)
+    for (auto& child : node.children)
     {
-        if (child)
-            subtreeLoaded |= purgeTreeRecursive(*child, now, graceFrames);
+        if (!child)
+            continue;
+        if (purgeTreeRecursive(*child, now, graceFrames))
+            subtreeLoaded = true;
+        else if (!m_remoteUrl.empty())
+            child.reset();
     }
+
+    // Remote nodes are recreated on demand; keep recent requests and pending decodes.
+    if (!m_remoteUrl.empty())
+        return subtreeLoaded || (node.tile && (node.tile->state == TileState::Loading ||
+                                               now - node.tile->lastUsedFrame <= graceFrames));
 
     if (node.tile && node.tile->state == TileState::Loaded)
     {
@@ -445,7 +554,10 @@ VirtualTexture::purgeStale(std::uint64_t graceFrames)
     assert(m_system != nullptr);
     std::uint64_t now = m_system->currentFrame();
     for (auto& root : tileTree)
-        purgeTreeRecursive(root, now, graceFrames);
+    {
+        if (!purgeTreeRecursive(root, now, graceFrames) && !m_remoteUrl.empty())
+            root.tile.reset();
+    }
 }
 
 
@@ -510,7 +622,9 @@ VirtualTexture::addTileToTree(std::unique_ptr<Tile> tile, unsigned int lod, unsi
 
 
 std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace)
+LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace,
+                   std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache,
+                   bool remoteDescriptor)
 {
     std::ifstream in(filename, std::ios::in);
 
@@ -520,5 +634,12 @@ LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace co
         return nullptr;
     }
 
-    return LoadVirtualTexture(in, filename.parent_path(), colorspace);
+    return LoadVirtualTexture(in, filename.parent_path(), colorspace, std::move(remoteCache), remoteDescriptor);
+}
+
+bool
+ValidateRemoteVirtualTexture(const std::filesystem::path& filename)
+{
+    std::ifstream in(filename);
+    return LoadVirtualTexture(in, {}, Texture::DefaultColorspace, {}, true, true) != nullptr;
 }

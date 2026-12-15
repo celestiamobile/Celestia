@@ -47,6 +47,7 @@
 #include <celengine/boundaries.h>
 #include <celengine/console.h>
 #include <celengine/resourcesystem.h>
+#include <celengine/remotetexture.h>
 #include <celengine/framebuffer.h>
 #include <celengine/fisheyeprojectionmode.h>
 #include <celengine/frametree.h>
@@ -263,6 +264,8 @@ CelestiaCore::~CelestiaCore()
     // that has already been destroyed.
     if (resourceSystem != nullptr)
         resourceSystem->shutdown();
+    if (m_remoteTextureCache)
+        m_remoteTextureCache->shutdown();
 
     delete timer;
     delete renderer;
@@ -2201,6 +2204,8 @@ void CelestiaCore::tick()
 
 void CelestiaCore::tick(double dt)
 {
+    if (m_remoteTextureCache)
+        m_remoteTextureCache->tick();
     sysTime += dt;
 
     // The time step is normally driven by the system clock; however, when
@@ -3088,6 +3093,7 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     config = std::make_unique<CelestiaConfig>();
     bool hasConfig = false;
     texturePaths = std::make_shared<engine::TexturePaths>();
+    texturePaths->setRemoteCache(m_remoteTextureCache);
     if (!configFileName.empty())
     {
         hasConfig = ReadCelestiaConfig(configFileName, *config, *texturePaths);
@@ -4222,9 +4228,24 @@ std::optional<CelestiaCore::ScriptSystemAccessHandler> CelestiaCore::getScriptSy
 void
 CelestiaCore::setHttpRequestHandler(celestia::scripts::HttpRequestHandler handler)
 {
+    if (m_remoteTextureCache)
+        m_remoteTextureCache->setHandler(handler);
     m_httpRequestHandler
         = handler ? std::make_shared<celestia::scripts::HttpRequestHandler>(std::move(handler)) :
                     nullptr;
+}
+
+void
+CelestiaCore::setRemoteTextureOptions(const engine::RemoteTextureOptions& options)
+{
+    if (texturePaths)
+    {
+        GetLogger()->error("Remote texture options must be set before initSimulation\n");
+        return;
+    }
+    m_remoteTextureCache = std::make_shared<engine::RemoteTextureCache>(options);
+    if (m_httpRequestHandler)
+        m_remoteTextureCache->setHandler(*m_httpRequestHandler);
 }
 
 std::unique_ptr<celestia::scripts::HttpRequest>

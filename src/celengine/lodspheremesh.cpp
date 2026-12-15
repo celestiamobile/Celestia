@@ -367,7 +367,7 @@ void LODSphereMesh::render(unsigned int attributes,
     {
         tex[i]->beginUsage();
         textures[i] = tex[i];
-        subtextures[i] = 0;
+        subtextures[i].reset();
         if (nTextures > 1)
             glActiveTexture(GL_TEXTURE0 + i);
     }

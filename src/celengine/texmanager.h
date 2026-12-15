@@ -16,6 +16,8 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -27,6 +29,9 @@
 
 namespace celestia::engine
 {
+
+class RemoteTextureCache;
+struct RemoteTextureFile;
 
 enum class TextureResolution : int
 {
@@ -51,11 +56,16 @@ struct TextureInfo
     std::filesystem::path path;
     TextureFlags flags;
     float bumpHeight;
+    std::string url;
+    std::shared_ptr<const RemoteTextureFile> remoteFile;
 };
 
 class TexturePaths : private util::NoCopy
 {
 public:
+    // Configure before publishing this registry to catalog/decode threads.
+    void setRemoteCache(std::shared_ptr<RemoteTextureCache> cache) { m_remoteCache = std::move(cache); }
+    const std::shared_ptr<RemoteTextureCache>& remoteCache() const { return m_remoteCache; }
     // Thread-safe: getHandle/getInfo/samePath may be called from any thread.
     // Geometry decode runs on a worker and calls getHandle(); the texture
     // cache reads back via getInfo()/samePath() on the render thread.
@@ -99,6 +109,9 @@ private:
     bool checkPath(const std::filesystem::path&, const std::filesystem::path&, PathSetIndex&);
 
     std::vector<std::filesystem::path> m_paths;
+    std::unordered_map<PathIndex, std::string> m_urls;
+    std::unordered_map<std::string, PathSetIndex> m_remotePaths;
+    std::shared_ptr<RemoteTextureCache> m_remoteCache;
     std::vector<PathSet> m_pathSets;
     std::vector<Info> m_info;
 

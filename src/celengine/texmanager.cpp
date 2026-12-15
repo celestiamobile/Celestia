@@ -25,6 +25,7 @@
 #include "resourcesystem.h"
 #include "texture.h"
 #include "texturetraits.h"
+#include "remotetexture.h"
 
 using namespace std::string_view_literals;
 using celestia::util::GetLogger;
@@ -110,6 +111,26 @@ TexturePaths::PathSetIndex
 TexturePaths::getPathSetIndex(const std::filesystem::path& filename,
                               const std::filesystem::path& directory)
 {
+    // The path overload is retained for existing catalog/model callers. Extract
+    // URLs before doing any filesystem operations or path normalization.
+    auto source = util::PathToString(filename);
+    if (IsHttpTextureSource(source))
+    {
+        source.erase(source.find('#') == std::string::npos ? source.size() : source.find('#'));
+        auto [it, inserted] = m_remotePaths.try_emplace(source, PathSetIndex::Invalid);
+        if (inserted)
+        {
+            const auto index = static_cast<PathIndex>(m_paths.size());
+            m_paths.emplace_back();
+            m_urls.emplace(index, std::move(source));
+            PathSet set;
+            set.fill(index);
+            it->second = static_cast<PathSetIndex>(m_pathSets.size());
+            m_pathSets.push_back(set);
+        }
+        return it->second;
+    }
+
     DirectoryPaths& dirPaths = m_dirPaths.try_emplace(directory).first->second;
     auto [it, inserted] = dirPaths.try_emplace(filename, PathSetIndex::Invalid);
     if (!inserted ||
@@ -214,6 +235,9 @@ TexturePaths::getInfo(util::TextureHandle handle,
         return false;
 
     info.path = m_paths[static_cast<std::size_t>(pathIndex)];
+    auto url = m_urls.find(pathIndex);
+    info.url = url == m_urls.end() ? std::string{} : url->second;
+    info.remoteFile.reset();
     info.flags = item.flags;
     info.bumpHeight = item.bumpHeight;
     return true;

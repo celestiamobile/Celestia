@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "stardbbuilder.h"
+#include "remotetexture.h"
 
 #include <algorithm>
 #include <array>
@@ -551,7 +552,9 @@ applyCustomDetails(const StarDatabaseBuilder::StcHeader& header,
         {
             stcWarn(header, _("Texture is ignored on Barycenters"));
         }
-        else if (auto texturePath = util::U8FileName(*texture); texturePath.has_value())
+        else if (auto texturePath = engine::IsHttpTextureSource(*texture) ?
+                     std::optional<std::filesystem::path>(util::U8Path(*texture)) : util::U8FileName(*texture);
+                 texturePath.has_value())
         {
             StarDetails::setTexture(details,
                                     texturePaths.getHandle(*texturePath,

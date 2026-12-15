@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -95,7 +96,7 @@ public:
 
     int nTexturesUsed{ 0 };
     std::array<Texture*, MAX_SPHERE_MESH_TEXTURES> textures{};
-    std::array<unsigned int, MAX_SPHERE_MESH_TEXTURES> subtextures{};
+    std::array<std::optional<unsigned int>, MAX_SPHERE_MESH_TEXTURES> subtextures{};
 
     bool vertexBuffersInitialized{ false };
     GLuint currentVB{ 0 };

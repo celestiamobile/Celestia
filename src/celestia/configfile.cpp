@@ -14,7 +14,9 @@
 #include <concepts>
 #include <fstream>
 #include <type_traits>
+#include <utility>
 
+#include <celengine/remotetexture.h>
 #include <celengine/texmanager.h>
 #include <celutil/associativearray.h>
 #include <celutil/fsutils.h>
@@ -109,9 +111,13 @@ applyTexture(util::TextureHandle& target,
              std::string_view key,
              engine::TexturePaths& texturePaths)
 {
-    auto source = hash.getPath(key);
-    if (source.has_value())
-        target = texturePaths.getHandle(*source, {}, engine::TextureFlags::WrapTexture);
+    if (const auto* source = hash.getString(key))
+    {
+        auto path = util::U8Path(*source);
+        if (!engine::IsHttpTextureSource(*source))
+            path = util::PathExp(std::move(path));
+        target = texturePaths.getHandle(path, {}, engine::TextureFlags::WrapTexture);
+    }
 }
 
 void

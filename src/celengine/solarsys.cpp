@@ -47,6 +47,7 @@
 #include "parseobject.h"
 #include "selection.h"
 #include "solarsys.h"
+#include "remotetexture.h"
 #include "surface.h"
 #include "texmanager.h"
 #include "timeline.h"
@@ -621,7 +622,8 @@ GetFilename(const AssociativeArray& hash,
     if (value->empty())
         return *value;
 
-    auto result = util::U8FileName(*value);
+    auto result = engine::IsHttpTextureSource(*value) ?
+        std::optional<std::filesystem::path>(util::U8Path(*value)) : util::U8FileName(*value);
     if (!result.has_value())
         GetLogger()->error(errorMessage);
 

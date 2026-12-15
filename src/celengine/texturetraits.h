@@ -25,6 +25,8 @@
 namespace celestia::engine
 {
 
+enum class ResourcePreparation;
+
 // Decoded texture produced off-thread by TextureTraits::decode() and
 // consumed on the render thread by upload(). Exactly one of {image,
 // virtualTexture} is set.
@@ -72,8 +74,11 @@ public:
         return m_paths->getInfo(handle, effectiveResolution(), out);
     }
 
+    // Render-thread preparation; Pending never occupies a decode worker.
+    ResourcePreparation prepare(Info& info) const;
     // Runs on a worker thread. Must not touch GL.
     std::optional<CpuData> decode(const Info& info) const;
+    bool retryDecode(const Info& info) const;
 
     // Runs on the render thread; performs GL uploads.
     std::unique_ptr<GpuResource> upload(CpuData&& cpu) const;

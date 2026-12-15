@@ -69,6 +69,8 @@ class GeometryManager;
 class GeometryPaths;
 class ResourceSystem;
 class TexturePaths;
+class RemoteTextureCache;
+struct RemoteTextureOptions;
 }
 
 class TextPrintPosition;
@@ -489,6 +491,8 @@ public:
     void setHttpRequestHandler(celestia::scripts::HttpRequestHandler);
     std::unique_ptr<celestia::scripts::HttpRequest>
     createHttpRequest(const celestia::scripts::HttpRequestOptions &) const;
+    // Opt in before initSimulation(); uses the same transport as script HTTP.
+    void setRemoteTextureOptions(const celestia::engine::RemoteTextureOptions&);
 
     celestia::LayoutDirection getLayoutDirection() const;
     void setLayoutDirection(celestia::LayoutDirection);
@@ -602,6 +606,7 @@ private:
     ContextMenuHandler* contextMenuHandler{ nullptr };
     std::optional<ScriptSystemAccessHandler> scriptSystemAccessHandler{ std::nullopt };
     std::shared_ptr<celestia::scripts::HttpRequestHandler> m_httpRequestHandler;
+    std::shared_ptr<celestia::engine::RemoteTextureCache> m_remoteTextureCache;
 
     std::string startURL;
 

@@ -25,14 +25,19 @@
 namespace celestia::engine
 {
 
+enum class ResourcePreparation { Ready, Pending, RetryLater, Failed };
+
 // Entry lifecycle. Every transition runs on the render thread; workers only
 // post results to the ready queue and never touch the state.
-//   NotLoaded     -> Queued          (find() miss)
+//   NotLoaded     -> Waiting         (find() miss; optional async preparation)
+//   Waiting/Retry -> Queued | Failed (drainReady/find; retry keeps the fallback visible)
 //   Queued        -> Loaded | Failed (drainReady)
 //   Loaded/Failed -> NotLoaded       (purgeStale; Failed lets find() retry)
 enum class ResourceState : std::uint8_t
 {
     NotLoaded,
+    Waiting,
+    Retry,
     Queued,
     Loaded,
     Failed,
@@ -90,16 +95,8 @@ public:
         Entry& e = it->second;
         e.lastUsedFrame = frame;
 
-        if (inserted)
-        {
-            Info info;
-            if (!m_traits.getInfo(handle, info))
-            {
-                e.state = ResourceState::Failed;
-                return nullptr;
-            }
-            enqueueDecode(handle, std::move(info));
-        }
+        if (inserted || e.state == ResourceState::Retry)
+            startLoad(handle, e);
 
         if (e.state == ResourceState::Loaded)
             return e.gpu.get();
@@ -110,7 +107,8 @@ public:
     bool isLoading(Handle handle) const
     {
         auto it = m_entries.find(handle);
-        return it != m_entries.end() && it->second.state == ResourceState::Queued;
+        return it != m_entries.end() && (it->second.state == ResourceState::Queued ||
+                                        it->second.state == ResourceState::Waiting);
     }
 
     void pin(Handle handle)
@@ -134,6 +132,14 @@ public:
 
     std::size_t drainReady(std::size_t byteBudget) override
     {
+        // A one-shot find() (e.g. a preload) must progress without another draw.
+        for (auto it = m_waiting.begin(); it != m_waiting.end(); )
+        {
+            auto& [handle, info] = *it;
+            auto& entry = m_entries.at(handle);
+            it = prepareDecode(handle, entry, info) ? m_waiting.erase(it) : std::next(it);
+        }
+
         std::size_t uploaded = 0;
         while (uploaded < byteBudget)
         {
@@ -157,7 +163,10 @@ public:
             Entry& e = it->second;
             if (!item.cpu.has_value())
             {
-                e.state = ResourceState::Failed;
+                if (item.retry)
+                    startLoad(item.handle, e);
+                else
+                    e.state = ResourceState::Failed;
                 continue;
             }
 
@@ -182,10 +191,10 @@ public:
         for (auto it = m_entries.begin(); it != m_entries.end(); )
         {
             const Entry& e = it->second;
-            // Only terminal entries are evictable; Queued entries still have a
-            // worker task in flight.
+            // Waiting and Queued entries still have work in flight.
             const bool terminal =
                 e.state == ResourceState::Loaded ||
+                e.state == ResourceState::Retry ||
                 e.state == ResourceState::Failed;
             const bool evictable =
                 terminal &&
@@ -200,6 +209,7 @@ public:
     void clear()
     {
         m_entries.clear();
+        m_waiting.clear();
         // Invalidate in-flight decodes so their results are dropped rather
         // than uploaded against a re-queued entry.
         ++m_generation;
@@ -227,6 +237,7 @@ private:
     {
         Handle                 handle{};
         std::optional<CpuData> cpu{};
+        bool                   retry{ false };
         std::uint64_t          generation{ 0 };
     };
 
@@ -235,6 +246,36 @@ private:
         // Handle types declare an Invalid enumerator; treat it as a no-op so
         // misuse can't insert junk into the map.
         return h != Handle::Invalid;
+    }
+
+    void startLoad(Handle handle, Entry& entry)
+    {
+        Info info;
+        if (!m_traits.getInfo(handle, info))
+            entry.state = ResourceState::Failed;
+        else if (!prepareDecode(handle, entry, info) && entry.state != ResourceState::Retry)
+        {
+            entry.state = ResourceState::Waiting;
+            m_waiting.emplace(handle, std::move(info));
+        }
+    }
+
+    bool prepareDecode(Handle handle, Entry& entry, Info& info)
+    {
+        if constexpr (requires { m_traits.prepare(info); })
+        {
+            const auto status = m_traits.prepare(info);
+            if (status == ResourcePreparation::Pending)
+                return false;
+            if (status != ResourcePreparation::Ready)
+            {
+                entry.state = status == ResourcePreparation::RetryLater
+                    ? ResourceState::Retry : ResourceState::Failed;
+                return true;
+            }
+        }
+        enqueueDecode(handle, std::move(info));
+        return true;
     }
 
     void enqueueDecode(Handle handle, Info info)
@@ -254,6 +295,8 @@ private:
             item.handle     = handle;
             item.generation = generation;
             item.cpu        = m_traits.decode(info);
+            if constexpr (requires { m_traits.retryDecode(info); })
+                item.retry = !item.cpu && m_traits.retryDecode(info);
 
             std::scoped_lock lock(m_readyMutex);
             m_ready.push_back(std::move(item));
@@ -263,6 +306,7 @@ private:
     ResourceSystem*                  m_system;
     Traits                           m_traits;
     std::unordered_map<Handle, Entry> m_entries;
+    std::unordered_map<Handle, Info>  m_waiting;
     std::uint64_t                     m_generation{ 0 };
 
     mutable std::mutex      m_readyMutex;

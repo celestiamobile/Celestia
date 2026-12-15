@@ -13,6 +13,9 @@
 
 #include <celutil/filetype.h>
 #include <celutil/flag.h>
+#include <celutil/logger.h>
+#include "asyncresourcecache.h"
+#include "remotetexture.h"
 
 namespace celestia::engine
 {
@@ -46,6 +49,32 @@ translateFlags(TextureFlags flags,
 
 } // namespace
 
+ResourcePreparation
+TextureTraits::prepare(Info& info) const
+{
+    if (info.url.empty())
+        return ResourcePreparation::Ready;
+    auto cache = m_paths->remoteCache();
+    if (!cache)
+    {
+        util::GetLogger()->error("Remote texture loading has not been enabled\n");
+        return ResourcePreparation::Failed;
+    }
+    auto result = cache->request(info.url);
+    if (result.status == RemoteTextureCache::Status::Failed)
+    {
+        if (result.retryable)
+            return ResourcePreparation::RetryLater;
+        util::GetLogger()->error("Invalid remote texture: {}\n", result.error);
+        return ResourcePreparation::Failed;
+    }
+    if (result.status != RemoteTextureCache::Status::Ready)
+        return ResourcePreparation::Pending;
+    info.remoteFile = std::move(result.file);
+    info.path = info.remoteFile->path;
+    return ResourcePreparation::Ready;
+}
+
 std::optional<DecodedTexture>
 TextureTraits::decode(const Info& info) const
 {
@@ -58,7 +87,7 @@ TextureTraits::decode(const Info& info) const
     // parsing only (no GL), so run it here on the worker.
     if (DetermineFileType(info.path) == ContentType::CelestiaTexture)
     {
-        auto vtex = LoadVirtualTexture(info.path, colorspace);
+        auto vtex = LoadVirtualTexture(info.path, colorspace, m_paths->remoteCache(), !info.url.empty());
         if (vtex == nullptr)
             return std::nullopt;
 
@@ -104,6 +133,12 @@ TextureTraits::decode(const Info& info) const
     out.addressMode  = addressMode;
     out.mipMode      = mipMode;
     return out;
+}
+
+bool
+TextureTraits::retryDecode(const Info& info) const
+{
+    return info.remoteFile && m_paths->remoteCache()->invalidateIfMissing(info.remoteFile);
 }
 
 std::unique_ptr<Texture>

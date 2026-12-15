@@ -26,12 +26,13 @@ public:
     ~Parser() = default;
 
     Value readValue();
+    Value readValue(unsigned int depthLimit);
 
 private:
     Tokenizer* tokenizer;
 
-    std::unique_ptr<ValueArray> readArray();
-    std::unique_ptr<AssociativeArray> readHash();
+    std::unique_ptr<ValueArray> readArray(unsigned int depthLimit);
+    std::unique_ptr<AssociativeArray> readHash(unsigned int depthLimit);
 };
 
 } // end namespace celestia::util

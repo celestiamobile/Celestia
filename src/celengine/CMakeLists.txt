@@ -117,6 +117,8 @@ set(CELENGINE_SOURCES
   renderlistentry.h
   resourcesystem.cpp
   resourcesystem.h
+  remotetexture.cpp
+  remotetexture.h
   rotationmanager.cpp
   rotationmanager.h
   selection.cpp

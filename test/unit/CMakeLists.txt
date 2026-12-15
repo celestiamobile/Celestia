@@ -19,6 +19,7 @@ set(UNIT_TEST_SOURCES
   rendcontext_test.cpp
   ringslice_test.cpp
   resourcesystem_test.cpp
+  remotetexture_test.cpp
   scriptrunner_test.cpp
   stellarclass_test.cpp
   staroctree_test.cpp

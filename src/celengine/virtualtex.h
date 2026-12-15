@@ -23,6 +23,11 @@
 #include <celengine/texture.h>
 #include <celimage/image.h>
 
+namespace celestia::engine
+{
+class RemoteTextureCache;
+}
+
 class VirtualTexture : public Texture, public celestia::engine::ResourceCacheBase
 {
 public:
@@ -31,7 +36,10 @@ public:
                    unsigned int _tileSize,
                    const std::string& _tilePrefix,
                    const std::string& _tileType,
-                   Colorspace _colorspace);
+                   Colorspace _colorspace,
+                   std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache = {},
+                   std::string remoteUrl = {},
+                   unsigned int remoteLevels = 0);
     ~VirtualTexture() override;
 
     // Called on the render thread by TextureTraits::upload once the VT is in
@@ -84,6 +92,7 @@ private:
         unsigned int                                  v{ 0 };
         std::unique_ptr<celestia::engine::Image>      image;
         bool                                          decoded{ false };
+        bool                                          retry{ false };
     };
 
     // Shared cross-thread queue, captured by worker lambdas via shared_ptr so
@@ -96,11 +105,11 @@ private:
 
     void populateTileTree();
     void addTileToTree(std::unique_ptr<Tile> tile, unsigned int lod, unsigned int u, unsigned int v);
-    void requestTile(Tile* tile, unsigned int lod, unsigned int u, unsigned int v);
+    bool requestTile(Tile* tile, unsigned int lod, unsigned int u, unsigned int v);
     Tile* findTile(unsigned int lod, unsigned int u, unsigned int v) const noexcept;
-    static bool purgeTreeRecursive(TileQuadtreeNode& node,
-                                   std::uint64_t now,
-                                   std::uint64_t graceFrames);
+    bool purgeTreeRecursive(TileQuadtreeNode& node,
+                            std::uint64_t now,
+                            std::uint64_t graceFrames);
 
 private:
     std::filesystem::path tilePath;
@@ -111,6 +120,8 @@ private:
     unsigned int tilesRequested{ 0 };
     unsigned int nResolutionLevels{ 0 };
     Colorspace colorspace;
+    std::shared_ptr<celestia::engine::RemoteTextureCache> m_remoteCache;
+    std::string m_remoteUrl;
 
     celestia::engine::ResourceSystem* m_system{ nullptr };
     std::shared_ptr<SharedQueue>      m_queue{ std::make_shared<SharedQueue>() };
@@ -119,4 +130,9 @@ private:
 };
 
 std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace);
+LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace,
+                   std::shared_ptr<celestia::engine::RemoteTextureCache> remoteCache = {},
+                   bool remoteDescriptor = false);
+
+// Parse and validate a downloaded descriptor without a transport or GL context.
+bool ValidateRemoteVirtualTexture(const std::filesystem::path& filename);

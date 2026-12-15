@@ -57,8 +57,10 @@ Value::Units readUnits(Tokenizer& tokenizer)
 
     UnitsVisitor visitor(&units);
 
-    while (tokenizer.nextToken() != TokenType::EndUnits)
+    for (auto token = tokenizer.nextToken(); token != TokenType::EndUnits; token = tokenizer.nextToken())
     {
+        if (token == TokenType::End || token == TokenType::Error)
+            break;
         auto tokenValue = tokenizer.getNameValue();
         if (!tokenValue.has_value()) { continue; }
 
@@ -82,7 +84,7 @@ Parser::Parser(Tokenizer* _tokenizer) :
 }
 
 std::unique_ptr<ValueArray>
-Parser::readArray()
+Parser::readArray(unsigned int depthLimit)
 {
     TokenType tok = tokenizer->nextToken();
     if (tok != TokenType::BeginArray)
@@ -93,11 +95,11 @@ Parser::readArray()
 
     auto array = std::make_unique<ValueArray>();
 
-    Value v = readValue();
+    Value v = readValue(depthLimit);
     while (!v.isNull())
     {
         array->push_back(std::move(v));
-        v = readValue();
+        v = readValue(depthLimit);
     }
 
     tok = tokenizer->nextToken();
@@ -111,7 +113,7 @@ Parser::readArray()
 }
 
 std::unique_ptr<AssociativeArray>
-Parser::readHash()
+Parser::readHash(unsigned int depthLimit)
 {
     TokenType tok = tokenizer->nextToken();
     if (tok != TokenType::BeginGroup)
@@ -138,7 +140,7 @@ Parser::readHash()
 
         Value::Units units = readUnits(*tokenizer);
 
-        Value value = readValue();
+        Value value = readValue(depthLimit);
         if (value.isNull())
         {
             return nullptr;
@@ -155,6 +157,12 @@ Parser::readHash()
 
 Value
 Parser::readValue()
+{
+    return readValue(~0u);
+}
+
+Value
+Parser::readValue(unsigned int depthLimit)
 {
     switch (tokenizer->nextToken())
     {
@@ -177,13 +185,17 @@ Parser::readValue()
 
     case TokenType::BeginArray:
         tokenizer->pushBack();
-        if (std::unique_ptr<ValueArray> array = readArray(); array != nullptr)
+        if (depthLimit == 0)
+            return Value();
+        if (std::unique_ptr<ValueArray> array = readArray(depthLimit - 1); array != nullptr)
             return Value(std::move(array));
         return Value();
 
     case TokenType::BeginGroup:
         tokenizer->pushBack();
-        if (std::unique_ptr<AssociativeArray> hash = readHash(); hash != nullptr)
+        if (depthLimit == 0)
+            return Value();
+        if (std::unique_ptr<AssociativeArray> hash = readHash(depthLimit - 1); hash != nullptr)
             return Value(std::move(hash));
         return Value();
 

@@ -71,6 +71,11 @@ option(USE_WIN_ICU        "Use Windows SDK's ICU implementation (Default: off)" 
 option(USE_MESHOPTIMIZER  "Use meshoptimizer (Default: off)" OFF)
 option(USE_WEFFCPP        "Use the -Weffc++ option when compiling with GCC (Default: off)" OFF)
 option(LEGACY_OPENGL_LIBS "Use legacy OpenGL libraries instead of glvnd library (Default: off)" OFF)
+set(CELESTIA_TEST_HTTP_TRANSPORT "" CACHE FILEPATH
+    "Optional MobileCelestia CelestiaScriptHTTP.mm for the macOS HTTP texture loopback test")
+if(APPLE AND ENABLE_TESTS AND CELESTIA_TEST_HTTP_TRANSPORT)
+  enable_language(OBJCXX)
+endif()
 
 # Prefer GLVND or "legacy" OpenGL library (libOpenGL.so vs libGL.so)
 if(LEGACY_OPENGL_LIBS)
