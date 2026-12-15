@@ -3964,21 +3964,7 @@ bool CelestiaCore::saveScreenShot(const std::filesystem::path& filename, Content
 
     if (transparent)
     {
-        // Display conversion can produce RGB > alpha; clamp instead of wrapping.
-        for (int y = 0; y < viewport[3]; ++y)
-        {
-            auto* pixel = image.getPixelRow(y);
-            for (int x = 0; x < viewport[2]; ++x, pixel += 4)
-            {
-                const auto alpha = std::to_integer<unsigned int>(pixel[3]);
-                for (int channel = 0; channel < 3; ++channel)
-                {
-                    const auto color = std::to_integer<unsigned int>(pixel[channel]);
-                    pixel[channel] = static_cast<std::byte>(alpha == 0 ? 0 :
-                        std::min(255u, (color * 255u + alpha / 2) / alpha));
-                }
-            }
-        }
+        unpremultiplyRGBA(image);
         if (type == ContentType::PNG)
             return SavePNGImage(filename, image, true);
     }

@@ -402,6 +402,26 @@ expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_
     return dst;
 }
 
+void unpremultiplyRGBA(Image& image)
+{
+    assert(image.getFormat() == PixelFormat::RGBA);
+    // Display conversion can produce RGB > alpha; clamp instead of wrapping.
+    for (int y = 0; y < image.getHeight(); ++y)
+    {
+        auto* pixel = image.getPixelRow(y);
+        for (int x = 0; x < image.getWidth(); ++x, pixel += 4)
+        {
+            const auto alpha = std::to_integer<unsigned int>(pixel[3]);
+            for (int channel = 0; channel < 3; ++channel)
+            {
+                const auto color = std::to_integer<unsigned int>(pixel[channel]);
+                pixel[channel] = static_cast<std::byte>(alpha == 0 ? 0 :
+                    std::min(255u, (color * 255u + alpha / 2) / alpha));
+            }
+        }
+    }
+}
+
 bool Image::canSave(ContentType type)
 {
     return type == ContentType::PNG || type == ContentType::JPEG;

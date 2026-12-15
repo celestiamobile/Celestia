@@ -80,4 +80,6 @@ expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t hei
 std::unique_ptr<std::byte[]>
 expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_t height);
 
+void unpremultiplyRGBA(Image& image);
+
 } // namespace celestia::engine
