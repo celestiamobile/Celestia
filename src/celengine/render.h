@@ -360,6 +360,7 @@ class Renderer
     float getCameraExposure() const;
     void  setExposureMode(ExposureMode mode);
     ExposureMode getExposureMode() const;
+    bool  usesCalibratedLighting() const { return exposureMode != ExposureMode::Legacy; }
     float getEffectiveCameraExposure() const;
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);

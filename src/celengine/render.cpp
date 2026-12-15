@@ -2009,7 +2009,7 @@ static void renderSphereUnlit(const RenderInfo& ri,
     if (ri.nightTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::NightTexture;
-        if (r->getExposureMode() == ExposureMode::Manual)
+        if (r->usesCalibratedLighting())
             shadprop.effects = LightingEffects::SurfaceEmission;
         textures.push_back(ri.nightTex);
     }
@@ -2031,7 +2031,7 @@ static void renderSphereUnlit(const RenderInfo& ri,
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->textureOffset = 0.0f;
     Eigen::Vector3f emission = ri.color.toVector3() * ri.emissiveScale;
-    if (ri.isStar && r->getExposureMode() == ExposureMode::Manual)
+    if (ri.isStar && r->usesCalibratedLighting())
     {
         for (int channel = 0; channel < 3; ++channel)
             emission[channel] *= engine::detail::limbDarkeningNormalization(engine::detail::StarLimbDarkening[channel]);
@@ -2453,7 +2453,7 @@ void Renderer::renderObject(const Vector3f& pos,
     }
 
     // Get the textures . . .
-    if (exposureMode == ExposureMode::Manual)
+    if (usesCalibratedLighting())
         ri.textureCalibrationScale = obj.surface->textureCalibrationScale;
     if (obj.surface->baseTexture != util::TextureHandle::Invalid)
         ri.baseTex = m_textureManager->find(obj.surface->baseTexture);
@@ -2546,14 +2546,14 @@ void Renderer::renderObject(const Vector3f& pos,
     if (ri.baseTex == nullptr ||
         util::is_set(obj.surface->appearanceFlags, Surface::Flags::BlendTexture))
     {
-        // Manual star tints are already linear, preserve the original conversion in Legacy.
-        ri.color = obj.isStar && exposureMode == ExposureMode::Manual
+        // Calibrated star tints are already linear; preserve the original conversion in Legacy.
+        ri.color = obj.isStar && usesCalibratedLighting()
             ? obj.surface->color
             : obj.surface->color.linearize(gl::sRGBRendering);
     }
 
     ri.emissiveScale = obj.emissiveScale;
-    if (exposureMode == ExposureMode::Manual)
+    if (usesCalibratedLighting())
     {
         float angularWidth = getLogicalPixelAngularWidth();
         ri.nightEmissiveScale = engine::detail::luminanceToSceneRadiance(obj.surface->nightLuminance, angularWidth);
@@ -3219,7 +3219,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             pos,
                             isNormalized,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
-                            exposureMode == ExposureMode::Manual,
+                            usesCalibratedLighting(),
                             lights);
         assert(lights.nLights <= MaxLights);
 
@@ -3375,13 +3375,13 @@ void Renderer::renderPlanet(Body& body,
     float discSizeInPixels = body.getRadius() /
         (max(nearPlaneDistance, altitude) * pixelSize);
     const Surface* pointSurface = &body.getSurface();
-    if (exposureMode == ExposureMode::Manual && !displayedSurface.empty())
+    if (usesCalibratedLighting() && !displayedSurface.empty())
     {
         if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(&body, displayedSurface);
             alternate != nullptr)
             pointSurface = alternate;
     }
-    bool emissive = exposureMode == ExposureMode::Manual &&
+    bool emissive = usesCalibratedLighting() &&
         util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
     auto surfaceColor = pointSurface->color.linearize(gl::sRGBRendering);
     if (emissive && pointSurface->baseTexture != util::TextureHandle::Invalid &&
@@ -3553,7 +3553,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                             pos,
                             isNormalized,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
-                            exposureMode == ExposureMode::Manual,
+                            usesCalibratedLighting(),
                             lights);
         assert(lights.nLights <= MaxLights);
         lights.ambientColor = ambientColor.toVector3();
@@ -3635,7 +3635,7 @@ void Renderer::renderStar(const Star& star,
         surface.appearanceFlags |= Surface::Flags::ApplyBaseTexture;
         surface.appearanceFlags |= Surface::Flags::Emissive;
 
-        if (exposureMode == ExposureMode::Manual)
+        if (usesCalibratedLighting())
         {
             float greenScale = 1.0f;
             surface.color = psfGreenNormalization(color, 0.1f, greenScale, false);
@@ -4124,16 +4124,16 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             // Calculate the size of the planet/moon disc in pixels
             float discSize = (body->getCullingRadius() / (float) dist_v) / pixelSize;
 
-            // Manual calibration sums sources; Legacy uses the brightest source.
+            // Calibrated modes sum sources; Legacy uses the brightest source.
             float irradiance = 0.0f;
             const Surface* surface = &body->getSurface();
-            if (exposureMode == ExposureMode::Manual && !displayedSurface.empty())
+            if (usesCalibratedLighting() && !displayedSurface.empty())
             {
                 if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(body, displayedSurface);
                     alternate != nullptr)
                     surface = alternate;
             }
-            if (exposureMode == ExposureMode::Manual &&
+            if (usesCalibratedLighting() &&
                 util::is_set(surface->appearanceFlags, Surface::Flags::Emissive))
             {
                 float modulation = surface->baseTexture != util::TextureHandle::Invalid &&
@@ -4148,9 +4148,9 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 {
                     Eigen::Vector3d sunPos = pos_v - lightSource.position;
                     float reflected = body->getApparentIrradiance(lightSource.luminosity, sunPos, pos_v,
-                                                                  exposureMode == ExposureMode::Manual,
+                                                                  usesCalibratedLighting(),
                                                                   surface->lunarLambert);
-                    irradiance = exposureMode == ExposureMode::Manual
+                    irradiance = usesCalibratedLighting()
                         ? irradiance + reflected
                         : std::max(irradiance, reflected);
                 }
@@ -4209,12 +4209,12 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 for (const auto &lightSource : lightSourceList)
                 {
                     Eigen::Vector3d sunPos = pos_v - lightSource.position;
-                    lum += exposureMode == ExposureMode::Manual
+                    lum += usesCalibratedLighting()
                         ? engine::detail::reflectedLuminosity(lightSource.luminosity, static_cast<float>(sunPos.norm()), static_cast<float>(subtree->maxChildRadius()), 1.0f)
                         : luminosityAtOpposition(lightSource.luminosity, static_cast<float>(sunPos.norm()), static_cast<float>(subtree->maxChildRadius()));
                 }
                 brightestPossible = astro::lumToIrradiance(lum, minPossibleDistance);
-                if (exposureMode == ExposureMode::Manual && subtree->maxEmissiveLuminance() > 0.0f)
+                if (usesCalibratedLighting() && subtree->maxEmissiveLuminance() > 0.0f)
                 {
                     float emitted = engine::detail::emittedDiscIrradiance(subtree->maxEmissiveLuminance(), static_cast<float>(subtree->maxChildRadius()), minPossibleDistance);
                     brightestPossible = std::max(brightestPossible, emitted);
@@ -6718,7 +6718,7 @@ Renderer::renderDynamicModel(DynamicModelId id,
                         pos,
                         isNormalized,
                         pixelSize * static_cast<float>(screenDpi) / 96.0f,
-                        exposureMode == ExposureMode::Manual,
+                        usesCalibratedLighting(),
                         lights);
     assert(lights.nLights <= MaxLights);
     lights.ambientColor = ambientColor.toVector3();
