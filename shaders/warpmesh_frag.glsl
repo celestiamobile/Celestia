@@ -7,4 +7,5 @@ void main(void)
 {
     vec4 color = texture(tex, texCoord);
     fragColor = vec4(color.rgb * intensity, color.a);
+    writeMeterColor(fragColor);
 }

@@ -6,4 +6,5 @@ void main(void)
 {
     fragColor = vec4(color, shade);
     fragColor.rgb *= cameraExposure;
+    writeMeterColor(fragColor);
 }

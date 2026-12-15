@@ -131,6 +131,12 @@ celestia::engine::detail::psfPointFade(float discRadiusPixels,
     return smoothStep((fadeEnd - discRadiusPixels) / (fadeEnd - 1.0f));
 }
 
+celestia::engine::detail::PsfPeaks
+celestia::engine::detail::psfPeakRadiances(float irradiance, float minimumIrradiance, float peakScale, bool meter)
+{
+    return { peakScale * psfSoftClip(irradiance, minimumIrradiance), meter ? peakScale * irradiance : 0.0f };
+}
+
 // Convert a position in the universal coordinate system to astrocentric
 // coordinates, taking into account possible orbital motion of the star.
 static Vector3d astrocentricPosition(const UniversalCoord& pos,
@@ -215,16 +221,18 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                 // precomputed in renderPointStars so the inner loop only
                 // does the per-star dimming and green normalisation.
 
-                float dimmedIrradiance = celestia::engine::detail::psfSoftClip(irradiance, psf.minimumIrradiance);
-                if (dimmedIrradiance <= 0.0f)
+                const bool meter = renderer->isMeteringScene() && irradiance >= psf.minimumMeterIrradiance;
+                const auto peaks = celestia::engine::detail::psfPeakRadiances(
+                    irradiance, psf.minimumIrradiance, psf.peakRadScale, meter);
+                if (peaks.visual <= 0.0f && peaks.meter <= 0.0f)
                     return;
-                float peakRad = psf.peakRadScale * dimmedIrradiance;
 
                 const auto& [linearStarColor, greenScale] = colorTemp->lookupPsfColor(star.getTemperature());
-                float peakRadCol = peakRad * greenScale;
+                float peakRadCol = peaks.visual * greenScale;
 
                 // Point (cone) contribution
-                psf.pointBuffer->addStar(relPos, linearStarColor, peakRadCol);
+                psf.pointBuffer->addStar(relPos, linearStarColor, Eigen::Vector2f(peakRadCol, peaks.meter * greenScale),
+                                         0.0f, 1.0f);
 
                 // Glow (eye-PSF) contribution, additive on top of the point cone
                 if (peakRadCol > 1.0f && psf.optimization > 0.0f)
@@ -253,6 +261,10 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                         psf.glowBuffer->addStar(relPos, linearStarColor, glowPeak, 0.0f, alpha);
                     }
                 }
+
+                // Meter-only stars must not gain labels that manual exposure suppresses.
+                if (peakRadCol <= 0.0f)
+                    return;
             }
             else
             {

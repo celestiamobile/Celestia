@@ -598,6 +598,10 @@ StarTextures
 # are unaffected. Valid range: 1e-12 to 1e12. Default: 1.0.
 # CameraExposure and StarExposure are stored independently when switching modes.
 #
+# AutoExposureCompensation adjusts the target brightness in Auto mode.
+# Each +1 EV doubles the target brightness, and each -1 EV halves it.
+# Valid range: -6 to +6 EV. Default: 0.0.
+#
 # AutoExposureMeteringRate limits brightness measurements in Auto mode to
 # 1-30 per second (default: 15). Lower rates reduce GPU work but delay the
 # response to lighting changes. Exposure still adjusts every frame.
@@ -619,6 +623,7 @@ StarTextures
 # SRGBRendering       true
 # ExposureMode        "Legacy"
 # CameraExposure      1.0
+# AutoExposureCompensation 0.0
 # AutoExposureMeteringRate 15
 # ToneMappingExposure 1.0
 # ToneMappingMode     "Manual"

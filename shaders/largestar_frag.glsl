@@ -8,4 +8,5 @@ void main(void)
 {
     fragColor = texture(starTex, texCoord) * v_color;
     fragColor.rgb *= cameraExposure;
+    writeMeterColor(fragColor);
 }

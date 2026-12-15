@@ -44,6 +44,10 @@ enum class StaticShader
     Text,
     Tidal,
     WarpMesh,
+    ExposureSample,
+    ExposureHistogram,
+    ExposureReduce,
+    ExposureTarget,
     _Count,
 };
 
@@ -240,6 +244,7 @@ public:
 
     void use() const;
     void setCameraExposure(float exposure);
+    void setPhysicalLightScale(float scale);
 
     void setLightParameters(const LightingState& ls,
                             Color materialDiffuse,
@@ -398,6 +403,9 @@ private:
     int cameraExposureLocation{ -1 };
     float cameraExposure{ 1.0f };
     mutable bool cameraExposureDirty{ true };
+    int physicalLightScaleLocation{ -1 };
+    float physicalLightScale{ 1.0f };
+    mutable bool physicalLightScaleDirty{ true };
 };
 
 class ShaderManager
@@ -411,6 +419,7 @@ public:
 
     void setFisheyeEnabled(bool enabled);
     void setCameraExposure(float exposure);
+    void setPhysicalLightScale(float scale);
 
 private:
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
@@ -422,4 +431,5 @@ private:
     std::shared_ptr<CelestiaGLProgram> m_errorProgram;
     bool m_fisheyeEnabled { false };
     float m_cameraExposure{ 1.0f };
+    float m_physicalLightScale{ 1.0f };
 };

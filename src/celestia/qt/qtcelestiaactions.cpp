@@ -458,7 +458,15 @@ CelestiaActions::slotAdjustLimitingMagnitude()
         float change = act->data().toFloat();
 
         QString notification;
-        if (renderer->getExposureMode() == ExposureMode::Manual)
+        if (renderer->getExposureMode() == ExposureMode::Auto)
+        {
+            float delta = change > 0.0f ? 0.25f : -0.25f;
+            renderer->setAutoExposureCompensation(renderer->getAutoExposureCompensation() + delta);
+
+            notification = QString(_("Exposure compensation: %L1 EV"))
+                .arg(renderer->getAutoExposureCompensation(), 0, 'f', 2);
+        }
+        else if (renderer->getExposureMode() == ExposureMode::Manual)
         {
             float exposure = change > 0.0f ? renderer->getCameraExposure() * 1.1f
                                            : renderer->getCameraExposure() / 1.1f;
