@@ -53,4 +53,5 @@ void main(void)
     }
 
     fragColor = vec4(v_color.rgb * brightness, 1.0);
+    meterColor = vec4(0.0);
 }

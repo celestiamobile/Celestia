@@ -8,4 +8,5 @@ void main(void)
 {
     fragColor = vec4(color.rgb, color.a * texture(tidalTex, texCoord).r);
     fragColor.rgb *= cameraExposure;
+    writeMeterColor(fragColor);
 }

@@ -1909,21 +1909,24 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
                     * starDimClipFactor;
 
     float minimumIrradiance = celestia::engine::detail::psfMinimumIrradiance(peakRadScale, dimGate);
-    float dimmedIrradiance = celestia::engine::detail::psfSoftClip(irradiance, minimumIrradiance);
-    if (dimmedIrradiance <= 0.0f)
+    const auto peaks = celestia::engine::detail::psfPeakRadiances(
+        irradiance, minimumIrradiance, peakRadScale, m_meteringScene);
+    if (peaks.visual <= 0.0f && peaks.meter <= 0.0f)
         return;
-    float peakRad = peakRadScale * dimmedIrradiance;
 
     float greenScale = 1.0f;
     Color linearStarColor = psfGreenNormalization(color, 0.1f, greenScale, info.referenceEmission);
-    float peakRadCol = peakRad * greenScale;
+    float peakRadCol = peaks.visual * greenScale;
 
     Eigen::Vector3f frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
 
     // Fade the cone as the mesh takes over, without changing the glow's peak.
     if (float pointFade = celestia::engine::detail::psfPointFade(discSizeInPixels, r, pointScale);
         pointFade > 0.0f)
-        psfPointBuffer->addStar(frontPos, linearStarColor, peakRadCol * pointFade);
+    {
+        Eigen::Vector2f radiance(peakRadCol * pointFade, peaks.meter * greenScale * pointFade);
+        psfPointBuffer->addStar(frontPos, linearStarColor, radiance, 0.0f, 1.0f);
+    }
 
     // Gate on the irradiance-based peak so the linked term only
     // enhances an already-firing glow, never starts one (keeps
@@ -4654,6 +4657,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.glareVertexBuffer->setPointScale(scale);
 
     float minimumStarIrradiance = astro::magToIrradiance(faintestMagNight);
+    starRenderer.psf.minimumMeterIrradiance = minimumStarIrradiance;
     Renderer::PipelineState ps;
     ps.blending = true;
 

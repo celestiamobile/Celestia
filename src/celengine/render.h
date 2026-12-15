@@ -234,6 +234,8 @@ class Renderer
     // Nonzero only while the scene pass owns stencil bit 0 of this draw target.
     void setRingStencilTarget(GLuint fbo);
     GLuint getRingStencilTarget() const { return ringStencilTarget; }
+    void setMeteringScene(bool enabled) { m_meteringScene = enabled; }
+    bool isMeteringScene() const { return m_meteringScene; }
 
     celestia::engine::PixelFormat getPreferredCaptureFormat() const noexcept;
 
@@ -798,6 +800,7 @@ class Renderer
     std::shared_ptr<celestia::engine::ProjectionMode> projectionMode;
     int renderMode;
     GLuint ringStencilTarget{ 0 };
+    bool m_meteringScene{ false };
     RenderLabels labelMode{ RenderLabels::NoLabels };
     bool rtl{ false };
     bool showSelectionPointer{ true };

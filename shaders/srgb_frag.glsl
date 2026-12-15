@@ -1,6 +1,6 @@
 in vec2 texCoord;
 
-uniform sampler2D tex;
+uniform highp sampler2D tex;
 
 #ifdef PRESERVE_DEPTH
 uniform highp sampler2D depthTex;
@@ -46,6 +46,7 @@ void main(void)
     color.rgb = linearToSRGB(color.rgb);
 #endif
     fragColor = color;
+    meterColor = vec4(0.0);
 #ifdef PRESERVE_DEPTH
     ivec2 size = textureSize(depthTex, 0);
     ivec2 coord = clamp(ivec2(texCoord * vec2(size)), ivec2(0), size - ivec2(1));

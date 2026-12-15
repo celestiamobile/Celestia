@@ -41,6 +41,7 @@
 #include <celastro/astro.h>
 #include <celastro/date.h>
 #include <celengine/asterism.h>
+#include <celengine/autoexposure.h>
 #include <celengine/axisarrow.h>
 #include <celengine/body.h>
 #include <celengine/boundaries.h>
@@ -2503,6 +2504,9 @@ void CelestiaCore::draw()
     for (const auto view : viewManager->views())
         draw(view);
 
+    if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
+        renderer->setAutoCameraExposure(viewManager->activeView()->autoExposure->exposure());
+
     // Reset to render to the main window
     if (viewManager->views().size() > 1)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
@@ -2596,15 +2600,19 @@ void CelestiaCore::draw(View* view)
     }
 
     auto screenFbo = FramebufferObject::wrapCurrentBinding();
+    bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
+    sceneDisplayEffect->setMetering(autoExposure);
     bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo.id());
     if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
-        return;
-
-    if (!presentationEffect->preprocess(renderer, view->getFBO(0)))
     {
-        GetLogger()->error("Unable to prepare scene framebuffer.\n");
-        screenFbo.bind();
-        return;
+        if (!autoExposure)
+            return;
+        renderer->setExposureMode(ExposureMode::Legacy);
+        view->autoExposure.reset();
+        autoExposure = false;
+        sceneDisplayEffect->setMetering(false);
+        if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
+            return;
     }
 
     auto x = static_cast<int>(view->x * static_cast<float>(metrics.width));
@@ -2613,13 +2621,48 @@ void CelestiaCore::draw(View* view)
     auto viewHeight = static_cast<int>(view->height * static_cast<float>(metrics.height));
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
 
+    if (autoExposure)
+    {
+        if (view->autoExposure == nullptr)
+            view->autoExposure = std::make_unique<AutoExposure>(renderer->getCameraExposure());
+        if (!view->autoExposure->advance(timer->getTime()))
+        {
+            renderer->setExposureMode(ExposureMode::Legacy);
+            view->autoExposure.reset();
+            screenFbo.bind();
+            return;
+        }
+        renderer->setAutoCameraExposure(view->autoExposure->exposure());
+    }
+    else
+    {
+        view->autoExposure.reset();
+    }
+
+    const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
     auto* sceneFbo = view->getFBO(0);
-    renderer->setRingStencilTarget(sceneFbo != nullptr ? sceneFbo->id() : 0);
+    if (!presentationEffect->preprocess(renderer, sceneFbo))
+    {
+        GetLogger()->error("Unable to prepare scene framebuffer.\n");
+        screenFbo.bind();
+        return;
+    }
+    // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
+    constexpr std::array<GLenum, 2> sceneBuffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(meterScene ? sceneBuffers.size() : 1, sceneBuffers.data());
+    sceneDisplayEffect->setMetering(meterScene);
+    renderer->getShaderManager().setPhysicalLightScale(
+        meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f);
+
+    renderer->setRingStencilTarget(sceneFbo->id());
+    renderer->setMeteringScene(meterScene);
     if (view->isRootView())
         sim->renderScene(*renderer);
     else
         sim->renderScene(*renderer, *view->observer);
+    renderer->setMeteringScene(false);
     renderer->setRingStencilTarget(0);
+    renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
     bool preserveDepth = renderer->annotationsRequireDepth();
     sceneDisplayEffect->setPreserveDepth(preserveDepth);
@@ -2634,8 +2677,22 @@ void CelestiaCore::draw(View* view)
             renderer->setRenderRegion(x, y, viewWidth, viewHeight);
         FramebufferObject* dst = toScreen ? &screenFbo : view->getFBO(i + 1);
         FramebufferObject* src = view->getFBO(i);
-        if (!viewportEffects[i]->prerender(renderer, src, dst) ||
-            !viewportEffects[i]->render(renderer, src, viewWidth, viewHeight))
+        bool prepared = viewportEffects[i]->prerender(renderer, src, dst);
+        if (prepared && i == 0 && meterScene)
+        {
+            std::array<int, 4> viewport;
+            renderer->getViewport(viewport);
+            if (!view->autoExposure->meter(*renderer, *src))
+            {
+                renderer->setExposureMode(ExposureMode::Legacy);
+                view->autoExposure.reset();
+            }
+            prepared = dst->bind();
+            renderer->setViewport(viewport);
+            if (toScreen)
+                renderer->setScissor(x, y, viewWidth, viewHeight);
+        }
+        if (!prepared || !viewportEffects[i]->render(renderer, src, viewWidth, viewHeight))
         {
             GetLogger()->error("Unable to render viewport effect.\n");
             ok = false;

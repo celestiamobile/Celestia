@@ -44,6 +44,22 @@ TEST_CASE("PSF soft clipping preserves its curve without overflowing finite peak
     CHECK(psfSoftClip(peak, gate) == doctest::Approx(std::sqrt((p - g) * (p + g))));
 }
 
+TEST_CASE("PSF peak radiances preserve unclipped metering flux below the visual gate")
+{
+    using celestia::engine::detail::psfPeakRadiances;
+    auto clipped = psfPeakRadiances(2.0f, 3.0f, 5.0f, true);
+    CHECK(clipped.visual == 0.0f);
+    CHECK(clipped.meter == doctest::Approx(10.0f));
+
+    auto visible = psfPeakRadiances(5.0f, 3.0f, 2.0f, true);
+    CHECK(visible.visual == doctest::Approx(8.0f));
+    CHECK(visible.meter == doctest::Approx(10.0f));
+
+    auto displayOnly = psfPeakRadiances(5.0f, 3.0f, 2.0f, false);
+    CHECK(displayOnly.visual == visible.visual);
+    CHECK(displayOnly.meter == 0.0f);
+}
+
 TEST_CASE("PSF glow fades in between peak radiance one and two")
 {
     CHECK(psfGlowOnset(0.0f) == 0.0f);

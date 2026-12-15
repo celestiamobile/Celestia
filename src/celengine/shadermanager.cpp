@@ -77,9 +77,18 @@ constexpr std::array StaticShaderBaseNames
     "text"sv,
     "tidal"sv,
     "warpmesh"sv,
+    "exposuresample"sv,
+    "exposurehistogram"sv,
+    "exposurereduce"sv,
+    "exposuretarget"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
+
+constexpr bool isExposureShader(StaticShader shader)
+{
+    return shader >= StaticShader::ExposureSample && shader <= StaticShader::ExposureTarget;
+}
 
 constexpr unsigned int ShadowBitsPerLight = 8;
 
@@ -213,7 +222,16 @@ VertexPosition(const ShaderProperties& props)
 }
 
 constexpr std::string_view FragmentHeader = R"glsl(
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+#ifndef DUAL_SOURCE
+layout(location = 1) out vec4 meterColor;
+uniform highp float physicalLightScale;
+
+void writeMeterColor(vec4 color)
+{
+    meterColor = vec4(color.rgb * physicalLightScale, color.a);
+}
+#endif
 #ifdef CAMERA_EXPOSURE
 uniform highp float cameraExposure;
 #endif
@@ -223,6 +241,9 @@ constexpr std::string_view CameraExposureDefine = "#define CAMERA_EXPOSURE\n"sv;
 constexpr std::string_view CameraExposureOutput = R"glsl(
 #ifdef CAMERA_EXPOSURE
     fragColor.rgb *= cameraExposure;
+    writeMeterColor(fragColor);
+#else
+    meterColor = vec4(0.0);
 #endif
 )glsl"sv;
 
@@ -2297,6 +2318,8 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
         source += "#extension GL_EXT_blend_func_extended : require\n";
 #endif
     source += CommonHeader;
+    if (dualSource)
+        source += "#define DUAL_SOURCE\n";
     if (!transmissionOnly && props.applyCameraExposure)
         source += CameraExposureDefine;
     source += FragmentHeader;
@@ -2363,7 +2386,12 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
         if (dualSource)
             source += "    atmosphereTransmission = vec4(scatterEx, 1.0);\n";
     }
-    source += CameraExposureOutput;
+    if (transmissionOnly)
+        source += "meterColor = fragColor;\n";
+    else if (dualSource)
+        source += props.applyCameraExposure ? "fragColor.rgb *= cameraExposure;\n"sv : ""sv;
+    else
+        source += CameraExposureOutput;
     source += "}\n";
 
     DumpFSSource(source);
@@ -2967,6 +2995,7 @@ ShaderManager::getShader(const ShaderProperties& props)
         else
         {
             it->second->setCameraExposure(m_cameraExposure);
+            it->second->setPhysicalLightScale(m_physicalLightScale);
         }
     }
 
@@ -2979,7 +3008,12 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
     StaticShaderProperties props{ staticShader, options };
     auto [it, inserted] = m_staticShaders.try_emplace(props);
     if (inserted)
+    {
         it->second = loadShader(props);
+        // The red error shader is not a valid exposure measurement.
+        if (!it->second && !isExposureShader(staticShader))
+            it->second = getErrorProgram();
+    }
 
     return it->second.get();
 }
@@ -2988,20 +3022,23 @@ std::shared_ptr<CelestiaGLProgram>
 ShaderManager::loadShader(StaticShaderProperties props)
 {
     auto name = StaticShaderBaseNames[static_cast<std::size_t>(props.shader)];
-    auto vs = ReadShaderFile(ShaderDirectory / util::U8Path(fmt::format("{}_vert.glsl", name)));
+    auto vertexName = isExposureShader(props.shader) ? "exposure"sv : name;
+    auto vs = ReadShaderFile(ShaderDirectory / util::U8Path(fmt::format("{}_vert.glsl", vertexName)));
     if (vs.empty())
-        return getErrorProgram();
+        return nullptr;
 
     auto fs = ReadShaderFile(ShaderDirectory / util::U8Path(fmt::format("{}_frag.glsl", name)));
     if (fs.empty())
-        return getErrorProgram();
+        return nullptr;
 
-    std::shared_ptr<CelestiaGLProgram> result;
-    result = buildProgram(vs, fs, m_fisheyeEnabled, props.options);
+    std::shared_ptr<CelestiaGLProgram> result = buildProgram(vs, fs, m_fisheyeEnabled, props.options);
     if (result)
+    {
         result->setCameraExposure(m_cameraExposure);
+        result->setPhysicalLightScale(m_physicalLightScale);
+    }
 
-    return result ? result : getErrorProgram();
+    return result;
 }
 
 std::shared_ptr<CelestiaGLProgram>
@@ -3039,6 +3076,24 @@ void ShaderManager::setCameraExposure(float exposure)
     };
     updateExposure(m_dynamicShaders);
     updateExposure(m_staticShaders);
+}
+
+void ShaderManager::setPhysicalLightScale(float scale)
+{
+    if (m_physicalLightScale == scale)
+        return;
+
+    m_physicalLightScale = scale;
+    auto updateScale = [scale](const auto& shaders)
+    {
+        for (const auto& [props, shader] : shaders)
+        {
+            if (shader)
+                shader->setPhysicalLightScale(scale);
+        }
+    };
+    updateScale(m_dynamicShaders);
+    updateScale(m_staticShaders);
 }
 
 CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program,
@@ -3081,6 +3136,15 @@ void CelestiaGLProgram::setCameraExposure(float exposure)
     }
 }
 
+void CelestiaGLProgram::setPhysicalLightScale(float scale)
+{
+    if (physicalLightScale != scale)
+    {
+        physicalLightScale = scale;
+        physicalLightScaleDirty = true;
+    }
+}
+
 void CelestiaGLProgram::use() const
 {
     program.use();
@@ -3089,6 +3153,12 @@ void CelestiaGLProgram::use() const
         if (cameraExposureLocation != -1)
             glUniform1f(cameraExposureLocation, cameraExposure);
         cameraExposureDirty = false;
+    }
+    if (physicalLightScaleDirty)
+    {
+        if (physicalLightScaleLocation != -1)
+            glUniform1f(physicalLightScaleLocation, physicalLightScale);
+        physicalLightScaleDirty = false;
     }
 }
 
@@ -3153,6 +3223,7 @@ CelestiaGLProgram::initCommonParameters()
     ProjectionMatrix = mat4Param("ProjectionMatrix");
     MVPMatrix = mat4Param("MVPMatrix");
     cameraExposureLocation = glGetUniformLocation(program.getID(), "cameraExposure");
+    physicalLightScaleLocation = glGetUniformLocation(program.getID(), "physicalLightScale");
     lineWidthX = floatParam("lineWidthX");
     lineWidthY = floatParam("lineWidthY");
 }

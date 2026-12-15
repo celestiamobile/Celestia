@@ -69,6 +69,14 @@ float psfReflectiveGlowOnset(float glowPeak, float linkedGlowPeak);
 // Fade the cone after the mesh resolves, using physical pixels for the disc radius.
 float psfPointFade(float discRadiusPixels, float pointRadius, float pointScale);
 
+// Visual soft-clipped peak and linear metering peak, before color normalization.
+struct PsfPeaks
+{
+    float visual;
+    float meter;
+};
+
+PsfPeaks psfPeakRadiances(float irradiance, float minimumIrradiance, float peakScale, bool meter);
 } // namespace celestia::engine::detail
 
 class PointStarRenderer : public ObjectRenderer<Star, float>
@@ -101,6 +109,7 @@ public:
         // before findVisibleStars runs.
         float peakRadScale          { 0.0f }; // psfPeakRadianceScale, before tint and dim clipping
         float minimumIrradiance     { 0.0f }; // source-space soft-clip threshold
+        float minimumMeterIrradiance{ 0.0f }; // exposure-independent catalog cutoff
         float glowA                 { 0.0f }; // optimization / r
         float glowPeakLargeThreshold{ 0.0f }; // glowPeak above which sizePhys > maxPointSize
     };

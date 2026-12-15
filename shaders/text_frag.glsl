@@ -6,4 +6,5 @@ uniform sampler2D atlasTex;
 void main(void)
 {
     fragColor = vec4(color.rgb, texture(atlasTex, texCoord).r * color.a);
+    meterColor = vec4(0.0);
 }

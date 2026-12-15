@@ -1475,7 +1475,7 @@ Valid range: 1.0 to 100.0.</string>
               <item>
                <widget class="QComboBox" name="exposureModeCombo">
                 <property name="toolTip">
-                 <string>Legacy preserves the original scene brightness and separate star exposure. Manual applies camera exposure to the scene.</string>
+                 <string>Legacy preserves the original scene brightness and separate star exposure. Manual applies camera exposure to the scene. Auto adjusts exposure to scene brightness.</string>
                 </property>
                </widget>
               </item>
@@ -1506,6 +1506,33 @@ Valid range: 1.0 to 100.0.</string>
                 </property>
                 <property name="singleStep">
                  <double>1.000000000000000</double>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_autoExposureMeteringRate">
+              <item>
+               <widget class="QLabel" name="autoExposureMeteringRateLabel">
+                <property name="text">
+                 <string>Metering rate (Hz):</string>
+                </property>
+                <property name="buddy">
+                 <cstring>autoExposureMeteringRateSpinBox</cstring>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QSpinBox" name="autoExposureMeteringRateSpinBox">
+                <property name="toolTip">
+                 <string>How often to measure scene brightness. Higher rates detect changes sooner but increase GPU work.</string>
+                </property>
+                <property name="minimum">
+                 <number>1</number>
+                </property>
+                <property name="maximum">
+                 <number>30</number>
                 </property>
                </widget>
               </item>

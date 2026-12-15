@@ -6,4 +6,5 @@ void main(void)
 {
     fragColor = texture(starTex, gl_PointCoord) * color;
     fragColor.rgb *= cameraExposure;
+    writeMeterColor(fragColor);
 }
