@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 #include <Eigen/Geometry>
 
@@ -20,6 +21,7 @@
 #include <celengine/body.h>
 #include <celengine/glsupport.h>
 #include <celengine/observer.h>
+#include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
@@ -84,14 +86,6 @@ CometRenderer::initGL()
             offsetof(CometTailVertex, point))
         .addVertexBuffer(
             m_bo,
-            CelestiaGLProgram::NormalAttributeIndex,
-            3,
-            gl::VertexObject::DataType::Float,
-            false,
-            sizeof(CometTailVertex),
-            offsetof(CometTailVertex, normal))
-        .addVertexBuffer(
-            m_bo,
             m_brightnessLoc,
             1,
             gl::VertexObject::DataType::Float,
@@ -124,13 +118,14 @@ CometRenderer::render(const Body &body,
     Eigen::Vector3d vd = pos1 - pos0;
 #endif
 
-    // Adjust the amount of triangles used for the comet tail based on
-    // the screen size of the comet.
-    float lod = std::clamp(discSizeInPixels / 1000.0f, 0.2f, 1.0f);
+    const bool calibrated = m_renderer.usesCalibratedLighting();
+    // Cap calibrated tails at 60 x 24 to bound per-triangle flux integration.
+    float lod = std::clamp(discSizeInPixels / 1000.0f, 0.2f, calibrated ? 0.5f : 1.0f);
     auto nTailPoints = static_cast<int>(MaxCometTailPoints * lod);
     auto nTailSlices = static_cast<int>(MaxCometTailSlices * lod);
 
     float irradiance_max = 0.0f;
+    std::vector<engine::detail::CometDustLight> lights;
     // Find the sun with the largest irrradiance of light onto the comet
     // as function of the comet's position;
     // irradiance = sun's luminosity / square(distanceFromSun);
@@ -140,8 +135,13 @@ CometRenderer::render(const Body &body,
         if (star->getVisibility())
         {
             Eigen::Vector3d p = star->getPosition(now).offsetFromKm(observer.getPosition());
-            float distanceFromSun = static_cast<float>((pos.cast<double>() - p).norm());
+            Eigen::Vector3d fromSun = pos.cast<double>() - p;
+            float distanceFromSun = static_cast<float>(fromSun.norm());
+            if (distanceFromSun == 0.0f)
+                continue;
             float irradiance = star->getBolometricLuminosity() / math::square(distanceFromSun);
+            if (calibrated)
+                lights.push_back({fromSun, star->getLuminosity()});
 
             if (irradiance > irradiance_max)
             {
@@ -151,6 +151,8 @@ CometRenderer::render(const Body &body,
         }
     }
 
+    if (irradiance_max <= 0.0f)
+        return;
     float fadeDistance = 1.0f / (CometTailAttenDistSol * std::sqrt(irradiance_max));
 
     // direction to sun with dominant light irradiance:
@@ -175,6 +177,9 @@ CometRenderer::render(const Body &body,
     Eigen::Vector3f u = v.unitOrthogonal();
     Eigen::Vector3f w = u.cross(v);
 
+    double weightedLight = 0.0;
+    double totalWeight = 0.0;
+    float peak = 0.0f;
     for (int i = 0; i < nTailPoints; i++)
     {
         float brightness = 1.0f - static_cast<float>(i) / static_cast<float>(nTailPoints - 1);
@@ -215,7 +220,9 @@ CometRenderer::render(const Body &body,
             w0 = w0 / d;
         }
 
-        float radius = static_cast<float>(i) / static_cast<float>(nTailPoints) * dustTailRadius;
+        float t = static_cast<float>(i) / static_cast<float>(nTailPoints);
+        float radius = t * dustTailRadius;
+        double weight = t * t * (1.0 - t);
         for (int j = 0; j < nTailSlices; j++)
         {
             float theta = 2.0f * std::numbers::pi_v<float> * static_cast<float>(j) / static_cast<float>(nTailSlices);
@@ -223,21 +230,75 @@ CometRenderer::render(const Body &body,
             math::sincos(theta, s, c);
             CometTailVertex& vtx = m_vertices[i * nTailSlices + j];
             // The tail widens along v, so its outward normal tilts toward the nucleus.
-            vtx.normal = u * (s * w1) + w * (c * w1) - v * w0;
-            vtx.normal.normalize();
+            Eigen::Vector3f normal = (u * (s * w1) + w * (c * w1) - v * w0).normalized();
             s *= radius;
             c *= radius;
 
-            vtx.point = cometPoints[i] + u * s + w * c;
-            vtx.brightness = brightness;
+            Eigen::Vector3f radial = u * s + w * c;
+            vtx.point = cometPoints[i] + radial;
+            Eigen::Vector3f direction = (pos + vtx.point).normalized();
+            vtx.brightness = std::abs(direction.dot(normal)) * brightness;
+            if (calibrated)
+            {
+                // Each vertex represents a wedge of dust. Its mean radius is
+                // 2/3 of the rim radius. Use the same light for shading and flux.
+                Eigen::Vector3d dust = (cometPoints[i] + (2.0f / 3.0f) * radial).cast<double>();
+                float light = engine::detail::cometDustIrradiance(lights, pos.cast<double>(), dust);
+                vtx.brightness *= light;
+                peak = std::max(peak, vtx.brightness);
+                double distance2 = (pos.cast<double>() + dust).squaredNorm();
+                weightedLight += weight * light / std::max(distance2, 1.0);
+                totalWeight += weight;
+            }
         }
     }
 
     BuildIndexList(static_cast<ushort>(nTailPoints-1), static_cast<ushort>(nTailSlices), m_indices.get());
+    int count = IndexListCapacity(nTailSlices, nTailPoints);
 
     // If fadeDistFromSun = x/x0 >= 1.0, comet tail starts fading,
     // i.e. fadeFactor quickly transits from 1 to 0.
     float fadeFactor = 0.5f * (1.0f - std::tanh(fadeDistance - 1.0f / fadeDistance));
+
+    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gl::sRGBRendering).toVector3();
+    if (calibrated)
+    {
+        if (peak <= 0.0f)
+            return;
+
+        // Integrate the shaded mesh in solid angle so its total light can be
+        // matched to the filled tail without changing the local shading.
+        double meshFlux = 0.0;
+        Eigen::Vector3d position = pos.cast<double>();
+        for (int i = 2; i < count; ++i)
+        {
+            const auto& a = m_vertices[m_indices[i - 2]];
+            const auto& b = m_vertices[m_indices[i - 1]];
+            const auto& c = m_vertices[m_indices[i]];
+            meshFlux += engine::detail::cometTriangleFlux(
+                position + a.point.cast<double>(), position + b.point.cast<double>(), position + c.point.cast<double>(),
+                a.brightness, b.brightness, c.brightness);
+        }
+        if (meshFlux <= 0.0)
+            return;
+        // For axial distance L*t^2, radius R*t and brightness 1-t, the side-on
+        // integral is pi*R*L times the integral of 2*t^2*(1-t) from 0 to 1.
+        double referenceArea = std::numbers::pi * dustTailLength * dustTailRadius / 6.0;
+        double referenceFlux = referenceArea * weightedLight / totalWeight;
+        float projectionScale = static_cast<float>(referenceFlux / meshFlux);
+
+        // Keep the blend factor in [0, 1] even for strong forward scattering.
+        for (auto& vertex : std::span(m_vertices.get(), nTailPoints * nTailSlices))
+            vertex.brightness /= peak;
+
+        // Effective per-face scattering, including the low dust column density.
+        // With both faces and the default tail color, target ~35 S10(V) at 1 degree
+        // along Halley's tail from Earth on 1986-04-11 (Lamy et al. 1987, A&A 187, Fig. 4).
+        constexpr float CometDustReflectance = 2.78e-9f;
+        float radianceScale = engine::detail::reflectedRadianceScale(m_renderer.getLogicalPixelAngularWidth())
+                              * peak * CometDustReflectance * projectionScale;
+        tailColor *= radianceScale;
+    }
 
     Renderer::PipelineState ps;
     ps.blending = true;
@@ -247,16 +308,13 @@ CometRenderer::render(const Body &body,
 
     m_prog->use();
     m_prog->setMVPMatrices(*m.projection, (*m.modelview) * math::translate(pos));
-    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gl::sRGBRendering).toVector3();
     m_prog->vec3Param("color") = tailColor;
-    m_prog->vec3Param("viewDir") = pos.normalized();
     m_prog->floatParam("fadeFactor") = fadeFactor;
 
-    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), MaxVertices)), gl::Buffer::BufferUsage::StreamDraw);
-    m_ibo->setData(std::as_bytes(std::span(m_indices.get(), MaxIndices)), gl::Buffer::BufferUsage::StreamDraw);
+    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices)), gl::Buffer::BufferUsage::StreamDraw);
+    m_ibo->setData(std::as_bytes(std::span(m_indices.get(), count)), gl::Buffer::BufferUsage::StreamDraw);
 
     glDisable(GL_CULL_FACE);
-    int count = IndexListCapacity(nTailSlices, nTailPoints);
     m_vo.draw(count);
     glEnable(GL_CULL_FACE);
 }

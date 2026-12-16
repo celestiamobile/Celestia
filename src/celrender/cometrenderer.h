@@ -50,7 +50,6 @@ private:
     struct CometTailVertex
     {
         Eigen::Vector3f point;
-        Eigen::Vector3f normal;
         float brightness;
     };
 
