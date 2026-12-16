@@ -57,6 +57,8 @@ A missing local level can fall back to a coarser one. Missing pages and
 the poles blend back to the base. If the atlas
 does not fit the device, only the base is used. The atlas uses 16 times the
 square of the tile width in bytes, in addition to the base and pending decodes.
+Overlapping windows reuse resident tiles. A replacement that needs multiple
+upload frames uses a temporary second atlas (up to 16 MiB extra).
 Two alternating views share one window, preferring the coarser level. A view
 outside that window sees base elevations, not an independent detail atlas.
 For local surveys, pad the area of interest and taper its outer heights to

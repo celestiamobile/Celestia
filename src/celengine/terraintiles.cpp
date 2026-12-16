@@ -62,8 +62,10 @@ TerrainTiles::~TerrainTiles()
 {
     if (system)
         system->unregisterCache(this);
-    if (atlas)
-        glDeleteTextures(1, &atlas);
+    if (active.id)
+        glDeleteTextures(1, &active.id);
+    if (replacement.id)
+        glDeleteTextures(1, &replacement.id);
 }
 
 std::unique_ptr<Image>
@@ -147,6 +149,9 @@ visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float
 TerrainWindow
 TerrainTiles::window(float pixWidth, const TerrainView& view, int viewportSpan) const
 {
+    if (allocationFailed)
+        return {};
+
     constexpr float pi = std::numbers::pi_v<float>;
     const auto& eye = view.eye;
     int steps = std::countr_zero(static_cast<unsigned>(size / TerrainLOD::Grid));
@@ -242,21 +247,12 @@ TerrainTiles::window(float pixWidth, const TerrainView& view, int viewportSpan) 
     return nearby.level ? nearby : distant;
 }
 
-bool
-TerrainTiles::request(Slot& slot, int level, int x, int y)
+void
+TerrainTiles::request(int index, int level, int x, int y)
 {
-    if (slot.level == level && slot.x == x && slot.y == y)
-        return true;
-    // Don't enqueue unbounded work during a fast camera move. Each slot owns
-    // at most one decode, even if it is no longer in the current window.
-    if (slot.pending.valid())
-        return false;
-    slot = {level, x, y, {}, {}};
-    if (!texture->findTile(level, x, y))
-        return true;
     auto path = texture->tileFile(level - texture->baseSplit, x, y);
     auto result = std::make_shared<std::promise<Page>>();
-    slot.pending = result->get_future();
+    pages[index] = result->get_future();
     system->submit([path = std::move(path), result, side = size]
     {
         auto image = loadHeightImage(path);
@@ -270,116 +266,183 @@ TerrainTiles::request(Slot& slot, int level, int x, int y)
         auto [lo, hi] = std::minmax_element(begin, begin + side * side);
         result->set_value({std::move(image), {std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)}});
     });
-    return true;
 }
 
 void
-TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program)
+TerrainTiles::startWindow(TerrainWindow view, std::bitset<16> overlap)
 {
-    // Two alternating views must not evict each other's tiles every draw.
-    // Prefer the wider window, breaking ties by tile address. A single
-    // moving view waits at most one draw for a new address.
-    auto previous = std::exchange(requested, view);
-    auto key = [](const TerrainWindow& w) { return std::array{w.level, w.x, w.y}; };
-    if (previous.level > 0 && key(previous) < key(view))
-        view = previous;
-    // Uploads invalidate the displayed fallback, not the selected level.
+    int rows = 1 << view.level;
+    for (int index : TileOrder)
+    {
+        // The previous batch finished, including any failed reads.
+        if (overlap[index])
+            continue;
+        int x = (view.x + index % 4) % (2 * rows);
+        int y = view.y + index / 4;
+        if (y < 0 || y >= rows || !texture->findTile(view.level, x, y))
+            continue;
+        request(index, view.level, x, y);
+        view.pending = true;
+    }
+
+    if (view.pending && !view.total.valid() && active.window.total.valid())
+        replacement.window = view;
+    else
+        active.window = view;
+}
+
+unsigned int
+TerrainTiles::createAtlas() const
+{
+    for (int i = 0; i < 8; ++i)
+    {
+        auto error = glGetError();
+        if (error == GL_NO_ERROR)
+            break;
+        util::GetLogger()->warn("GL error {} before terrain atlas allocation\n", error);
+    }
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 4 * size, 4 * size, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (auto error = glGetError(); error != GL_NO_ERROR)
+    {
+        util::GetLogger()->error("Failed to allocate terrain atlas (GL error {})\n", error);
+        glDeleteTextures(1, &id);
+        return 0;
+    }
+    return id;
+}
+
+void
+TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program, const Observer* observer, const Surface* surface)
+{
+    if (!active.id)
+    {
+        active.id = createAtlas();
+        if (!active.id)
+        {
+            allocationFailed = true;
+            view = {};
+            program.heightTile = Eigen::Vector4f::Zero();
+            return;
+        }
+    }
+
+    requested.select(view, observer, surface);
     selectedLevel = view.level;
 
-    if (!atlas)
+    // Finish one bounded batch before changing its addresses. The fade
+    // can still follow the eye within a rolling window.
+    if (view.address() == active.window.address())
     {
-        glGenTextures(1, &atlas);
-        glBindTexture(GL_TEXTURE_2D, atlas);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 4 * size, 4 * size, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    }
-    else
-        glBindTexture(GL_TEXTURE_2D, atlas);
-
-    const int rows = 1 << view.level;
-    Eigen::Matrix4f weights = Eigen::Matrix4f::Zero();
-    // Other views advance the resource frame without binding this atlas.
-    // Only a new selected window can supersede its pending requests.
-    wanted.fill(false);
-    for (std::size_t k = 0; k < TileOrder.size(); ++k)
-    {
-        int i = TileOrder[k] % 4;
-        int j = TileOrder[k] / 4;
-        int x = (view.x + i) % (2 * rows);
-        int y = view.y + j;
-        uploadOrder[k] = static_cast<std::uint8_t>(((y + 4) % 4) * 4 + x % 4);
-        if (y < 0 || y >= rows)
-            continue;
-        auto index = uploadOrder[k];
-        auto& slot = slots[index];
-        wanted[index] = request(slot, view.level, x, y);
-        if (wanted[index] && slot.range.valid())
-        {
-            weights(j, i) = 1.0f;
-            view.pages[j * 4 + i] = slot.range;
-            view.total.include(slot.range);
-        }
-        view.pending |= slot.pending.valid();
-    }
-    // Requests replace slot metadata before they overwrite the atlas. Keep
-    // drawing the previous level until the first replacement upload.
-    if (!view.total.valid() && view.pending && displayed.total.valid())
-    {
-        view = displayed;
-        weights = displayedWeights;
+        active.window.offsetX = view.offsetX;
+        active.window.offsetY = view.offsetY;
+        view = active.window;
     }
     else
     {
-        displayed = view;
-        displayedWeights = weights;
+        auto overlap = view.reusePages(active.window);
+        if (!replacement.window.pending && !active.window.pending)
+            startWindow(view, overlap);
+        view.pending = active.window.pending || replacement.window.pending;
+    }
+    obsolete = replacement.window.pending && !view.needsReplacement(replacement.window);
+    if (!view.total.valid() && active.window.total.valid())
+        view = active.window;
+    glBindTexture(GL_TEXTURE_2D, active.id);
+    if (!view.total.valid())
+    {
+        program.heightTile = Eigen::Vector4f::Zero();
+        return;
     }
     program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
     program.heightWindowFade = coverage[view.level].fits() ? 0.0f : 1.0f;
+    Eigen::Matrix4f weights;
+    for (int i = 0; i < 16; ++i)
+        weights(i / 4, i % 4) = view.pages[i].valid() ? 1.0f : 0.0f;
     program.heightWeights = weights;
 }
 
 std::size_t
 TerrainTiles::drainReady(std::size_t byteBudget)
 {
-    // Obsolete decodes must neither delay a level change nor overwrite the atlas.
-    std::array<bool, 16> ready{};
-    bool waiting = false;
-    for (std::size_t i = 0; i < slots.size(); ++i)
-    {
-        auto& slot = slots[i];
-        if (!slot.pending.valid())
-            continue;
-        bool done = slot.pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-        if (!wanted[i])
-        {
-            if (done)
-                slot = {};
-            continue;
-        }
-        ready[i] = done;
-        waiting |= !done && displayed.total.valid() && slot.level != displayed.level;
-    }
-    if (waiting)
+    bool switching = replacement.window.pending;
+    auto& target = switching ? replacement : active;
+    auto& view = target.window;
+    if (!view.pending || byteBudget == 0)
         return 0;
 
-    std::size_t bytes = 0;
-    for (auto index : uploadOrder)
+    std::array<int, 16> ready;
+    std::size_t count = 0;
+    bool waiting = false;
+    for (int i : TileOrder)
     {
-        auto& slot = slots[index];
-        if (bytes >= byteBudget)
-            break;
-        if (!ready[index])
+        if (!pages[i].valid())
             continue;
-        if (auto page = slot.pending.get(); page.image)
+        if (pages[i].wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            ready[count++] = i;
+        else if (switching)
+            return 0;
+        else
+            waiting = true;
+    }
+    if (obsolete)
+    {
+        pages = {};
+        if (replacement.id)
+            glDeleteTextures(1, &replacement.id);
+        replacement = {};
+        return 0;
+    }
+
+    // The upload loop allows the last page to cross the byte budget.
+    const std::size_t tileBytes = size * size;
+    if (switching && !target.id && count > 1 + (byteBudget - 1) / tileBytes)
+    {
+        target.id = createAtlas();
+        if (!target.id)
         {
-            displayed = {};
-            glBindTexture(GL_TEXTURE_2D, atlas);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, (slot.x % 4) * size, (slot.y % 4) * size,
-                            size, size, GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
-            bytes += page.image->getSize();
-            slot.range = page.range;
+            // With no room for staging, stream into the existing atlas
+            // like a cold start. Keep the decoded pages for the next drain.
+            active.window = std::exchange(view, TerrainWindow{});
+            return 0;
         }
+    }
+
+    view.pending = waiting;
+    std::size_t bytes = 0;
+    for (std::size_t k = 0; k < count; ++k)
+    {
+        if (bytes >= byteBudget)
+        {
+            view.pending = true;
+            break;
+        }
+        int i = ready[k];
+        if (auto page = pages[i].get(); page.image)
+        {
+            if (bytes == 0)
+                glBindTexture(GL_TEXTURE_2D, target.id ? target.id : active.id);
+            int x = (view.x + i % 4) % 4;
+            int y = (view.y + i / 4) % 4;
+            glTexSubImage2D(GL_TEXTURE_2D, 0, x * size, y * size,
+                            size, size, GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
+            bytes += tileBytes;
+            view.pages[i] = page.range;
+            view.total.include(page.range);
+        }
+    }
+    if (switching && !view.pending)
+    {
+        if (replacement.id && view.total.valid())
+            std::swap(active.id, replacement.id);
+        active.window = std::exchange(view, TerrainWindow{});
+        if (replacement.id)
+            glDeleteTextures(1, &replacement.id);
+        replacement.id = 0;
     }
     return bytes;
 }

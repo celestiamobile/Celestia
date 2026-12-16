@@ -5,10 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <vector>
 
 #include <Eigen/Core>
+
+class Observer;
+struct Surface;
 
 namespace celestia::math { class Frustum; }
 
@@ -37,7 +41,19 @@ struct TerrainWindow
     std::array<TerrainRange, 16> pages{};
     bool pending{ false };
 
+    auto address() const { return std::array{level, x, y}; }
+    bool needsReplacement(const TerrainWindow&) const;
+    std::bitset<16> reusePages(const TerrainWindow&);
     TerrainRange range(int depth, int u, int v) const;
+};
+
+struct TerrainRequest
+{
+    TerrainWindow window;
+    const Observer* observer{};
+    const Surface* surface{};
+
+    void select(TerrainWindow&, const Observer*, const Surface*);
 };
 
 struct TerrainView

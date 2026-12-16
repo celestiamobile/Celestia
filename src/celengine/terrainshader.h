@@ -100,17 +100,30 @@ inline constexpr std::string_view TerrainVertex = R"glsl(
     vec4 in_Position = vec4(in_Normal * radius, 1.0);
 )glsl";
 
+inline constexpr std::string_view TerrainShadowWidth = "const float terrainPenumbra = 0.006;\n";
+
 // Trace the primary light on the local tangent plane. Use the same filtered
 // height field as the geometry, with close samples and a bounded distant tail.
 inline constexpr std::string_view TerrainShadow = R"glsl(
 out float terrainClearance;
+float filteredGap(float gap, float d, float width)
+{
+    // Keep the angular penumbra intact. Outside it, attenuate near-field
+    // slopes so one height texel cannot dominate a stretched cliff triangle.
+    return mix(clamp(gap, -terrainPenumbra, terrainPenumbra), gap, d / (d + width));
+}
+
 float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, vec3 light)
 {
     // Clipping too close to zero pins steep shadow edges to triangle midpoints.
-    const float maxClearance = 0.4;
+    const float maxClearance = 2.0;
+    const float filterTexels = 8.0;
+    // An untraced vertex has no measured clearance. Keep its old lit
+    // fallback on the same scale as a neighboring one-texel sample.
+    float untraced = filteredGap(0.4, 1.0, filterTexels);
     float vertical = dot(up, light);
     if (vertical <= 0.0 || vertical > 0.9999 || c < 0.01)
-        return maxClearance;
+        return untraced;
     vec2 dir = vec2(dot(east, light), -dot(cross(up, east), light));
     float horizontal = length(dir);
     float slope = vertical / horizontal;
@@ -120,40 +133,43 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
     float bias = heightRange.y / 510.0;
     float d = spacing;
     float best = 0.0;
-    float limit = min(0.04, (heightRange.x + heightRange.y - h) / slope);
+    float bestGap = 0.0;
+    float filterWidth = filterTexels * spacing;
+    // Keep the first sample as the light rises above the highest terrain.
+    float limit = min(0.04, max(spacing, (heightRange.x + heightRange.y - h) / slope));
     for (int i = 0; i < 24; ++i)
     {
         vec2 sampleUV = uv + d * rate;
         if (d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
             break;
         float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
-        // Choose the closest approach before clamping for interpolation.
-        // Otherwise refinement switches on and off as the light moves.
-        if (best == 0.0 || gap < clearance)
+        clearance = min(clearance, filteredGap(gap, d, filterWidth));
+        if (clearance <= -maxClearance)
+            return -maxClearance;
+        // Refine the actual horizon, independent of the interpolation filter.
+        if (i == 0 || gap < bestGap)
         {
-            clearance = gap;
+            bestGap = gap;
             best = d;
-            if (clearance <= -maxClearance)
-                return -maxClearance;
         }
         d = d * 1.16 + spacing;
     }
+    if (best == 0.0)
+        return untraced;
+
     // The coarse march can straddle a narrow crest. Search between its
     // neighbors before interpolating the signed horizon gap across the mesh.
-    if (best > 0.0)
+    float stepSize = (best * 0.16 + spacing) * 0.25;
+    for (int i = -3; i <= 3; ++i)
     {
-        float stepSize = (best * 0.16 + spacing) * 0.25;
-        for (int i = -3; i <= 3; ++i)
-        {
-            d = best + float(i) * stepSize;
-            vec2 sampleUV = uv + d * rate;
-            if (i == 0 || d < spacing || d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
-                continue;
-            float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
-            clearance = min(clearance, gap);
-        }
+        d = best + float(i) * stepSize;
+        vec2 sampleUV = uv + d * rate;
+        if (i == 0 || d < spacing || d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
+            continue;
+        float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
+        clearance = min(clearance, filteredGap(gap, d, filterWidth));
     }
-    return clamp(clearance, -maxClearance, maxClearance);
+    return max(clearance, -maxClearance);
 }
 )glsl";
 

@@ -1648,7 +1648,7 @@ void Renderer::renderScene(const Observer& observer,
 
     queueBackgroundAnnotations(FontStyle::Normal);
 
-    removeInvisibleItems(frustum);
+    removeInvisibleItems(frustum, now);
 
     updateDynamicModelCasters(universe, observer, now);
 
@@ -2619,19 +2619,26 @@ float Renderer::renderObject(const Vector3f& pos,
         ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
-        // A below-datum observer would see the back of the fallback sphere
-        // while the height map is decoding. Use the lower envelope instead.
-        const bool lowerFallback = !ri.terrain && eye.squaredNorm() <= 1.0f && inner < 1.0f;
-        if (lowerFallback)
+        // If the terrain draw falls back, lower the datum only enough to
+        // clear the actual near plane, never beyond the inner envelope.
+        float fallback = 1.0f;
+        float outerRadius = radius + std::max(0.0f, obj.surface->heightMaxElevation);
+        if (!ri.terrain && inner < 1.0f && distance - outerRadius < outerRadius * engine::TerrainNearFraction)
         {
-            planetMV.leftCols<3>() *= inner;
-            invMV.topRows<3>() /= inner;
-            scaleFactors *= inner;
-            ri.eyePos_obj /= inner;
+            // Only perspective has a finite near-plane rectangle in eye space.
+            const auto& projection = *m.projection;
+            float gap = nearPlaneDistance / scaleFactors.minCoeff();
+            if (projection(3, 2) == -1.0f)
+                gap *= std::hypot(1.0f, 1.0f / projection(0, 0), 1.0f / projection(1, 1));
+            fallback = std::clamp(eye.norm() - gap - 2.0e-6f, inner, 1.0f);
+            planetMV.leftCols<3>() *= fallback;
+            invMV.topRows<3>() /= fallback;
+            scaleFactors *= fallback;
+            ri.eyePos_obj /= fallback;
         }
-        if (ri.terrain || lowerFallback)
+        if (ri.terrain || fallback < 1.0f)
         {
-            ri.terrainInnerRadius = std::min(inner, 1.0f);
+            ri.terrainInnerRadius = ri.terrain ? std::min(inner, 1.0f) : fallback;
             insidePlanet = eye.squaredNorm() < inner * inner;
         }
     }
@@ -6121,8 +6128,51 @@ Renderer::setShadowMapSize(unsigned size)
         createShadowFBO();
 }
 
+float
+Renderer::terrainNearPlane(const RenderListEntry& ri, const Surface& terrain, const Atmosphere* atmosphere,
+                           double now, float distance, float radius) const
+{
+    const float nearZ = distance - radius;
+    const float target = radius * engine::TerrainNearFraction;
+    if (nearZ >= target)
+        return nearZ;
+
+    const Quaternionf orientation = ri.body->getGeometryOrientation() *
+                                    ri.body->getEclipticToBodyFixed(now).cast<float>();
+    const Vector3f& axes = ri.body->getSemiAxes();
+    auto [gap, eyeRadius] = engine::terrainClearance(*m_textureManager, terrain, axes,
+                                                     orientation * -ri.position, 2.0f * target);
+    // Clouds and scattering share the body's depth partition. From inside,
+    // allow for the chords of the tessellated shells.
+    if (atmosphere && gap > 0.0f)
+    {
+        float bodyRadius = axes.maxCoeff();
+        float pixWidth = bodyRadius / (std::max(target, distance - bodyRadius) * pixelSize);
+        float inner = LODSphereMesh::innerRadius(pixWidth);
+        auto limitToShell = [&](float height)
+        {
+            float outer = 1.0f + height / bodyRadius;
+            float separation = std::max(eyeRadius - outer, outer * inner - eyeRadius);
+            gap = std::min(gap, std::max(0.0f, separation) * axes.minCoeff());
+        };
+        if (util::is_set(renderFlags, RenderFlags::ShowCloudMaps) &&
+            atmosphere->cloudTexture != util::TextureHandle::Invalid)
+            limitToShell(atmosphere->cloudHeight);
+        if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres) && atmosphere->height > 0.0f)
+        {
+            if (atmosphere->mieScaleHeight > 0.0f)
+                limitToShell(getAtmosphereShellHeight(*atmosphere));
+            else
+                // The legacy sky dome contracts toward the observer inside it.
+                gap = std::min(gap, std::max(0.0f, distance - bodyRadius - atmosphere->height));
+        }
+    }
+    // Keep half the clearance in reserve and meet the sphere bound continuously.
+    return std::max(nearZ, std::min(gap * 0.5f, target));
+}
+
 void
-Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
+Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
 {
     // Remove objects from the render list that lie completely outside the
     // view frustum.
@@ -6145,6 +6195,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
         float ringOuterRadius = 0.0f;
         float ringInnerRadius = 0.0f;
         const Surface* terrain = nullptr;
+        const Atmosphere* atmosphere = nullptr;
 
         switch (ri.renderableType)
         {
@@ -6166,7 +6217,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
 
         case RenderListEntry::RenderableAtmosphere:
         {
-            const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(ri.body);
+            atmosphere = bodyFeaturesManager->getAtmosphere(ri.body);
             float shellHeight = atmosphere->mieScaleHeight > 0.0f
                 ? getAtmosphereShellHeight(*atmosphere)
                 : atmosphere->height;
@@ -6182,7 +6233,8 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
 
         case RenderListEntry::RenderableBody:
             radius = ri.body->getBoundingRadius();
-            if (ri.body->isEllipsoid())
+            convex = ri.body->isEllipsoid();
+            if (convex)
                 terrain = engine::terrainSurface(*ri.body, displayedSurface);
             if (terrain)
                 radius += std::max(0.0f, terrain->heightMaxElevation);
@@ -6198,11 +6250,9 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
                 ringInnerRadius = rings->innerRadius;
             }
 
-            if (!ri.body->isEllipsoid())
-                convex = false;
-
             cullRadius = radius;
-            if (const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(ri.body); atmosphere != nullptr)
+            atmosphere = bodyFeaturesManager->getAtmosphere(ri.body);
+            if (atmosphere != nullptr)
             {
                 cloudHeight = max(atmosphere->cloudHeight,
                                   getAtmosphereShellHeight(*atmosphere));
@@ -6230,7 +6280,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
             else
             {
                 float d = center.norm();
-                float nearZ = d - radius;
+                float nearZ = terrain ? terrainNearPlane(ri, *terrain, atmosphere, now, d, radius) : d - radius;
                 float maxSpan = std::hypot(static_cast<float>(viewportWidth), static_cast<float>(viewportHeight));
                 float nearZcoeff = std::cos(math::degToRad(fov / 2.0f)) * (static_cast<float>(viewportHeight) / maxSpan);
                 nearZ = -nearZ * nearZcoeff;
@@ -6269,7 +6319,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum)
                 {
                     // Account for ellipsoidal objects
                     float eradius = radius;
-                    if (ri.renderableType == RenderListEntry::RenderableBody)
+                    if (!terrain && ri.renderableType == RenderListEntry::RenderableBody)
                     {
                         float minSemiAxis = ri.body->getSemiAxes().minCoeff();
                         eradius *= minSemiAxis / radius;

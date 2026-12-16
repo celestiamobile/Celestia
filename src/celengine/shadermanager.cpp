@@ -744,7 +744,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
 }
 
 
-constexpr std::string_view TerrainSelfShadow = "shadow *= smoothstep(-0.006, 0.006, terrainClearance);\n"sv;
+constexpr std::string_view TerrainSelfShadow = "shadow *= smoothstep(-terrainPenumbra, terrainPenumbra, terrainClearance);\n"sv;
 
 std::string
 BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
@@ -1831,7 +1831,10 @@ R"glsl(
     const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
     source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
     if (props.hasSelfShadows())
+    {
+        source += celestia::engine::TerrainShadowWidth;
         source += celestia::engine::TerrainShadow;
+    }
     source += TextureTransformUniforms(props);
 
     source += DeclareLights(props);
@@ -2107,7 +2110,10 @@ buildFragmentShader(const ShaderProperties& props)
     source += TextureSamplerDeclarations(props);
     source += TextureCoordDeclarations(props, Shader_In);
     if (props.hasSelfShadows())
+    {
+        source += celestia::engine::TerrainShadowWidth;
         source += DeclareInput("terrainClearance", Shader_Float);
+    }
 
     if (props.hasScattering())
         source += ScatteringConstantDeclarations(props);

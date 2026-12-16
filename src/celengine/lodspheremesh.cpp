@@ -211,6 +211,12 @@ getSphereLOD(float discSizeInPixels)
     return 4;
 }
 
+int
+sphereDivisions(float pixWidth)
+{
+    return std::clamp(1 << (6 + getSphereLOD(pixWidth)), 2, maxDivisions);
+}
+
 
 
 Eigen::Vector3f
@@ -286,6 +292,15 @@ createVertices(std::vector<float>& vertices,
 } // end unnamed namespace
 
 
+float
+LODSphereMesh::innerRadius(float pixWidth)
+{
+    // Every vertex is at most two half-steps from the cell center.
+    // The same supporting plane therefore bounds both triangles.
+    int divisions = sphereDivisions(pixWidth);
+    return std::cos(2.0f * std::numbers::pi_v<float> / static_cast<float>(divisions));
+}
+
 LODSphereMesh::~LODSphereMesh()
 {
     glDeleteBuffers(vertexBuffers.size(), vertexBuffers.data());
@@ -310,16 +325,7 @@ void LODSphereMesh::render(unsigned int attributes,
                            CelestiaGLProgram *program)
 {
     assert(program || tex.empty());
-    int lod = 64;
-    int lodBias = getSphereLOD(pixWidth);
-
-    if (lodBias < 0)
-        lod /= (1 << (-lodBias));
-    else if (lodBias > 0)
-        lod *= (1 << lodBias);
-    lod = std::clamp(lod, 2, maxDivisions);
-
-    int step = maxDivisions / lod;
+    int step = maxDivisions / sphereDivisions(pixWidth);
     int thetaExtent = maxDivisions;
     int phiExtent = thetaExtent / 2;
 

@@ -30,6 +30,9 @@ struct TerrainBounds
 
     explicit TerrainBounds(const Image&);
     Range at(int level, int x, int y) const;
+    static constexpr int ClearanceLevel = 6;
+    float clearance(const Eigen::Vector3f& direction, float distance, const Eigen::Vector3f& axes,
+                    float low, float high, float target) const;
 };
 
 struct TerrainData

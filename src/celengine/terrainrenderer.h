@@ -23,8 +23,16 @@ namespace celestia::engine
 {
 class TerrainTexture;
 class TextureManager;
+inline constexpr float TerrainNearFraction = 0.001f;
 const Surface* terrainSurface(const Body&, std::string_view);
 float terrainInnerRadius(const Surface&, const Eigen::Vector3f& scale);
+struct TerrainClearance
+{
+    float gap; // km
+    float eyeRadius; // unit ellipsoid
+};
+TerrainClearance terrainClearance(TextureManager&, const Surface&, const Eigen::Vector3f& axes,
+                                  const Eigen::Vector3f& eye, float target);
 
 class TerrainRenderer
 {

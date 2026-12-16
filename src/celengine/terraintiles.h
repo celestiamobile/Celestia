@@ -12,6 +12,8 @@
 #include "terrainlod.h"
 
 class CelestiaGLProgram;
+class Observer;
+struct Surface;
 
 namespace celestia::engine
 {
@@ -27,7 +29,7 @@ public:
     std::unique_ptr<Image> loadBase() const;
     bool attach(ResourceSystem&);
     TerrainWindow window(float pixWidth, const TerrainView&, int viewportSpan) const;
-    void bind(TerrainWindow&, CelestiaGLProgram&);
+    void bind(TerrainWindow&, CelestiaGLProgram&, const Observer*, const Surface*);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
 
@@ -37,13 +39,14 @@ private:
         std::unique_ptr<Image> image;
         TerrainRange range;
     };
-    struct Slot
+    struct Atlas
     {
-        int level{}, x{}, y{};
-        TerrainRange range;
-        std::future<Page> pending;
+        unsigned int id{};
+        TerrainWindow window;
     };
-    bool request(Slot&, int level, int x, int y);
+    void request(int index, int level, int x, int y);
+    void startWindow(TerrainWindow, std::bitset<16> overlap);
+    unsigned int createAtlas() const;
 
     std::unique_ptr<VirtualTexture> texture;
     struct Coverage
@@ -55,14 +58,12 @@ private:
     };
     std::vector<Coverage> coverage;
     ResourceSystem* system{ nullptr };
-    std::array<Slot, 16> slots;
-    std::array<bool, 16> wanted{};
-    std::array<std::uint8_t, 16> uploadOrder{};
-    TerrainWindow requested;
-    int selectedLevel{ 0 };
-    TerrainWindow displayed;
-    Eigen::Matrix4f displayedWeights;
+    std::array<std::future<Page>, 16> pages;
+    TerrainRequest requested;
+    int selectedLevel{};
+    bool obsolete{};
+    bool allocationFailed{};
+    Atlas active, replacement;
     int size;
-    unsigned int atlas{ 0 };
 };
 }

@@ -44,6 +44,8 @@ public:
     LODSphereMesh(LODSphereMesh&&) = delete;
     LODSphereMesh& operator=(LODSphereMesh&&) = delete;
 
+    static float innerRadius(float pixWidth);
+
     void render(unsigned int attributes, const celestia::math::Frustum&, float pixWidth,
                 std::span<Texture* const> tex, CelestiaGLProgram *);
     void render(const celestia::math::Frustum&, float pixWidth,

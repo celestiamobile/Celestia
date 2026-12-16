@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string_view>
 #include <utility>
 
@@ -123,6 +124,55 @@ TerrainBounds::at(int level, int x, int y) const
     int depth = std::min(level, static_cast<int>(levels.size()) - 1);
     int shift = level - depth;
     return levels[depth][(y >> shift) * (2 << depth) + (x >> shift)];
+}
+
+float
+TerrainBounds::clearance(const Eigen::Vector3f& direction, float distance, const Eigen::Vector3f& axes,
+                         float low, float high, float target) const
+{
+    float minAxis = axes.minCoeff();
+    float altitude = (distance - 1.0f) * minAxis;
+    float gap = target;
+    auto visit = [&](auto&& self, int level, int x, int y) -> void
+    {
+        if (gap <= 0.0f)
+            return;
+        float height = low + (high - low) * (at(level, x, y).high / 255.0f);
+        float radial = altitude - (height < 0.0f ? height * minAxis / axes.maxCoeff() : height);
+        if (radial >= gap)
+            return;
+
+        constexpr float pi = std::numbers::pi_v<float>;
+        float span = pi / (1 << level);
+        float lat = pi * 0.5f - (y + 0.5f) * span;
+        float lon = (x + 0.5f) * span;
+        float c = std::cos(lat);
+        float cosLon = std::cos(lon);
+        float sinLon = std::sin(lon);
+        Eigen::Vector3f axis(c * cosLon, std::sin(lat), -c * sinLon);
+        // Each cell fits in a cone about its center. Normalizing a point can
+        // magnify its distance from the eye by at most 2 / |eye| in unit space.
+        float chord = std::max(0.0f, (direction - axis).norm() - span * std::numbers::sqrt2_v<float> * 0.5f);
+        float lateral = 0.5f * distance * minAxis * chord;
+        if (lateral >= gap)
+            return;
+        if (level + 1 == static_cast<int>(levels.size()) || level == ClearanceLevel)
+        {
+            // Neighboring bounding cones overlap. A high ridge in the next
+            // cell must not collapse the near plane when the eye is outside
+            // its longitude wedge. Both meridian planes also bound the mesh.
+            float east = std::abs(direction.x() * sinLon + direction.z() * cosLon);
+            float center = direction.x() * cosLon - direction.z() * sinLon;
+            float outside = east * std::cos(span * 0.5f) - center * std::sin(span * 0.5f);
+            gap = std::min(gap, std::max({radial, lateral, distance * minAxis * outside}));
+            return;
+        }
+        for (int i = 0; i < 4; ++i)
+            self(self, level + 1, 2 * x + i % 2, 2 * y + i / 2);
+    };
+    visit(visit, 0, 0, 0);
+    visit(visit, 0, 1, 0);
+    return gap;
 }
 
 std::unique_ptr<Image>

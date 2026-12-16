@@ -51,6 +51,34 @@ terrainInnerRadius(const Surface& surface, const Eigen::Vector3f& scale)
     return 1.0f + low / (low < 0.0f ? scale.minCoeff() : scale.maxCoeff());
 }
 
+TerrainClearance
+terrainClearance(TextureManager& manager, const Surface& surface, const Eigen::Vector3f& axes,
+                 const Eigen::Vector3f& eye, float target)
+{
+    float minAxis = axes.minCoeff();
+    if (minAxis <= 0.0f)
+        return {};
+
+    Eigen::Vector3f scaled = eye.cwiseQuotient(axes);
+    float distance = scaled.norm();
+    float margin = axes.maxCoeff() * 2.0e-6f;
+    float altitude = (distance - 1.0f) * minAxis - margin;
+    float high = std::max(0.0f, surface.heightMaxElevation);
+    float gap = std::max(0.0f, altitude - high);
+    if (altitude <= surface.heightMinElevation || gap >= target || surface.heightMinElevation <= -minAxis)
+        return {gap, distance};
+
+    auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
+    // The base image does not bound a virtual texture's incoming detail.
+    if (map && !map->tiles)
+    {
+        float local = map->bounds.clearance(scaled / distance, distance, axes, surface.heightMinElevation,
+                                            surface.heightMaxElevation, target);
+        gap = std::max(gap, local - margin);
+    }
+    return {gap, distance};
+}
+
 TerrainRenderer*
 TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager, const Observer& observer,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
@@ -168,13 +196,20 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         tiled |= texture.getUTileCount(levels[i]) > 1 || texture.getVTileCount(levels[i]) > 1;
     }
 
+    // Even a stitched edge spans at most two grid steps. Keep each triangle
+    // inside one clearance cell, including when the refinement budget runs out.
+    const float maxHeight = std::max(0.0f, high);
+    if (!heightMap->tiles && (eye.norm() - 1.0f) * axes.minCoeff() <
+        maxHeight + 2.0f * (1.0f + maxHeight) * TerrainNearFraction + 4.0e-6f)
+        minLevel = std::max(minLevel, TerrainBounds::ClearanceLevel - 3);
+
     TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
                      minLevel, axes.minCoeff(), {}, maxLevel, shadows};
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     glActiveTexture(GL_TEXTURE9);
     if (view.detail.level > 0)
-        heightMap->tiles->bind(view.detail, program);
+        heightMap->tiles->bind(view.detail, program, historyObserver, historySurface);
     else
     {
         heightMap->bind();

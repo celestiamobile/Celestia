@@ -7,12 +7,58 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <utility>
 
 #include <celmath/frustum.h>
 #include "terrain.h"
 
 namespace celestia::engine
 {
+void
+TerrainRequest::select(TerrainWindow& view, const Observer* eye, const Surface* body)
+{
+    // Split views and surfaces sharing a map compete for the atlas.
+    // A moving camera's previous position must not override its request.
+    auto last = std::exchange(*this, TerrainRequest{view, eye, body});
+    if ((last.observer != eye || last.surface != body) &&
+        last.window.level > 0 && last.window.address() < view.address())
+        view = last.window;
+}
+
+bool
+TerrainWindow::needsReplacement(const TerrainWindow& other) const
+{
+    // A replacement must not evict pages the current view can still reuse.
+    if (total.valid() || level != other.level)
+        return false;
+    int dx = std::abs(x - other.x);
+    return std::abs(y - other.y) < 4 && std::min(dx, (2 << level) - dx) < 4;
+}
+
+std::bitset<16>
+TerrainWindow::reusePages(const TerrainWindow& old)
+{
+    std::bitset<16> overlap;
+    if (level != old.level)
+        return overlap;
+
+    // Overlapping pages stay in the same physical atlas slot, including
+    // when the window crosses the longitude seam.
+    int cols = 2 << level;
+    for (int i = 0; i < 16; ++i)
+    {
+        int dx = (x + i % 4 - old.x + cols) % cols;
+        int dy = y + i / 4 - old.y;
+        if (dx < 4 && dy >= 0 && dy < 4)
+        {
+            overlap.set(i);
+            pages[i] = old.pages[dy * 4 + dx];
+            total.include(pages[i]);
+        }
+    }
+    return overlap;
+}
+
 TerrainRange
 TerrainWindow::range(int depth, int u, int v) const
 {
@@ -183,17 +229,31 @@ TerrainLOD::select(const TerrainView& view)
     }
     evaluate(view, 0);
     evaluate(view, 1);
+    bool budgetLimited = false;
     while (!queue.empty())
     {
         std::pop_heap(queue.begin(), queue.end());
         int index = queue.back().index;
         queue.pop_back();
+        auto start = nodes.size();
         if (!split(view, index))
+        {
+            // A failed split can leave a partial chain of balancing splits.
+            // Those neighbors would flicker as the remaining budget varies.
+            budgetLimited = true;
+            if (nodes.size() != start)
+            {
+                nodes.resize(start);
+                for (auto& node : nodes)
+                    if (node.children >= static_cast<int>(start))
+                        node.children = -1;
+            }
             break;
+        }
     }
     // Only the topology is needed to match patches on the next draw.
     previous.clear();
-    if (view.detail.total.valid() && nodes.size() == MaxNodes)
+    if (view.detail.total.valid() && (budgetLimited || nodes.size() == MaxNodes))
     {
         static_assert(MaxNodes <= std::numeric_limits<std::int16_t>::max());
         previous.reserve(nodes.size());
