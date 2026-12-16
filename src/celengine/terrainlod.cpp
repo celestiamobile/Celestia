@@ -183,17 +183,31 @@ TerrainLOD::select(const TerrainView& view)
     }
     evaluate(view, 0);
     evaluate(view, 1);
+    bool budgetLimited = false;
     while (!queue.empty())
     {
         std::pop_heap(queue.begin(), queue.end());
         int index = queue.back().index;
         queue.pop_back();
+        auto start = nodes.size();
         if (!split(view, index))
+        {
+            // A failed split can leave a partial chain of balancing splits.
+            // Those neighbors would flicker as the remaining budget varies.
+            budgetLimited = true;
+            if (nodes.size() != start)
+            {
+                nodes.resize(start);
+                for (auto& node : nodes)
+                    if (node.children >= static_cast<int>(start))
+                        node.children = -1;
+            }
             break;
+        }
     }
     // Only the topology is needed to match patches on the next draw.
     previous.clear();
-    if (view.detail.total.valid() && nodes.size() == MaxNodes)
+    if (view.detail.total.valid() && (budgetLimited || nodes.size() == MaxNodes))
     {
         static_assert(MaxNodes <= std::numeric_limits<std::int16_t>::max());
         previous.reserve(nodes.size());

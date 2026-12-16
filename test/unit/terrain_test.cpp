@@ -94,7 +94,8 @@ TEST_CASE("Small camera movements retain competing terrain splits at the patch l
     view.detail.pages.fill(view.detail.total);
     TerrainLOD lod;
     auto before = lod.select(view);
-    REQUIRE(before.size() > TerrainLOD::MaxLeaves - 3);
+    // The last split and its balancing neighbors may not fit together.
+    REQUIRE(before.size() > TerrainLOD::MaxLeaves - 3 * TerrainLOD::MaxLevel);
     view.eye.z() = 0.0001f;
     auto retained = [&](const std::vector<TerrainPatch>& after)
     {
@@ -109,6 +110,35 @@ TEST_CASE("Small camera movements retain competing terrain splits at the patch l
     auto warm = retained(lod.select(view));
     lod.clearHistory();
     CHECK(warm > retained(lod.select(view)));
+}
+
+TEST_CASE("A rejected terrain split does not leave a partial chain of finer neighbors")
+{
+    TerrainBounds bounds(flatMap());
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.0001f, 10.0f);
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform(2, 3) = 1.01f;
+    frustum.transform(transform);
+    TerrainView view{bounds, frustum, {0.0008f, 0.00031f, 1.01f}, 0.00078f, -0.0024f, 0.0003f, 0};
+    view.detail = {7, 190, 62, 13};
+    view.detail.total = {0, 255};
+    view.detail.pages.fill(view.detail.total);
+
+    // This view leaves room for three balancing splits but not the
+    // level-12 split that needs them. Check both ends of the chain.
+    TerrainLOD lod;
+    const auto& patches = lod.select(view);
+    auto isLeaf = [&](int x, int y, int level)
+    {
+        return std::any_of(patches.begin(), patches.end(), [&](const TerrainPatch& patch)
+        {
+            return patch.x == x && patch.y == y && patch.level == level;
+        });
+    };
+    CHECK(isLeaf(6143, 2038, 12));
+    CHECK(isLeaf(767, 253, 9));
+    CHECK(isLeaf(1535, 508, 10));
+    CHECK(isLeaf(3071, 1018, 11));
 }
 
 TEST_CASE("Terrain selection rejects a planet behind the camera")
