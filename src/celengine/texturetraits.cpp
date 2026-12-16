@@ -49,6 +49,15 @@ translateFlags(TextureFlags flags,
 std::optional<DecodedTexture>
 TextureTraits::decode(const Info& info) const
 {
+    if (util::is_set(info.flags, TextureFlags::HeightMap))
+    {
+        DecodedTexture out;
+        out.terrain = TerrainData::load(info.path);
+        if (!out.terrain)
+            return std::nullopt;
+        return out;
+    }
+
     Texture::AddressMode addressMode;
     Texture::MipMapMode  mipMode;
     Texture::Colorspace  colorspace;
@@ -109,6 +118,9 @@ TextureTraits::decode(const Info& info) const
 std::unique_ptr<Texture>
 TextureTraits::upload(CpuData&& cpu) const
 {
+    if (cpu.terrain)
+        return cpu.terrain->upload(m_system);
+
     // Virtual textures were fully built on the worker. Attach to the
     // ResourceSystem here (render thread) so they get per-frame ticks, then
     // hand off the pointer.

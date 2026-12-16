@@ -107,6 +107,7 @@ enum class TexUsage : std::uint32_t
     TextureCoordTransform   = 0x40000,
     ClipFarPlane            = 0x80000,
     ScreenRing              = 0x100000,
+    Terrain                 = 0x200000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -333,6 +334,12 @@ public:
     FloatShaderParameter cloudHorizon;
 
     std::array<Vec4ShaderParameter, 7> texCoordTransforms;
+    Vec2ShaderParameter heightRange;
+    Vec3ShaderParameter terrainAxes;
+    Vec3ShaderParameter terrainEye;
+    Vec4ShaderParameter heightTile;
+    FloatShaderParameter heightWindowFade;
+    Mat4ShaderParameter heightWeights;
 
     // Parameters for atmospheric scattering; all distances are normalized for
     // a unit sphere.

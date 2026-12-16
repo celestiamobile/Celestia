@@ -23,6 +23,7 @@ set(UNIT_TEST_SOURCES
   stellarclass_test.cpp
   staroctree_test.cpp
   strnatcmp_test.cpp
+  terrain_test.cpp
   tokenizer_test.cpp)
 
 list(APPEND UNIT_TEST_SOURCES unicode_test.cpp)

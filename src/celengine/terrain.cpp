@@ -1,0 +1,204 @@
+// Copyright (C) 2026-present, the Celestia Development Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "terrain.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string_view>
+#include <utility>
+
+#include <celutil/associativearray.h>
+#include <celutil/filetype.h>
+#include <celutil/logger.h>
+#include "body.h"
+#include "glsupport.h"
+#include "surface.h"
+#include "texmanager.h"
+
+float
+BodyFeaturesManager::getMaxElevation(const Body* body) const
+{
+    float elevation = body->getSurface().heightMaxElevation;
+    if (celestia::util::is_set(body->features, BodyFeatures::AlternateSurfaces))
+    {
+        for (const auto& [name, surface] : *alternateSurfaces.at(body))
+            elevation = std::max(elevation, surface->heightMaxElevation);
+    }
+    return elevation;
+}
+
+namespace celestia::engine
+{
+void
+readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& paths,
+            const std::filesystem::path& path, const std::optional<std::filesystem::path>& map)
+{
+    auto shadows = data.getBoolean("HeightMapShadows");
+    if (!map && !shadows && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
+        return;
+    if (map && map->empty())
+    {
+        surface.heightTexture = util::TextureHandle::Invalid;
+        surface.heightMinElevation = surface.heightMaxElevation = 0.0f;
+        surface.heightMapShadows = false;
+        return;
+    }
+
+    auto elevation = [&](std::string_view key, float current)
+    {
+        return data.getValue(key) ? data.getLength<float>(key) : std::optional<float>(current);
+    };
+    auto low = elevation("HeightMapMinElevation", surface.heightMinElevation);
+    auto high = elevation("HeightMapMaxElevation", surface.heightMaxElevation);
+    if (!low || !high || !std::isfinite(*low) || !std::isfinite(*high) || *low >= *high)
+    {
+        util::GetLogger()->error("HeightMap requires finite, increasing min/max elevations.\n");
+        return;
+    }
+    auto handle = map ? paths.getHandle(*map, path, TextureFlags::HeightMap) : surface.heightTexture;
+    if (handle == util::TextureHandle::Invalid)
+    {
+        util::GetLogger()->error("Missing or unresolved HeightMap.\n");
+        return;
+    }
+    surface.heightTexture = handle;
+    surface.heightMinElevation = *low;
+    surface.heightMaxElevation = *high;
+    surface.heightMapShadows = shadows.value_or(surface.heightMapShadows);
+}
+
+TerrainBounds::TerrainBounds(const Image& image)
+{
+    const int w = image.getWidth();
+    const int h = image.getHeight();
+    int rows = 1;
+    levels.emplace_back(2);
+    while (rows * 32 <= h && rows * 64 <= w && rows < 512)
+    {
+        rows *= 2;
+        levels.emplace_back(2 * rows * rows);
+    }
+
+    // Include the bilinear footprint across edges, wrapping only longitude.
+    for (int y = 0; y < rows; ++y)
+    {
+        for (int x = 0; x < 2 * rows; ++x)
+        {
+            Range range;
+            const int x0 = x * w / (2 * rows) - 1;
+            const int x1 = ((x + 1) * w + 2 * rows - 1) / (2 * rows);
+            const int y0 = std::max(0, y * h / rows - 1);
+            const int y1 = std::min(h - 1, ((y + 1) * h + rows - 1) / rows);
+            for (int j = y0; j <= y1; ++j)
+            {
+                const auto* row = image.getPixels() + j * image.getPitch();
+                for (int i = x0; i <= x1; ++i)
+                {
+                    auto v = std::to_integer<std::uint8_t>(row[i < 0 ? w - 1 : i == w ? 0 : i]);
+                    range.low = std::min(range.low, v);
+                    range.high = std::max(range.high, v);
+                }
+            }
+            levels.back()[y * 2 * rows + x] = range;
+        }
+    }
+    for (int level = static_cast<int>(levels.size()) - 2; level >= 0; --level)
+    {
+        rows /= 2;
+        for (int i = 0; i < 2 * rows * rows; ++i)
+        {
+            int start = 2 * i + (i / (2 * rows)) * 4 * rows;
+            Range range;
+            for (int offset : {0, 1, 4 * rows, 4 * rows + 1})
+                range.include(levels[level + 1][start + offset]);
+            levels[level][i] = range;
+        }
+    }
+}
+
+TerrainBounds::Range
+TerrainBounds::at(int level, int x, int y) const
+{
+    int depth = std::min(level, static_cast<int>(levels.size()) - 1);
+    int shift = level - depth;
+    return levels[depth][(y >> shift) * (2 << depth) + (x >> shift)];
+}
+
+std::unique_ptr<Image>
+loadHeightImage(const std::filesystem::path& path)
+{
+    auto image = Image::load(path);
+    if (!image || !image->isValid() || image->isCompressed())
+        return nullptr;
+    image->forceLinear();
+    int stride = image->getComponents();
+    if (stride == 1)
+        return image;
+    auto channel = std::make_unique<Image>(PixelFormat::Luminance, image->getWidth(), image->getHeight());
+    for (int y = 0; y < image->getHeight(); ++y)
+    {
+        const auto* row = image->getPixelRow(y);
+        auto* dst = channel->getPixelRow(y);
+        for (int x = 0; x < image->getWidth(); ++x)
+            dst[x] = row[x * stride];
+    }
+    return channel;
+}
+
+std::unique_ptr<TerrainData>
+TerrainData::load(const std::filesystem::path& path)
+{
+    std::unique_ptr<TerrainTiles> tiles;
+    std::unique_ptr<Image> image;
+    if (DetermineFileType(path) == ContentType::CelestiaTexture)
+    {
+        auto vt = LoadVirtualTexture(path, Texture::LinearColorspace);
+        if (!vt)
+            return nullptr;
+        tiles = std::make_unique<TerrainTiles>(std::move(vt));
+        image = tiles->loadBase();
+    }
+    else
+    {
+        image = loadHeightImage(path);
+    }
+    if (!image)
+    {
+        util::GetLogger()->error("Invalid HeightMap: {}\n", path);
+        return nullptr;
+    }
+    const int w = image->getWidth();
+    // All longitudes share the same vertex at each pole.
+    for (int y : {0, image->getHeight() - 1})
+    {
+        auto* dst = image->getPixelRow(y);
+        unsigned int sum = 0;
+        for (int x = 0; x < w; ++x)
+            sum += std::to_integer<unsigned int>(dst[x]);
+        std::fill_n(dst, w, static_cast<std::byte>((sum + w / 2) / w));
+    }
+    TerrainBounds bounds(*image);
+    return std::make_unique<TerrainData>(std::move(image), std::move(bounds), std::move(tiles));
+}
+
+std::unique_ptr<Texture>
+TerrainData::upload(ResourceSystem* system)
+{
+    if (image->getWidth() > gl::maxTextureSize || image->getHeight() > gl::maxTextureSize)
+    {
+        util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gl::maxTextureSize);
+        return nullptr;
+    }
+    if (tiles && (!system || !tiles->attach(*system)))
+        tiles.reset();
+    return std::make_unique<TerrainTexture>(std::move(*this));
+}
+
+TerrainTexture::TerrainTexture(TerrainData&& data) :
+    ImageTexture(*data.image, Texture::Wrap, Texture::NoMipMaps),
+    bounds(std::move(data.bounds)),
+    tiles(std::move(data.tiles))
+{
+}
+}

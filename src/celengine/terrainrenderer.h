@@ -1,0 +1,60 @@
+// Copyright (C) 2026-present, the Celestia Development Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <compare>
+#include <memory>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "glsupport.h"
+#include "terrainlod.h"
+
+class Body;
+class CelestiaGLProgram;
+class Observer;
+struct RenderInfo;
+struct Surface;
+class Texture;
+
+namespace celestia::engine
+{
+class TerrainTexture;
+class TextureManager;
+const Surface* terrainSurface(const Body&, std::string_view);
+float terrainInnerRadius(const Surface&, const Eigen::Vector3f& scale);
+
+class TerrainRenderer
+{
+public:
+    TerrainRenderer() = default;
+    ~TerrainRenderer();
+    TerrainRenderer(const TerrainRenderer&) = delete;
+    TerrainRenderer& operator=(const TerrainRenderer&) = delete;
+
+    static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const Observer&,
+                                    const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
+                                    const Eigen::Vector3f& eye, int viewportSpan);
+    void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&);
+    bool castsShadows() const { return shadows; }
+
+private:
+    void init();
+    struct Instance { float u, v, step, stitch; };
+    struct Tile { int level, x, y; auto operator<=>(const Tile&) const = default; };
+    struct Draw { Tile tile; Instance instance; };
+    TerrainLOD lod;
+    std::vector<Draw> draws;
+    std::vector<Instance> instances;
+    GLuint vao{ 0 }, indices{ 0 }, buffer{ 0 };
+    TerrainTexture* heightMap{ nullptr };
+    const Observer* historyObserver{ nullptr };
+    const Surface* historySurface{ nullptr };
+    bool shadows{ false };
+    Eigen::Vector3f eye, axes;
+    int viewportSpan{};
+    float low{}, high{}, pixelSize{}, pixWidth{};
+};
+}

@@ -48,6 +48,7 @@
 #include "selection.h"
 #include "solarsys.h"
 #include "surface.h"
+#include "terrain.h"
 #include "texmanager.h"
 #include "timeline.h"
 #include "timelinephase.h"
@@ -1474,6 +1475,9 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
             ? util::TextureHandle::Invalid
             : m_texturePaths->getHandle(*overlayTexture, path, baseFlags);
     }
+
+    engine::readTerrain(surface, surfaceData, *m_texturePaths, path,
+                        GetFilename(surfaceData, "HeightMap"sv, "Invalid filename in HeightMap\n"));
 }
 
 bool

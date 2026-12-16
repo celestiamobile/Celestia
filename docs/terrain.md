@@ -1,0 +1,99 @@
+# Height maps for ellipsoids
+
+An SSC surface can displace the reference ellipsoid radially. For example:
+
+```text
+Modify "Earth" "Sol"
+{
+    HeightMap "relief.png"
+    HeightMapMinElevation -4
+    HeightMapMaxElevation 10
+}
+```
+
+Use a north-up equirectangular image matching the surface texture. Prefer an
+8-bit grayscale PNG, not a shaded or color-coded relief map. The first decoded
+channel is read as linear data: 0 means the minimum elevation, 255 the maximum.
+Lengths default to kilometers. Each pole row is averaged to one height.
+Choose a tight range: the vertical step is `(max - min) / 255`. If this
+approaches the horizontal sample spacing, even smooth hills can develop
+visible terraces as the light moves.
+`HeightMap ""` removes displacement. An existing normal map still supplies
+lighting normals; without one, the renderer estimates slopes from the heights.
+
+`HeightMapShadows true` enables experimental local shadows from the first
+light. This samples nearby heights at vertices, not on every fragment. It
+adds up to 30 height samples per vertex and is off by default. Distant
+occluders, sparse detail and polar regions may not cast accurate shadows.
+Shadows baked into aerial imagery are not removed.
+
+For larger data, point `HeightMap` at a standard `.ctx` virtual texture:
+
+```text
+VirtualTexture
+{
+    ImageDirectory "relief"
+    BaseSplit 0
+    TileSize 256
+    TileType "png"
+}
+```
+
+This example needs `relief/level0/tx_0_0.png` and `relief/level0/tx_1_0.png`.
+Each successive level doubles the number of tiles on both axes. Use the same
+height scale at all levels and adjacent samples without overlapping borders.
+Tiles must decode to uncompressed pixels. Keep level zero complete and at
+most 4096 pixels wide, with tiles no larger than 1024 pixels. The base image
+must fit the device texture limit.
+
+The renderer keeps the base and streams one 4 by 4 window of finer tiles.
+If the selected level fits entirely in that window, the window stays fixed
+to the survey. Its geographic bounds are checked against the view frustum
+and horizon, allowing for offscreen shadow casters. When looking back after
+flying past a survey, its detail remains available unless another level
+provides additional terrain near the observer.
+Larger levels use a rolling window with an observer-centered edge fade.
+A missing local level can fall back to a coarser one. Missing pages and
+the poles blend back to the base. If the atlas
+does not fit the device, only the base is used. The atlas uses 16 times the
+square of the tile width in bytes, in addition to the base and pending decodes.
+Two alternating views share one window, preferring the coarser level. A view
+outside that window sees base elevations, not an independent detail atlas.
+For local surveys, pad the area of interest and taper its outer heights to
+the background before downsampling the parent levels. Otherwise the change
+to an unrelated base elevation can look like a steep wall.
+
+Displacement is visual only. It does not change picking, navigation,
+altitude readouts or collisions. Use power-of-two material tile counts up to
+32 by 16 at level zero; unsupported material layouts use the smooth ellipsoid.
+
+## Design references
+
+- [Lindstrom et al., 1996](https://doi.org/10.1145/237170.237217):
+  screen-space terrain refinement. Here curvature and elevation range drive
+  a priority queue under a patch budget, not a guaranteed pixel error bound.
+- [De Boer, 2000, Fig. 5](https://flipcode.com/articles/article_geomipmaps.pdf):
+  match coarse edges by omitting intermediate fine vertices. Our 2:1
+  quadtree collapses those vertices in the shader.
+- [Asirvatham and Hoppe, GPU Gems 2, Ch. 2](https://hhoppe.com/proj/gpugcm/):
+  vertex texture displacement and moving windows. We use a single rolling
+  detail atlas above a resident base rather than nested clipmap meshes.
+- [Three.js LOD](https://threejs.org/docs/pages/LOD.html): hysteresis to
+  avoid repeated switches at a boundary. Our height window uses a margin
+  of 0.05 levels on either side. At the patch limit, previous detail splits
+  get a half-level priority advantage without changing the refinement
+  threshold or the budget. Both margins are local tuning choices.
+- [Driscoll and Braun, sec. 5.5](https://fncbook.com/fd-converge/):
+  finite differences amplify sample errors as spacing shrinks. For a
+  height increment `q`, rounding can change a centered slope by `q/(2h)`.
+  We aim for `h >= 2q` when estimating normals, trading some fine detail
+  for less banding without changing the geometry.
+- [Assarsson and Moller, 2000](https://www.cse.chalmers.se/~uffe/vfc.pdf):
+  frustum plane tests. Our bound is a radial segment expanded by the patch
+  footprint; its extent along a unit plane normal is the footprint radius
+  plus the absolute projection of the half-segment. We include both base and
+  detail heights. A patch wholly inside a page can use its local extrema;
+  patches whose bilinear filter can cross a page edge use the window extrema.
+- [Snyder and Nowrouzezahrai, 2008](https://diglib.eg.org/items/7d246dc1-abe0-4737-a76f-82d2b6ced880):
+  horizon angles from height differences. Our shadow is a bounded search
+  along one light direction, not their multi-resolution lighting integral.

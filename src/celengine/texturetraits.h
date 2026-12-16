@@ -19,6 +19,7 @@
 #include <celutil/texhandle.h>
 
 #include "texmanager.h"
+#include "terrain.h"
 #include "texture.h"
 #include "virtualtex.h"
 
@@ -26,10 +27,10 @@ namespace celestia::engine
 {
 
 // Decoded texture produced off-thread by TextureTraits::decode() and
-// consumed on the render thread by upload(). Exactly one of {image,
-// virtualTexture} is set.
+// consumed on the render thread by upload(). Exactly one payload is set.
 struct DecodedTexture
 {
+    std::unique_ptr<TerrainData> terrain;
     // Raster path: a CPU-side Image plus the params to build an
     // ImageTexture / TiledTexture from it on the render thread.
     std::unique_ptr<Image>           image;
@@ -85,6 +86,8 @@ public:
         // so a rough number is fine.
         const std::size_t pixels = static_cast<std::size_t>(tex.getWidth()) *
                                    static_cast<std::size_t>(tex.getHeight());
+        if (dynamic_cast<const TerrainTexture*>(&tex))
+            return pixels;
         return (pixels * 4u * 4u) / 3u;
     }
 

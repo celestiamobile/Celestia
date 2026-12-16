@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "shadermanager.h"
+#include "terrainshader.h"
 
 #include <algorithm>
 #include <bit>
@@ -690,6 +691,9 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
     {
         source += "shadow = " + SeparateDiffuse(light) + ";\n";
     }
+
+    if (props.hasSelfShadowForLight(light))
+        source += "shadow *= smoothstep(-0.006, 0.006, terrainClearance);\n";
 
     if (props.hasRingShadowForLight(light))
     {
@@ -1403,7 +1407,10 @@ R"glsl(
     source += "***************************************************/\n";
     source += CommonHeader;
     source += VertexHeader;
-    source += CommonAttribs;
+    const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
+    source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
+    if (props.hasSelfShadows())
+        source += celestia::engine::TerrainShadow;
     source += TextureTransformUniforms(props);
 
     source += DeclareLights(props);
@@ -1418,7 +1425,8 @@ R"glsl(
 
     if (props.usesTangentSpaceLighting())
     {
-        source += DeclareAttribute("in_Tangent", Shader_Vector3, CelestiaGLProgram::TangentAttributeIndex);
+        if (!terrain)
+            source += DeclareAttribute("in_Tangent", Shader_Vector3, CelestiaGLProgram::TangentAttributeIndex);
         source += DeclareOutput("tangent", Shader_Vector3);
     }
 
@@ -1465,6 +1473,14 @@ R"glsl(
 
     // Begin main() function
     source += "\nvoid main(void)\n{\n";
+    if (terrain)
+    {
+        source += celestia::engine::TerrainVertex;
+        if (props.hasSelfShadows())
+            source += "terrainClearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
+        if (!props.usesTangentSpaceLighting() && props.nLights > 0)
+            source += celestia::engine::TerrainNormal;
+    }
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "normal = in_Normal;\n";
 
@@ -1612,7 +1628,7 @@ R"glsl(
     else if (util::is_set(props.texUsage, TexUsage::StaticPointSize))
         source += StaticPointSize();
 
-    source += VertexPosition(props);
+    source += terrain ? celestia::engine::TerrainProjection : VertexPosition(props);
     source += "}\n";
 
     DumpVSSource(source);
@@ -1669,6 +1685,8 @@ buildFragmentShader(const ShaderProperties& props)
 
     source += TextureSamplerDeclarations(props);
     source += TextureCoordDeclarations(props, Shader_In);
+    if (props.hasSelfShadows())
+        source += DeclareInput("terrainClearance", Shader_Float);
 
     if (props.hasScattering())
         source += ScatteringConstantDeclarations(props);
@@ -3367,6 +3385,18 @@ CelestiaGLProgram::initSamplers()
     program.use();
 
     unsigned int nSamplers = 0;
+
+    if (util::is_set(props.texUsage, TexUsage::Terrain))
+    {
+        samplerParam("heightMap") = 8; // after seven surface maps and ring
+        heightRange = vec2Param("heightRange");
+        terrainAxes = vec3Param("terrainAxes");
+        terrainEye = vec3Param("terrainEye");
+        samplerParam("heightDetail") = 9;
+        heightTile = vec4Param("heightTile");
+        heightWindowFade = floatParam("heightWindowFade");
+        heightWeights = mat4Param("heightWeights");
+    }
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {
