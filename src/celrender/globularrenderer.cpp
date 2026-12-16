@@ -20,6 +20,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include <celengine/autoexposure.h>
 #include <celengine/globular.h>
 #include <celengine/glsupport.h>
 #include <celengine/render.h>
@@ -55,6 +56,7 @@ constexpr float kLumiShape = 3.0f;
 constexpr float P1 = 65.0f, P2 = 0.75f;
 
 constexpr float kSpriteScaleFactor = 1.0f/1.25f;
+constexpr float kMaxSpriteDiameter = 3.0f; // logical pixels
 
 float RRatio, XI; // TODO: get rid of these global variables
 
@@ -537,6 +539,13 @@ GlobularRenderer::render()
     if (tidalProg == nullptr || globProg == nullptr)
         return;
 
+    // The legacy sprites are authored at display brightness for a dark sky.
+    float exposure = m_renderer.usesCalibratedLighting()
+        ? m_renderer.getEffectiveCameraExposure() / AutoExposure::MaximumExposure
+        : 1.0f;
+    tidalProg->setCameraExposure(exposure);
+    globProg->setCameraExposure(exposure);
+
     if (m_formManager == nullptr)
         m_formManager = std::make_unique<FormManager>();
 
@@ -657,6 +666,8 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     int w, h; // NOSONAR
     m_renderer.getViewport(nullptr, nullptr, &w, &h);
     float size = CalculateSpriteSize(w, h, pr, mv, m_viewMat, m_renderer.getProjectionMode().get());
+    if (m_renderer.usesCalibratedLighting() && obj.brightness > 0.0f)
+        size = std::min(size, kMaxSpriteDiameter / obj.brightness);
 
     globProg->use();
     globProg->setMVPMatrices(pr, mv);
