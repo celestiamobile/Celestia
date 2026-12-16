@@ -662,7 +662,10 @@ GalaxyVolumeRenderer::render(
     if (!volume && detail == Detail::Prewarm)
         volume = request(galaxy, system, Detail::Point);
     if (!volume)
+    {
+        deferredVolume = true;
         return true; // Don't substitute a sprite while loading.
+    }
     const auto* photometry = volume->photometry;
     float referenceLight = photometry ? photometry->light(referenceDirection).y() : 1.f;
     if (!(referenceLight > 0) || !std::isfinite(referenceLight))
@@ -1098,17 +1101,19 @@ GalaxyVolumeRenderer::purgeStale(const engine::ResourceSystem& system)
     });
 }
 
-void
+bool
 GalaxyVolumeRenderer::flush()
 {
+    bool complete = !deferredVolume;
+    deferredVolume = false;
     ++frame;
     if (points.empty())
-        return;
+        return complete;
     auto *program = renderer.getShaderManager().getShader(StaticShader::GalaxyVolume);
     if (program == nullptr)
     {
         points.clear();
-        return;
+        return false;
     }
     if (!pointBuffer)
     {
@@ -1179,6 +1184,7 @@ GalaxyVolumeRenderer::flush()
     program->floatParam("pointSigma")      = 1.2f * std::max(1.0f, renderer.getScaleFactor());
     pointQuad.drawInstances(static_cast<GLsizei>(points.size()));
     points.clear();
+    return complete;
 }
 
 } // namespace celestia::render

@@ -7,6 +7,10 @@ set(CELENGINE_SOURCES
   atmosphere.h
   autoexposure.cpp
   autoexposure.h
+  blackhole.cpp
+  blackhole.h
+  blackholesky.cpp
+  blackholesky.h
   bloom.cpp
   bloom.h
   axisarrow.cpp

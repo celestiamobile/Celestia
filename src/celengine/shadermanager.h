@@ -51,6 +51,7 @@ enum class StaticShader
     BloomDownsample,
     BloomUpsample,
     GalaxyVolume,
+    BlackHole,
     _Count,
 };
 

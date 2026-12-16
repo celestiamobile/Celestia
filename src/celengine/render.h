@@ -55,6 +55,7 @@ namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner;
 namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
+namespace celestia::engine { class BlackHoleSky; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -518,13 +519,17 @@ class Renderer
 
  private:
     void setFieldOfView(float);
+    void updateBlackHole(const Observer&);
+    void captureLensBackground(const Universe&, const Observer&);
+    void renderLensedSky(const Universe&, const Observer&);
     void preparePsfStarBuffers();
     void renderPointStars(const StarDatabase& starDB,
                           float faintestVisible,
                           const Observer& observer);
     void renderDeepSkyObjects(const Universe&,
                               const Observer&,
-                              float faintestMagNight);
+                              float faintestMagNight,
+                              int cubeFace = -1);
     void renderSkyGrids(const Observer& observer);
     void renderSelectionPointer(Eigen::Vector3d position);
 
@@ -901,6 +906,7 @@ class Renderer
     std::unordered_map<const Body*, LightingState> ringLightingCache;
 
     std::vector<const Star*> nearStars;
+    std::unique_ptr<celestia::engine::BlackHoleSky> m_blackHoleSky;
 
     std::vector<LightSource> lightSourceList;
 

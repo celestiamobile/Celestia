@@ -17,6 +17,7 @@
 #include <fmt/format.h>
 
 #include "atmosphere.h"
+#include "blackholesky.h"
 #include "location.h"
 #include "render.h"
 #include "boundaries.h"
@@ -1543,6 +1544,10 @@ void Renderer::renderScene(const Observer& observer,
     {
         buildNearSystemsLists(universe, observer, xfrustum, now);
     }
+    else if (util::is_set(renderFlags, RenderFlags::ShowStars) && universe.getStarCatalog())
+    {
+        universe.getNearStars(observer.getPosition(), SolarSystemMaxDistance, nearStars);
+    }
 
     addDynamicModelsToRenderList(universe, observer, now);
 
@@ -1591,14 +1596,19 @@ void Renderer::renderScene(const Observer& observer,
     glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-    // Render sky grids first--these will always be in the background
-    renderSkyGrids(observer);
-
-    // Render deep sky objects
+    updateBlackHole(observer);
+    // Coordinate grids are overlays, not distant light sources.
+    if (!m_blackHoleSky)
+        renderSkyGrids(observer);
     if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
     {
-        renderDeepSkyObjects(universe, observer, faintestMag);
+        if (m_blackHoleSky)
+            renderLensedSky(universe, observer);
+        else
+            renderDeepSkyObjects(universe, observer, faintestMag);
     }
+    if (m_blackHoleSky)
+        renderSkyGrids(observer);
 
     // Planets also use PSF buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
@@ -4671,6 +4681,11 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     Vector3d obsPos = observer.getPosition().toLy();
 
     PointStarRenderer starRenderer;
+    if (m_blackHoleSky)
+    {
+        starRenderer.lens = &m_blackHoleSky->lens;
+        starRenderer.lensStar = m_blackHoleSky->star;
+    }
 
     starRenderer.renderer          = this;
     starRenderer.starDB            = &starDB;
@@ -4759,6 +4774,26 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         // daylight shifts this threshold brighter instead of restoring the
         // night-sky cutoff.
         minimumStarIrradiance = std::min(minimumStarIrradiance, starRenderer.psf.minimumIrradiance);
+        if (starRenderer.lens)
+        {
+            starRenderer.lensMinimumFlux = isMeteringScene() ? minimumStarIrradiance
+                                                             : starRenderer.psf.minimumIrradiance;
+            // A primary image moves away from the lens on a great circle.
+            // If the lens is inside the frustum, a source outside cannot
+            // move in. Keep large billboard glows that can cross the edge.
+            starRenderer.lensScreenX = m_MVPMatrix.row(0).head<3>();
+            starRenderer.lensScreenY = m_MVPMatrix.row(1).head<3>();
+            const auto& axis = starRenderer.lens->direction;
+            float depth = axis.dot(starRenderer.viewNormal);
+            if (std::abs(axis.dot(starRenderer.lensScreenX)) < depth &&
+                std::abs(axis.dot(starRenderer.lensScreenY)) < depth &&
+                2.0f * starPointRadius * scale <= gl::maxPointSize && starRenderer.psf.peakRadScale > 0.0f)
+            {
+                // PSF green normalization is at most 10.
+                starRenderer.lensPointOnlyFlux = std::max(1.0f, glowPeakLargeThreshold)
+                                                  / (10.0f * starRenderer.psf.peakRadScale);
+            }
+        }
     }
     else
     {
@@ -4773,12 +4808,15 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
 
     setPipelineState(ps);
 
-    starDB.findVisibleStars(starRenderer,
-                            obsPos.cast<float>(),
-                            getCameraOrientationf(),
-                            math::degToRad(fov),
-                            getAspectRatio(),
-                            minimumStarIrradiance);
+    if (m_blackHoleSky)
+        m_blackHoleSky->renderStars(starDB, starRenderer, obsPos.cast<float>(), minimumStarIrradiance);
+    else
+        starDB.findVisibleStars(starRenderer,
+                                obsPos.cast<float>(),
+                                getCameraOrientationf(),
+                                math::degToRad(fov),
+                                getAspectRatio(),
+                                minimumStarIrradiance);
 
     if (starStyle == StarStyle::PointSpreadFunction)
     {
@@ -4800,7 +4838,8 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
 
 void Renderer::renderDeepSkyObjects(const Universe& universe,
                                     const Observer& observer,
-                                    const float     faintestMagNight)
+                                    const float     faintestMagNight,
+                                    int cubeFace)
 {
     DSORenderer dsoRenderer;
 
@@ -4856,8 +4895,25 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
 
-    m_galaxyRenderer->render(*m_resourceSystem);
+    if (cubeFace >= 0 && m_blackHoleSky->volumetric)
+    {
+        // Integrated flux needs a solid-angle correction when resampled.
+        // Keep it separate from the display-oriented sprite layer.
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_CUBE_MAP_POSITIVE_X + cubeFace, m_blackHoleSky->volumeCube, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (!m_galaxyRenderer->renderVolumes(*m_resourceSystem))
+            m_blackHoleSky->complete = false;
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_CUBE_MAP_POSITIVE_X + cubeFace, m_blackHoleSky->cube, 0);
+    }
+    else
+        m_galaxyRenderer->renderVolumes(*m_resourceSystem);
+    m_galaxyRenderer->renderSprites();
     m_globularRenderer->render();
+    // Meshes and their textures may finish loading after this capture.
+    if (cubeFace >= 0 && m_nebulaRenderer->hasObjects())
+        m_blackHoleSky->complete = false;
     m_nebulaRenderer->render();
     m_openClusterRenderer->render();
 

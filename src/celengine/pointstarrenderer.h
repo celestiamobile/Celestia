@@ -17,6 +17,7 @@
 #include <celutil/color.h>
 
 #include "objectrenderer.h"
+#include "blackhole.h"
 #include "renderflags.h"
 #include "renderlistentry.h"
 
@@ -116,6 +117,13 @@ public:
 
     PointStarRenderer();
     void process(const Star &star, float distance, float irradiance) override;
+
+    const celestia::engine::BlackHoleLens* lens{ nullptr };
+    const Star* lensStar{ nullptr };
+    float lensMinimumFlux{ 0.0f };
+    float lensPointOnlyFlux{ 0.0f };
+    Eigen::Vector3f lensScreenX;
+    Eigen::Vector3f lensScreenY;
 
     Eigen::Vector3d obsPos;
     Eigen::Vector3f viewNormal;

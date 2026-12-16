@@ -41,7 +41,8 @@ public:
 
     void preload(const Galaxy&, engine::ResourceSystem&);
     void purgeStale(const engine::ResourceSystem&);
-    void render(engine::ResourceSystem&);
+    bool renderVolumes(engine::ResourceSystem&);
+    void renderSprites();
 
 private:
     struct Object;

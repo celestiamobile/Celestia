@@ -31,6 +31,7 @@ public:
     void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom);
 
     void render();
+    bool hasObjects() const;
 
 private:
     struct Object;

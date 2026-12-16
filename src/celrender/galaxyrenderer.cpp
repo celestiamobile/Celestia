@@ -123,11 +123,11 @@ GalaxyRenderer::purgeStale(const engine::ResourceSystem& system)
     m_volumeRenderer->purgeStale(system);
 }
 
-void
-GalaxyRenderer::render(engine::ResourceSystem& system)
+bool
+GalaxyRenderer::renderVolumes(engine::ResourceSystem& system)
 {
     if (m_objects.empty())
-        return;
+        return true;
 
     // Additive emission preserves destination alpha; use sprite coverage for transparent exports.
     if (m_renderer.usesVolumetricGalaxies())
@@ -142,11 +142,16 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
                 projection = m_renderer.getProjectionMatrix();
             return m_volumeRenderer->render(*obj.galaxy, obj.offset, projection, m_pixelSize, system);
         });
-        m_volumeRenderer->flush();
-        if (m_objects.empty())
-            return;
+        return m_volumeRenderer->flush();
     }
+    return true;
+}
 
+void
+GalaxyRenderer::renderSprites()
+{
+    if (m_objects.empty())
+        return;
     CelestiaGLProgram *prog =  m_renderer.getShaderManager().getShader(StaticShader::Galaxy);
     if (prog == nullptr)
     {

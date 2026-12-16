@@ -61,6 +61,12 @@ NebulaRenderer::add(const Nebula *nebula, const Eigen::Vector3f &offset, float /
     m_objects.emplace_back(offset, nearZ, farZ, nebula);
 }
 
+bool
+NebulaRenderer::hasObjects() const
+{
+    return !m_objects.empty();
+}
+
 void
 NebulaRenderer::render()
 {

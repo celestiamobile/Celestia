@@ -37,7 +37,7 @@ public:
         float                  pixelSize,
         engine::ResourceSystem&);
     void purgeStale(const engine::ResourceSystem&);
-    void flush();
+    bool flush();
 
 private:
     struct HalfResView
@@ -74,6 +74,7 @@ private:
     };
     std::array<HalfResTarget, 4> targets{};
     bool                                                           halfResUnavailable{ false };
+    bool                                                           deferredVolume{ false };
 };
 
 } // namespace celestia::render

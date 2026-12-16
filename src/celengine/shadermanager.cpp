@@ -86,6 +86,7 @@ constexpr std::array StaticShaderBaseNames
     "bloomdownsample"sv,
     "bloomupsample"sv,
     "galaxyvolume"sv,
+    "blackhole"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));

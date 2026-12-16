@@ -153,7 +153,7 @@ PointStarRenderer::PointStarRenderer() :
 
 void PointStarRenderer::process(const Star& star, float distance, float irradiance) // NOSONAR(cpp:S3776)
 {
-    if (distance > distanceLimit)
+    if (distance > distanceLimit || &star == lensStar)
         return;
 
     Vector3f starPos = star.getPosition();
@@ -170,7 +170,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
     // TODO: consider normalizing relPos and comparing relPos*viewNormal against
     // cosFOV--this will cull many more stars than relPos*viewNormal, at the
     // cost of a normalize per star.
-    if (relPos.dot(viewNormal) > 0.0f || relPos.x() * relPos.x() < 0.1f || hasOrbit)
+    if (lens || relPos.dot(viewNormal) > 0.0f || relPos.x() * relPos.x() < 0.1f || hasOrbit)
     {
         float discSizeInPixels = 0.0f;
         float orbitSizeInPixels = 0.0f;
@@ -206,10 +206,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
             discSizeInPixels = star.getRadius() / astro::lightYearsToKilometers(distance) / pixelSize;
         }
 
-        // Stars closer than the maximum solar system size are actually
-        // added to the render list and depth sorted, since they may occlude
-        // planets.
-        if (distance > SolarSystemMaxDistance)
+        auto drawPoint = [&](const Vector3f& position, float flux, bool label)
         {
             if (starStyle == StarStyle::PointSpreadFunction)
             {
@@ -221,9 +218,9 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                 // precomputed in renderPointStars so the inner loop only
                 // does the per-star dimming and green normalisation.
 
-                const bool meter = renderer->isMeteringScene() && irradiance >= psf.minimumMeterIrradiance;
+                const bool meter = renderer->isMeteringScene() && flux >= psf.minimumMeterIrradiance;
                 const auto peaks = celestia::engine::detail::psfPeakRadiances(
-                    irradiance, psf.minimumIrradiance, psf.peakRadScale, meter);
+                    flux, psf.minimumIrradiance, psf.peakRadScale, meter);
                 if (peaks.visual <= 0.0f && peaks.meter <= 0.0f)
                     return;
 
@@ -231,7 +228,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                 float peakRadCol = peaks.visual * greenScale;
 
                 // Point (cone) contribution
-                psf.pointBuffer->addStar(relPos, linearStarColor, Eigen::Vector2f(peakRadCol, peaks.meter * greenScale),
+                psf.pointBuffer->addStar(position, linearStarColor, Eigen::Vector2f(peakRadCol, peaks.meter * greenScale),
                                          0.0f, 1.0f);
 
                 // Glow (eye-PSF) contribution, additive on top of the point cone
@@ -254,11 +251,11 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                     // everything smaller stays on the point-sprite path.
                     if (glowPeak > psf.glowPeakLargeThreshold)
                     {
-                        psf.glowLargeRenderer->addStar(relPos, linearStarColor, glowPeak, 0.0f, alpha);
+                        psf.glowLargeRenderer->addStar(position, linearStarColor, glowPeak, 0.0f, alpha);
                     }
                     else
                     {
-                        psf.glowBuffer->addStar(relPos, linearStarColor, glowPeak, 0.0f, alpha);
+                        psf.glowBuffer->addStar(position, linearStarColor, glowPeak, 0.0f, alpha);
                     }
                 }
 
@@ -270,7 +267,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
             {
                 Color starColor = colorTemp->lookupColor(star.getTemperature());
                 auto appearance = celestia::engine::detail::legacyPointAppearance(
-                    irradiance,
+                    flux,
                     legacyBaseDiscSize,
                     starStyle == StarStyle::ScaledDiscStars,
                     legacyLogExposure,
@@ -278,24 +275,74 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                     legacyBrightnessBias);
 
                 if (appearance.glareSize != 0.0f)
-                    glareVertexBuffer->addStar(relPos, Color(starColor, appearance.glareAlpha), appearance.glareSize);
+                    glareVertexBuffer->addStar(position, Color(starColor, appearance.glareAlpha), appearance.glareSize);
                 if (appearance.discSize != 0.0f)
-                    starVertexBuffer->addStar(relPos, Color(starColor, appearance.alpha), appearance.discSize);
+                    starVertexBuffer->addStar(position, Color(starColor, appearance.alpha), appearance.discSize);
             }
 
             // Place labels for stars brighter than the specified label threshold brightness
-            if (util::is_set(labelMode, RenderLabels::StarLabels) && irradiance > labelThresholdIrradiance)
+            if (label && util::is_set(labelMode, RenderLabels::StarLabels) && flux > labelThresholdIrradiance)
             {
-                Vector3f starDir = relPos.normalized();
+                Vector3f starDir = position.normalized();
                 if (starDir.dot(viewNormal) > cosFOV)
                 {
-                    float distr = min(1.0f, labelResponseScale * std::log(irradiance / labelThresholdIrradiance));
+                    float distr = min(1.0f, labelResponseScale * std::log(flux / labelThresholdIrradiance));
                     Color color = Color(renderer->colors.StarLabel, distr * renderer->colors.StarLabel.alpha());
                     renderer->addBackgroundAnnotation(nullptr,
                                                       starDB->getStarName(star, true),
                                                       color,
-                                                      relPos);
+                                                      position);
                 }
+            }
+        };
+
+        if (distance > SolarSystemMaxDistance)
+        {
+            if (!lens)
+                return drawPoint(relPos, irradiance, true);
+
+            Vector3f dir = relPos.normalized();
+            float cosine = dir.dot(lens->direction);
+            auto limits = lens->gainLimits(cosine);
+            bool primary = irradiance * limits.primary >= lensPointOnlyFlux ||
+                           std::max(std::abs(dir.dot(lensScreenX)), std::abs(dir.dot(lensScreenY)))
+                               <= dir.dot(viewNormal) + 1.0e-5f;
+            bool secondary = irradiance * limits.secondary >= lensMinimumFlux;
+            if (!primary && !secondary)
+                return;
+            Vector3f tangent = dir - cosine * lens->direction;
+            float sine = tangent.norm();
+            float beta = std::atan2(sine, cosine);
+            if (sine < 1.0e-6f && cosine < 0.0f)
+                return drawPoint(relPos, irradiance * lens->image(beta).magnification, true);
+            if (sine < 1.0e-6f)
+            {
+                // At exact alignment the two point solutions become a ring.
+                auto ring = lens->image(0.0f);
+                Vector3f x = lens->direction.unitOrthogonal();
+                Vector3f y = lens->direction.cross(x);
+                constexpr float tau = 2.0f * std::numbers::pi_v<float>;
+                float radius = std::sin(ring.angle);
+                int count = static_cast<int>(std::clamp(std::ceil(tau * radius / pixelSize), 8.0f, 8192.0f));
+                for (int i = 0; i < count; ++i)
+                {
+                    float phi = tau * i / count;
+                    Vector3f ray = std::cos(ring.angle) * lens->direction
+                                    + radius * (std::cos(phi) * x + std::sin(phi) * y);
+                    drawPoint(ray * distance, irradiance * (2.0f * ring.magnification / count), false);
+                }
+                return;
+            }
+            tangent /= sine;
+
+            for (float sign : {1.0f, -1.0f})
+            {
+                if (sign > 0.0f ? !primary : !secondary)
+                    continue;
+                auto image = lens->image(sign * beta);
+                Vector3f ray = std::cos(image.angle) * lens->direction + sign * std::sin(image.angle) * tangent;
+                if (ray.dot(viewNormal) > 0.0f)
+                    drawPoint(ray * distance, irradiance * image.magnification, sign > 0.0f);
             }
         }
         else
