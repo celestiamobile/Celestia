@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -38,6 +39,7 @@ public:
 
     void setGeometry(celestia::engine::GeometryHandle);
     celestia::engine::GeometryHandle getGeometry() const;
+    std::optional<float> getEmissiveLuminance() const { return emissiveLuminance; }
 
     DeepSkyObjectType getObjType() const override;
 
@@ -63,4 +65,5 @@ protected:
 private:
     celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
     Type type{ Type::NotDefined };
+    std::optional<float> emissiveLuminance; // cd/m^2 at unit mesh color
 };

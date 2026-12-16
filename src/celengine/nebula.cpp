@@ -8,6 +8,7 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
+#include <cmath>
 #include <celmath/mathlib.h>
 #include <celmath/vecgl.h>
 #include <celutil/associativearray.h>
@@ -95,6 +96,15 @@ Nebula::loadDetails(const util::AssociativeArray* params,
 {
     if (const std::string* typeName = params->getString("Type"); typeName != nullptr)
         setType(*typeName);
+
+    if (params->getValue("EmissiveLuminance") != nullptr)
+    {
+        auto value = params->getNumber<float>("EmissiveLuminance");
+        if (value.has_value() && std::isfinite(*value) && *value >= 0.0f)
+            emissiveLuminance = *value;
+        else
+            GetLogger()->error("Invalid EmissiveLuminance: expected a finite nonnegative luminance in cd/m^2\n");
+    }
 
     if (const std::string* t = params->getString("Mesh"); t != nullptr)
     {

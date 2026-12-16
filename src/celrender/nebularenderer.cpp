@@ -9,8 +9,10 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
+#include <celengine/autoexposure.h>
 #include <celengine/meshmanager.h>
 #include <celengine/nebula.h>
+#include <celengine/radiometry.h>
 #include <celengine/rendcontext.h>
 #include <celengine/render.h>
 #include <celmath/geomutil.h>
@@ -98,6 +100,16 @@ NebulaRenderer::renderNebula(const Object &obj) const
         obj.nebula->getOrientation());
 
     GLSLUnlit_RenderContext rc(&m_renderer, &mv, &pr);
+    if (m_renderer.usesCalibratedLighting())
+    {
+        // Without a physical luminance, treat mesh colors as authored for a dark sky.
+        auto luminance = obj.nebula->getEmissiveLuminance();
+        float scale = luminance.has_value()
+            ? engine::detail::luminanceToSceneRadiance(*luminance, m_renderer.getLogicalPixelAngularWidth())
+            : 1.0f / AutoExposure::MaximumExposure;
+        rc.setEmissiveScale(scale, true);
+    }
+
     rc.setPointScale(2.0f * radius / m_pixelSize);
     g->render(rc);
 }
