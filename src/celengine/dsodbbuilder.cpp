@@ -222,6 +222,9 @@ DSODatabaseBuilder::load(std::istream& in,
 
     while (tokenizer.nextToken() != util::TokenType::End)
     {
+        bool modify = tokenizer.getNameValue() == "Modify";
+        if (modify)
+            tokenizer.nextToken();
         std::string objType;
         if (auto tokenValue = tokenizer.getNameValue(); tokenValue.has_value())
         {
@@ -251,6 +254,20 @@ DSODatabaseBuilder::load(std::istream& in,
         {
             GetLogger()->error("Error parsing deep sky catalog entry {}\n", objName);
             return false;
+        }
+
+        if (modify)
+        {
+            // Catalog numbers are insertion indices until finish() builds the octree.
+            auto index = namesDB->getCatalogNumberByName(objName, false);
+            if (compareIgnoringCase(objType, "Galaxy") != 0 || index >= DSOs.size() ||
+                DSOs[index]->getObjType() != DeepSkyObjectType::Galaxy)
+            {
+                GetLogger()->warn("Cannot modify {} '{}': expected an existing galaxy.\n", objType, objName);
+                continue;
+            }
+            static_cast<Galaxy&>(*DSOs[index]).loadRenderer(*objParams, resourcePath, true);
+            continue;
         }
 
         std::unique_ptr<DeepSkyObject> obj = createDSO(objType);

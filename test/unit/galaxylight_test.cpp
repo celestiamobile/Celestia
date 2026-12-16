@@ -78,6 +78,67 @@ TEST_CASE("Galaxy catalogs opt into volume rendering independently of sprite tem
     CHECK(model.hasExtinction());
 }
 
+TEST_CASE("Modify Galaxy changes the renderer without replacing the catalog object")
+{
+    using namespace celestia::engine;
+    GeometryPaths geometry;
+    UrlManager urls;
+    DSODatabaseBuilder builder(geometry, urls);
+    std::istringstream stock(R"(
+        Galaxy "Host:Alias" { Type "SBc" Position [ 1 2 3 ] Radius 50000 AbsMag -20.6 Detail 0.5 }
+        Nebula "Cloud" { Radius 10 }
+    )");
+    REQUIRE(builder.load(stock, {}));
+    std::istringstream extras(R"(
+        Modify Galaxy "Missing" { GalaxyRenderer "Volumetric" }
+        Modify Galaxy "Cloud" { GalaxyRenderer "Volumetric" }
+        Modify Galaxy "Alias" { GalaxyModel "host.gal" }
+    )");
+    const auto models = std::filesystem::path(__FILE__).parent_path().parent_path() / "data";
+    REQUIRE(builder.load(extras, models));
+    std::stringstream patch;
+    float dust = 2.f;
+    bool volumetric = true;
+    SUBCASE("Enabling volumes preserves the custom profile")
+    {
+        patch << R"(Modify Galaxy "Host" { GalaxyRenderer "Volumetric" })";
+    }
+    SUBCASE("Invalid overrides leave the last valid model intact")
+    {
+        REQUIRE(std::filesystem::is_regular_file(models / "galaxies" / "invalid-dust.gal"));
+        patch << R"(
+            Modify Galaxy "Host" { GalaxyRenderer "Typo" }
+            Modify Galaxy "Host" { GalaxyModel "missing-model.gal" }
+            Modify Galaxy "Host" { GalaxyModel "invalid-dust.gal" }
+        )";
+    }
+    SUBCASE("A valid model replaces the profile")
+    {
+        patch << R"(Modify Galaxy "Host" { GalaxyModel "clear-disk.gal" })";
+        dust = 0.f;
+    }
+    SUBCASE("Sprite explicitly disables volumes")
+    {
+        patch << R"(Modify Galaxy "Host" { GalaxyRenderer "Sprite" })";
+        volumetric = false;
+    }
+    REQUIRE(builder.load(patch, models));
+    auto db = builder.finish();
+    REQUIRE(db->size() == 2);
+    const auto* host = db->find("Host", false);
+    REQUIRE(host != nullptr);
+    CHECK(host == db->find("Alias", false));
+    const auto& galaxy = static_cast<const Galaxy&>(*host);
+    REQUIRE(galaxy.hasVolume() == volumetric);
+    if (galaxy.hasVolume())
+        CHECK(galaxy.getGalaxyModel()->profile.dustMultiplier == dust);
+    CHECK(galaxy.getGalaxyType() == GalaxyType::SBc);
+    CHECK(galaxy.getPosition() == Eigen::Vector3d(1, 2, 3));
+    CHECK(galaxy.getRadius() == 50000.f);
+    CHECK(galaxy.getAbsoluteMagnitude() == -20.6f);
+    CHECK(galaxy.getDetail() == .5f);
+}
+
 TEST_CASE("Galaxy dust scales optical depth without changing stellar emission")
 {
     using namespace celestia::engine;

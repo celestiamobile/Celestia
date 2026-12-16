@@ -15,6 +15,7 @@
 #include <celmath/ray.h>
 #include <celutil/associativearray.h>
 #include <celutil/gettext.h>
+#include <celutil/logger.h>
 #include <celutil/stringutils.h>
 #include "galaxy.h"
 #include "galaxyform.h"
@@ -166,8 +167,36 @@ Galaxy::loadDetails(const util::AssociativeArray* params,
     else
         setForm({});
 
-    model = engine::loadGalaxyModel(*this, *params, resPath);
+    loadRenderer(*params, resPath, false);
     return true;
+}
+
+void Galaxy::loadRenderer(const util::AssociativeArray& params, const std::filesystem::path& resPath, bool modify)
+{
+    if (params.getValue("GalaxyRenderer"))
+    {
+        const auto* mode = params.getString("GalaxyRenderer");
+        if (mode && compareIgnoringCase(*mode, "Sprite") == 0)
+        {
+            model.reset();
+            return;
+        }
+        if (!mode || compareIgnoringCase(*mode, "Volumetric") != 0)
+        {
+            util::GetLogger()->warn("Invalid GalaxyRenderer.\n");
+            return;
+        }
+        if (modify && model && !params.getValue("GalaxyModel"))
+            return;
+    }
+    else if (!params.getValue("GalaxyModel"))
+    {
+        if (modify)
+            util::GetLogger()->warn("Modify Galaxy requires GalaxyModel or GalaxyRenderer.\n");
+        return;
+    }
+    if (auto replacement = engine::loadGalaxyModel(*this, params, resPath, modify))
+        model = std::move(replacement);
 }
 
 GalaxyType Galaxy::getGalaxyType() const

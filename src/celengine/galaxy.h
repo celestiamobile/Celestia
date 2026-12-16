@@ -89,6 +89,7 @@ public:
     int getFormId() const;
 
     GalaxyType getGalaxyType() const;
+    void loadRenderer(const celestia::util::AssociativeArray&, const std::filesystem::path&, bool modify);
     const celestia::engine::GalaxyModel* getGalaxyModel() const { return model.get(); }
     bool hasVolume() const { return model && getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE; }
     float getCullingRadius() const override

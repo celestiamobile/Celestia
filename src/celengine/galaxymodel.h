@@ -40,6 +40,6 @@ struct GalaxyModel
 };
 
 std::unique_ptr<GalaxyModel> loadGalaxyModel(const Galaxy&, const util::AssociativeArray&,
-                                             const std::filesystem::path&);
+                                             const std::filesystem::path&, bool modify);
 
 } // namespace celestia::engine

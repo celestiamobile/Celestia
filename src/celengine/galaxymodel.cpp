@@ -13,7 +13,6 @@
 #include <celutil/associativearray.h>
 #include <celutil/logger.h>
 #include <celutil/parser.h>
-#include <celutil/stringutils.h>
 #include <celutil/tokenizer.h>
 #include "galaxy.h"
 
@@ -22,7 +21,7 @@ namespace celestia::engine
 namespace
 {
 
-void
+bool
 applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::path& path)
 {
     std::ifstream in(path);
@@ -30,20 +29,29 @@ applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::pat
     util::Parser parser(&tokenizer);
     if (!in || tokenizer.nextToken() != util::TokenType::Name || tokenizer.getNameValue() != "GalaxyModel")
     {
-        util::GetLogger()->warn("Cannot read galaxy model {}; using type profile.\n", path);
-        return;
+        util::GetLogger()->warn("Cannot read galaxy model {}.\n", path);
+        return false;
     }
     const auto value = parser.readValue();
     const auto* model = value.getHash();
     if (!model || model->getNumber<double>("Version") != 1 || tokenizer.nextToken() != util::TokenType::End)
     {
-        util::GetLogger()->warn("Invalid or unsupported galaxy model {}; using type profile.\n", path);
-        return;
+        util::GetLogger()->warn("Invalid or unsupported galaxy model {}.\n", path);
+        return false;
     }
+    bool valid = true;
+    auto invalid = [&](std::string_view key)
+    {
+        util::GetLogger()->warn("Ignoring invalid {} in {}.\n", key, path);
+        valid = false;
+    };
+    auto boundaryMagnitude = model->getBoolean("BoundaryMagnitude");
+    if (!boundaryMagnitude && model->getValue("BoundaryMagnitude"))
+        invalid("BoundaryMagnitude");
     result.patternPhase = 0;
     // deepsky.pl inferred some absolute magnitudes from the distance to
     // the near edge. Recover the same observed flux at the center distance.
-    if (model->getBoolean("BoundaryMagnitude").value_or(false))
+    if (boundaryMagnitude.value_or(false))
     {
         double distance = galaxy.getPosition().norm();
         if (distance > galaxy.getRadius())
@@ -60,7 +68,7 @@ applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::pat
         if (auto branched = model->getBoolean("BranchedArms"))
             profile.branchedArms = *branched;
         else
-            util::GetLogger()->warn("Ignoring invalid BranchedArms in {}.\n", path);
+            invalid("BranchedArms");
     }
     auto readLength = [&](std::string_view key, float minimum, float& target)
     {
@@ -71,7 +79,7 @@ applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::pat
         if (ratio >= minimum && ratio <= 1.f)
             target = ratio;
         else
-            util::GetLogger()->warn("Ignoring invalid {} in {}.\n", key, path);
+            invalid(key);
     };
     // The disk is rasterized; the bulge is analytic and can be much smaller.
     readLength("DiskScaleLength", .04f, profile.diskScale);
@@ -82,7 +90,7 @@ applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::pat
         if (fraction >= 0 && fraction <= 1)
             profile.bulgeFraction = fraction;
         else
-            util::GetLogger()->warn("Ignoring invalid BulgeFraction in {}.\n", path);
+            invalid("BulgeFraction");
     }
     if (model->getValue("DustMultiplier"))
     {
@@ -90,29 +98,18 @@ applyModel(GalaxyModel& result, const Galaxy& galaxy, const std::filesystem::pat
         if (multiplier >= 0 && multiplier <= 10)
             profile.dustMultiplier = multiplier;
         else
-            util::GetLogger()->warn("Ignoring invalid DustMultiplier in {}; expected 0 to 10.\n", path);
+            invalid("DustMultiplier");
     }
+    return valid;
 }
 
 } // namespace
 
 std::unique_ptr<GalaxyModel>
-loadGalaxyModel(const Galaxy& galaxy, const util::AssociativeArray& params, const std::filesystem::path& resPath)
+loadGalaxyModel(const Galaxy& galaxy, const util::AssociativeArray& params, const std::filesystem::path& resPath,
+                bool modify)
 {
     bool hasModel = params.getValue("GalaxyModel") != nullptr;
-    if (params.getValue("GalaxyRenderer"))
-    {
-        const auto* mode = params.getString("GalaxyRenderer");
-        if (!mode || compareIgnoringCase(*mode, "Volumetric") != 0)
-        {
-            if (!mode || compareIgnoringCase(*mode, "Sprite") != 0)
-                util::GetLogger()->warn("Invalid GalaxyRenderer; using sprites.\n");
-            return nullptr;
-        }
-    }
-    else if (!hasModel)
-        return nullptr;
-
     auto result = std::make_unique<GalaxyModel>();
     auto type = galaxy.getGalaxyType();
     // Stable across catalog reordering.
@@ -129,7 +126,11 @@ loadGalaxyModel(const Galaxy& galaxy, const util::AssociativeArray& params, cons
             result->patternPhase = (seed & 1) ? std::numbers::pi_v<float> : 0.f;
         }
         if (hasModel)
-            util::GetLogger()->warn("GalaxyModel v1 only supports disk galaxies; using type profile.\n");
+        {
+            util::GetLogger()->warn("GalaxyModel v1 only supports disk galaxies.\n");
+            if (modify)
+                return nullptr;
+        }
         return result;
     }
 
@@ -144,14 +145,17 @@ loadGalaxyModel(const Galaxy& galaxy, const util::AssociativeArray& params, cons
     auto file = params.getPath("GalaxyModel");
     if (!file || file->empty())
     {
-        util::GetLogger()->warn("Invalid GalaxyModel path; using type profile.\n");
+        util::GetLogger()->warn("Invalid GalaxyModel path.\n");
+        if (modify)
+            return nullptr;
         return result;
     }
-    auto path = resPath / *file;
+    auto path = resPath / "galaxies" / *file;
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec) && !ec)
+    if (!resPath.empty() && !std::filesystem::is_regular_file(path, ec))
         path = "galaxies" / *file;
-    applyModel(*result, galaxy, path);
+    if (!applyModel(*result, galaxy, path) && modify)
+        return nullptr;
     return result;
 }
 
