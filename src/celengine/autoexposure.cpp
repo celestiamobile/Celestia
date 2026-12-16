@@ -7,6 +7,7 @@
 
 #include "autoexposure.h"
 
+#include "radiometry.h"
 #include "render.h"
 #include "shadermanager.h"
 
@@ -25,8 +26,24 @@ using celestia::util::GetLogger;
 namespace
 {
 constexpr int    SampleSize       = 256;
-constexpr int    HistogramWidth   = 33; // 32 packed bin columns (128 bins) + 1 stats column
-constexpr int    HistogramStrips  = 128;
+constexpr int    HistogramWidth   = 17; // 16 packed bin columns (64 bins) + 1 stats column
+constexpr int    HistogramStrips  = SampleSize; // one independent histogram per sample row
+constexpr float  WhiteLuminance   = 1000.0f; // cd/m²
+constexpr float  NormalizedScreenArea = 16384.0f;
+
+// The Gaussian in exposuresample_frag.glsl is separable and the grid is fixed.
+float
+weightedScreenArea()
+{
+    double sum = 0.0;
+    for (int i = 0; i < SampleSize; ++i)
+    {
+        double d = (i + 0.5) / SampleSize * 2.0 - 1.0;
+        sum += std::exp(-1.5 * d * d);
+    }
+    double mean = sum / SampleSize;
+    return static_cast<float>(NormalizedScreenArea * (0.25 + 0.75 * mean * mean));
+}
 } // namespace
 
 AutoExposure::AutoExposure(float initialExposure) :
@@ -301,8 +318,10 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     glViewport(0, 0, HistogramWidth, HistogramStrips);
     histogram->use();
     histogram->samplerParam("tex") = 0;
-    histogram->intParam("outputSize") = HistogramStrips;
     histogram->floatParam("cameraEV") = cameraEV;
+    const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
+        WhiteLuminance, renderer.getLogicalPixelAngularWidth());
+    histogram->floatParam("whiteRadiance") = whiteRadiance;
     glBindTexture(GL_TEXTURE_2D, m_samples->colorTexture());
     m_quad.draw();
 
@@ -332,6 +351,12 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     target->floatParam("maxEV")      = std::log2(MaximumExposure) + compensationEV;
     target->floatParam("middleGray") = MiddleGray * std::exp2(compensationEV);
     target->floatParam("cameraEV")   = cameraEV;
+    static const float weightedTotal = weightedScreenArea();
+    target->floatParam("weightedTotal") = weightedTotal;
+    target->floatParam("whiteRadiance") = whiteRadiance;
+    const float diameter = 2.0f * renderer.getStarPointRadius() * renderer.getScaleFactor();
+    target->floatParam("pointArea") = NormalizedScreenArea * diameter * diameter /
+                                     (static_cast<float>(scene.width()) * scene.height());
     m_quad.draw();
     glBindTexture(GL_TEXTURE_2D, 0);
 

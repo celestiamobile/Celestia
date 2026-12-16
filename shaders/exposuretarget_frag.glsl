@@ -2,14 +2,15 @@ uniform highp sampler2D meterTex;
 uniform float maxEV;
 uniform float middleGray;
 uniform float cameraEV;
+uniform float whiteRadiance;
+uniform float pointArea;
+uniform float weightedTotal;
 
-const int HistogramColumns = 32;
-const int HistogramSize = 128;
+const int HistogramColumns = 16;
+const int HistogramSize = 4 * HistogramColumns;
 const float MinimumHistogramEV = -24.0;
-const float BinWidth = 0.5;
-// Minimum resolved metering aperture: 2x2 tiles of the 256x256 sample grid
-// (Nyquist resolution limit of the meter). Sub-resolution point sources (stars,
-// distant PSF Suns) are peeled off and handled smoothly by total-flux protection.
+const float BinWidth = 1.0;
+// Minimum resolved metering aperture: 2x2 tiles of the 256x256 sample grid.
 const float MeterSpotFraction = 4.0 / (256.0 * 256.0);
 const float LowPercentile = 0.30;
 const float HighPercentile = 0.95;
@@ -28,82 +29,58 @@ float smoothMin(float a, float b, float k)
     return min(a, b) - h * h * k * 0.25;
 }
 
+// Soft threshold centered on one metering spot. Halving the area of a
+// small highlight reduces its influence by four stops, without a cutoff.
+float spotCoverage(float area, float spot)
+{
+    float ratio = area / spot;
+    float squared = ratio * ratio;
+    return squared * squared / (1.0 + squared * squared);
+}
+
 void main(void)
 {
     meterColor = vec4(0.0);
     vec4 stats = texelFetch(meterTex, ivec2(HistogramColumns, 0), 0);
-    float weightedTotal = stats.r;
-    float weightedLit = stats.g;
     float logWeightedFlux = stats.b;
     float peak = stats.a;
-    if (weightedTotal <= 0.0)
-    {
-        fragColor = vec4(0.0);
-        return;
-    }
-
-    float histogram[HistogramSize];
-    for (int col = 0; col < HistogramColumns; ++col)
-    {
-        vec4 v = texelFetch(meterTex, ivec2(col, 0), 0);
-        histogram[col * 4] = v.x;
-        histogram[col * 4 + 1] = v.y;
-        histogram[col * 4 + 2] = v.z;
-        histogram[col * 4 + 3] = v.w;
-    }
-
-    // Constraint A: Subject trimmed log-mean weighted by CIE L* perceptual lightness
-    // (L^(1/3)). Continuously peel off the brightest MeterSpotFraction of the frame
-    // so unresolved point sources (distant Suns, stars) do not hijack surface metering,
-    // while perceptual weighting lets small bright planets dominate a wide dim Milky Way.
+    // Meter the subject and its white point with the same center weighting.
     float subjectEV = maxEV;
-    if (weightedLit > 0.0)
+    if (peak > 0.0)
     {
         float spotArea = weightedTotal * MeterSpotFraction;
         float cumulativeTop = 0.0;
-        float resolvedArea = 0.0;
-        int topResolvedBin = -1;
-        for (int i = HistogramSize - 1; i >= 0; --i)
+        float totalPerceptual = 0.0;
+        float histogram[HistogramSize];
+        for (int col = HistogramColumns - 1; col >= 0; --col)
         {
-            float w = histogram[i];
-            float keep = 0.0;
-            if (w > 0.0)
+            vec4 bins = texelFetch(meterTex, ivec2(col, 0), 0);
+            for (int channel = 3; channel >= 0; --channel)
             {
+                int i = col * 4 + channel;
+                float w = bins[channel];
+                histogram[i] = 0.0;
+                if (w <= 0.0)
+                    continue;
+
+                float binEV = MinimumHistogramEV + float(i) * BinWidth;
                 float nextTop = cumulativeTop + w;
-                if (nextTop > spotArea)
-                {
-                    keep = min(w, nextTop - spotArea);
-                    if (topResolvedBin < 0)
-                        topResolvedBin = i;
-                    resolvedArea += keep;
-                }
+                // Outside the brightest spot, weight the subject by perceptual lightness.
+                float keep = clamp(nextTop - spotArea, 0.0, w);
+                histogram[i] = keep * exp2(binEV / 3.0);
+                totalPerceptual += histogram[i];
                 cumulativeTop = nextTop;
             }
-            histogram[i] = keep;
         }
 
-        if (topResolvedBin >= 0 && resolvedArea > 0.0)
+        if (totalPerceptual > 0.0)
         {
-            float refEV = MinimumHistogramEV + float(topResolvedBin) * BinWidth;
-            float totalPerceptual = 0.0;
-            for (int i = 0; i <= topResolvedBin; ++i)
-            {
-                float w = histogram[i];
-                if (w > 0.0)
-                {
-                    float binEV = MinimumHistogramEV + float(i) * BinWidth;
-                    float pw = w * exp2((binEV - refEV) * (1.0 / 3.0));
-                    histogram[i] = pw;
-                    totalPerceptual += pw;
-                }
-            }
-
             float lowThreshold = totalPerceptual * LowPercentile;
             float highThreshold = totalPerceptual * HighPercentile;
             float cumulative = 0.0;
             float trimmedLogSum = 0.0;
             float trimmedWeight = 0.0;
-            for (int i = 0; i <= topResolvedBin; ++i)
+            for (int i = 0; i < HistogramSize; ++i)
             {
                 float pw = histogram[i];
                 if (pw <= 0.0)
@@ -124,18 +101,29 @@ void main(void)
             {
                 float subjectLogLum = trimmedLogSum / trimmedWeight;
                 float rawSubjectEV = clamp(log2(middleGray) - subjectLogLum, -39.0, maxEV);
-                float resolvedBlend = smoothstep(0.0, spotArea, resolvedArea);
+                float resolvedBlend = smoothstep(spotArea, 2.0 * spotArea, cumulativeTop);
                 subjectEV = mix(maxEV, rawSubjectEV, resolvedBlend);
             }
         }
+        // Pool all highlights regardless of origin. At high DPI a single
+        // point can cover more than the grid aperture.
+        if (stats.g > -60.0)
+        {
+            float meanLight = exp2(stats.g - stats.r);
+            float area = exp2(stats.r);
+            float coverage = spotCoverage(area, max(spotArea, pointArea));
+            float white = coverage * meanLight;
+            if (white > 0.0)
+                subjectEV = min(subjectEV, log2(middleGray / (white * whiteRadiance)));
+        }
     }
 
-    // Constraint B: Smooth total-flux highlight protection. By the inverse-square law,
+    // Smooth total-flux highlight protection. By the inverse-square law,
     // solar sensor flux scales identically to planetary radiance across all distances,
     // preventing a blazing near Sun from overwhelming a dim background without crushing
     // sunlit planets when both appear together.
     float targetEV = subjectEV;
-    if (weightedLit > 0.0 && logWeightedFlux > -59.0)
+    if (logWeightedFlux > -59.0)
     {
         float logMeanFlux = logWeightedFlux - log2(weightedTotal) - cameraEV;
         float maxScreenFlux = middleGray * MaxScreenFluxRatio;
