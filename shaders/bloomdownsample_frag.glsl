@@ -40,32 +40,29 @@ vec3 safeTexel(ivec2 coord, ivec2 size)
         return vec3(0.0);
     return clamp(color, vec3(0.0), vec3(65504.0));
 }
-#endif
 
+vec3 safeSample(vec2 uv, ivec2 size)
+{
+    vec2 position = uv * vec2(size) - 0.5;
+    ivec2 base = ivec2(floor(position));
+    vec2 phase = fract(position);
+    vec3 color = mix(mix(safeTexel(base, size), safeTexel(base + ivec2(1, 0), size), phase.x),
+                     mix(safeTexel(base + ivec2(0, 1), size), safeTexel(base + ivec2(1, 1), size), phase.x),
+                     phase.y);
+    return clamp(color, vec3(0.0), vec3(65504.0));
+}
+#else
 vec3 sampleColor(vec2 uv, ivec2 size)
 {
     vec3 color = texture(tex, uv).rgb;
-#ifdef BLOOM_PREFILTER
-    if (any(isnan(color)) || any(isinf(color)))
-    {
-        // Sanitize before interpolation when the HDR scene has overflowed.
-        vec2 position = uv * vec2(size) - 0.5;
-        ivec2 base = ivec2(floor(position));
-        vec2 phase = fract(position);
-        color = mix(mix(safeTexel(base, size), safeTexel(base + ivec2(1, 0), size), phase.x),
-                    mix(safeTexel(base + ivec2(0, 1), size), safeTexel(base + ivec2(1, 1), size), phase.x),
-                    phase.y);
-    }
-    color = clamp(color, vec3(0.0), vec3(65504.0));
-#else
     // Emulate a bilinear zero border without changing the shared sampler
     // state or requiring GL_CLAMP_TO_BORDER on OpenGL ES.
     vec2 edge = clamp(min(uv * vec2(size) + 0.5,
                           (1.0 - uv) * vec2(size) + 0.5), vec2(0.0), vec2(1.0));
     color *= edge.x * edge.y;
-#endif
     return color;
 }
+#endif
 
 #ifdef BLOOM_PREFILTER
 vec3 averageBlock(vec3 a, vec3 b, vec3 c, vec3 d)
@@ -82,8 +79,23 @@ void main()
     ivec2 size = textureSize(tex, 0);
 #ifdef BLOOM_PREFILTER
     vec3 samples[13];
+    int overflow = 0;
     for (int i = 0; i < 13; ++i)
-        samples[i] = sampleColor(texCoord + offsets[i] / vec2(size), size);
+    {
+        vec3 value = texture(tex, texCoord + offsets[i] / vec2(size)).rgb;
+        if (any(isnan(value)) || any(isinf(value)))
+            overflow |= 1 << i;
+        samples[i] = clamp(value, vec3(0.0), vec3(65504.0));
+    }
+    // Keep manual bilinear filtering out of the common, finite sampling loop.
+    if (overflow != 0)
+    {
+        for (int i = 0; i < 13; ++i)
+        {
+            if ((overflow & (1 << i)) != 0)
+                samples[i] = safeSample(texCoord + offsets[i] / vec2(size), size);
+        }
+    }
 
     vec3 color = 0.5 * averageBlock(samples[0], samples[1], samples[2], samples[3]);
     color += 0.125 * (averageBlock(samples[4], samples[5], samples[8], samples[7])

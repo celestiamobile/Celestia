@@ -132,6 +132,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             GetLogger()->error("Unable to bind HDR bloom downsample buffer.\n");
             return false;
         }
+        target.discard(FramebufferObject::Attachment::Color);
         glViewport(0, 0, target.width(), target.height());
         glBindTexture(GL_TEXTURE_2D, source);
         m_quad.draw();
