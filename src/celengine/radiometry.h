@@ -13,6 +13,9 @@
 #include <array>
 #include <cmath>
 #include <numbers>
+#include <span>
+
+#include <Eigen/Geometry>
 
 #include <celastro/astro.h>
 
@@ -83,6 +86,95 @@ reflectedPhase(double cosPhase, float lunarLambert)
                                   * std::log(1.0 / std::tan(phase / 4.0));
     return static_cast<float>(std::max(0.0, (2.0 * lambert * (1.0 - weight)
                                            + 3.0 * lommelSeeliger * weight) / (2.0 + lunarLambert)));
+}
+
+// Schleicher's Halley-Marcus dust phase function, normalized at quadrature.
+// https://asteroid.lowell.edu/comet/dustphase/details
+inline float
+cometDustPhase(double cosPhase)
+{
+    cosPhase = std::clamp(cosPhase, -1.0, 1.0);
+    double degrees = std::acos(cosPhase) * 180.0 / std::numbers::pi;
+    if (degrees < 42.0)
+        return static_cast<float>(1.8604 * std::pow(10.0, degrees * (0.000177 * degrees - 0.01807)));
+
+    auto lobe = [cosPhase](double g)
+    {
+        // Scattering angle is the supplement of the Sun-comet-observer angle.
+        double ratio = (1.0 + g * g) / (1.0 + g * g + 2.0 * g * cosPhase);
+        return ratio * std::sqrt(ratio);
+    };
+    return static_cast<float>((0.95 * lobe(0.9) + 0.05 * lobe(-0.6) + 0.01) / 1.01);
+}
+
+struct CometDustLight
+{
+    Eigen::Vector3d toNucleus;
+    float luminosity;
+};
+
+// Evaluate both rays at the dust sample. Near forward scattering, even a few
+// degrees of parallax along the tail can halve the scattered light.
+inline float
+cometDustIrradiance(std::span<const CometDustLight> lights,
+                    const Eigen::Vector3d& observerToNucleus,
+                    const Eigen::Vector3d& offset)
+{
+    Eigen::Vector3d viewDir = (observerToNucleus + offset).normalized();
+    double irradiance = 0.0;
+    for (const auto& light : lights)
+    {
+        Eigen::Vector3d fromStar = light.toNucleus + offset;
+        double distance = fromStar.norm();
+        if (distance == 0.0)
+            continue;
+
+        double distanceAU = astro::kilometersToAU(distance);
+        double cosPhase = fromStar.dot(viewDir) / distance;
+        irradiance += light.luminosity * cometDustPhase(cosPhase) / (distanceAU * distanceAU);
+    }
+    return static_cast<float>(irradiance);
+}
+
+inline double
+cometTriangleFlux(const Eigen::Vector3d& a, const Eigen::Vector3d& b, const Eigen::Vector3d& c,
+                  double fa, double fb, double fc)
+{
+    // Strip connectors repeat a vertex. A fused cross product can leave a
+    // rounding residual for equal edges, so reject them before integration.
+    if (b == c)
+        return 0.0;
+
+    // Van Oosterom and Strackee (1983). Local edges preserve small distant facets.
+    Eigen::Vector3d normal = (b - a).cross(c - a);
+    double determinant = std::abs(a.dot(normal));
+    if (determinant == 0.0)
+        return 0.0;
+
+    double la = a.norm();
+    double lb = b.norm();
+    double lc = c.norm();
+    double denominator = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+    double omega = 2.0 * std::atan2(determinant, denominator);
+    double longest2 = std::max({ (b - a).squaredNorm(), (c - b).squaredNorm(), (a - c).squaredNorm() });
+    double nearest = std::min({ la, lb, lc });
+    if (longest2 < 0.001 * nearest * nearest)
+        return omega * (fa + fb + fc) / 3.0;
+
+    // Integrate linear brightness over the facet with dOmega = h dA / r^3.
+    // Since grad(1/r) = -x/r^3, its first moment reduces to three edge
+    // integrals of 1/r, avoiding subdivision even at the apex.
+    auto edge = [](const Eigen::Vector3d& delta, double sum) -> Eigen::Vector3d
+    {
+        double length = delta.norm();
+        return delta * (2.0 * std::atanh(std::min(length / sum, 1.0 - 1e-15)) / length);
+    };
+    double area2 = normal.norm();
+    normal /= area2;
+    Eigen::Vector3d gradient = normal.cross((fc - fa) * (b - a) - (fb - fa) * (c - a)) / area2;
+    Eigen::Vector3d boundary = edge(b - a, la + lb) + edge(c - b, lb + lc) + edge(a - c, lc + la);
+    double flux = omega * (fa - gradient.dot(a)) - (determinant / area2) * gradient.dot(boundary.cross(normal));
+    return std::clamp(flux, omega * std::min({ fa, fb, fc }), omega * std::max({ fa, fb, fc }));
 }
 
 // Incident solar-at-1-AU units to scene radiance for a unit Lambert reflector.
