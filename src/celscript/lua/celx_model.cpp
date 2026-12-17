@@ -277,6 +277,23 @@ int model_setanimationloop(lua_State* l)
     return 0;
 }
 
+int model_setexposuremetering(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(2, 2, "One argument expected for model:setexposuremetering()");
+    auto* id = static_cast<Renderer::DynamicModelId*>(celx.checkUserData(1, Celx_Model));
+    if (id == nullptr)
+    {
+        celx.doError("Internal error: invalid model");
+        return 0;
+    }
+
+    bool enabled = celx.safeGetBoolean(2, AllErrors, "Argument to model:setexposuremetering() must be a boolean");
+    if (auto* model = getModel(celx, *id))
+        model->exposureMetering = enabled;
+    return 0;
+}
+
 int model_setvisible(lua_State* l)
 {
     CelxLua celx(l);
@@ -579,6 +596,7 @@ void CreateModelMetaTable(lua_State* l)
     celx.registerMethod("setanimationpaused", model_setanimationpaused);
     celx.registerMethod("setanimationrate", model_setanimationrate);
     celx.registerMethod("setanimationloop", model_setanimationloop);
+    celx.registerMethod("setexposuremetering", model_setexposuremetering);
     celx.registerMethod("setvisible", model_setvisible);
     celx.registerMethod("visible", model_visible);
     celx.registerMethod("destroy", model_destroy);

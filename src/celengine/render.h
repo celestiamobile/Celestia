@@ -300,6 +300,7 @@ class Renderer
             void change(Control, double seconds, double value);
         };
         std::optional<Playback> playback;
+        bool exposureMetering{ true };
     };
 
     DynamicModelId addDynamicModel(const DynamicModel& model);

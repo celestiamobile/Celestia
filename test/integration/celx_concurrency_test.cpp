@@ -2503,6 +2503,10 @@ TEST_CASE("CELX loadmodel selects glTF playback independently of the static mode
         local moving = assert(load({ clip = "deploy", epoch = 2451545.5, rate = 2, loop = true }))
         local other = assert(load({ clip = "deploy", epoch = 2451545.5, loop = true }))
         local replay = assert(load({ clip = "deploy", epoch = 2451545.5, loop = false }))
+        assert(not pcall(moving.setexposuremetering, moving, 0))
+        moving:setexposuremetering(false)
+        still:setexposuremetering(false)
+        still:setexposuremetering(true)
         assert(not pcall(still.setanimationtime, still, 1))
         assert(not pcall(moving.setanimationtime, moving, -1))
         assert(not pcall(moving.setanimationtime, moving, math.huge))
@@ -2558,6 +2562,9 @@ TEST_CASE("CELX loadmodel selects glTF playback independently of the static mode
     REQUIRE(replay);
     CHECK(still->geometry != moving->geometry);
     CHECK(other->geometry == moving->geometry);
+    CHECK(other->exposureMetering);
+    CHECK_FALSE(moving->exposureMetering);
+    CHECK(still->exposureMetering);
     CHECK(replay->geometry == moving->geometry);
     REQUIRE(moving->playback);
     REQUIRE(other->playback);

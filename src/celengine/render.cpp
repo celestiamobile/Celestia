@@ -7165,7 +7165,16 @@ Renderer::renderDynamicModel(DynamicModelId id,
         }
     }
 
+    // Keep the existing meter samples behind an excluded model, even for blended meshes.
+    constexpr std::array<GLenum, 2> sceneBuffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    const bool skipMeter = m_meteringScene && !model->exposureMetering;
+    if (skipMeter)
+        glDrawBuffers(1, sceneBuffers.data());
+
     renderObject(pos, distance, observer,
                  nearPlaneDistance, farPlaneDistance,
                  rp, lights, m);
+
+    if (skipMeter)
+        glDrawBuffers(sceneBuffers.size(), sceneBuffers.data());
 }
