@@ -37,6 +37,8 @@ constexpr VertexAttribute InvalidAttribute;
 bool
 isOpaqueMaterial(const Material &material)
 {
+    if (material.pbr)
+        return !material.pbr->blend;
     return (!(material.opacity > 0.01f && material.opacity < 1.0f)) &&
              material.blend != BlendMode::AdditiveBlend;
 }

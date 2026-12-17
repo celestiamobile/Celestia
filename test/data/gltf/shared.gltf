@@ -1,0 +1,37 @@
+{
+  "asset": { "version": "2.0" },
+  "extensionsUsed": ["KHR_mesh_quantization"],
+  "extensionsRequired": ["KHR_mesh_quantization"],
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "mesh": 0 }],
+  "meshes": [{ "primitives": [
+    { "attributes": { "POSITION": 0, "NORMAL": 1, "TANGENT": 2, "COLOR_0": 6 }, "indices": 4, "material": 0 },
+    { "attributes": { "POSITION": 0, "NORMAL": 1, "TANGENT": 3, "COLOR_0": 6 }, "indices": 5, "material": 0 }
+  ] }],
+  "materials": [{ "alphaMode": "BLEND" }],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-1,-1,-0.25], "max": [1,1,0.25] },
+    { "bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC3" },
+    { "bufferView": 2, "componentType": 5120, "normalized": true, "count": 6, "type": "VEC4" },
+    { "bufferView": 3, "componentType": 5122, "normalized": true, "count": 6, "type": "VEC4" },
+    { "bufferView": 4, "componentType": 5121, "count": 3, "type": "SCALAR" },
+    { "bufferView": 4, "byteOffset": 3, "componentType": 5121, "count": 3, "type": "SCALAR" },
+    { "bufferView": 7, "componentType": 5126, "count": 6, "type": "VEC3",
+      "sparse": { "count": 2, "indices": { "bufferView": 5, "componentType": 5121 }, "values": { "bufferView": 6 } } }
+  ],
+  "bufferViews": [
+    { "buffer": 0, "byteLength": 72 },
+    { "buffer": 0, "byteOffset": 72, "byteLength": 72 },
+    { "buffer": 0, "byteOffset": 144, "byteLength": 24 },
+    { "buffer": 0, "byteOffset": 168, "byteLength": 48 },
+    { "buffer": 0, "byteOffset": 216, "byteLength": 6 },
+    { "buffer": 0, "byteOffset": 222, "byteLength": 2 },
+    { "buffer": 0, "byteOffset": 224, "byteLength": 24 },
+    { "buffer": 0, "byteOffset": 248, "byteLength": 96, "byteStride": 16 }
+  ],
+  "buffers": [{
+    "byteLength": 344,
+    "uri": "data:application\/octet-stream;base64,AACAvwAAgL8AAIC+AACAPwAAgL8AAIC+AAAAAAAAgD8AAIC+AACAvwAAgL8AAIA+AACAPwAAgL8AAIA+AAAAAAAAgD8AAIA+AAAAAAAAAAAAAIA\/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/fwAAgH8AAIB/AACAfwAAgH8AAIB/AACA/38AAAAAAID/fwAAAAAAgP9/AAAAAACA/38AAAAAAID/fwAAAAAAgP9/AAAAAACAAAECAwQFAAIAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAD8AAIA/AAAAAAAAAAAAAAA/AACAPwAAAAAAAAAAAAAAPwAAgD8AAAAAAAAAAAAAAD8AAIA/AAAAAAAAAAAAAAA/AACAPwAAAAAAAAAAAAAAPwAAgD8="
+  }]
+}

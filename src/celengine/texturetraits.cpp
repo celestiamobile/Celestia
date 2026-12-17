@@ -13,6 +13,9 @@
 
 #include <celutil/filetype.h>
 #include <celutil/flag.h>
+#include <celutil/logger.h>
+#include "gltftexture.h"
+#include "glsupport.h"
 
 namespace celestia::engine
 {
@@ -62,11 +65,19 @@ TextureTraits::decode(const Info& info) const
     Texture::MipMapMode  mipMode;
     Texture::Colorspace  colorspace;
     translateFlags(info.flags, addressMode, mipMode, colorspace);
+    const bool mesh = util::is_set(info.flags, TextureFlags::Mesh);
 
     // Virtual textures are detected by extension; their loader is file
     // parsing only (no GL), so run it here on the worker.
-    if (DetermineFileType(info.path) == ContentType::CelestiaTexture)
+    const bool gltf = info.gltf.type != ContentType::Unknown;
+    const ContentType contentType = gltf ? info.gltf.type : DetermineFileType(info.path);
+    if (contentType == ContentType::CelestiaTexture)
     {
+        if (mesh)
+        {
+            util::GetLogger()->warn("Virtual textures are not supported on meshes: {}\n", info.path);
+            return std::nullopt;
+        }
         auto vtex = LoadVirtualTexture(info.path, colorspace);
         if (vtex == nullptr)
             return std::nullopt;
@@ -98,15 +109,26 @@ TextureTraits::decode(const Info& info) const
     }
 
     // Ordinary raster texture.
-    const ContentType contentType = DetermineFileType(info.path);
-    auto img = Image::load(info.path);
+    auto img = gltf ? decodeGltfImage(info) : Image::load(info.path);
     if (img == nullptr)
         return std::nullopt;
 
+    // glTF assigns the transfer function by material slot, not PNG metadata.
     if (colorspace == Texture::LinearColorspace)
         img->forceLinear();
+    else if (gltf)
+        img->forceSRGB();
+
+    if (mesh)
+    {
+        img = fitMeshTexture(std::move(img), gl::maxTextureSize);
+        if (!img)
+            return std::nullopt;
+    }
 
     DecodedTexture out;
+    if (gltf)
+        out.meshSampler = info.gltf.sampler;
     out.dxt5NormalMap = (contentType == ContentType::DXT5NormalMap &&
                          img->getFormat() == PixelFormat::DXT5);
     out.image        = std::move(img);
@@ -139,6 +161,15 @@ TextureTraits::upload(CpuData&& cpu) const
 
     // CreateTextureFromImage does the GL allocation — the only step that
     // must run on the render thread.
+    if (cpu.meshSampler)
+    {
+        auto tex = std::make_unique<ImageTexture>(*cpu.image, cpu.addressMode, cpu.mipMode);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, cpu.meshSampler->wrapS);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, cpu.meshSampler->wrapT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, cpu.meshSampler->minFilter);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, cpu.meshSampler->magFilter);
+        return tex;
+    }
     auto tex = CreateTextureFromImage(*cpu.image, cpu.addressMode, cpu.mipMode);
     if (tex != nullptr && cpu.dxt5NormalMap)
         tex->setFormatOptions(Texture::DXT5NormalMap);

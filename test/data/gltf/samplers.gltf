@@ -1,0 +1,58 @@
+{
+  "asset": { "version": "2.0" },
+  "extensionsUsed": ["KHR_draco_mesh_compression", "KHR_materials_emissive_strength", "KHR_texture_transform"],
+  "extensionsRequired": ["KHR_materials_emissive_strength", "KHR_texture_transform"],
+  "scene": 0,
+  "scenes": [{ "nodes": [0] }],
+  "nodes": [{ "mesh": 0 }],
+  "meshes": [{ "primitives": [{
+    "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 5, "TEXCOORD_1": 2, "TANGENT": 3 },
+    "indices": 4, "material": 0,
+    "extensions": { "KHR_draco_mesh_compression": { "bufferView": 6, "attributes": { "POSITION": 0 } } }
+  }] }],
+  "materials": [{
+    "pbrMetallicRoughness": {
+      "baseColorTexture": { "index": 0, "extensions": { "KHR_texture_transform": { "offset": [0.2, 0.3] } } },
+      "baseColorFactor": [0, 0, 0, 1]
+    },
+    "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 2 } },
+    "emissiveFactor": [1, 0.5, 0.25],
+    "emissiveTexture": { "index": 1, "extensions": { "KHR_texture_transform": {
+      "texCoord": 1, "offset": [0.125, 0.625], "rotation": 1.570796327, "scale": [0.25, 0.5]
+    } } },
+    "normalTexture": { "index": 2 },
+    "occlusionTexture": { "index": 0, "texCoord": 2 }
+  }],
+  "textures": [{ "source": 0, "sampler": 0 }, { "source": 0 }, { "source": 1 }],
+  "samplers": [{ "wrapS": 33648, "wrapT": 33071, "minFilter": 9728, "magFilter": 9728 }],
+  "images": [
+    { "bufferView": 5, "mimeType": "image\/png" },
+    { "uri": "missing.png" }
+  ],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.8,-0.8,0], "max": [0.8,0.8,0] },
+    { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3" },
+    { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2" },
+    { "bufferView": 3, "componentType": 5126, "count": 4, "type": "VEC4" },
+    { "bufferView": 4, "componentType": 5123, "count": 6, "type": "SCALAR" },
+    { "componentType": 5126, "count": 4, "type": "VEC2" }
+  ],
+  "bufferViews": [
+    { "buffer": 2, "byteLength": 48 },
+    { "buffer": 2, "byteOffset": 48, "byteLength": 48 },
+    { "buffer": 2, "byteOffset": 96, "byteLength": 32 },
+    { "buffer": 2, "byteOffset": 128, "byteLength": 64 },
+    { "buffer": 2, "byteOffset": 192, "byteLength": 12 },
+    { "buffer": 0, "byteLength": 92 },
+    { "buffer": 1, "byteLength": 4 }
+  ],
+  "buffers": [{
+    "byteLength": 92,
+    "uri": "data:application\/octet-stream;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAABGdBTUEAAYagMeiWXwAAABNJREFUeJxjYGBg+P//PxMDGAAAGwEDAKdnzbMAAAAASUVORK5CYII="
+  }, {
+    "byteLength": 4, "uri": "data:application/octet-stream;base64,AAAAAA=="
+  }, {
+    "byteLength": 204,
+    "uri": "data:application/octet-stream;base64,zcxMv83MTL8AAAAAzcxMP83MTL8AAAAAzcxMP83MTD8AAAAAzcxMv83MTD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAgD8AAIA/AAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AAABAAIAAAACAAMA"
+  }]
+}

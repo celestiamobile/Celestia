@@ -135,6 +135,8 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
  *    tsec : animation clock time in seconds
  */
 void renderGeometryShadow_GLSL(RenderGeometry* geometry,
+                               const RenderInfo& ri,
+                               util::TextureHandle texOverride,
                                FramebufferObject* shadowFbo,
                                const LightingState& ls,
                                int lightIndex,
@@ -168,19 +170,19 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     // Depth clears obey the depth write mask.
     glClear(GL_DEPTH_BUFFER_BIT);
 
-    Shadow_RenderContext rc(renderer);
-
     prog->use();
+    Shadow_RenderContext rc(renderer, *prog);
 
     // Enable poligon offset to decrease "shadow acne"
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(.001f, .001f);
 
-    Eigen::Matrix4f projMat = math::Ortho(-1.f, 1.f, -1.f, 1.f, -1.f, 1.f);
+    const float radius = geometry->boundingRadius();
+    Eigen::Matrix4f projMat = math::Ortho(-radius, radius, -radius, radius, -radius, radius);
     Eigen::Matrix4f modelViewMat = directionalLightMatrix(ls.lights[lightIndex].direction_obj);
     *lightMatrix = projMat * modelViewMat;
     prog->setMVPMatrices(projMat, modelViewMat);
-    geometry->render(rc, tsec);
+    renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
 
     glDisable(GL_POLYGON_OFFSET_FILL);
     // Re-enable the color buffer
@@ -479,7 +481,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         fmt::printf("bias: %f bits: %f clear: %f range: %f - %f, scale:%f\n", bias, bits, clear, range[0], range[1], scale);
 #endif
 
-        renderGeometryShadow_GLSL(geometry, shadowBuffer, ls, 0,
+        renderGeometryShadow_GLSL(geometry, ri, texOverride, shadowBuffer, ls, 0,
                                   tsec, renderer, &lightMatrix);
         renderer->setViewport(viewport);
 #ifdef DEPTH_BUFFER_DEBUG

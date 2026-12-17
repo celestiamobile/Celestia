@@ -92,6 +92,8 @@ ContentType DetermineFileType(const std::filesystem::path& filename, bool isExte
         return ContentType::CelestiaScript;
     if (compareIgnoringCase(CelestiaModelExt, ext) == 0)
         return ContentType::CelestiaModel;
+    if (compareIgnoringCase(".gltf"sv, ext) == 0 || compareIgnoringCase(".glb"sv, ext) == 0)
+        return ContentType::Gltf;
     if (compareIgnoringCase(DXT5NormalMapExt, ext) == 0)
         return ContentType::DXT5NormalMap;
     if (compareIgnoringCase(CelestiaXYZTrajectoryExt, ext) == 0)

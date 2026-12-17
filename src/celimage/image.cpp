@@ -374,32 +374,49 @@ void Image::forceLinear()
     format = getLinearFormat(format);
 }
 
-std::unique_ptr<std::byte[]>
-expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t height)
+void Image::forceSRGB()
+{
+    switch (format)
+    {
+    case PixelFormat::RGB:       format = PixelFormat::sRGB; break;
+    case PixelFormat::RGBA:      format = PixelFormat::sRGBA; break;
+    case PixelFormat::RGB8:      format = PixelFormat::sRGB8; break;
+    case PixelFormat::RGBA8:     format = PixelFormat::sRGBA8; break;
+    case PixelFormat::Luminance: format = PixelFormat::sLuminance; break;
+    case PixelFormat::LumAlpha:  format = PixelFormat::sLumAlpha; break;
+    default: break;
+    }
+}
+
+template<int Components>
+static std::unique_ptr<std::byte[]>
+expandLuminanceRows(const std::byte* src, std::int32_t width, std::int32_t height)
 {
     auto dst = std::make_unique<std::byte[]>(width * height * 4);
-    for (std::int32_t i = 0; i < width * height; ++i)
+    const auto pitch = pad(width * Components);
+    auto* out = dst.get();
+    for (std::int32_t y = 0; y < height; ++y)
     {
-        dst[i * 4 + 0] = src[i];
-        dst[i * 4 + 1] = src[i];
-        dst[i * 4 + 2] = src[i];
-        dst[i * 4 + 3] = std::byte{255};
+        auto* pixel = src + y * pitch;
+        for (std::int32_t x = 0; x < width; ++x, pixel += Components, out += 4)
+        {
+            out[0] = out[1] = out[2] = pixel[0];
+            out[3] = Components == 2 ? pixel[1] : std::byte{255};
+        }
     }
     return dst;
 }
 
 std::unique_ptr<std::byte[]>
+expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t height)
+{
+    return expandLuminanceRows<1>(src, width, height);
+}
+
+std::unique_ptr<std::byte[]>
 expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_t height)
 {
-    auto dst = std::make_unique<std::byte[]>(width * height * 4);
-    for (std::int32_t i = 0; i < width * height; ++i)
-    {
-        dst[i * 4 + 0] = src[i * 2];
-        dst[i * 4 + 1] = src[i * 2];
-        dst[i * 4 + 2] = src[i * 2];
-        dst[i * 4 + 3] = src[i * 2 + 1];
-    }
-    return dst;
+    return expandLuminanceRows<2>(src, width, height);
 }
 
 void unpremultiplyRGBA(Image& image)

@@ -285,7 +285,7 @@ Model::determineOpacity()
 {
     for (unsigned int i = 0; i < materials.size(); i++)
     {
-        if ((materials[i].opacity > 0.01f && materials[i].opacity < 1.0f) ||
+        if ((materials[i].pbr ? materials[i].pbr->blend : (materials[i].opacity > 0.01f && materials[i].opacity < 1.0f)) ||
             materials[i].blend == BlendMode::AdditiveBlend)
         {
             opaque = false;
@@ -343,7 +343,9 @@ Model::sortMeshes()
 
     for (auto &mesh : newMeshes)
     {
-        mesh.optimize();
+        const auto* material = getMaterial(getMeshMaterialIndex(mesh));
+        if (!material || !material->pbr || !material->pbr->blend)
+            mesh.optimize();
         mesh.rebuildIndexMetadata();
     }
     meshes = std::move(newMeshes);

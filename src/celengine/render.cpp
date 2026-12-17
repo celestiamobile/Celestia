@@ -2488,8 +2488,10 @@ float Renderer::renderObject(const Vector3f& pos,
     // Get the textures . . .
     if (usesCalibratedLighting())
         ri.textureCalibrationScale = obj.surface->textureCalibrationScale;
-    if (obj.surface->baseTexture != util::TextureHandle::Invalid)
-        ri.baseTex = m_textureManager->find(obj.surface->baseTexture);
+    const auto baseTexture = obj.geometry == engine::GeometryHandle::Invalid
+        ? obj.surface->baseTexture : m_textureManager->meshHandle(obj.surface->baseTexture);
+    if (baseTexture != util::TextureHandle::Invalid)
+        ri.baseTex = m_textureManager->find(baseTexture);
     if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::ApplyBumpMap) &&
         obj.surface->bumpTexture != util::TextureHandle::Invalid)
     {
@@ -2714,12 +2716,11 @@ float Renderer::renderObject(const Vector3f& pos,
     }
     else if (geometry != nullptr)
     {
-        util::TextureHandle texOverride = obj.surface->baseTexture;
         if (lit)
         {
             renderGeometry_GLSL(geometry,
                                 ri,
-                                texOverride,
+                                baseTexture,
                                 ls,
                                 obj.atmosphere,
                                 multipleScattering ? scaleFactors : Vector3f::Constant(geometryScale),
@@ -2732,7 +2733,7 @@ float Renderer::renderObject(const Vector3f& pos,
         {
             renderGeometry_GLSL_Unlit(geometry,
                                       ri,
-                                      texOverride,
+                                      baseTexture,
                                       astro::daysToSecs(now - astro::J2000),
                                       planetMVP, this);
         }
@@ -2934,7 +2935,8 @@ void Renderer::renderPlanetAtmosphere(Body& body,
         geometry = m_geometryManager->find(rp.geometry);
 
     if (rp.surface->baseTexture != util::TextureHandle::Invalid)
-        ri.baseTex = m_textureManager->find(rp.surface->baseTexture);
+        ri.baseTex = m_textureManager->find(ri.isMesh ? m_textureManager->meshHandle(rp.surface->baseTexture)
+                                                     : rp.surface->baseTexture);
 
     Vector3f scaleFactors;
     Matrix4f invMV;
@@ -3649,7 +3651,8 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
     ri.eyePos_obj = isNormalized ? lights.eyePos_obj : Vector3f(bodyOrientation * -pos / radius);
     const Texture* baseTex = nullptr;
     if (surface->baseTexture != util::TextureHandle::Invalid)
-        baseTex = m_textureManager->find(surface->baseTexture);
+        baseTex = m_textureManager->find(geomHandle == engine::GeometryHandle::Invalid
+                                            ? surface->baseTexture : m_textureManager->meshHandle(surface->baseTexture));
     if (baseTex == nullptr || util::is_set(surface->appearanceFlags, Surface::Flags::BlendTexture))
         ri.color = surface->color.linearize(gl::sRGBRendering);
     ri.ambientColor = ambientColor;
@@ -5503,7 +5506,8 @@ void Renderer::loadTextures(Body* body)
 
     if (surface.baseTexture != util::TextureHandle::Invalid)
     {
-        m_textureManager->find(surface.baseTexture);
+        m_textureManager->find(body->getGeometry() == engine::GeometryHandle::Invalid
+                                   ? surface.baseTexture : m_textureManager->meshHandle(surface.baseTexture));
     }
     if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyBumpMap) &&
         surface.bumpTexture != util::TextureHandle::Invalid)

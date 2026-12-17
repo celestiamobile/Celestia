@@ -98,7 +98,26 @@ TexturePaths::getHandle(const std::filesystem::path& filename,
     if (pathSetIndex == PathSetIndex::Invalid)
         return util::TextureHandle::Invalid;
 
-    Info info(pathSetIndex, flags, bumpHeight);
+    return registerTexture(Info(pathSetIndex, flags, bumpHeight));
+}
+
+util::TextureHandle
+TexturePaths::meshHandle(util::TextureHandle handle) const
+{
+    if (handle == util::TextureHandle::Invalid)
+        return handle;
+    std::scoped_lock lock(m_mutex);
+    auto index = static_cast<std::size_t>(handle);
+    if (index >= m_info.size())
+        return util::TextureHandle::Invalid;
+    auto info = m_info[index];
+    info.flags |= TextureFlags::Mesh;
+    return registerTexture(info);
+}
+
+util::TextureHandle
+TexturePaths::registerTexture(const Info& info) const
+{
     auto [it, inserted] = m_handles.try_emplace(info, static_cast<util::TextureHandle>(m_info.size()));
     if (inserted)
         m_info.push_back(info);
@@ -216,6 +235,12 @@ TexturePaths::getInfo(util::TextureHandle handle,
     info.path = m_paths[static_cast<std::size_t>(pathIndex)];
     info.flags = item.flags;
     info.bumpHeight = item.bumpHeight;
+    auto encoded = util::is_set(item.flags, TextureFlags::Mesh) ? m_encoded.find(info.path) : m_encoded.end();
+    info.encoded = encoded == m_encoded.end() ? nullptr : encoded->second.lock();
+    if (encoded != m_encoded.end() && !info.encoded)
+        return false;
+    auto options = m_gltfOptions.find(item.pathSet);
+    info.gltf = options == m_gltfOptions.end() ? GltfTextureOptions{} : options->second;
     return true;
 }
 

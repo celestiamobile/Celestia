@@ -37,6 +37,7 @@ struct DecodedTexture
     Texture::AddressMode             addressMode  = Texture::EdgeClamp;
     Texture::MipMapMode              mipMode      = Texture::DefaultMipMaps;
     bool                             dxt5NormalMap = false;
+    std::optional<MeshSampler>        meshSampler;
 
     // Virtual-texture path: building a VirtualTexture is just file parsing
     // and bookkeeping (tile uploads happen lazily on bind), so it's safe

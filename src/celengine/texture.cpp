@@ -111,12 +111,18 @@ expandToRGBA(const std::byte* src, int width, int height, PixelFormat format)
 
     // RGB → RGBA
     auto dst = std::make_unique<std::byte[]>(width * height * 4);
-    for (int i = 0; i < width * height; ++i)
+    const int pitch = (width * 3 + 3) & ~3;
+    for (int y = 0; y < height; ++y)
     {
-        dst[i * 4 + 0] = src[i * 3 + 0];
-        dst[i * 4 + 1] = src[i * 3 + 1];
-        dst[i * 4 + 2] = src[i * 3 + 2];
-        dst[i * 4 + 3] = std::byte{255};
+        auto* row = src + y * pitch;
+        auto* out = dst.get() + y * width * 4;
+        for (int x = 0; x < width; ++x)
+        {
+            out[x * 4 + 0] = row[x * 3 + 0];
+            out[x * 4 + 1] = row[x * 3 + 1];
+            out[x * 4 + 2] = row[x * 3 + 2];
+            out[x * 4 + 3] = std::byte{255};
+        }
     }
     return dst;
 }
@@ -184,11 +190,10 @@ getInternalFormat(PixelFormat format, bool needsMipmap)
         return GL_R8;
     case PixelFormat::LumAlpha:
         return GL_RG8;
-    // No core single/two-channel sRGB format. Use GL_SR8 when available
-    // (saves 4x VRAM); otherwise fall back to GL_SRGB8_ALPHA8 + swizzle.
+    // Keep the single-channel fast path only when no mipmap generation is needed.
     case PixelFormat::sLuminance:
-        return gl::EXT_texture_sRGB_R8 ? static_cast<GLenum>(PixelFormat::sR8)
-                                       : GL_SRGB8_ALPHA8;
+        return gl::EXT_texture_sRGB_R8 && !needsMipmap ? static_cast<GLenum>(PixelFormat::sR8)
+                                                       : GL_SRGB8_ALPHA8;
     // sLumAlpha is CPU-expanded to (L,L,L,A); see needsRGBAExpansion.
     // GL_SRG8 has no fast path here (would sRGB-decode alpha).
     case PixelFormat::sLumAlpha:

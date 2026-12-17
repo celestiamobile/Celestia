@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 
@@ -21,6 +22,7 @@
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "image.h"
+#include "imageformats.h"
 #include "pixelformat.h"
 
 namespace celestia::engine
@@ -117,7 +119,7 @@ GetPixelFormat(png_structp pngPtr, png_const_infop infoPtr, int bitDepth, int co
 }
 
 Image*
-LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
+LoadPNGImage(std::FILE* in, const std::filesystem::path& filename, std::span<const unsigned char> bytes = {})
 {
     constexpr std::size_t headerSize = 8;
     png_byte header[headerSize]; //NOSONAR
@@ -130,10 +132,10 @@ LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
     PixelFormat format;
     int passes;
     std::int32_t pitch;
-    Image* img = nullptr;
+    Image* volatile img = nullptr;
 
-    if (std::fread(header, 1, headerSize, in) != headerSize ||
-        png_sig_cmp(header, 0, headerSize) != 0)
+    if (in && (std::fread(header, 1, headerSize, in) != headerSize ||
+               png_sig_cmp(header, 0, headerSize) != 0))
     {
         util::GetLogger()->error(_("Error: {} is not a PNG file.\n"), filename);
         return nullptr;
@@ -164,8 +166,22 @@ LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
         return nullptr;
     }
 
-    png_init_io(pngPtr, in);
-    png_set_sig_bytes(pngPtr, headerSize);
+    if (in)
+    {
+        png_init_io(pngPtr, in);
+        png_set_sig_bytes(pngPtr, headerSize);
+    }
+    else
+    {
+        png_set_read_fn(pngPtr, &bytes, [](png_structp png, png_bytep out, png_size_t count)
+        {
+            auto& data = *static_cast<std::span<const unsigned char>*>(png_get_io_ptr(png));
+            if (count > data.size())
+                png_error(png, "Truncated PNG");
+            std::memcpy(out, data.data(), count);
+            data = data.subspan(count);
+        });
+    }
 
     png_read_info(pngPtr, infoPtr);
     if (png_get_IHDR(pngPtr, infoPtr, &width, &height, &bitDepth, &colorType, nullptr, nullptr, nullptr) == 0)
@@ -265,6 +281,12 @@ SavePNGImage(std::FILE* out,
 }
 
 } // end unnamed namespace
+
+std::unique_ptr<Image>
+LoadPNGImage(std::span<const unsigned char> bytes, const std::filesystem::path& filename)
+{
+    return std::unique_ptr<Image>(LoadPNGImage(nullptr, filename, bytes));
+}
 
 std::unique_ptr<Image>
 LoadPNGImage(const std::filesystem::path& filename)

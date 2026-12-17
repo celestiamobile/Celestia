@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
@@ -113,6 +114,9 @@ public:
         return normalized;
     }
 
+    // For importers that normalize before narrowing vertex positions to float.
+    void markNormalized() { normalized = true; }
+
     /*! Set the opacity flag based on material usage within the model */
     void determineOpacity();
 
@@ -131,9 +135,15 @@ public:
     /*! Optimize the model by eliminating all duplicated materials */
     void uniquifyMaterials();
 
+    void retainImage(const std::shared_ptr<const std::vector<unsigned char>>& image)
+    {
+        embeddedImages.push_back(image);
+    }
+
 private:
     std::vector<Material> materials;
     std::vector<Mesh> meshes;
+    std::vector<std::shared_ptr<const std::vector<unsigned char>>> embeddedImages;
 
     std::array<bool, static_cast<std::size_t>(TextureSemantic::TextureSemanticMax)> textureUsage;
     bool opaque{ true };
