@@ -3744,6 +3744,7 @@ void ExtendCelestiaMetaTable(lua_State* l)
     celx.registerMethod("setluahook", celestia_setluahook);
     celx.registerMethod("settouchregions", celestia_settouchregions);
     RegisterCelestiaHttpMethods(l);
+    LuaState::registerTextRequest(l);
     RegisterCelestiaHudMethods(l);
     celx.registerMethod("getparamstring", celestia_getparamstring);
     celx.registerMethod("getfont", celestia_getfont);

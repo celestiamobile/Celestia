@@ -1208,6 +1208,144 @@ TEST_CASE("A failed script or failed concurrent load leaves other scripts runnin
     CHECK(fixture.errors.size() == 2);
 }
 
+struct FakeTextRequest : celestia::scripts::TextRequest
+{
+    std::optional<celestia::scripts::TextResponse> response;
+
+    std::optional<celestia::scripts::TextResponse> takeResponse() override
+    {
+        return std::exchange(response, std::nullopt);
+    }
+};
+
+TEST_CASE("CELX text requests defer delivery and allow chaining without system access")
+{
+    using namespace celestia::scripts;
+    ScriptFixture fixture;
+    int count = 0;
+    fixture.core.setTextRequestHandler([&](const TextRequestOptions& options)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        if (++count == 1)
+        {
+            CHECK(options.scriptPath.ends_with("input.celx"));
+            CHECK(options.title == "Name");
+            CHECK(options.message == "Enter a name");
+            CHECK(options.placeholder == "Object");
+            CHECK(options.initial == "Bételgeuse");
+            request->response = std::string("");
+        }
+        else
+        {
+            request->response = TextRequestError::Cancelled;
+        }
+        return request;
+    });
+    fixture.core.runScript(fixture.write("input.celx", R"(
+        local done = false
+        local options = { title="Name", message="Enter a name", placeholder="Object", initial="Bételgeuse" }
+        assert(celestia:requesttext(options, function(text, reason)
+            assert(text == "" and reason == nil)
+            assert(celestia:requesttext({}, function(value, err)
+                assert(value == nil and err == "cancelled")
+                done = true
+            end))
+            celestia:settimescale(2)
+        end))
+        local ok, why = celestia:requesttext({}, function() error("unexpected callback") end)
+        assert(not ok and why == "busy")
+        while not done do wait(0) end
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 1);
+    fixture.tick();
+    CHECK(fixture.value() == 2);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(count == 2);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("CELX text requests validate options and distinguish unavailable frontends")
+{
+    ScriptFixture fixture;
+    fixture.core.runScript(fixture.write("input.celx", R"(
+        local callback = function() error("unexpected callback") end
+        for _, options in ipairs({{unknown=""}, {title=1}, {initial="\255"}, {message="a\0b"}}) do
+            assert(not pcall(celestia.requesttext, celestia, options, callback))
+        end
+        local ok, why = celestia:requesttext({}, callback)
+        assert(ok == false and why == "unsupported")
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("CELX text requests are refused only during synchronous hook initialization")
+{
+    ScriptFixture fixture;
+    int prompts = 0;
+    fixture.core.setTextRequestHandler([&](const celestia::scripts::TextRequestOptions&)
+    {
+        ++prompts;
+        return std::make_unique<FakeTextRequest>();
+    });
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    REQUIRE(state.loadScript(R"(
+        wait(0)
+        local ok, reason = celestia:requesttext({}, function() end)
+        assert(ok == false and reason == "failed")
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    CHECK(prompts == 0);
+    REQUIRE(luaL_dostring(state.getState(), "assert(celestia:requesttext({}, function() end))") == 0);
+    CHECK(prompts == 1);
+}
+
+TEST_CASE("CELX text requests share a slot across scripts and dismiss on replacement")
+{
+    using namespace celestia::scripts;
+    ScriptFixture fixture;
+    int count = 0;
+    fixture.core.setTextRequestHandler([&](const TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        if (++count == 2)
+            request->response = TextRequestError::Failed;
+        return request;
+    });
+    fixture.core.runScript(fixture.write("owner.celx", R"(
+        assert(celestia:requesttext({}, function() celestia:settimescale(99) end))
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.core.runScript(fixture.write("busy.celx", R"(
+        local ok, reason = celestia:requesttext({}, function() end)
+        assert(not ok and reason == "busy")
+        celestia:settimescale(2)
+    )"), CelestiaCore::ScriptRunMode::Concurrent);
+    fixture.tick();
+    CHECK(fixture.value() == 2);
+    CHECK(count == 1);
+    fixture.core.runScript(fixture.write("replacement.celx", R"(
+        assert(celestia:requesttext({}, function(value, reason)
+            assert(value == nil and reason == "failed")
+            celestia:settimescale(42)
+        end))
+        wait(1000)
+    )"), CelestiaCore::ScriptRunMode::Replace);
+    fixture.tick();
+    fixture.tick();
+    CHECK(count == 2);
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
 TEST_CASE("HTTP requires system access and a host-provided transport")
 {
     FakeHttpBackend backend;
@@ -1605,11 +1743,11 @@ TEST_CASE("A finalizer can reuse the callback slot of a refused HTTP request")
         state.resume();
         REQUIRE_SIZE(backend.requests, 8);
         backend.requests[0]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
-        state.processHttpResponses();
+        state.processAsyncCallbacks();
         CHECK(fixture.value() == 42);
         REQUIRE_SIZE(backend.requests, 9);
         backend.requests[8]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
-        state.processHttpResponses();
+        state.processAsyncCallbacks();
         CHECK(fixture.value() == 99);
         state.markCanceled();
         fixture.core.setHttpRequestHandler({});
@@ -1643,6 +1781,73 @@ TEST_CASE("HTTP callbacks may cancel queued responses and defer new requests to 
     fixture.tick();
     CHECK(fixture.value() == 42);
     CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP requests started by a CELX text callback wait until the next tick")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.setTextRequestHandler([](const celestia::scripts::TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        request->response = std::string("ready");
+        return request;
+    });
+    fixture.core.runScript(fixture.write("prompt.celx", R"(
+        celestia:requestsystemaccess()
+        assert(celestia:requesttext({}, function()
+            celestia:httprequest({url="https://example.com/"}, function()
+                celestia:settimescale(42)
+            end)
+        end))
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->polls == 0);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("A slow CELX text callback defers ready HTTP responses to the next tick")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.setTextRequestHandler([](const celestia::scripts::TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        request->response = std::string("ready");
+        return request;
+    });
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    lua_pushcfunction(state.getState(), [](lua_State*)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return 0;
+    });
+    lua_setglobal(state.getState(), "slowCallback");
+    REQUIRE(state.loadScript(R"(
+        assert(celestia:requesttext({}, slowCallback))
+        celestia:httprequest({url="https://example.com/"}, function()
+            celestia:settimescale(42)
+        end)
+        wait(1000)
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE_FALSE(state.tick(0.1));
+    REQUIRE_SIZE(backend.requests, 1);
+    state.processAsyncCallbacks();
+    CHECK(backend.requests[0]->polls == 0);
+    state.processAsyncCallbacks();
+    CHECK(fixture.value() == 42);
 }
 
 TEST_CASE("HTTP callback errors and timeouts do not prevent other responses")
@@ -2158,7 +2363,7 @@ TEST_CASE("HTTP response allocation failures deliver a terminal error and do not
     lua_getglobal(state.getState(), "largeCallbackRan");
     CHECK(lua_toboolean(state.getState(), -1));
     lua_pop(state.getState(), 1);
-    state.processHttpResponses();
+    state.processAsyncCallbacks();
     CHECK(fixture.value() == 42);
     CHECK(backend.requests[0]->destroyed);
     CHECK(backend.requests[1]->destroyed);
@@ -2191,8 +2396,8 @@ TEST_CASE("HTTP response construction survives a throwing Lua 5.3 finalizer")
     )") == 0);
     REQUIRE(state.createThread());
     REQUIRE(state.runHookInitialization());
-    state.processHttpResponses();
-    state.processHttpResponses();
+    state.processAsyncCallbacks();
+    state.processAsyncCallbacks();
     lua_getglobal(state.getState(), "completions");
     CHECK(lua_tointeger(state.getState(), -1) == 1);
     lua_pop(state.getState(), 1);

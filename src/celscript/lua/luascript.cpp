@@ -85,7 +85,7 @@ bool LuaScript::tick(double dt)
 
 void LuaScript::processAsyncCallbacks(const std::function<bool()>& running)
 {
-    m_celxScript->processHttpResponses(running);
+    m_celxScript->processAsyncCallbacks(running);
 }
 
 bool LuaScript::wantsKeyboard() const

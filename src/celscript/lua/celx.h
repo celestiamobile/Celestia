@@ -23,6 +23,7 @@
 
 #include <celephem/scriptobject.h>
 #include <celscript/common/httprequest.h>
+#include <celscript/common/textrequest.h>
 #include <celutil/timer.h>
 #include <celengine/observer.h>
 
@@ -60,7 +61,8 @@ public:
     bool createThread();
     int resume();
     bool tick(double);
-    void processHttpResponses(const std::function<bool()>& running = {});
+    void processAsyncCallbacks(const std::function<bool()>& running = {});
+    static void registerTextRequest(lua_State*);
     void cleanup();
     bool isAlive() const;
     bool timesliceExpired(lua_State*);
@@ -113,9 +115,17 @@ private:
     LuaOverlayClipStack* m_overlayClipStack{ nullptr };
     class Timeslice;
     int callWithTimeslice(int nargs, int nresults);
-    int callHttpResponseWithTimeslice(int results = 0);
+    int callAsyncWithTimeslice(int nargs, int results = 0);
     int callOverlayHook();
+    void closeAsyncRequests();
     void closeHttpRequests();
+    void processHttpResponses(const std::function<bool()>& running,
+                              std::chrono::steady_clock::time_point batchDeadline, int firstNewHttpId);
+    static int requestText(lua_State*);
+    void processTextResponse(const std::function<bool()>& running);
+    std::shared_ptr<celestia::scripts::TextRequest> m_textRequest;
+    std::optional<celestia::scripts::TextResponse> m_textResponse;
+    int m_textCallback{ LUA_NOREF };
     struct PendingHttpRequest
     {
         int id;
@@ -128,8 +138,9 @@ private:
     };
     std::vector<PendingHttpRequest> m_httpRequests;
     int m_nextHttpRequestId{ 1 };
-    bool m_httpRequestsClosed{ false };
-    bool m_processingHttpResponses{ false };
+    bool m_requestsClosed{ false };
+    bool m_initializingHook{ false };
+    bool m_processingCallbacks{ false };
     lua_State* state;
     std::string m_scriptPath;
     std::shared_ptr<celestia::ephem::ScriptedObjectVM> m_catalogContext;

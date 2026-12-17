@@ -95,6 +95,7 @@
 #include "qtsettimedialog.h"
 #include "qtsolarsystembrowser.h"
 #include "qtstarbrowser.h"
+#include "qttextrequest.h"
 #include "qttimetoolbar.h"
 #include "qttourguide.h"
 
@@ -313,6 +314,10 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     auto* progress = new AppProgressNotifier(this);
     alerter = new AppAlerter(this);
     m_appCore->setAlerter(alerter);
+    m_appCore->setTextRequestHandler([this](const scripts::TextRequestOptions& options)
+    {
+        return showTextRequest(this, options);
+    });
     m_appCore->setScriptSystemAccessHandler([](const std::string& scriptPath)
     {
         QMessageBox msgBox;

@@ -9,6 +9,8 @@ set(QT_NO_CREATE_VERSIONLESS_TARGETS ON)
 set(CELQT6_SOURCES
   qtappwin.cpp
   qtappwin.h
+  qttextrequest.cpp
+  qttextrequest.h
   qtbookmark.cpp
   qtbookmark.h
   qtcelestiaactions.cpp

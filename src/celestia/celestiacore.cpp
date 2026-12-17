@@ -4259,6 +4259,29 @@ CelestiaCore::createHttpRequest(const celestia::scripts::HttpRequestOptions &opt
     return handler ? (*handler)(options) : nullptr;
 }
 
+void
+CelestiaCore::setTextRequestHandler(celestia::scripts::TextRequestHandler handler)
+{
+    m_textRequestHandler = std::move(handler);
+}
+
+std::shared_ptr<celestia::scripts::TextRequest>
+CelestiaCore::createTextRequest(const celestia::scripts::TextRequestOptions& options, const char*& error)
+{
+    if (!m_textRequest.expired())
+        error = "busy";
+    else if (!m_textRequestHandler)
+        error = "unsupported";
+    else
+    {
+        std::shared_ptr<celestia::scripts::TextRequest> request = m_textRequestHandler(options);
+        m_textRequest = request;
+        error = request ? nullptr : "failed";
+        return request;
+    }
+    return nullptr;
+}
+
 celestia::LayoutDirection CelestiaCore::getLayoutDirection() const
 {
     return metrics.layoutDirection;

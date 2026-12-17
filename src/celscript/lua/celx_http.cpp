@@ -250,7 +250,7 @@ validateHttpRequest(const HttpRequestOptions &options)
 const char *
 LuaState::httpRequestAdmissionError() const
 {
-    if (m_canceled || m_httpRequestsClosed)
+    if (m_canceled || m_requestsClosed)
         return "HTTP requests are unavailable after script cleanup or cancellation";
     if (!hasSystemAccess())
         return "HTTP requests require celestia:requestsystemaccess()";
@@ -314,7 +314,6 @@ LuaState::cancelHttpRequest(int id)
 void
 LuaState::closeHttpRequests()
 {
-    m_httpRequestsClosed = true;
     auto pending = std::exchange(m_httpRequests, {});
     for (auto &item : pending)
     {
@@ -325,24 +324,21 @@ LuaState::closeHttpRequests()
 }
 
 void
-LuaState::processHttpResponses(const std::function<bool()> &running)
+LuaState::processHttpResponses(const std::function<bool()> &running,
+                               std::chrono::steady_clock::time_point batchDeadline, int firstNewHttpId)
 {
-    if (costate == nullptr || m_canceled || m_httpRequestsClosed || m_processingHttpResponses
-        || m_timesliceActive)
-        return;
-
     if (m_httpRequests.empty() || !lua_checkstack(state, 4))
         return;
-    m_processingHttpResponses = true;
-    // A slow callback may use its own timeslice; don't compound that stall
-    // by starting more callbacks on this VM in the same frame.
-    const auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
     std::array<int, MaxHttpRequests> ids;
-    const auto count = m_httpRequests.size();
-    for (std::size_t i = 0; i < count; ++i) ids[i] = m_httpRequests[i].id;
-    for (std::size_t i = 0; i < count && !m_httpRequestsClosed; ++i)
+    std::size_t count = 0;
+    for (const auto& pending : m_httpRequests)
     {
-        if (running && !running())
+        if (pending.id < firstNewHttpId)
+            ids[count++] = pending.id;
+    }
+    for (std::size_t i = 0; i < count && !m_requestsClosed; ++i)
+    {
+        if (std::chrono::steady_clock::now() >= batchDeadline || (running && !running()))
             break;
         auto findPending = [this, id = ids[i]]
         { return std::ranges::find(m_httpRequests, id, &PendingHttpRequest::id); };
@@ -389,7 +385,7 @@ LuaState::processHttpResponses(const std::function<bool()> &running)
         lua_rawget(state, LUA_REGISTRYINDEX);
         lua_pushlightuserdata(state, &*response);
         HttpDispatch dispatch(state, *response);
-        int status = callHttpResponseWithTimeslice(response->download ? 2 : 1);
+        int status = callAsyncWithTimeslice(1, response->download ? 2 : 1);
         // Response allocation can run finalizers. Commit to delivery only after
         // checking whether the request was canceled or the script was paused.
         it = findPending();
@@ -430,7 +426,7 @@ LuaState::processHttpResponses(const std::function<bool()> &running)
         lua_rawgeti(state, -1, callback);
         lua_remove(state, -2);
         lua_insert(state, -2);
-        status = callHttpResponseWithTimeslice();
+        status = callAsyncWithTimeslice(1);
         if (status != 0)
         {
             if (lua_type(state, -1) == LUA_TNUMBER)
@@ -445,10 +441,7 @@ LuaState::processHttpResponses(const std::function<bool()> &running)
         }
         releaseHttpCallback(state, callback);
         lua_settop(state, top);
-        if (std::chrono::steady_clock::now() >= batchDeadline)
-            break;
     }
-    m_processingHttpResponses = false;
 }
 
 namespace

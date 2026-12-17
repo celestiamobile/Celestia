@@ -53,6 +53,7 @@
 #include <celscript/lua/luascript.h>
 #endif
 #include <celscript/common/httprequest.h>
+#include <celscript/common/textrequest.h>
 #include <celscript/common/script.h>
 #include <celscript/common/scriptrunner.h>
 #include <celscript/legacy/legacyscript.h>
@@ -486,6 +487,10 @@ public:
     void setScriptSystemAccessHandler(const std::optional<ScriptSystemAccessHandler>&);
     std::optional<ScriptSystemAccessHandler> getScriptSystemAccessHandler() const;
 
+    void setTextRequestHandler(celestia::scripts::TextRequestHandler);
+    std::shared_ptr<celestia::scripts::TextRequest>
+    createTextRequest(const celestia::scripts::TextRequestOptions&, const char*& error);
+
     void setHttpRequestHandler(celestia::scripts::HttpRequestHandler);
     std::unique_ptr<celestia::scripts::HttpRequest>
     createHttpRequest(const celestia::scripts::HttpRequestOptions &) const;
@@ -602,6 +607,8 @@ private:
     ContextMenuHandler* contextMenuHandler{ nullptr };
     std::optional<ScriptSystemAccessHandler> scriptSystemAccessHandler{ std::nullopt };
     std::shared_ptr<celestia::scripts::HttpRequestHandler> m_httpRequestHandler;
+    celestia::scripts::TextRequestHandler m_textRequestHandler;
+    std::weak_ptr<celestia::scripts::TextRequest> m_textRequest;
 
     std::string startURL;
 
