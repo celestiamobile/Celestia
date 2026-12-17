@@ -171,16 +171,16 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     glClear(GL_DEPTH_BUFFER_BIT);
 
     prog->use();
-    Shadow_RenderContext rc(renderer, *prog);
 
     // Enable poligon offset to decrease "shadow acne"
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(.001f, .001f);
 
-    const float radius = geometry->boundingRadius();
+    const float radius = geometry->poseRadius(tsec);
     Eigen::Matrix4f projMat = math::Ortho(-radius, radius, -radius, radius, -radius, radius);
     Eigen::Matrix4f modelViewMat = directionalLightMatrix(ls.lights[lightIndex].direction_obj);
     *lightMatrix = projMat * modelViewMat;
+    Shadow_RenderContext rc(renderer, *prog, *lightMatrix);
     prog->setMVPMatrices(projMat, modelViewMat);
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
 

@@ -305,6 +305,15 @@ Model::usesTextureType(TextureSemantic t) const
 void
 Model::sortMeshes()
 {
+    // Animated primitives are already partitioned at import. Reordering or
+    // merging them would break the mesh-to-node mapping.
+    if (animation)
+    {
+        for (auto& mesh : meshes)
+            mesh.rebuildIndexMetadata();
+        return;
+    }
+
     // Sort submeshes by material; if materials have been uniquified,
     // then the submeshes will be ordered so that opaque ones are first.
     for (auto& mesh : meshes)
@@ -320,24 +329,15 @@ Model::sortMeshes()
               });
 
     std::vector<Mesh> newMeshes;
-    for (const auto &mesh : meshes)
+    for (auto &mesh : meshes)
     {
         if (mesh.getGroupCount() == 0)
             continue;
 
-        if (newMeshes.empty())
-        {
-            newMeshes.push_back(mesh.clone());
-            continue;
-        }
-
-        auto &p = newMeshes.back();
-        if (!p.canMerge(mesh, materials))
-        {
-            newMeshes.push_back(mesh.clone());
-            continue;
-        }
-        p.merge(mesh);
+        if (!newMeshes.empty() && newMeshes.back().canMerge(mesh, materials))
+            newMeshes.back().merge(mesh);
+        else
+            newMeshes.push_back(std::move(mesh));
     }
     GetLogger()->info("Merged similar meshes: {} -> {}.\n", meshes.size(), newMeshes.size());
 

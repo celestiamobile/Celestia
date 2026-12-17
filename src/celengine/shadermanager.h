@@ -218,6 +218,7 @@ struct ShaderProperties
     bool separateRayleighMieScaleHeights{ false };
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
+    bool animatedMesh{ false };
 };
 
 template<>
@@ -412,6 +413,8 @@ public:
     Mat4ShaderParameter ModelViewMatrix;
     Mat4ShaderParameter ProjectionMatrix;
     Mat4ShaderParameter MVPMatrix;
+    Mat4ShaderParameter nodeTransform;
+    Mat3ShaderParameter nodeNormalMatrix;
 
     int attribIndex(const char*) const;
 

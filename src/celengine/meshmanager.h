@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -37,12 +39,22 @@ enum class GeometryHandle : std::uint32_t
     Empty = Invalid - UINT32_C(1),
 };
 
+struct MeshAnimation
+{
+    std::string clip;
+    double epoch{ 0.0 }; // Seconds since J2000
+    double rate{ 1.0 };
+    bool loop{ false };
+    bool operator==(const MeshAnimation&) const = default;
+};
+
 struct GeometryInfo
 {
     std::filesystem::path path;
     std::filesystem::path directory;
     Eigen::Vector3f center{ Eigen::Vector3f::Zero() };
     bool isNormalized{ true };
+    std::optional<MeshAnimation> animation;
 };
 
 class GeometryPaths : private util::NoCopy
@@ -51,8 +63,14 @@ public:
     GeometryHandle getHandle(const std::filesystem::path& filename,
                              const std::filesystem::path& directory,
                              const Eigen::Vector3f& center = Eigen::Vector3f::Zero(),
-                             bool isNormalized = true);
+                             bool isNormalized = true,
+                             const std::optional<MeshAnimation>& animation = std::nullopt);
     bool getInfo(GeometryHandle, GeometryInfo&) const;
+    bool isAnimated(GeometryHandle handle) const
+    {
+        auto index = static_cast<std::size_t>(handle);
+        return index < m_info.size() && m_info[index].animation.has_value();
+    }
 
 private:
     enum class PathIndex : std::uint32_t
@@ -69,6 +87,7 @@ private:
         PathIndex directoryPathIndex;
         Eigen::Vector3f center;
         bool isNormalized;
+        std::optional<MeshAnimation> animation;
     };
 
     struct Key
@@ -78,6 +97,7 @@ private:
         PathIndex pathIndex;
         Eigen::Vector3f center;
         bool isNormalized;
+        std::optional<MeshAnimation> animation;
     };
 
     struct KeyHash
@@ -116,6 +136,10 @@ public:
     // flight (callers skip the body's mesh that frame). GeometryHandle::Empty
     // always returns the EmptyGeometry sentinel.
     const Geometry* find(GeometryHandle);
+    const Geometry* findLoaded(GeometryHandle) const;
+    bool isLoading(GeometryHandle) const;
+    std::uint64_t completionRevision() const noexcept;
+    bool isAnimated(GeometryHandle handle) const { return m_geometryPaths->isAnimated(handle); }
 
 private:
     std::shared_ptr<const GeometryPaths> m_geometryPaths;

@@ -93,6 +93,7 @@ Body::setDefaultProperties()
     internalHeatFlux = 0.0f;
     geometryOrientation = Eigen::Quaternionf::Identity();
     geometry = engine::GeometryHandle::Invalid;
+    animationRadius = 0.0f;
     surface = Surface(Color::White);
     auto manager = GetBodyFeaturesManager();
     manager->setAtmosphere(this, nullptr);
@@ -291,6 +292,12 @@ Body::getRotationModel(double tdb) const
 float
 Body::getBoundingRadius() const
 {
+    return std::max(getRestBoundingRadius(), getAnimationRadius());
+}
+
+float
+Body::getRestBoundingRadius() const
+{
     if (geometry == engine::GeometryHandle::Invalid)
         return radius;
 
@@ -468,6 +475,8 @@ Body::setSemiAxes(const Eigen::Vector3f& _semiAxes)
     // Radius will always be the largest of the three semi axes
     radius = semiAxes.maxCoeff();
     recomputeCullingRadius();
+    if (animationRadius > 0.0f)
+        markChanged();
 }
 
 /*! Retrieve the body's semiaxes
@@ -536,6 +545,24 @@ void
 Body::setGeometry(engine::GeometryHandle _geometry)
 {
     geometry = _geometry;
+    setAnimationRadius(0.0f, false);
+}
+
+float
+Body::getAnimationRadius() const
+{
+    return animationRadius * (animationNormalized ? radius : std::abs(geometryScale));
+}
+
+void
+Body::setAnimationRadius(float r, bool normalized)
+{
+    if (animationRadius == r && animationNormalized == normalized)
+        return;
+    animationRadius = r;
+    animationNormalized = normalized;
+    recomputeCullingRadius();
+    markChanged();
 }
 
 /*! Set the scale factor for geometry; this is only used with unnormalized meshes.
@@ -545,6 +572,11 @@ void
 Body::setGeometryScale(float scale)
 {
     geometryScale = scale;
+    if (animationRadius > 0.0f && !animationNormalized)
+    {
+        recomputeCullingRadius();
+        markChanged();
+    }
 }
 
 PlanetarySystem*

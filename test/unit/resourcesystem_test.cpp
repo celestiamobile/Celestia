@@ -266,13 +266,21 @@ TEST_CASE("AsyncResourceCache loads asynchronously and serves via find()")
     AsyncResourceCache<TestTraits> cache(sys, TestTraits{ state });
 
     sys.beginFrame();
+    CHECK(cache.findLoaded(TestHandle::A) == nullptr);
+    CHECK(cache.size() == 0);
     auto* first = cache.find(TestHandle::A);
     CHECK(first == &placeholder); // placeholder while loading
+    CHECK(cache.findLoaded(TestHandle::A) == nullptr);
+    auto revision = cache.completionRevision();
+    CHECK(cache.find(TestHandle::A) == &placeholder);
+    CHECK(cache.completionRevision() == revision);
 
     runFrame(sys, cache, 1);
+    CHECK(cache.completionRevision() != revision);
 
     auto* loaded = cache.find(TestHandle::A);
     REQUIRE(loaded != nullptr);
+    CHECK(cache.findLoaded(TestHandle::A) == loaded);
     CHECK(loaded != &placeholder);
     CHECK(loaded->value == 42);
     CHECK(loaded->bytes == state->bytesPerResource);
@@ -305,7 +313,9 @@ TEST_CASE("AsyncResourceCache reports Failed for missing info / failed decode")
     CHECK(cache.find(TestHandle::B) == nullptr); // no placeholder configured
 
     // Decode is scheduled for B; wait for the ready queue then drain.
+    auto revision = cache.completionRevision();
     runFrame(sys, cache, 1);
+    CHECK(cache.completionRevision() != revision);
 
     // Both A and B should be Failed; another find() should observe that
     // (still returns nullptr placeholder, doesn't crash, doesn't reschedule

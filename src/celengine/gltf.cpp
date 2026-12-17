@@ -1,5 +1,4 @@
-// Static glTF 2.0 scenes. Bake node transforms once on the geometry worker,
-// so picking, shadows and rendering all use the same model-space vertices.
+// Bake static glTF scenes on the geometry worker; animated meshes stay in node space.
 
 #include "gltf.h"
 
@@ -21,6 +20,7 @@
 #include <celutil/filetype.h>
 #include <celutil/logger.h>
 #include "gltfaccessor.h"
+#include "gltfanimation.h"
 #include "meshmanager.h"
 #include "texmanager.h"
 
@@ -312,13 +312,15 @@ void composeTranslation(const Eigen::Affine3d& step, Eigen::Vector3d& translatio
 struct SceneBounds
 {
     Eigen::AlignedBox3d box;
+    Eigen::AlignedBox3d folded;
     Eigen::Vector3d origin = Eigen::Vector3d::Zero();
     Eigen::Vector3d residual = Eigen::Vector3d::Zero();
     bool normalize;
 };
 
 bool preparePrimitive(Primitive& item, const Eigen::Matrix3d& errorScale,
-                      const Eigen::Vector3d& residual, SceneBounds& scene)
+                      const Eigen::Vector3d& residual, SceneBounds& scene, bool animated,
+                      const Eigen::Affine3d* unfolded)
 {
     const auto& prim = item.source;
     const bool strip = prim.type == cgltf_primitive_type_triangle_strip;
@@ -356,7 +358,8 @@ bool preparePrimitive(Primitive& item, const Eigen::Matrix3d& errorScale,
         return false;
     item.indices.reserve(triangles * 3);
     const auto linear = item.transform.linear();
-    const bool mirrored = !item.flattened && linear.determinant() < 0;
+    const bool mirrored = !animated && !item.flattened && linear.determinant() < 0;
+    bool anchored = false;
     for (std::size_t i = 0; i < triangles; ++i)
     {
         std::array<cmod::Index32, 3> face;
@@ -382,12 +385,23 @@ bool preparePrimitive(Primitive& item, const Eigen::Matrix3d& errorScale,
         if (item.flattened)
             areaScale += (errorScale * u.cwiseAbs()).norm() * b.norm()
                        + (errorScale * v.cwiseAbs()).norm() * a.norm();
-        if (a.cross(b).norm() <= 8 * std::numeric_limits<double>::epsilon() * areaScale)
+        bool visibleAtRest = a.cross(b).norm() > 8 * std::numeric_limits<double>::epsilon() * areaScale;
+        // A folded face can open later. Keep it in node space, but don't size the model with it.
+        if (!visibleAtRest && (!unfolded || u.cross(v).isZero(0.0)))
             continue;
         if (mirrored != (strip && i % 2 != 0))
             std::swap(face[1], face[2]);
-        if (item.indices.empty())
+        item.indices.insert(item.indices.end(), face.begin(), face.end());
+        if (!visibleAtRest)
         {
+            if (scene.normalize && scene.box.isEmpty())
+                for (const auto& p : triangle)
+                    scene.folded.extend(*unfolded * p);
+            continue;
+        }
+        if (!anchored)
+        {
+            anchored = true;
             // Anchor on geometry, not a potentially distant node pivot.
             item.anchor = triangle[0];
             Eigen::Vector3d point = item.anchor;
@@ -401,9 +415,14 @@ bool preparePrimitive(Primitive& item, const Eigen::Matrix3d& errorScale,
             }
             item.transform.translation() = (point - scene.origin) + (error - scene.residual);
         }
-        item.indices.insert(item.indices.end(), face.begin(), face.end());
         for (const auto& p : triangle)
             scene.box.extend(item.transform * (p - item.anchor));
+    }
+    if (animated)
+    {
+        item.transform.setIdentity();
+        item.anchor.setZero();
+        item.flattened = false;
     }
     return true;
 }
@@ -603,8 +622,15 @@ LoadGltf(const GeometryInfo& info, TexturePaths& paths)
             return fail("invalid material parameter");
 
     std::vector<Eigen::Affine3d> transforms;
-    if (!readGltfTransforms(*data, transforms))
+    if (!info.animation && !readGltfTransforms(*data, transforms))
         return fail("invalid node transforms");
+    std::shared_ptr<cmod::Animation> animation;
+    if (info.animation)
+    {
+        animation = readGltfAnimation(*data, info, transforms);
+        if (!animation)
+            return fail("missing, invalid or unsupported animation clip");
+    }
     std::vector<Primitive> primitives;
     const auto* scene = data->scene ? data->scene : data->scenes;
     std::unordered_set<const cgltf_node*> roots;
@@ -637,6 +663,8 @@ LoadGltf(const GeometryInfo& info, TexturePaths& paths)
         Eigen::Vector3d residual = Eigen::Vector3d::Zero();
         Eigen::Matrix3d errorScale = Eigen::Matrix3d::Zero();
         bool flattened = false;
+        bool changesShape = false;
+        Eigen::Affine3d unfolded = Eigen::Affine3d::Identity();
         for (auto* current = node; current; current = current->parent)
         {
             const auto& step = transforms[current - data->nodes];
@@ -647,6 +675,24 @@ LoadGltf(const GeometryInfo& info, TexturePaths& paths)
             errorScale = linear.cwiseAbs() * (errorScale + transform.linear().cwiseAbs());
             composeTranslation(step, translation, residual);
             transform.linear() = linear * transform.linear();
+            if (animation)
+            {
+                const auto& joint = animation->nodes[current - data->nodes];
+                const auto& tracks = joint.tracks;
+                if (!tracks[cmod::Animation::Scale] && linear.isZero(0.0))
+                {
+                    // No ancestor can unfold a permanently zero-scaled part.
+                    changesShape = false;
+                    break;
+                }
+                changesShape |= tracks[cmod::Animation::Rotation] || tracks[cmod::Animation::Scale];
+                // Preserve ancestor transforms, including unit conversions, when unfolding a hidden mesh.
+                auto reference = step;
+                if (tracks[cmod::Animation::Scale])
+                    reference.linear() = joint.rotation.toRotationMatrix() *
+                        (joint.scale.array() == 0.0).select(1.0, joint.scale).matrix().asDiagonal();
+                unfolded = reference * unfolded;
+            }
         }
         transform.translation() = translation;
         if (!transform.matrix().allFinite())
@@ -655,13 +701,21 @@ LoadGltf(const GeometryInfo& info, TexturePaths& paths)
         for (std::size_t j = 0; j < node->mesh->primitives_count; ++j)
         {
             Primitive item{ node->mesh->primitives[j], transform, flattened, {} };
-            if (!preparePrimitive(item, errorScale, residual, bounds))
+            if (!preparePrimitive(item, errorScale, residual, bounds, animation != nullptr,
+                                  changesShape ? &unfolded : nullptr))
                 return fail("invalid or unsupported triangle primitive");
             if (!item.indices.empty())
+            {
+                if (animation)
+                    animation->meshNodes.push_back(i);
                 primitives.push_back(std::move(item));
+            }
         }
     }
-    if (bounds.box.isEmpty() || !bounds.box.sizes().allFinite() || bounds.box.sizes().maxCoeff() <= 0)
+    // Only use the unfolded hierarchy if the entire rest pose is hidden.
+    if (bounds.box.isEmpty() && info.isNormalized)
+        bounds.box = bounds.folded;
+    if (primitives.empty() || (bounds.box.isEmpty() && info.isNormalized))
         return fail("empty or degenerate scene");
 
     // Match Model::normalize, but narrow positions only after centering the entire scene.
@@ -670,15 +724,42 @@ LoadGltf(const GeometryInfo& info, TexturePaths& paths)
     double scale = 1.0;
     if (info.isNormalized)
     {
+        if (!bounds.box.sizes().allFinite() || bounds.box.sizes().maxCoeff() <= 0)
+            return fail("invalid scene extent");
         offset = -bounds.box.center() - offset;
         scale = 2.0 / bounds.box.sizes().maxCoeff();
         model->markNormalized();
     }
     Images images{ path, *data, paths, std::vector<Images::Embedded>(data->images_count) };
     std::vector<cmod::Index32> remap;
-    for (auto& item : primitives)
-        if (!appendPrimitive(*model, item, images, offset, scale, remap))
+    std::vector<std::size_t> order;
+    if (animation)
+    {
+        animation->origin = bounds.origin;
+        animation->scale = scale;
+        animation->offset = offset - bounds.residual;
+        offset.setZero();
+        scale = 1.0;
+        order.resize(primitives.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_partition(order.begin(), order.end(), [&](std::size_t i)
+        {
+            const auto* material = primitives[i].source.material;
+            return !material || material->alpha_mode != cgltf_alpha_mode_blend;
+        });
+    }
+    for (std::size_t i = 0; i < primitives.size(); ++i)
+        if (!appendPrimitive(*model, primitives[animation ? order[i] : i], images, offset, scale, remap))
             return fail("invalid vertex attributes or material");
+    if (animation)
+    {
+        for (auto& index : order)
+            index = animation->meshNodes[index];
+        animation->meshNodes = std::move(order);
+        if (!animation->prepareMeshes(*model))
+            return fail("invalid animation bounds");
+        model->animation = std::move(animation);
+    }
     for (const auto& image : images.embedded)
         if (image.bytes)
             model->retainImage(image.bytes);

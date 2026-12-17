@@ -22,6 +22,7 @@
 
 namespace cmod
 {
+struct Animation;
 
 /*!
  * Model is the standard geometry object in Celestia.  A Model
@@ -36,6 +37,7 @@ class Model
 {
 public:
     Model();
+    std::shared_ptr<const Animation> animation;
 
     const Material* getMaterial(unsigned int index) const;
     bool setMaterial(unsigned int index, const Material& material);

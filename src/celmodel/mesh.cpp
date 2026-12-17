@@ -393,7 +393,8 @@ Mesh::rebuildIndexMetadata()
 }
 
 bool
-Mesh::pick(const Eigen::Vector3d& rayOrigin, const Eigen::Vector3d& rayDirection, PickResult* result) const
+Mesh::pick(const Eigen::Vector3d& rayOrigin, const Eigen::Vector3d& rayDirection, PickResult* result,
+           const Eigen::Affine3d* transform) const
 {
     double maxDistance = 1.0e30;
     double closest = maxDistance;
@@ -446,6 +447,12 @@ Mesh::pick(const Eigen::Vector3d& rayOrigin, const Eigen::Vector3d& rayDirection
                 Eigen::Vector3d v1 = Eigen::Map<Eigen::Vector3f>(fv).cast<double>();
                 std::memcpy(fv, vdata + i2 * stride + posOffset, sizeof(float) * 3);
                 Eigen::Vector3d v2 = Eigen::Map<Eigen::Vector3f>(fv).cast<double>();
+                if (transform)
+                {
+                    v0 = *transform * v0;
+                    v1 = *transform * v1;
+                    v2 = *transform * v2;
+                }
 
                 // Compute the edge vectors e0 and e1, and the normal n
                 Eigen::Vector3d e0 = v1 - v0;
@@ -641,7 +648,6 @@ Mesh::merge(const Mesh &other)
     auto &ti = groups.front().indices;
     const auto &oi = other.groups.front().indices;
 
-    ti.reserve(ti.size() + oi.size());
     for (auto i : oi)
         ti.push_back(i + nVertices);
 

@@ -7,7 +7,8 @@
   "scenes": [
     {
       "nodes": [
-        0
+        0,
+        4
       ]
     }
   ],
@@ -65,6 +66,12 @@
         0.7071067811865475,
         0.7071067811865476
       ]
+    },
+    {
+      "name": "Hidden spare",
+      "mesh": 0,
+      "translation": [10000, 0, 0],
+      "scale": [0, 0, 0]
     }
   ],
   "meshes": [
@@ -161,6 +168,10 @@
         }
       ],
       "channels": [
+        {
+          "sampler": 0,
+          "target": { "path": "rotation" }
+        },
         {
           "sampler": 0,
           "target": {

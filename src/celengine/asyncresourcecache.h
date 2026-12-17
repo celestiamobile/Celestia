@@ -107,11 +107,19 @@ public:
         return m_traits.placeholder();
     }
 
+    const GpuResource* findLoaded(Handle handle) const
+    {
+        auto it = m_entries.find(handle);
+        return it == m_entries.end() ? nullptr : it->second.gpu.get();
+    }
+
     bool isLoading(Handle handle) const
     {
         auto it = m_entries.find(handle);
         return it != m_entries.end() && it->second.state == ResourceState::Queued;
     }
+
+    std::uint64_t completionRevision() const noexcept { return m_completionRevision; }
 
     void pin(Handle handle)
     {
@@ -155,6 +163,7 @@ public:
             }
 
             Entry& e = it->second;
+            ++m_completionRevision;
             if (!item.cpu.has_value())
             {
                 e.state = ResourceState::Failed;
@@ -203,6 +212,7 @@ public:
         // Invalidate in-flight decodes so their results are dropped rather
         // than uploaded against a re-queued entry.
         ++m_generation;
+        ++m_completionRevision;
     }
 
     // Diagnostic helpers — render thread only.
@@ -264,6 +274,7 @@ private:
     Traits                           m_traits;
     std::unordered_map<Handle, Entry> m_entries;
     std::uint64_t                     m_generation{ 0 };
+    std::uint64_t                     m_completionRevision{ 0 };
 
     mutable std::mutex      m_readyMutex;
     std::deque<ReadyItem>   m_ready;

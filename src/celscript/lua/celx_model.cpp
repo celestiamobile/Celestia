@@ -12,11 +12,15 @@
 #include "celx_model.h"
 
 #include <cmath>
+#include <cstring>
 #include <limits>
+#include <optional>
 
 #include <fmt/format.h>
 
+#include <celastro/date.h>
 #include <celengine/meshmanager.h>
+#include <celengine/simulation.h>
 #include <celestia/celestiacore.h>
 #include <celutil/fsutils.h>
 #include "celx.h"
@@ -183,6 +187,96 @@ int model_getradius(lua_State* l)
     return 1;
 }
 
+double animationClock(CelxLua& celx)
+{
+    auto* simulation = celx.appCore(AllErrors)->getSimulation();
+    if (!simulation)
+        celx.doError("Model playback requires an initialized simulation");
+    return celestia::astro::daysToSecs(simulation->getTime() - celestia::astro::J2000);
+}
+
+using Playback = Renderer::DynamicModel::Playback;
+
+Playback& getPlayback(CelxLua& celx)
+{
+    auto* id = static_cast<Renderer::DynamicModelId*>(celx.checkUserData(1, Celx_Model));
+    auto* model = id ? getModel(celx, *id) : nullptr;
+    if (!model || !model->playback)
+        celx.doError("Expected a live model loaded with animation");
+    auto& playback = *model->playback;
+    if (!playback.duration)
+    {
+        auto* manager = celx.appCore(AllErrors)->getRenderer()->getGeometryManager();
+        if (manager && !playback.resolve(*manager->geometryManager(), model->geometry))
+            celx.doError("Could not load model animation");
+    }
+    return playback;
+}
+
+int model_getanimationtime(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "No arguments expected for model:getanimationtime()");
+    auto& playback = getPlayback(celx);
+    if (!playback.duration)
+    {
+        lua_pushnil(l);
+        return 1;
+    }
+    return celx.push(playback.time(animationClock(celx)));
+}
+
+int model_getanimationduration(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "No arguments expected for model:getanimationduration()");
+    const auto& playback = getPlayback(celx);
+    if (playback.duration)
+        return celx.push(*playback.duration);
+    lua_pushnil(l);
+    return 1;
+}
+
+int model_setanimationtime(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(2, 2, "Expected seconds for model:setanimationtime()");
+    const double seconds = celx.safeGetNumber(2, AllErrors, "Expected animation time in seconds");
+    if (!std::isfinite(seconds) || seconds < 0.0)
+        return luaL_error(l, "Animation time must be finite and nonnegative");
+    getPlayback(celx).change(Playback::Control::Seek, animationClock(celx), seconds);
+    return 0;
+}
+
+int model_setanimationpaused(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(2, 2, "Expected a boolean for model:setanimationpaused()");
+    bool paused = celx.safeGetBoolean(2, AllErrors, "Expected a boolean pause state");
+    getPlayback(celx).change(Playback::Control::Pause, animationClock(celx), paused);
+    return 0;
+}
+
+int model_setanimationrate(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(2, 2, "Expected a number for model:setanimationrate()");
+    double rate = celx.safeGetNumber(2, AllErrors, "Expected a numeric animation rate");
+    if (!std::isfinite(rate) || rate == 0.0)
+        return luaL_error(l, "Animation rate must be finite and nonzero");
+    getPlayback(celx).change(Playback::Control::Rate, animationClock(celx), rate);
+    return 0;
+}
+
+int model_setanimationloop(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(2, 2, "Expected a boolean for model:setanimationloop()");
+    bool loop = celx.safeGetBoolean(2, AllErrors, "Expected a boolean loop state");
+    getPlayback(celx).change(Playback::Control::Loop, animationClock(celx), loop);
+    return 0;
+}
+
 int model_setvisible(lua_State* l)
 {
     CelxLua celx(l);
@@ -338,6 +432,10 @@ int celestia_loadmodel(lua_State* l)
     float radius = 1.0f;
     bool normalized = true;
     bool visible = true;
+    const char* clip = nullptr;
+    double epoch = 0.0;
+    double rate = 1.0;
+    bool loop = false;
 
     if (optionsIndex != 0)
     {
@@ -386,6 +484,39 @@ int celestia_loadmodel(lua_State* l)
             visible = lua_toboolean(l, -1) != 0;
         }
         lua_pop(l, 1);
+
+        lua_getfield(l, optionsIndex, "animation");
+        if (!lua_isnil(l, -1))
+        {
+            if (!lua_istable(l, -1))
+                return luaL_error(l, "options.animation must be a table");
+            lua_getfield(l, -1, "epoch");
+            if (!lua_isnil(l, -1) && !lua_isnumber(l, -1))
+                return luaL_error(l, "animation.epoch must be a Julian date");
+            epoch = lua_isnil(l, -1) ? animationClock(celx)
+                                     : celestia::astro::daysToSecs(lua_tonumber(l, -1) - celestia::astro::J2000);
+            if (!std::isfinite(epoch))
+                return luaL_error(l, "animation.epoch must be finite");
+            lua_pop(l, 1);
+            lua_getfield(l, -1, "rate");
+            if (!lua_isnil(l, -1))
+                rate = lua_tonumber(l, -1);
+            if (rate == 0.0 || !std::isfinite(rate))
+                return luaL_error(l, "animation.rate must be a nonzero finite number");
+            lua_pop(l, 1);
+            lua_getfield(l, -1, "loop");
+            if (!lua_isnil(l, -1) && !lua_isboolean(l, -1))
+                return luaL_error(l, "animation.loop must be a boolean");
+            loop = lua_toboolean(l, -1) != 0;
+            lua_pop(l, 1);
+            lua_getfield(l, -1, "clip");
+            if (!lua_isnil(l, -1) && lua_type(l, -1) != LUA_TSTRING)
+                return luaL_error(l, "animation.clip must be a string");
+            std::size_t length = 0;
+            clip = lua_isnil(l, -1) ? "" : lua_tolstring(l, -1, &length);
+            if (std::memchr(clip, '\0', length))
+                return luaL_error(l, "animation.clip cannot contain a null character");
+        }
     }
 
     celestia::engine::GeometryHandle handle = celestia::engine::GeometryHandle::Invalid;
@@ -407,7 +538,10 @@ int celestia_loadmodel(lua_State* l)
                 dirPath = dirPath.empty() ? std::move(scriptDir) : (scriptDir / dirPath);
             }
         }
-        handle = appCore->getGeometryPaths()->getHandle(*filePath, dirPath, Eigen::Vector3f::Zero(), normalized);
+        std::optional<celestia::engine::MeshAnimation> animation;
+        if (clip)
+            animation.emplace(clip, 0.0, 1.0, false);
+        handle = appCore->getGeometryPaths()->getHandle(*filePath, dirPath, Eigen::Vector3f::Zero(), normalized, animation);
     }
     if (handle == celestia::engine::GeometryHandle::Invalid || handle == celestia::engine::GeometryHandle::Empty)
     {
@@ -419,6 +553,8 @@ int celestia_loadmodel(lua_State* l)
     model.geometry = handle;
     model.radius = radius;
     model.visible = visible;
+    if (clip)
+        model.playback.emplace(epoch, rate, loop);
 
     return model_new(l, *appCore->getRenderer(), model);
 }
@@ -437,6 +573,12 @@ void CreateModelMetaTable(lua_State* l)
     celx.registerMethod("getorientation", model_getorientation);
     celx.registerMethod("setradius", model_setradius);
     celx.registerMethod("getradius", model_getradius);
+    celx.registerMethod("setanimationtime", model_setanimationtime);
+    celx.registerMethod("getanimationtime", model_getanimationtime);
+    celx.registerMethod("getanimationduration", model_getanimationduration);
+    celx.registerMethod("setanimationpaused", model_setanimationpaused);
+    celx.registerMethod("setanimationrate", model_setanimationrate);
+    celx.registerMethod("setanimationloop", model_setanimationloop);
     celx.registerMethod("setvisible", model_setvisible);
     celx.registerMethod("visible", model_visible);
     celx.registerMethod("destroy", model_destroy);
