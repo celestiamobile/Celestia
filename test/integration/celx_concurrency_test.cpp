@@ -7,9 +7,13 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <celastro/date.h>
 #include <celestia/celestiacore.h>
 #include <celestia/configfile.h>
+#include <celengine/geometrytraits.h>
+#include <celengine/meshmanager.h>
 #include <celengine/texmanager.h>
+#include <celmodel/model.h>
 #include <celephem/scriptobject.h>
 #include <celscript/common/httpdownload.h>
 #include <celutil/flag.h>
@@ -2477,11 +2481,259 @@ TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX
     CHECK(fixture.core.getRenderer()->getDynamicModel(3) == nullptr);
 }
 
+TEST_CASE("CELX loadmodel selects glTF playback independently of the static model")
+{
+    ScriptFixture fixture;
+    auto models = fixture.directory / "models";
+    REQUIRE(std::filesystem::create_directories(models));
+    std::filesystem::copy_file("gltf/cubesat.gltf", models / "cubesat.gltf");
+    std::filesystem::copy_file("gltf/cubesat.bin", models / "cubesat.bin");
+    const double now = celestia::astro::daysToSecs(fixture.core.getSimulation()->getTime() - celestia::astro::J2000);
+    fixture.core.runScript(fixture.write("animate.celx", R"(
+        local function load(animation)
+            return celestia:loadmodel("cubesat.gltf", { animation = animation })
+        end
+        assert(not pcall(load, true))
+        assert(not pcall(load, { rate = 0 }))
+        assert(not pcall(load, { loop = 1 }))
+        assert(not pcall(load, { clip = false }))
+        assert(not pcall(load, { clip = "deploy\0other" }))
+        assert(not pcall(load, { epoch = math.huge }))
+        local still = assert(load(nil))
+        local moving = assert(load({ clip = "deploy", epoch = 2451545.5, rate = 2, loop = true }))
+        local other = assert(load({ clip = "deploy", epoch = 2451545.5, loop = true }))
+        local replay = assert(load({ clip = "deploy", epoch = 2451545.5, loop = false }))
+        assert(not pcall(still.setanimationtime, still, 1))
+        assert(not pcall(moving.setanimationtime, moving, -1))
+        assert(not pcall(moving.setanimationtime, moving, math.huge))
+        moving:setanimationtime(3.5)
+        replay:setanimationtime(5)
+        replay:setanimationtime(0)
+        assert(moving:getanimationduration() == nil)
+        assert(moving:getanimationtime() == nil)
+        assert(not pcall(moving.setanimationrate, moving, 0))
+        assert(not pcall(moving.setanimationrate, moving, -math.huge))
+        assert(not pcall(moving.setanimationpaused, moving, 1))
+        assert(not pcall(moving.setanimationloop, moving, "yes"))
+        wait(0)
+        assert(moving:getanimationduration() == 10)
+        moving:setanimationtime(12)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationloop(false)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationpaused(true)
+        moving:setanimationrate(-2)
+        wait(0)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationpaused(false)
+        wait(0)
+        assert(math.abs(moving:getanimationtime() - 1.8) < 0.001)
+        moving:setanimationtime(12)
+        assert(moving:getanimationtime() == 10)
+        moving:setanimationrate(-1)
+        moving:setanimationloop(true)
+        moving:setanimationtime(0)
+        wait(0)
+        assert(math.abs(moving:getanimationtime() - 9.9) < 0.001)
+        moving:setanimationpaused(true)
+        moving:setanimationtime(4)
+        moving:setanimationpaused(true)
+        wait(0)
+        assert(moving:getanimationtime() == 4)
+        moving:destroy()
+        assert(not pcall(moving.getanimationduration, moving))
+        assert(not pcall(moving.setanimationloop, moving, true))
+        celestia:settimescale(77)
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE(fixture.errors.empty());
+    auto* still = fixture.core.getRenderer()->getDynamicModel(1);
+    auto* moving = fixture.core.getRenderer()->getDynamicModel(2);
+    auto* other = fixture.core.getRenderer()->getDynamicModel(3);
+    auto* replay = fixture.core.getRenderer()->getDynamicModel(4);
+    REQUIRE(still);
+    REQUIRE(moving);
+    REQUIRE(other);
+    REQUIRE(replay);
+    CHECK(still->geometry != moving->geometry);
+    CHECK(other->geometry == moving->geometry);
+    CHECK(replay->geometry == moving->geometry);
+    REQUIRE(moving->playback);
+    REQUIRE(other->playback);
+    REQUIRE(replay->playback);
+    celestia::engine::GeometryInfo info;
+    REQUIRE(fixture.core.getGeometryPaths()->getInfo(moving->geometry, info));
+    using namespace celestia::engine;
+    auto paths = std::make_shared<GeometryPaths>();
+    auto valid = paths->getHandle("cubesat.gltf", fixture.directory, info.center, true, info.animation);
+    auto invalid = paths->getHandle("cubesat.gltf", fixture.directory, info.center, true, MeshAnimation{ "missing" });
+    ResourceSystem resources(1);
+    GeometryManager manager(paths, std::make_shared<TexturePaths>(), resources);
+    resources.beginFrame();
+    Renderer::DynamicModel::Playback failed{ now, 1.0, false };
+    failed.change(Renderer::DynamicModel::Playback::Control::Seek, now, 1.0);
+    CHECK(failed.resolve(manager, invalid));
+    CHECK(moving->playback->resolve(manager, valid));
+    resources.shutdown();
+    resources.drainCaches();
+    CHECK_FALSE(failed.resolve(manager, invalid));
+    CHECK(failed.pending.empty());
+    REQUIRE(moving->playback->resolve(manager, valid));
+    REQUIRE(other->playback->resolve(manager, valid));
+    REQUIRE(replay->playback->resolve(manager, valid));
+    CHECK(moving->playback->time(now) == doctest::Approx(3.5));
+    CHECK(moving->playback->time(now + 1.0) == doctest::Approx(5.5));
+    CHECK(other->playback->time(43202.0) == 2.0);
+    CHECK(replay->playback->time(now) == doctest::Approx(0.0));
+    CHECK(replay->playback->time(now + 1.0) == doctest::Approx(1.0));
+    REQUIRE(info.animation);
+    CHECK(info.animation->clip == "deploy");
+    CHECK(info.animation->epoch == 0.0);
+    CHECK(info.animation->rate == 1.0);
+    CHECK_FALSE(info.animation->loop);
+    for (int i = 0; i < 5; ++i)
+        fixture.tick();
+    REQUIRE(fixture.errors.empty());
+    CHECK(fixture.value() == 77);
+    REQUIRE(fixture.core.getGeometryPaths()->getInfo(still->geometry, info));
+    CHECK_FALSE(info.animation);
+}
+
+TEST_CASE("CELX loadmodel handles reverse playback, future epochs and zero-length clips")
+{
+    using Playback = Renderer::DynamicModel::Playback;
+    using Control = Playback::Control;
+    Playback clock{ 100.0, -2.0, false };
+    clock.setDuration(10.0);
+    CHECK(clock.time(99.0) == 10.0);
+    CHECK(clock.time(101.0) == 8.0);
+    CHECK(clock.time(106.0) == 0.0);
+    clock.change(Control::Seek, 106.0, 12.0);
+    CHECK(clock.time(107.0) == 8.0);
+    clock.change(Control::Loop, 107.0, true);
+    CHECK(clock.time(112.0) == 8.0);
+    clock.duration = 0.0;
+    CHECK(clock.time(112.0) == 0.0);
+
+    Playback scheduled{ 100.0, 1.0, false };
+    scheduled.change(Control::Rate, 95.0, 2.0);
+    scheduled.change(Control::Pause, 96.0, true);
+    scheduled.setDuration(10.0);
+    scheduled.change(Control::Loop, 97.0, true);
+    scheduled.change(Control::Pause, 98.0, false);
+    CHECK(scheduled.time(99.0) == 0.0);
+    CHECK(scheduled.time(110.0) == 0.0);
+    CHECK(scheduled.time(111.0) == 2.0);
+
+    Playback held{ 100.0, 1.0, true };
+    held.setDuration(10.0);
+    held.change(Control::Pause, 95.0, true);
+    held.change(Control::Rate, 96.0, -1.0);
+    CHECK(held.time(97.0) == 0.0);
+    held.change(Control::Pause, 98.0, false);
+    CHECK(held.time(99.0) == 0.0);
+    CHECK(held.time(101.0) == 9.0);
+
+    Playback reverse{ 100.0, -1.0, false };
+    reverse.change(Control::Pause, 100.0, true);
+    reverse.setDuration(10.0);
+    CHECK(reverse.time(105.0) == 10.0);
+    reverse.change(Control::Pause, 105.0, false);
+    CHECK(reverse.time(106.0) == 9.0);
+
+    Playback backwardsLoop{ 100.0, -1.0, true };
+    backwardsLoop.setDuration(10.0);
+    CHECK(backwardsLoop.time(99.0) == 10.0);
+    CHECK(backwardsLoop.time(100.0) == 10.0);
+    backwardsLoop.change(Control::Pause, 100.0, true);
+    CHECK(backwardsLoop.time(102.0) == 10.0);
+    backwardsLoop.change(Control::Pause, 102.0, false);
+    CHECK(backwardsLoop.time(102.5) == 9.5);
+    CHECK(backwardsLoop.time(112.5) == 9.5);
+}
+
+TEST_CASE("glTF catalog animation bounds follow physical and raw mesh scale changes")
+{
+    Body body(nullptr, "Panel");
+    body.setGeometry(static_cast<celestia::engine::GeometryHandle>(0));
+    body.setSemiAxes(Eigen::Vector3f::Ones());
+    body.setAnimationRadius(5.0f, true);
+    body.setSemiAxes(Eigen::Vector3f::Constant(2.0f));
+    CHECK(body.getCullingRadius() == 10.0f);
+    body.setAnimationRadius(5.0f, false);
+    body.setGeometryScale(3.0f);
+    CHECK(body.getCullingRadius() == 15.0f);
+    CHECK(body.getRestBoundingRadius() < 4.0f);
+    body.setGeometry(celestia::engine::GeometryHandle::Invalid);
+    CHECK(body.getCullingRadius() == 2.0f);
+}
+
+TEST_CASE("glTF models hidden at rest normalize around the unscaled panel")
+{
+    ScriptFixture fixture;
+    std::ifstream source("gltf/flat.gltf");
+    std::string json(std::istreambuf_iterator<char>{source}, {});
+    const std::string roots = "[0, 1, 2, 4, 5, 6]";
+    auto scene = json.find(roots);
+    REQUIRE(scene != std::string::npos);
+    json.replace(scene, roots.size(), "[0]");
+    const std::string hidden = R"({ "mesh": 0, "scale": [0, 0, 0] })";
+    auto parent = json.find(hidden);
+    REQUIRE(parent != std::string::npos);
+    json.replace(parent, hidden.size(), R"({ "children": [4, 8], "scale": [0.01, 0.01, 0.01] })");
+    auto end = json.find("],\n  \"animations\"");
+    REQUIRE(end != std::string::npos);
+    json.insert(end, R"(, { "mesh": 0, "scale": [0, 0, 0], "translation": [10000, 0, 0] })");
+    celestia::engine::GeometryInfo info;
+    info.path = fixture.write("hidden.gltf", json);
+    info.isNormalized = true;
+    info.animation = celestia::engine::MeshAnimation{ "show" };
+    celestia::engine::GeometryTraits geometry({}, std::make_shared<celestia::engine::TexturePaths>());
+    auto decoded = geometry.decode(info);
+    REQUIRE(decoded);
+    auto cpu = geometry.upload(std::move(*decoded));
+    CHECK(cpu->isNormalized());
+    Eigen::ParametrizedLine<double, 3> ray({ 0.95, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+    double distance = 0.0;
+    CHECK_FALSE(cpu->pick(ray, distance, 0.0));
+    CHECK(cpu->pick(ray, distance, 2.0));
+}
+
+TEST_CASE("glTF animated flat panels remain pickable with escaped Unicode clip names")
+{
+    ScriptFixture fixture;
+    std::ifstream source("gltf/cubesat.gltf");
+    std::string json(std::istreambuf_iterator<char>{source}, {});
+    auto name = json.find("deploy");
+    REQUIRE(name != std::string::npos);
+    json.replace(name, 6, R"(deploy \uD83D\uDE80)");
+    auto bus = json.find("\"mesh\": 0");
+    REQUIRE(bus != std::string::npos);
+    json.insert(bus, R"("scale": [1,1,0], )");
+    std::filesystem::copy_file("gltf/cubesat.bin", fixture.directory / "cubesat.bin");
+    celestia::engine::GeometryInfo info;
+    info.path = fixture.write("flat.gltf", json);
+    info.isNormalized = false;
+    info.animation = celestia::engine::MeshAnimation{ "deploy \xf0\x9f\x9a\x80" };
+    celestia::engine::GeometryTraits geometry({}, std::make_shared<celestia::engine::TexturePaths>());
+    auto decoded = geometry.decode(info);
+    REQUIRE(decoded);
+    auto cpu = geometry.upload(std::move(*decoded));
+    Eigen::ParametrizedLine<double, 3> ray({ 1.5, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+    double distance = 0.0;
+    CHECK_FALSE(cpu->pick(ray, distance, 0.0));
+    REQUIRE(cpu->pick(ray, distance, 10.0));
+    CHECK(distance == doctest::Approx(3.0));
+}
+
 TEST_CASE("Lua posttick hook runs after simulation update")
 {
     ScriptFixture fixture("Configuration {}", {{
         "hook.lua",
         R"(
+            local ok, message = pcall(celestia.loadmodel, celestia, "ship.gltf", { animation = {} })
+            assert(not ok and message:find("initialized simulation"))
             local tickTime
             local tickDt
             celestia:setluahook({

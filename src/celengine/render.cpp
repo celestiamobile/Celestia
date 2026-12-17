@@ -1387,6 +1387,7 @@ void Renderer::renderItem(const RenderListEntry& rle,
         renderPlanet(*rle.body,
                      rle.position,
                      rle.distance,
+                     rle.radius,
                      rle.irradiance,
                      observer,
                      nearPlaneDistance, farPlaneDistance,
@@ -2283,7 +2284,7 @@ setupObjectLighting(const vector<LightSource>& suns,
                     const Quaternionf& objOrientation,
                     const Vector3f& objScale,
                     const Vector3f& objPosition_eye,
-                    bool isNormalized,
+                    bool clampEyeDistance,
                     float logicalPixelAngularWidth,
                     bool calibrated,
                     LightingState& ls)
@@ -2442,7 +2443,7 @@ setupObjectLighting(const vector<LightSource>& suns,
     // adjustment should be impercetible, since at large distances rays from
     // the camera to object vertices are all nearly parallel to each other.
     float eyeFromCenterDistance = ls.eyePos_obj.norm();
-    if (eyeFromCenterDistance > 100.0f && isNormalized)
+    if (eyeFromCenterDistance > 100.0f && clampEyeDistance)
     {
         ls.eyePos_obj *= 100.0f / eyeFromCenterDistance;
     }
@@ -2723,6 +2724,7 @@ float Renderer::renderObject(const Vector3f& pos,
     }
     else if (geometry != nullptr)
     {
+        const double meshTime = obj.meshTime.value_or(astro::daysToSecs(now - astro::J2000));
         if (lit)
         {
             renderGeometry_GLSL(geometry,
@@ -2733,7 +2735,7 @@ float Renderer::renderObject(const Vector3f& pos,
                                 multipleScattering ? scaleFactors : Vector3f::Constant(geometryScale),
                                 renderFlags,
                                 obj.orientation,
-                                astro::daysToSecs(now - astro::J2000),
+                                meshTime,
                                 planetMVP, this);
         }
         else
@@ -2741,7 +2743,7 @@ float Renderer::renderObject(const Vector3f& pos,
             renderGeometry_GLSL_Unlit(geometry,
                                       ri,
                                       baseTexture,
-                                      astro::daysToSecs(now - astro::J2000),
+                                      meshTime,
                                       planetMVP, this);
         }
         glActiveTexture(GL_TEXTURE0);
@@ -3215,6 +3217,12 @@ bool Renderer::testEclipse(const Vector3d& posReceiver,
 }
 
 
+static float bodyPoseRadius(const Body& body, RenderGeometry& geometry, double now)
+{
+    float scale = geometry.isNormalized() ? body.getRadius() : std::abs(body.getGeometryScale());
+    return std::max(body.getRadius(), scale * geometry.poseRadius(astro::daysToSecs(now - astro::J2000)));
+}
+
 // Builds the render properties, orientation and lighting (eclipse and ring
 // shadows) for a planet. Shared by the surface and atmosphere passes so their
 // lighting matches.
@@ -3256,7 +3264,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 
         Vector3f scaleFactors;
         bool isNormalized = false;
-        const RenderGeometry* geometry = nullptr;
+        RenderGeometry* geometry = nullptr;
         if (rp.geometry != engine::GeometryHandle::Invalid)
             geometry = m_geometryManager->find(rp.geometry);
         if (geometry == nullptr || geometry->isNormalized())
@@ -3272,6 +3280,8 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
 
         float shadowReceiverRadius = std::max(rp.radius, scaleFactors.maxCoeff());
+        if (geometry && body.getAnimationRadius() > 0.0f)
+            shadowReceiverRadius = std::max(shadowReceiverRadius, bodyPoseRadius(body, *geometry, now));
         if (rp.atmosphere != nullptr)
         {
             float shellHeight = 0.0f;
@@ -3294,7 +3304,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             rp.orientation,
                             scaleFactors,
                             pos,
-                            isNormalized,
+                            isNormalized && body.getAnimationRadius() == 0.0f,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
                             usesCalibratedLighting(),
                             lights);
@@ -3441,6 +3451,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 void Renderer::renderPlanet(Body& body,
                             const Vector3f& pos,
                             double distance,
+                            float poseRadius,
                             float irradiance,
                             const Observer& observer,
                             float nearPlaneDistance,
@@ -3449,8 +3460,7 @@ void Renderer::renderPlanet(Body& body,
 {
     double now = observer.getTime();
     float altitude = static_cast<float>(distance - body.getRadius());
-    float discSizeInPixels = body.getRadius() /
-        (max(nearPlaneDistance, altitude) * pixelSize);
+    float discSizeInPixels = poseRadius / (max(nearPlaneDistance, altitude) * pixelSize);
     const Surface* pointSurface = &body.getSurface();
     if (usesCalibratedLighting() && !displayedSurface.empty())
     {
@@ -3973,7 +3983,7 @@ static bool isBodyVisible(const Body* body, BodyClassification bodyVisibilityMas
 
 void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
                                     Body& body,
-                                    bool isLabeled)
+                                    bool isLabeled, double now)
 {
     bool visibleAsPoint = rle.irradiance > minimumPlanetIrradiance && body.isVisibleAsPoint();
     const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
@@ -3982,20 +3992,22 @@ void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
     {
         rle.renderableType = RenderListEntry::RenderableBody;
         rle.body = &body;
+        rle.radius = body.getRadius();
 
         if (body.getGeometry() != engine::GeometryHandle::Invalid && rle.discSizeInPixels > 1)
         {
-            const RenderGeometry* geometry = m_geometryManager->find(body.getGeometry());
-            if (geometry == nullptr)
-                rle.isOpaque = true;
-            else
-                rle.isOpaque = geometry->isOpaque();
+            RenderGeometry* geometry = m_geometryManager->find(body.getGeometry());
+            rle.isOpaque = !geometry || geometry->isOpaque();
+            if (geometry && body.getAnimationRadius() > 0.0f)
+            {
+                rle.radius = bodyPoseRadius(body, *geometry, now);
+                rle.discSizeInPixels = rle.radius / (static_cast<float>(rle.distance) * pixelSize);
+            }
         }
         else
         {
             rle.isOpaque = true;
         }
-        rle.radius = body.getRadius();
         renderList.push_back(rle);
     }
 
@@ -4254,7 +4266,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 rle.distance = dist_v;
                 rle.centerZ = pos_v.cast<float>().dot(viewMatZ);
                 rle.irradiance = irradiance;
-                rle.discSizeInPixels = body->getRadius() / ((float) dist_v * pixelSize);
+                rle.discSizeInPixels = std::max(body->getRadius(), body->getAnimationRadius()) / ((float) dist_v * pixelSize);
 
                 // TODO: Remove this. It's only used in two places: for calculating comet tail
                 // length, and for calculating sky brightness to adjust the limiting magnitude.
@@ -4262,7 +4274,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 // defined relative to the SSB.)
                 rle.sun = -pos_s.cast<float>();
 
-                addRenderListEntries(rle, *body, isLabeled);
+                addRenderListEntries(rle, *body, isLabeled, now);
             }
         }
 
@@ -4521,7 +4533,7 @@ void Renderer::buildLabelLists(const math::InfiniteFrustum& viewFrustum,
         // Position the label slightly in front of the object along a line from
         // object center to viewer.
         Vector3f pos = ri.position;
-        pos = pos * (1.0f - body->getBoundingRadius() * 1.01f / pos.norm());
+        pos = pos * (1.0f - body->getRestBoundingRadius() * 1.01f / pos.norm());
 
         // Try and position the label so that it's not partially
         // occluded by other objects. We'll consider just the object
@@ -5253,7 +5265,7 @@ void Renderer::markersToAnnotations(const celestia::engine::MarkerList& markers,
                     // Modify the marker position so that it is always in front of the marked object.
                     double boundingRadius;
                     if (marker.object().body() != nullptr)
-                        boundingRadius = marker.object().body()->getBoundingRadius();
+                        boundingRadius = marker.object().body()->getRestBoundingRadius();
                     else
                         boundingRadius = marker.object().radius();
                     offset *= (1.0 - boundingRadius * 1.01 / distance);
@@ -6236,7 +6248,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
         }
 
         case RenderListEntry::RenderableBody:
-            radius = ri.body->getBoundingRadius();
+            radius = std::max(ri.body->getRestBoundingRadius(), ri.radius);
             convex = ri.body->isEllipsoid();
             if (convex)
                 terrain = engine::terrainSurface(*ri.body, displayedSurface);
@@ -6301,7 +6313,16 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
                 }
                 else
                 {
-                    bodyMinNearZ = std::max(MinNearPlaneDistance, radius / 2000.0f);
+                    // A distant pose in the clip should not push the near plane past this pose.
+                    float nearRadius = radius;
+                    if (ri.renderableType == RenderListEntry::RenderableBody)
+                        nearRadius = ri.body->getRestBoundingRadius();
+                    else if (ri.renderableType == RenderListEntry::RenderableModel)
+                    {
+                        if (auto* model = getDynamicModel(ri.modelId); model && model->playback)
+                            nearRadius = std::min(radius, model->radius);
+                    }
+                    bodyMinNearZ = std::max(MinNearPlaneDistance, nearRadius / 2000.0f);
                 }
                 ri.nearZ = std::min(nearZ, -bodyMinNearZ);
 
@@ -6400,7 +6421,7 @@ Renderer::selectionToAnnotation(const Selection &sel,
     float symbolSize = (float)(sel.radius() / distance) / pixelSize;
 
     // Modify the marker position so that it is always in front of the marked object.
-    double boundingRadius = sel.body() != nullptr ? sel.body()->getBoundingRadius() : sel.radius();
+    double boundingRadius = sel.body() != nullptr ? sel.body()->getRestBoundingRadius() : sel.radius();
     offset *= (1.0 - boundingRadius * 1.01 / distance);
 
     // The selection cursor is only partially visible when the selected object is obscured. To implement
@@ -6526,12 +6547,8 @@ Renderer::buildNearSystemsLists(const Universe &universe,
         if (solarSysTree == nullptr)
             continue;
 
-        if (solarSysTree->updateRequired())
-        {
-            // Tree has changed, so we must recompute bounding spheres.
-            solarSysTree->recomputeBoundingSphere();
-            solarSysTree->markUpdated();
-        }
+        solarSysTree->recomputeBoundingSphere(*m_geometryManager->geometryManager());
+        solarSysTree->markUpdated();
 
         // Compute the position of the observer in astrocentric coordinates
         Vector3d astrocentricObserverPos = astrocentricPosition(observerPos, *sun, now);
@@ -6799,6 +6816,89 @@ Renderer::getDynamicModel(DynamicModelId id) const
     return it != dynamicModels.end() ? &it->second : nullptr;
 }
 
+double
+Renderer::DynamicModel::Playback::time(double seconds) const
+{
+    double elapsed = seconds - epoch;
+    if (scheduled)
+        elapsed = std::max(0.0, elapsed);
+    double position = offset.value_or(rate < 0.0 ? duration.value_or(0.0) : 0.0);
+    if (!paused)
+        position += elapsed * rate;
+    if (!duration)
+        return position;
+    if (!loop || *duration == 0.0 || !std::isfinite(position))
+        return std::clamp(position, 0.0, *duration);
+    if (position == *duration && (paused || elapsed == 0.0))
+        return position;
+    position = std::fmod(position, *duration);
+    return position < 0.0 ? position + *duration : position;
+}
+
+bool
+Renderer::DynamicModel::Playback::resolve(engine::GeometryManager& manager, engine::GeometryHandle handle)
+{
+    if (!duration)
+    {
+        if (const auto* geometry = manager.find(handle))
+            setDuration(geometry->animationDuration());
+        else if (!manager.isLoading(handle))
+        {
+            pending.clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+void
+Renderer::DynamicModel::Playback::setDuration(double length)
+{
+    duration = length;
+    for (const auto& entry : pending)
+        change(entry.control, entry.seconds, entry.value);
+    pending.clear();
+}
+
+void
+Renderer::DynamicModel::Playback::change(Control control, double seconds, double value)
+{
+    // Reverse starts and loop boundaries depend on the asynchronously decoded duration.
+    if (!duration)
+    {
+        if (control == Control::Seek && !pending.empty() && pending.back().control == control)
+            pending.pop_back();
+        pending.push_back({ control, seconds, value });
+        return;
+    }
+    if (control == Control::Seek)
+    {
+        scheduled = false;
+        epoch = seconds;
+        offset = loop && *duration > 0.0 && value > *duration ? std::fmod(value, *duration) : std::clamp(value, 0.0, *duration);
+        return;
+    }
+    if ((control == Control::Pause && paused == (value != 0.0)) ||
+        (control == Control::Loop && loop == (value != 0.0)) ||
+        (control == Control::Rate && rate == value))
+        return;
+    if (!scheduled || seconds >= epoch)
+    {
+        offset = time(seconds);
+        scheduled = false;
+        epoch = seconds;
+    }
+    else if (control == Control::Pause)
+        offset = time(seconds);
+    switch (control)
+    {
+    case Control::Pause: paused = value != 0.0; break;
+    case Control::Rate: rate = value; break;
+    case Control::Loop: loop = value != 0.0; break;
+    case Control::Seek: break;
+    }
+}
+
 void
 Renderer::addDynamicModelsToRenderList(const Universe& universe,
                                        const Observer& observer,
@@ -6810,7 +6910,7 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
     UniversalCoord observerPos = observer.getPosition();
     Vector3f viewMatZ = getCameraOrientationf().toRotationMatrix().row(2);
     bool addedDynamicModel = false;
-    for (const auto& [id, model] : dynamicModels)
+    for (auto& [id, model] : dynamicModels)
     {
         if (!model.visible ||
             model.geometry == engine::GeometryHandle::Invalid ||
@@ -6819,9 +6919,11 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
             continue;
         }
 
-        const RenderGeometry* geometry = m_geometryManager->find(model.geometry);
+        RenderGeometry* geometry = m_geometryManager->find(model.geometry);
         if (geometry == nullptr)
             continue;
+        if (model.playback && !model.playback->duration)
+            model.playback->setDuration(geometry->animationDuration());
 
         Vector3d posD = model.position.offsetFromKm(observerPos);
         double distance = posD.norm();
@@ -6829,7 +6931,8 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
             continue;
 
         float radius = std::max(model.radius, 1e-6f);
-        float boundingRadius = radius * std::max(geometry->boundingRadius(), 1e-6f);
+        double seconds = astro::daysToSecs(now - astro::J2000);
+        float boundingRadius = radius * std::max(geometry->poseRadius(model.playback ? model.playback->time(seconds) : seconds), 1e-6f);
         if (!std::isfinite(boundingRadius))
             continue;
         float discSizeInPixels = distance > 0.0
@@ -6940,14 +7043,16 @@ Renderer::renderDynamicModel(DynamicModelId id,
         return;
     }
 
-    const RenderGeometry* geometry = m_geometryManager->find(model->geometry);
+    RenderGeometry* geometry = m_geometryManager->find(model->geometry);
     if (geometry == nullptr)
         return;
 
     static Surface defaultSurface(Color::White);
     double now = observer.getTime();
     float radius = std::max(model->radius, 1e-6f);
-    float boundingRadius = radius * std::max(geometry->boundingRadius(), 1e-6f);
+    double seconds = astro::daysToSecs(now - astro::J2000);
+    double meshTime = model->playback ? model->playback->time(seconds) : seconds;
+    float boundingRadius = radius * std::max(geometry->poseRadius(meshTime), 1e-6f);
     float altitude = static_cast<float>(distance - boundingRadius);
 
     RenderProperties rp;
@@ -6956,12 +7061,13 @@ Renderer::renderDynamicModel(DynamicModelId id,
     rp.rings = nullptr;
     rp.radius = radius;
     rp.geometry = model->geometry;
+    rp.meshTime = meshTime;
     rp.semiAxes = Vector3f::Ones();
     rp.geometryScale = radius;
     rp.orientation = model->orientation.cast<float>();
 
     Vector3f scaleFactors = Vector3f::Constant(radius);
-    bool isNormalized = geometry->isNormalized();
+    bool clampEyeDistance = geometry->isNormalized() && !model->playback;
 
     LightingState lights;
     setupObjectLighting(lightSourceList,
@@ -6969,7 +7075,7 @@ Renderer::renderDynamicModel(DynamicModelId id,
                         rp.orientation,
                         scaleFactors,
                         pos,
-                        isNormalized,
+                        clampEyeDistance,
                         pixelSize * static_cast<float>(screenDpi) / 96.0f,
                         usesCalibratedLighting(),
                         lights);
@@ -6988,13 +7094,15 @@ Renderer::renderDynamicModel(DynamicModelId id,
     if (showEclipse || showRings)
     {
         Vector3d posReceiver = model->position.offsetFromKm(observer.getPosition());
+        // For raw meshes the model radius is a scale multiplier, not a minimum physical size.
+        float receiverRadius = model->playback ? std::min(radius, boundingRadius) : boundingRadius;
         const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
         for (const auto& caster : dynamicModelCasters)
         {
             if (!showEclipse && bodyFeaturesManager->getRings(caster.body) == nullptr)
                 continue;
             for (unsigned int li = 0; li < lights.nLights; ++li)
-                testEclipse(posReceiver, boundingRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
+                testEclipse(posReceiver, receiverRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
         }
         if (!showEclipse)
         {

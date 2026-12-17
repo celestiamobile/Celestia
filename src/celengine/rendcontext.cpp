@@ -130,13 +130,46 @@ RenderContext::getCameraOrientation() const
 }
 
 void
+RenderContext::setAnimatedMesh(bool enabled)
+{
+    if (animatedMesh == enabled)
+        return;
+    if (!enabled)
+        setNodeTransform(Eigen::Affine3f::Identity());
+    animatedMesh = enabled;
+    if (material != &defaultMaterial || locked)
+        makeCurrent(*material);
+}
+
+void
+RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool mirrored)
+{
+    if (!skipDraw && meshProgram)
+    {
+        meshProgram->nodeTransform = pose.matrix();
+        // The cofactor matrix also transforms surface normals for rank-two poses.
+        Eigen::Matrix3d linear = pose.linear().cast<double>();
+        Eigen::Matrix3d normal;
+        for (int i = 0; i < 3; ++i)
+            normal.col(i) = linear.col((i + 1) % 3).cross(linear.col((i + 2) % 3));
+        if (mirrored)
+            normal = -normal;
+        if (double scale = normal.cwiseAbs().maxCoeff(); scale > 0.0)
+            normal /= scale;
+        meshProgram->nodeNormalMatrix = normal.cast<float>().eval();
+    }
+}
+
+void
 RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& projection,
                              const Eigen::Matrix4f& modelView, float scale)
 {
     ShaderProperties props;
+    props.animatedMesh = animatedMesh;
     props.lightModel = LightingModel::GltfModel;
     props.effects = LightingEffects::CalibratedEmission;
     auto* prog = renderer->getShaderManager().getShader(props);
+    meshProgram = prog;
     if (!prog)
     {
         skipDraw = true;
@@ -241,13 +274,19 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 
 /***** GLSL render context ******/
 
-Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog) :
-    RenderContext(r), program(prog)
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light) :
+    RenderContext(r), program(prog), lightMatrix(light)
 {
     // The preceding color pass may have left the current depth attachment on unit zero.
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, 0);
     program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
+}
+
+void
+Shadow_RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool)
+{
+    program.MVPMatrix = lightMatrix * pose.matrix();
 }
 
 void
@@ -366,6 +405,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* emissiveTex = nullptr;
 
     ShaderProperties shaderProps = modelShaderProps;
+    shaderProps.animatedMesh = animatedMesh;
 
     if (m.pbr)
     {
@@ -509,6 +549,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
+    meshProgram = prog;
     if (prog == nullptr)
     {
         skipDraw = true;
@@ -735,6 +776,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* baseTex = nullptr;
 
     shaderProps.lightModel = LightingModel::EmissiveModel;
+    shaderProps.animatedMesh = animatedMesh;
     shaderProps.effects = calibrated ? LightingEffects::CalibratedEmission : LightingEffects::None;
     shaderProps.texUsage = TexUsage::None;
 
@@ -780,6 +822,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
+    meshProgram = prog;
     if (prog == nullptr)
     {
         skipDraw = true;

@@ -110,6 +110,90 @@ TEST_CASE("glTF GPU material and shadow passes")
     lights.ambientColor.setConstant(0.1f);
     Eigen::Matrix4f identity = Eigen::Matrix4f::Identity();
     GeometryTraits geometry({}, paths);
+    {
+        ResourceSystem cache(1);
+        auto files = std::make_shared<GeometryPaths>();
+        auto handle = files->getHandle(std::filesystem::absolute("gltf/cubesat.gltf"), {},
+                                       Eigen::Vector3f::Zero(), false, MeshAnimation{ "deploy" });
+        auto cpu = std::make_shared<GeometryManager>(files, paths, cache);
+        RenderGeometryManager gpu(cpu, cache);
+        cache.beginFrame();
+        gpu.find(handle);
+        cache.shutdown();
+        cache.drainCaches();
+        REQUIRE(gpu.find(handle));
+        cache.setPurgeIntervalFrames(1);
+        cache.setGraceFrames(1);
+        for (int i = 0; i < 3; ++i)
+        {
+            cache.beginFrame();
+            REQUIRE(gpu.find(handle));
+            cache.purgeIfDue();
+        }
+        auto* visible = cpu->find(handle);
+        REQUIRE(visible);
+        double distance;
+        Eigen::ParametrizedLine<double, 3> ray({ 1.5, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+        CHECK(visible->pick(ray, distance, 10.0));
+    }
+    {
+        GeometryInfo animated;
+        animated.path = "gltf/flat.gltf";
+        animated.isNormalized = false;
+        animated.animation = MeshAnimation{ "show" };
+        auto model = geometry.decode(animated);
+        REQUIRE(model);
+        auto scene = geometry.upload(std::move(*model))->createRenderGeometry();
+        CHECK(scene->poseRadius(0.0) < 10.0f);
+        CHECK(scene->poseRadius(2.0) > 100.0f);
+    }
+    {
+        GeometryInfo animated;
+        animated.path = "gltf/cubesat.gltf";
+        animated.isNormalized = false;
+        animated.animation = MeshAnimation{ "deploy" };
+        auto model = geometry.decode(animated);
+        REQUIRE(model);
+        auto scene = geometry.upload(std::move(*model))->createRenderGeometry();
+        CHECK(scene->animationDuration() == 10.0);
+        CHECK(scene->poseRadius(0.0) < scene->boundingRadius());
+        CHECK(scene->poseRadius(10.0) > 1.5f);
+        auto bytes = scene->gpuBytes();
+        glClearColor(0, 0, 0, 0);
+        for (double time : { 0.0, 10.0, 0.0 })
+        {
+            GLSL_RenderContext lit(&renderer, lights, 1.0f, Eigen::Quaternionf::Identity(), &identity, &identity);
+            GLSLUnlit_RenderContext unlitContext(&renderer, &identity, &identity);
+            for (RenderContext* context : { static_cast<RenderContext*>(&lit), static_cast<RenderContext*>(&unlitContext) })
+            {
+                glClear(GL_COLOR_BUFFER_BIT);
+                scene->render(*context, time);
+                std::array<unsigned char, 4> pixel{};
+                glReadPixels(Size * 7 / 8, Size / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+                REQUIRE(glGetError() == GL_NO_ERROR);
+                CHECK(pixel[3] == (time == 0.0 ? 0 : 255));
+            }
+            auto* depth = renderer.getShaderManager().getShader(StaticShader::Depth);
+            REQUIRE(depth);
+            depth->use();
+            depth->setMVPMatrices(identity, identity);
+            Shadow_RenderContext shadow(&renderer, *depth);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(Size * 7 / 8, Size / 2, 1, 1);
+            GLuint query, samples;
+            glGenQueries(1, &query);
+            glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+            scene->render(shadow, time);
+            glEndQuery(GL_ANY_SAMPLES_PASSED);
+            glGetQueryObjectuiv(query, GL_QUERY_RESULT, &samples);
+            glDeleteQueries(1, &query);
+            glDisable(GL_SCISSOR_TEST);
+            glCullFace(GL_BACK);
+            REQUIRE(glGetError() == GL_NO_ERROR);
+            CHECK((samples != 0) == (time == 10.0));
+            CHECK(scene->gpuBytes() == bytes);
+        }
+    }
     enum class Pass { Lit, Unlit, Shadow };
     enum class Tangent { Generated, Authored, FlippedV, FlippedVAuthored };
     auto draw = [&](std::string_view name, Pass pass = Pass::Lit, float cutoff = -1.0f,

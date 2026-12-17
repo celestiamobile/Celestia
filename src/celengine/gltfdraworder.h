@@ -1,8 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <span>
 #include <vector>
 #include <Eigen/Core>
+#include "gltfanimation.h"
 
 namespace celestia::engine
 {
@@ -17,7 +19,8 @@ public:
         m_draws.push_back({ index, center, 0.0f });
     }
 
-    void sort(const Eigen::Matrix4f* modelView)
+    void sort(const Eigen::Matrix4f* modelView, const cmod::Animation* animation = nullptr,
+              std::span<const Eigen::Affine3d> pose = {})
     {
         m_next = 0;
         if (!modelView || m_draws.size() < 2)
@@ -25,7 +28,12 @@ public:
         // Camera forward is -Z. Omit the common translation to retain
         // precision for models far from the camera.
         for (auto& draw : m_draws)
-            draw.z = modelView->row(2).head<3>().dot(draw.center);
+        {
+            Eigen::Vector3f center = draw.center;
+            if (animation)
+                center = (animation->meshPose(draw.index, pose) * center.cast<double>()).cast<float>();
+            draw.z = modelView->row(2).head<3>().dot(center);
+        }
         std::sort(m_draws.begin(), m_draws.end(), [](const Draw& a, const Draw& b)
         {
             return a.z == b.z ? a.index < b.index : a.z < b.z;

@@ -3,15 +3,40 @@
   "extensionsUsed": ["KHR_materials_unlit"],
   "extensionsRequired": ["KHR_materials_unlit"],
   "scene": 0,
-  "scenes": [{ "nodes": [0, 1, 2, 4, 5] }],
+  "scenes": [{ "nodes": [0, 1, 2, 4, 5, 6] }],
   "nodes": [
     { "mesh": 0, "scale": [0, 0, 0] },
     { "mesh": 0 },
     { "children": [3], "scale": [1, 1, 0], "rotation": [0.2, 0.4, 0.4, 0.8] },
     { "mesh": 1, "rotation": [0.2, 0.4, 0.4, 0.8], "translation": [4, 0, 0] },
     { "mesh": 1, "scale": [0, 1, 1], "translation": [100, 0, 0] },
-    { "mesh": 1, "scale": [1, 1, 0], "translation": [-4, 0, 0] }
+    { "mesh": 1, "scale": [1, 1, 0], "translation": [-4, 0, 0] },
+    { "children": [7], "scale": [0, 1, 1], "translation": [100, 0, 0] },
+    { "mesh": 1 }
   ],
+  "animations": [{
+    "name": "hold",
+    "samplers": [{ "input": 5, "output": 6 }],
+    "channels": [{ "sampler": 0, "target": { "node": 4, "path": "rotation" } }]
+  }, {
+    "name": "stretch",
+    "samplers": [{ "input": 5, "output": 7 }, { "input": 5, "output": 8 }],
+    "channels": [
+      { "sampler": 0, "target": { "node": 4, "path": "scale" } },
+      { "sampler": 1, "target": { "node": 7, "path": "scale" } }
+    ]
+  }, {
+    "name": "step",
+    "samplers": [{ "input": 5, "output": 9, "interpolation": "STEP" }],
+    "channels": [{ "sampler": 0, "target": { "node": 4, "path": "scale" } }]
+  }, {
+    "name": "show",
+    "samplers": [{ "input": 5, "output": 10, "interpolation": "STEP" }, { "input": 5, "output": 6 }],
+    "channels": [
+      { "sampler": 0, "target": { "node": 4, "path": "scale" } },
+      { "sampler": 1, "target": { "node": 0, "path": "rotation" } }
+    ]
+  }],
   "meshes": [{ "primitives": [{
     "attributes": { "POSITION": 0, "TEXCOORD_0": 1, "TANGENT": 2 },
     "indices": 3, "material": 0
@@ -35,17 +60,32 @@
     { "bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2" },
     { "bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC4" },
     { "bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR" },
-    { "bufferView": 4, "componentType": 5126, "count": 4, "type": "VEC3" }
+    { "bufferView": 4, "componentType": 5126, "count": 4, "type": "VEC3" },
+    { "bufferView": 5, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [2] },
+    { "bufferView": 6, "componentType": 5126, "count": 2, "type": "VEC4" },
+    { "bufferView": 7, "componentType": 5126, "count": 2, "type": "VEC3" },
+    { "bufferView": 8, "componentType": 5126, "count": 2, "type": "VEC3" },
+    { "bufferView": 9, "componentType": 5126, "count": 2, "type": "VEC3" },
+    { "bufferView": 10, "componentType": 5126, "count": 2, "type": "VEC3" }
   ],
   "bufferViews": [
     { "buffer": 0, "byteLength": 48 },
     { "buffer": 0, "byteOffset": 96, "byteLength": 32 },
     { "buffer": 0, "byteOffset": 128, "byteLength": 64 },
     { "buffer": 0, "byteOffset": 192, "byteLength": 12 },
-    { "buffer": 0, "byteOffset": 48, "byteLength": 48 }
+    { "buffer": 0, "byteOffset": 48, "byteLength": 48 },
+    { "buffer": 1, "byteLength": 8 },
+    { "buffer": 1, "byteOffset": 8, "byteLength": 32 },
+    { "buffer": 1, "byteOffset": 40, "byteLength": 24 },
+    { "buffer": 1, "byteOffset": 64, "byteLength": 24 },
+    { "buffer": 1, "byteOffset": 88, "byteLength": 24 },
+    { "buffer": 1, "byteOffset": 112, "byteLength": 24 }
   ],
   "buffers": [{
     "byteLength": 204,
     "uri": "data:application/octet-stream;base64,zcxMv83MTL8AAAAAzcxMP83MTL8AAAAAzcxMP83MTD8AAAAAzcxMv83MTD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAgD8AAIA/AAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AAABAAIAAAACAAMA"
+  }, {
+    "byteLength": 136,
+    "uri": "data:application/octet-stream;base64,AAAAAAAAAEAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAIA/AACAPwAAAAAAAABAAACAPwAAgD8AAIA/AACAPwAAgD8AAABAAACAPwAAgD8AAAAAAACAPwAAAAAAAIA/AACAPwAAAAAAAAAAAAAAAAAAgD8AAIA/AACAPw=="
   }]
 }

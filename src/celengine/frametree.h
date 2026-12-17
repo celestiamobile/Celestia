@@ -12,7 +12,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "body.h"
@@ -44,9 +46,7 @@ public:
 
     void markChanged();
     void markUpdated();
-    void recomputeBoundingSphere();
-
-    bool updateRequired() const noexcept { return m_changed; }
+    void recomputeBoundingSphere(celestia::engine::GeometryManager&);
 
     /*! Get the radius of a sphere large enough to contain all
      *  objects in the tree.
@@ -83,6 +83,7 @@ private:
     float m_maxEmissiveLuminance{ 0.0f };
     bool m_containsSecondaryIlluminators{ false };
     bool m_changed{ true };
+    std::optional<std::uint64_t> m_pendingBoundsRevision;
     BodyClassification m_childClassMask{ BodyClassification::EmptyMask };
 
     friend class TimelinePhase;

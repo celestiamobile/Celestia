@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <vector>
 #include <utility>
@@ -22,6 +23,7 @@
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "glsupport.h"
+#include "gltfanimation.h"
 #include "gltfdraworder.h"
 #include "rendcontext.h"
 
@@ -120,12 +122,19 @@ public:
     bool isOpaque() const override { return m_model->isOpaque(); }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
+    float poseRadius(double) override;
+    double animationDuration() const override { return m_model->animation ? m_model->animation->duration : 0.0; }
     std::size_t gpuBytes() const override { return m_gpuBytes; }
 
 private:
     std::shared_ptr<const cmod::Model> m_model;
     std::vector<gl::VertexObject> m_vaos;
     celestia::engine::GltfDrawOrder m_blends;
+    std::vector<Eigen::Affine3d> m_pose;
+    std::vector<Eigen::AlignedBox3d> m_meshBounds;
+    float m_poseRadius{};
+    std::vector<int> m_winding;
+    double m_poseTime{ std::numeric_limits<double>::quiet_NaN() };
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
     float m_boundingRadius{ 1.0f };
@@ -147,6 +156,8 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
     {
         const cmod::Mesh* mesh = model->getMesh(i);
         auto bounds = mesh->getBoundingBox();
+        if (model->animation)
+            m_meshBounds.push_back(bounds.cast<double>());
         bbox.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
@@ -178,7 +189,9 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         ++m_vboCount;
     }
 
-    if (!bbox.isEmpty())
+    if (model->animation)
+        m_boundingRadius = model->animation->cullingRadius;
+    else if (!bbox.isEmpty())
     {
         Eigen::Vector3f maxAbs = bbox.min().cwiseAbs().cwiseMax(bbox.max().cwiseAbs());
         float norm = maxAbs.norm();
@@ -186,14 +199,43 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
     }
 }
 
-/*! Render the model; the time parameter is ignored right now
- *  since this class doesn't currently support animation.
- */
-void
-ModelRenderGeometry::render(RenderContext& rc, double /* t */)
+float
+ModelRenderGeometry::poseRadius(double t)
 {
+    const auto* animation = m_model->animation.get();
+    if (!animation)
+        return m_boundingRadius;
+    const double time = animation->clipTime(t);
+    if (m_poseTime != time)
+    {
+        animation->evaluate(t, m_pose, &m_winding);
+        double radius = 0.0;
+        for (std::size_t i = 0; i < m_meshBounds.size(); ++i)
+        {
+            auto transform = animation->meshPose(i, m_pose);
+            // A hidden part's pivot must not expand the shadow projection.
+            Eigen::Matrix3d edges = transform.linear() * m_meshBounds[i].sizes().asDiagonal();
+            if (edges.col(0).cross(edges.col(1)).isZero(0.0) &&
+                edges.col(1).cross(edges.col(2)).isZero(0.0) &&
+                edges.col(2).cross(edges.col(0)).isZero(0.0))
+                continue;
+            auto box = m_meshBounds[i].transformed(transform);
+            radius = std::max(radius, box.min().cwiseAbs().cwiseMax(box.max().cwiseAbs()).norm());
+        }
+        m_poseRadius = std::max(1e-6f, static_cast<float>(radius));
+        m_poseTime = time;
+    }
+    return m_poseRadius;
+}
+
+void
+ModelRenderGeometry::render(RenderContext& rc, double t)
+{
+    const auto* animation = m_model->animation.get();
+    poseRadius(t);
+    rc.setAnimatedMesh(animation != nullptr);
     // Iterate over all meshes in the model
-    m_blends.sort(rc.getModelView());
+    m_blends.sort(rc.getModelView(), animation, m_pose);
     for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)
     {
         unsigned int meshIndex = m_blends.index(i);
@@ -205,6 +247,17 @@ ModelRenderGeometry::render(RenderContext& rc, double /* t */)
             return;
         }
 
+        Eigen::Affine3f transform;
+        bool mirrored = false;
+        if (animation)
+        {
+            transform = animation->meshPose(meshIndex, m_pose).cast<float>();
+            if (!transform.matrix().allFinite())
+                continue;
+            mirrored = m_winding[animation->meshNodes[meshIndex]] < 0;
+            if (mirrored)
+                glFrontFace(GL_CW);
+        }
         // Iterate over all primitive groups in the mesh
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
         {
@@ -213,8 +266,12 @@ ModelRenderGeometry::render(RenderContext& rc, double /* t */)
             const auto* material = m_model->getMaterial(group->materialIndex);
             rc.updateShader(mesh->getVertexDescription(), group->prim, material && material->pbr);
             rc.setMaterial(material, RenderContext::MaterialColorSpace::sRGB);
+            if (animation)
+                rc.setNodeTransform(transform, mirrored);
             rc.drawGroup(m_vaos[meshIndex], *group);
         }
+        if (mirrored)
+            glFrontFace(GL_CCW);
     }
 }
 
@@ -238,9 +295,53 @@ ModelGeometry::createRenderGeometry() const
 }
 
 bool
-ModelGeometry::pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const
+ModelGeometry::pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance, double t) const
 {
-    return m_model->pick(r.origin(), r.direction(), distance);
+    const auto* animation = m_model->animation.get();
+    if (!animation)
+        return m_model->pick(r.origin(), r.direction(), distance);
+
+    std::vector<Eigen::Affine3d> pose;
+    std::vector<int> winding;
+    animation->evaluate(t, pose, &winding);
+    bool hit = false;
+    for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)
+    {
+        const auto transform = animation->meshPose(i, pose);
+        const auto* mesh = m_model->getMesh(i);
+        double d;
+        if (winding[animation->meshNodes[i]] == 0 || transform.linear().determinant() == 0.0)
+        {
+            cmod::Mesh::PickResult result;
+            if (!mesh->pick(r.origin(), r.direction(), &result, &transform))
+                continue;
+            d = result.distance;
+        }
+        else
+        {
+            auto inverse = transform.inverse();
+            if (!mesh->pick(inverse * r.origin(), inverse.linear() * r.direction(), d))
+                continue;
+        }
+        if (!hit || d < distance)
+        {
+            distance = d;
+            hit = true;
+        }
+    }
+    return hit;
+}
+
+double
+ModelGeometry::animationDuration() const
+{
+    return m_model->animation ? m_model->animation->duration : 0.0;
+}
+
+float
+ModelGeometry::animationRadius() const
+{
+    return m_model->animation ? m_model->animation->cullingRadius : 0.0f;
 }
 
 bool

@@ -17,6 +17,7 @@
 
 #include <celephem/orbit.h>
 #include "frame.h"
+#include "meshmanager.h"
 #include "timeline.h"
 #include "timelinephase.h"
 
@@ -109,11 +110,13 @@ FrameTree::markUpdated()
  *  class mask.
  */
 void
-FrameTree::recomputeBoundingSphere()
+FrameTree::recomputeBoundingSphere(celestia::engine::GeometryManager& manager)
 {
-    if (!m_changed)
+    // Pending geometry cannot affect the tree until a decode completes.
+    if (!m_changed && (!m_pendingBoundsRevision || *m_pendingBoundsRevision == manager.completionRevision()))
         return;
 
+    m_pendingBoundsRevision.reset();
     m_boundingSphereRadius = 0.0;
     m_maxChildRadius = 0.0;
     m_maxEmissiveLuminance = 0.0f;
@@ -122,7 +125,21 @@ FrameTree::recomputeBoundingSphere()
 
     for (const auto &phase : m_children)
     {
-        double bodyRadius = phase->body()->getRadius();
+        // Resolve animated extents before the renderer can reject this whole subtree.
+        auto* body = phase->body();
+        auto handle = body->getGeometry();
+        if (manager.isAnimated(handle) && body->getAnimationRadius() == 0.0f)
+        {
+            if (const auto* geometry = manager.find(handle))
+            {
+                body->setAnimationRadius(geometry->animationRadius(), geometry->isNormalized());
+            }
+            else if (manager.isLoading(handle))
+            {
+                m_pendingBoundsRevision = manager.completionRevision();
+            }
+        }
+        double bodyRadius = std::max(phase->body()->getRadius(), phase->body()->getAnimationRadius());
         double r = phase->body()->getCullingRadius() + phase->orbit()->getBoundingRadius();
         m_maxChildRadius = std::max(m_maxChildRadius, bodyRadius);
         m_maxEmissiveLuminance = std::max(m_maxEmissiveLuminance, GetBodyFeaturesManager()->getMaxEmissiveLuminance(phase->body()));
@@ -131,7 +148,9 @@ FrameTree::recomputeBoundingSphere()
 
         if (FrameTree* tree = phase->body()->getFrameTree(); tree != nullptr)
         {
-            tree->recomputeBoundingSphere();
+            tree->recomputeBoundingSphere(manager);
+            if (tree->m_pendingBoundsRevision)
+                m_pendingBoundsRevision = tree->m_pendingBoundsRevision;
             r += tree->m_boundingSphereRadius;
             m_maxChildRadius = std::max(m_maxChildRadius, tree->m_maxChildRadius);
             m_maxEmissiveLuminance = std::max(m_maxEmissiveLuminance, tree->m_maxEmissiveLuminance);

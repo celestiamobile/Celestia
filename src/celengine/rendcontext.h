@@ -48,6 +48,8 @@ public:
 
     const cmod::Material* getMaterial() const;
     void setMaterial(const cmod::Material*, MaterialColorSpace);
+    void setAnimatedMesh(bool);
+    virtual void setNodeTransform(const Eigen::Affine3f&, bool mirrored = false);
     void lock() { locked = true; }
     void unlock() { locked = false; }
     bool isLocked() const { return locked; }
@@ -73,6 +75,8 @@ protected:
                        const Eigen::Matrix4f& modelView, float scale);
 
     Renderer* renderer;
+    CelestiaGLProgram* meshProgram{ nullptr };
+    bool animatedMesh{ false };
     cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
     bool skipDraw{ false };
     bool usePointSize{ false };
@@ -96,12 +100,14 @@ private:
 class Shadow_RenderContext : public RenderContext
 {
 public:
-    Shadow_RenderContext(Renderer*, CelestiaGLProgram&);
+    Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity());
+    void setNodeTransform(const Eigen::Affine3f&, bool) override;
     void makeCurrent(const cmod::Material&) override;
     void drawGroup(celestia::gl::VertexObject&, const cmod::PrimitiveGroup&) override;
 
 private:
     CelestiaGLProgram& program;
+    Eigen::Matrix4f lightMatrix;
 };
 
 

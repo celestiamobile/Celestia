@@ -15,12 +15,13 @@ static float parseFloat(const char* text)
 #define CGLTF_ATOF parseFloat
 #define CGLTF_IMPLEMENTATION
 #include "gltfaccessor.h"
+#include "gltfanimation.h"
 
 namespace celestia::engine
 {
 // cgltf stores JSON numbers as floats. Read node transforms from the original
 // JSON so nearby instances retain their separation at large world coordinates.
-bool readGltfTransforms(const cgltf_data& data, std::vector<Eigen::Affine3d>& transforms)
+bool readGltfTransforms(const cgltf_data& data, std::vector<Eigen::Affine3d>& transforms, cmod::Animation* animation)
 {
     jsmn_parser parser{};
     int count = jsmn_parse(&parser, data.json, data.json_size, nullptr, 0);
@@ -107,6 +108,13 @@ bool readGltfTransforms(const cgltf_data& data, std::vector<Eigen::Affine3d>& tr
                 transform.setIdentity();
                 transform.linear() = (r / norm2) * scale.asDiagonal();
                 transform.translation() = translation;
+            }
+            if (animation)
+            {
+                auto& node = animation->nodes[&transform - transforms.data()];
+                node.rest = transform;
+                node.rotation = rotation.normalized();
+                node.scale = scale;
             }
         }
         return true;

@@ -266,6 +266,22 @@ layout(location = 2) in vec4 in_TexCoord0;
 layout(location = 8) in vec4 in_Color;
 )glsl"sv;
 
+constexpr std::string_view AnimatedAttribs = R"glsl(
+layout(location = 0) in vec4 nodePosition;
+layout(location = 1) in vec3 nodeNormal;
+layout(location = 2) in vec4 in_TexCoord0;
+layout(location = 8) in vec4 in_Color;
+uniform mat4 nodeTransform;
+uniform mat3 nodeNormalMatrix;
+)glsl"sv;
+
+constexpr std::string_view AnimatedVertex = R"glsl(
+vec4 in_Position = nodeTransform * nodePosition;
+vec3 in_Normal = nodeNormalMatrix * nodeNormal;
+if (dot(in_Normal, in_Normal) > 0.0)
+    in_Normal = normalize(in_Normal);
+)glsl"sv;
+
 std::string
 LightProperty(unsigned int i, std::string_view property)
 {
@@ -1831,7 +1847,7 @@ R"glsl(
     source += CommonHeader;
     source += VertexHeader;
     const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
-    source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
+    source += terrain ? celestia::engine::TerrainAttributes : (props.animatedMesh ? AnimatedAttribs : CommonAttribs);
     if (props.lightModel == LightingModel::GltfModel)
     {
         source += DeclareAttribute("in_Tangent", Shader_Vector4, CelestiaGLProgram::TangentAttributeIndex);
@@ -1904,6 +1920,8 @@ R"glsl(
 
     // Begin main() function
     source += "\nvoid main(void)\n{\n";
+    if (props.animatedMesh)
+        source += AnimatedVertex;
     if (terrain)
     {
         source += celestia::engine::TerrainVertex;
@@ -1922,7 +1940,13 @@ R"glsl(
     if (props.usesTangentSpaceLighting())
         source += "tangent = in_Tangent;\n";
     if (props.lightModel == LightingModel::GltfModel)
+    {
         source += celestia::engine::gltf::Vertex;
+        if (props.animatedMesh)
+            source += "vec3 nodeTangent = mat3(nodeTransform) * in_Tangent.xyz;\n"
+                      "gltfTangent = vec4(dot(nodeTangent, nodeTangent) > 0.0 ? normalize(nodeTangent) : vec3(0.0), "
+                      "in_Tangent.w * sign(determinant(nodeNormalMatrix)));\n";
+    }
 
     if (props.lightModel == LightingModel::UnlitModel && util::is_set(props.texUsage, TexUsage::VertexColors))
         source += "diff = in_Color;\n";
@@ -2223,7 +2247,10 @@ buildFragmentShader(const ShaderProperties& props)
     source += "\nvoid main(void)\n{\n";
     source += "vec4 color;\n";
 
-    if (props.lightModel != LightingModel::ParticleDiffuseModel)
+    if (gltf && props.animatedMesh)
+        source += "vec3 faceNormal = cross(dFdx(position), dFdy(position));\n"
+                  "vec3 N = normalize(dot(normal, normal) > 0.0 ? normal : (gl_FrontFacing ? faceNormal : -faceNormal));\n";
+    else if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "vec3 N = normalize(normal);\n";
 
     if (usesDisplacedAtmosphere(props))
@@ -2925,7 +2952,7 @@ buildEmissiveVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
     std::string source(VersionHeader);
     source += CommonHeader;
     source += VertexHeader;
-    source += CommonAttribs;
+    source += props.animatedMesh ? AnimatedAttribs : CommonAttribs;
     source += TextureTransformUniforms(props);
 
     source += DeclareUniform("opacity", Shader_Float);
@@ -2947,6 +2974,8 @@ buildEmissiveVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
 
     // Begin main() function
     source += "\nvoid main(void)\n{\n";
+    if (props.animatedMesh)
+        source += AnimatedVertex;
 
     // Optional texture coordinates (generated automatically for point
     // sprites.)
@@ -3474,6 +3503,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.separateRayleighMieScaleHeights);
     boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
+    boost::hash_combine(seed, props.animatedMesh);
     return seed;
 }
 
@@ -3743,6 +3773,11 @@ CelestiaGLProgram::initCommonParameters()
     ModelViewMatrix = mat4Param("ModelViewMatrix");
     ProjectionMatrix = mat4Param("ProjectionMatrix");
     MVPMatrix = mat4Param("MVPMatrix");
+    if (props.animatedMesh)
+    {
+        nodeTransform = mat4Param("nodeTransform");
+        nodeNormalMatrix = mat3Param("nodeNormalMatrix");
+    }
     cameraExposureLocation = glGetUniformLocation(program.getID(), "cameraExposure");
     physicalLightScaleLocation = glGetUniformLocation(program.getID(), "physicalLightScale");
     lineWidthX = floatParam("lineWidthX");

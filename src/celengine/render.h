@@ -280,6 +280,26 @@ class Renderer
         Eigen::Quaterniond orientation{ Eigen::Quaterniond::Identity() };
         float radius{ 1.0f };
         bool visible{ true };
+        struct Playback
+        {
+            double epoch;
+            double rate;
+            bool loop;
+            bool paused{ false };
+            bool scheduled{ true };
+            std::optional<double> offset;
+            std::optional<double> duration;
+
+            enum class Control { Seek, Pause, Rate, Loop };
+            struct Change { Control control; double seconds; double value; };
+            std::vector<Change> pending;
+
+            double time(double seconds) const;
+            bool resolve(celestia::engine::GeometryManager&, celestia::engine::GeometryHandle);
+            void setDuration(double);
+            void change(Control, double seconds, double value);
+        };
+        std::optional<Playback> playback;
     };
 
     DynamicModelId addDynamicModel(const DynamicModel& model);
@@ -510,6 +530,7 @@ class Renderer
         float radius{ 1.0f };
         float geometryScale{ 1.0f };
         float emissiveScale{ 1.0f };
+        std::optional<double> meshTime;
         celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
 	bool isStar{ false };
     };
@@ -556,7 +577,7 @@ class Renderer
 
     void addRenderListEntries(RenderListEntry& rle,
                               Body& body,
-                              bool isLabeled);
+                              bool isLabeled, double now);
 
     void addStarOrbitToRenderList(const Star& star,
                                   const Observer& observer,
@@ -596,6 +617,7 @@ class Renderer
     void renderPlanet(Body& body,
                       const Eigen::Vector3f& pos,
                       double distance,
+                      float poseRadius,
                       float irradiance,
                       const Observer& observer,
                       float, float,

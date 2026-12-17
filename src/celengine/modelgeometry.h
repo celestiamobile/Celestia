@@ -32,9 +32,11 @@ public:
      *  and set distance; otherwise return false and leave
      *  distance unmodified.
      */
-    bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const override;
+    bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance, double t = 0.0) const override;
 
     bool isNormalized() const override;
+    double animationDuration() const override;
+    float animationRadius() const override;
 
 private:
     std::shared_ptr<const cmod::Model> m_model;

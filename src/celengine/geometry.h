@@ -30,6 +30,8 @@ public:
     virtual bool isOpaque() const { return true; }
     virtual bool isNormalized() const { return true; }
     virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
+    virtual float poseRadius(double) { return boundingRadius(); }
+    virtual double animationDuration() const { return 0.0; }
 
     // Approximate GL memory held by this geometry (VBOs/index buffers).
     virtual std::size_t gpuBytes() const { return 0; }
@@ -47,13 +49,15 @@ public:
      *  and set distance; otherwise return false and leave
      *  distance unmodified.
      */
-    virtual bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const = 0;
+    virtual bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance, double t = 0.0) const = 0;
 
+    virtual double animationDuration() const { return 0.0; }
+    virtual float animationRadius() const { return 0.0f; }
     virtual bool isNormalized() const { return true; }
 };
 
 class EmptyGeometry : public Geometry
 {
     std::unique_ptr<RenderGeometry> createRenderGeometry() const override;
-    bool pick(const Eigen::ParametrizedLine<double, 3>&, double&) const override { return false; }
+    bool pick(const Eigen::ParametrizedLine<double, 3>&, double&, double = 0.0) const override { return false; }
 };

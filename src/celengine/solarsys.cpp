@@ -17,6 +17,7 @@
 #include <istream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -25,6 +26,7 @@
 #include <Eigen/Geometry>
 #include <fmt/printf.h>
 
+#include <celastro/date.h>
 #include <celephem/orbit.h>
 #include <celephem/rotation.h>
 #include <celmath/mathlib.h>
@@ -684,7 +686,32 @@ ReadMesh(const AssociativeArray& planetData,
         if (auto meshScale = planetData.getLength<float>("MeshScale"sv); meshScale.has_value())
             geometryScale = meshScale.value();
 
-        geometryHandle = geometryPaths.getHandle(*geometry, path, geometryCenter, isNormalized);
+        std::optional<engine::MeshAnimation> animation;
+        if (const auto* value = planetData.getValue("MeshAnimation"))
+        {
+            const auto* settings = value->getHash();
+            double epoch = celestia::astro::J2000;
+            if (!settings || (settings->getValue("Epoch") && !ParseDate(*settings, "Epoch", epoch)) ||
+                (settings->getValue("Clip") && !settings->getString("Clip")) ||
+                (settings->getValue("Loop") && !settings->getBoolean("Loop")) ||
+                (settings->getValue("Rate") && !settings->getNumber<double>("Rate")))
+            {
+                GetLogger()->error("Invalid MeshAnimation settings for {}\n", *mesh);
+                return;
+            }
+            auto& playback = animation.emplace();
+            if (const auto* clip = settings->getString("Clip"))
+                playback.clip = *clip;
+            playback.epoch = celestia::astro::daysToSecs(epoch - celestia::astro::J2000);
+            playback.rate = settings->getNumber<double>("Rate").value_or(1.0);
+            playback.loop = settings->getBoolean("Loop").value_or(false);
+            if (!std::isfinite(playback.epoch) || !std::isfinite(playback.rate) || playback.rate <= 0.0)
+            {
+                GetLogger()->error("MeshAnimation requires a finite Epoch and positive Rate for {}\n", *mesh);
+                return;
+            }
+        }
+        geometryHandle = geometryPaths.getHandle(*geometry, path, geometryCenter, isNormalized, animation);
     }
     else
     {

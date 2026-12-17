@@ -1,13 +1,223 @@
 #include <bit>
+#include <numbers>
 
 #include <doctest.h>
 
 #include <celengine/geometrytraits.h>
 #include <celengine/gltf.h>
+#include <celengine/gltfanimation.h>
 #include <celengine/texturetraits.h>
 #include <celmodel/model.h>
 
 using namespace celestia::engine;
+
+TEST_CASE("glTF opt-in clip playback follows simulation time for picking and bounds")
+{
+    auto paths = std::make_shared<TexturePaths>();
+    GeometryTraits geometry({}, paths);
+    GeometryInfo info;
+    info.path = "gltf/cubesat.gltf";
+    info.isNormalized = false;
+    info.animation = MeshAnimation{ "missing" };
+    CHECK_FALSE(geometry.decode(info));
+    info.animation = MeshAnimation{ "deploy", 100.0, 2.0, false };
+    auto model = geometry.decode(info);
+    REQUIRE(model);
+    auto clip = (*model)->animation;
+    REQUIRE(clip);
+    CHECK(clip->clipTime(99.0) == clip->clipTime(100.0));
+    CHECK(clip->clipTime(105.0) == clip->clipTime(110.0));
+    std::vector<Eigen::Affine3d> pose;
+    clip->evaluate(102.5, pose);
+    REQUIRE(pose.size() == 5);
+    CHECK(clip->cullingRadius < 10.0f);
+    auto tip = pose[2] * Eigen::Vector3d::UnitX();
+    CHECK(tip.x() == doctest::Approx(0.3 + std::sqrt(0.5)));
+    CHECK(tip.z() == doctest::Approx(0.3 - std::sqrt(0.5)));
+    auto cpu = geometry.upload(std::move(*model));
+    CHECK(cpu->animationRadius() > 1.5f);
+    Eigen::ParametrizedLine<double, 3> ray({ 1.5, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+    double distance = 0.0;
+    CHECK_FALSE(cpu->pick(ray, distance, 99.0));
+    CHECK(cpu->pick(ray, distance, 105.0));
+    CHECK(distance == doctest::Approx(2.675));
+    CHECK(cpu->pick(ray, distance, 110.0));
+    CHECK_FALSE(cpu->pick(ray, distance, 100.0));
+    Eigen::ParametrizedLine<double, 3> closeRay({ 1.5, 0.0, 0.1 }, Eigen::Vector3d::UnitZ());
+    REQUIRE(cpu->pick(closeRay, distance, 105.0));
+    CHECK(distance == doctest::Approx(0.175));
+
+    info.isNormalized = true;
+    info.animation = MeshAnimation{ "", 100.0, 2.0, true };
+    auto loop = geometry.decode(info);
+    REQUIRE(loop);
+    clip = (*loop)->animation;
+    REQUIRE(clip);
+    clip->evaluate(102.5, pose);
+    const auto midway = pose[2];
+    clip->evaluate(107.5, pose);
+    CHECK(pose[2].isApprox(midway));
+    for (double t : { 99.0, 100.0, 102.5, 104.99, 105.0 })
+    {
+        clip->evaluate(t, pose);
+        for (unsigned int i = 0; i < (*loop)->getMeshCount(); ++i)
+        {
+            auto box = (*loop)->getMesh(i)->getBoundingBox().cast<double>();
+            for (int j = 0; j < 8; ++j)
+            {
+                auto point = clip->meshPose(i, pose) * box.corner(static_cast<Eigen::AlignedBox3d::CornerType>(j));
+                CHECK(point.norm() <= clip->cullingRadius);
+            }
+        }
+    }
+}
+
+TEST_CASE("glTF animated vertex positions retain small local spans in float shaders")
+{
+    TexturePaths paths;
+    GeometryInfo info;
+    info.path = "gltf/transform.gltf";
+    info.isNormalized = false;
+    auto model = LoadGltf(info, paths);
+    REQUIRE(model);
+    cmod::Animation clip;
+    clip.nodes.resize(1);
+    clip.nodes[0].parent = 1;
+    clip.nodes[0].rest.setIdentity();
+    clip.order = { 0 };
+    clip.meshNodes.assign(model->getMeshCount(), 0);
+    for (unsigned i = 0; i < model->getMeshCount(); ++i)
+        model->getMesh(i)->transform({ 0.0f, 16000016.0f, 0.0f }, 0.0625f);
+    REQUIRE(clip.prepareMeshes(*model));
+    std::vector<Eigen::Affine3d> pose;
+    clip.evaluate(0.0, pose);
+    auto box = model->getMesh(0)->getBoundingBox();
+    auto transform = clip.meshPose(0, pose).cast<float>();
+    CHECK(box.sizes().y() > 0);
+    CHECK(box.min().y() == 0.0f);
+    CHECK(transform.translation().y() > 100000.0f);
+}
+
+TEST_CASE("glTF normalization preserves small meshes at a shared distant sibling offset")
+{
+    TexturePaths paths;
+    GeometryInfo info;
+    info.path = "gltf/cubesat.gltf";
+    info.isNormalized = false;
+    auto model = LoadGltf(info, paths);
+    REQUIRE(model);
+    REQUIRE(model->getMeshCount() >= 2);
+    cmod::Animation clip;
+    clip.nodes.resize(3);
+    clip.order = { 0, 1, 2 };
+    clip.meshNodes.assign(model->getMeshCount(), 1);
+    clip.meshNodes.back() = 2;
+    for (auto i : clip.order)
+    {
+        auto& node = clip.nodes[i];
+        node.parent = i == 0 ? clip.nodes.size() : 0;
+        node.rest.setIdentity();
+        if (i != 0)
+            node.rest.translation().setConstant(1e18);
+    }
+    clip.origin.setConstant(1e18);
+    std::vector<Eigen::Affine3d> pose;
+    clip.evaluate(0.0, pose);
+    CHECK(pose[1].translation().isZero());
+    CHECK(pose[2].translation().isZero());
+}
+
+TEST_CASE("glTF nested hinges preserve reach and synchronize unequal channel durations")
+{
+    using Animation = cmod::Animation;
+    using Track = Animation::Track;
+    TexturePaths paths;
+    GeometryInfo info;
+    info.path = "gltf/cubesat.gltf";
+    info.isNormalized = false;
+    auto model = LoadGltf(info, paths);
+    REQUIRE(model);
+    Animation clip;
+    clip.rate = 1.0;
+    clip.duration = 4.0;
+    clip.loop = true;
+    clip.nodes.resize(24);
+    clip.meshNodes.assign(model->getMeshCount(), 0);
+    for (std::size_t i = 0; i < clip.nodes.size(); ++i)
+    {
+        auto& node = clip.nodes[i];
+        node.parent = i + 1;
+        node.rest.setIdentity();
+        node.scale.setOnes();
+        node.rotation.setIdentity();
+        if (i % 2 == 0)
+            node.rest.rotate(Eigen::AngleAxisd(std::numbers::pi / 4, Eigen::Vector3d::UnitZ()));
+        else
+            node.tracks[Animation::Rotation] = std::make_unique<Track>(Track{
+                Track::Linear, { 0.0, 1.0 }, { Eigen::Vector4d::UnitW(), Eigen::Vector4d::UnitY() } });
+        clip.order.push_back(clip.nodes.size() - i - 1);
+    }
+    clip.nodes.back().tracks[Animation::Translation] = std::make_unique<Track>(Track{
+        Track::Linear, { 0.0, 4.0 }, { Eigen::Vector4d::Zero(), Eigen::Vector4d::UnitX() * 4.0 } });
+    REQUIRE(clip.prepareMeshes(*model));
+    CHECK(clip.cullingRadius < 10.0f);
+    std::vector<Eigen::Affine3d> pose;
+    clip.evaluate(6.5, pose);
+    CHECK(pose.front().translation().x() == doctest::Approx(2.5));
+    CHECK(pose.back().linear()(0, 0) == doctest::Approx(-1.0));
+    for (std::size_t i = 1; i < clip.nodes.size(); i += 2)
+    {
+        clip.nodes[i].tracks[Animation::Rotation].reset();
+        clip.nodes[i].rest.rotate(Eigen::AngleAxisd(-std::numbers::pi / 4, Eigen::Vector3d::UnitZ()));
+    }
+    REQUIRE(clip.prepareMeshes(*model));
+    CHECK(clip.cullingRadius < 10.0f);
+    clip.nodes.back().tracks[Animation::Translation].reset();
+    clip.nodes.back().rest.translation().setConstant(1e18);
+    clip.origin.setConstant(1e18);
+    clip.evaluate(0.0, pose);
+    CHECK(pose.front().linear().col(0).norm() > 0.05);
+    CHECK(pose.front().translation().norm() < 1.0);
+    clip.nodes.back().tracks[Animation::Rotation].reset();
+    clip.nodes.back().rest.setIdentity();
+    auto& wrapper = clip.nodes[clip.nodes.size() - 2];
+    wrapper.rest.translation().setConstant(1e9);
+    wrapper.rest.linear() *= 1e-9;
+    clip.origin.setConstant(1e9);
+    clip.scale = 1e9;
+    clip.evaluate(0.0, pose);
+    CHECK(pose.front().linear().col(0).norm() > 0.05);
+    CHECK(pose.front().translation().norm() < 1.0);
+    clip.nodes[12].rest.linear().col(2).setZero();
+    std::vector<int> winding;
+    for (double t : { 0.61, 0.62 })
+    {
+        clip.evaluate(t, pose, &winding);
+        CHECK(winding[13] == 1);
+        CHECK(winding[12] == 0);
+        CHECK(winding.front() == 0);
+    }
+}
+
+TEST_CASE("glTF stepped and cubic tracks preserve key boundaries and scale tangents by duration")
+{
+    using Animation = cmod::Animation;
+    using Track = Animation::Track;
+    Track step{ Track::Step, { 1.0, 3.0 }, { Eigen::Vector4d::Zero(), Eigen::Vector4d::Ones() } };
+    CHECK(step.sample(2.99, Animation::Scale).x() == 0.0);
+    CHECK(step.sample(3.0, Animation::Scale).x() == 1.0);
+    Track cubic{ Track::Cubic, { 1.0, 3.0 }, std::vector<Eigen::Vector4d>(6, Eigen::Vector4d::Zero()) };
+    cubic.values[2].x() = 4.0;
+    cubic.values[3].x() = -4.0;
+    Track flipped{ Track::Linear, { 0.0, 1.0 }, { Eigen::Vector4d::UnitW(), -Eigen::Vector4d::UnitW() } };
+    CHECK(flipped.sample(0.5, Animation::Rotation).w() == doctest::Approx(1.0));
+    CHECK(cubic.sample(0.0, Animation::Translation).x() == 0.0);
+    CHECK(cubic.sample(2.0, Animation::Translation).x() == doctest::Approx(2.0));
+    CHECK(cubic.range().max().x() >= 2.0);
+    cubic.values[1].w() = 1.0;
+    cubic.values[4].w() = 1.0;
+    CHECK(cubic.sample(2.0, Animation::Rotation).norm() == doctest::Approx(1.0));
+}
 
 TEST_CASE("glTF resolves external buffers and flattens instances in their rest pose")
 {
@@ -30,6 +240,37 @@ TEST_CASE("glTF resolves external buffers and flattens instances in their rest p
     }
     CHECK(left);
     CHECK(right);
+}
+
+TEST_CASE("glTF animation uses static rest sizing even when a distant panel unfolds")
+{
+    TexturePaths paths;
+    GeometryInfo info;
+    info.path = "gltf/flat.gltf";
+    info.isNormalized = true;
+    auto rest = LoadGltf(info, paths);
+    REQUIRE(rest);
+    auto reference = rest->getMesh(0)->getBoundingBox().cast<double>();
+    for (auto clip : { "hold", "stretch", "step", "show" })
+    {
+        info.animation = MeshAnimation{ clip };
+        auto model = LoadGltf(info, paths);
+        REQUIRE(model);
+        REQUIRE(model->isNormalized());
+        auto animation = model->animation;
+        std::vector<Eigen::Affine3d> pose;
+        animation->evaluate(2.0, pose);
+        auto box = model->getMesh(0)->getBoundingBox().cast<double>();
+        box.transform(animation->meshPose(0, pose));
+        CHECK(box.min().isApprox(reference.min(), 1e-6));
+        CHECK(box.max().isApprox(reference.max(), 1e-6));
+        if (info.animation->clip == "show")
+        {
+            auto panel = pose[4].translation().norm();
+            CHECK(panel > 10.0);
+            CHECK(panel <= animation->cullingRadius);
+        }
+    }
 }
 
 TEST_CASE("glTF preserves anisotropically scaled faces and excludes translated collapsed faces")

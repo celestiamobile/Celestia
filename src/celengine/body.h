@@ -258,6 +258,7 @@ public:
     PlanetarySystem* getOrCreateSatellites();
 
     float getBoundingRadius() const;
+    float getRestBoundingRadius() const;
     float getCullingRadius() const;
 
     celestia::engine::GeometryHandle getGeometry() const { return geometry; }
@@ -265,6 +266,8 @@ public:
     Eigen::Quaternionf getGeometryOrientation() const;
     void setGeometryOrientation(const Eigen::Quaternionf& orientation);
     float getGeometryScale() const { return geometryScale; }
+    float getAnimationRadius() const;
+    void setAnimationRadius(float, bool normalized);
     void setGeometryScale(float scale);
 
     void setSurface(const Surface&);
@@ -382,6 +385,8 @@ private:
 
     celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
     float geometryScale{ 1.0f };
+    float animationRadius{ 0.0f };
+    bool animationNormalized{ false };
     Surface surface{ Color(1.0f, 1.0f, 1.0f) };
 
     BodyClassification classification{ BodyClassification::Unknown };
