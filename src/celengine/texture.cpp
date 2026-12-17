@@ -77,9 +77,17 @@ GetTextureCaps()
 }
 
 bool
+shouldExpandRGB8(PixelFormat format)
+{
+    return gl::expandRGB8ToRGBA8 && (format == PixelFormat::RGB || format == PixelFormat::sRGB);
+}
+
+bool
 needsRGBAExpansion(PixelFormat format, [[maybe_unused]] bool needsMipmap)
 {
     format = effectiveFormat(format);
+    if (shouldExpandRGB8(format))
+        return true;
 #ifdef GL_ES
     // GLES 3.0 sRGB 3-component textures (sRGB/sRGB8) don't support mipmap
     // generation; expand to 4-component when mipmaps are needed.
@@ -96,7 +104,7 @@ needsRGBAExpansion(PixelFormat format, [[maybe_unused]] bool needsMipmap)
         || format == PixelFormat::sLuminance
         || format == PixelFormat::sLumAlpha;
 #else
-    // Desktop: only sLumAlpha needs expansion; see expansion site below.
+    // Desktop: only sLumAlpha requires expansion.
     return format == PixelFormat::sLumAlpha;
 #endif
 }
@@ -110,7 +118,7 @@ expandToRGBA(const std::byte* src, int width, int height, PixelFormat format)
         return expandLuminanceAlphaToRGBA(src, width, height);
 
     // RGB → RGBA
-    auto dst = std::make_unique<std::byte[]>(width * height * 4);
+    auto dst = std::make_unique_for_overwrite<std::byte[]>(width * height * 4);
     const int pitch = (width * 3 + 3) & ~3;
     for (int y = 0; y < height; ++y)
     {
@@ -131,6 +139,8 @@ GLenum
 getInternalFormat(PixelFormat format, bool needsMipmap)
 {
     format = effectiveFormat(format);
+    if (shouldExpandRGB8(format))
+        return format == PixelFormat::sRGB ? GL_SRGB8_ALPHA8 : GL_RGBA8;
 #ifdef GL_ES
     switch (format)
     {
@@ -208,6 +218,8 @@ GLenum
 getExternalFormat(PixelFormat format, bool needsMipmap)
 {
     format = effectiveFormat(format);
+    if (shouldExpandRGB8(format))
+        return GL_RGBA;
 #ifdef GL_ES
     switch (format)
     {
