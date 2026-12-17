@@ -77,7 +77,11 @@ void DSORenderer::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
     // each object (even if it's not visible) would be sent to the OpenGL
     // pipeline.
     double dsoRadius = dso->getBoundingSphereRadius();
-    if (frustum.testSphere(center, dso->getCullingRadius()) == math::FrustumAspect::Outside)
+    float cullingRadius = dso->getCullingRadius();
+    if (dso->getObjType() == DeepSkyObjectType::Galaxy && renderer->usesCalibratedLighting() &&
+        dso->getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE)
+        cullingRadius += 2.f * renderer->getLogicalPixelAngularWidth() * center.norm();
+    if (frustum.testSphere(center, cullingRadius) == math::FrustumAspect::Outside)
         return;
 
     double irradianceScale = celestia::engine::detail::dsoIrradianceScale(distanceToDSO);

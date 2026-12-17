@@ -7,7 +7,14 @@ uniform sampler3D galaxyVolume;
 uniform sampler2D galaxySurface;
 uniform sampler3D dustNoise;
 uniform float     patternPhase;
+#ifdef SINGLE_SAMPLE_DISK
+const bool separableDisk = true;
+const bool analyticElliptical = false;
+#else
 uniform bool      separableDisk;
+uniform bool      analyticElliptical;
+uniform int       samplingGrid;
+#endif
 uniform vec3      diskScaleHeights;
 uniform vec3      catalogCenter;
 uniform float     catalogScale;
@@ -18,14 +25,12 @@ uniform vec3      volumeSize;
 uniform vec4      viewport;
 uniform vec2      projectionScale;
 uniform vec2      projectionOffset;
-uniform bool      fisheye;
 uniform bool      planeOrigin;
 uniform vec2      rayCenter;
 uniform float     planeDistance;
 uniform float     radianceScale;
 uniform float     logicalPixelArea;
 uniform float     volumeWeight;
-uniform float     visualGain;
 uniform highp float cameraExposure;
 uniform vec2      pointCenter;
 uniform float     pointSigma;
@@ -41,9 +46,7 @@ flat in vec2      batchCenter;
 flat in vec3      batchFlux;
 flat in float     batchSigma;
 uniform int       maxSteps;
-uniform int       samplingGrid;
 uniform float     pixelAngle;
-uniform bool      analyticElliptical;
 uniform vec4      spheroidSigma[2];
 uniform vec4      spheroidCoefficients[2];
 
@@ -122,7 +125,19 @@ pointPixel(vec2 center, float sigma)
     float scale = 0.7071067811865475 / sigma;
     vec2  a     = (p - 0.5) * scale;
     vec2  b     = (p + 0.5) * scale;
-    return 0.25 * (erfApprox(b.x) - erfApprox(a.x)) * (erfApprox(b.y) - erfApprox(a.y));
+    float weight = 0.25 * (erfApprox(b.x) - erfApprox(a.x)) * (erfApprox(b.y) - erfApprox(a.y));
+#ifdef SURFACE_BRIGHTNESS
+    // Match the projected area of the diffuse light replaced by this point.
+    vec2 ndc = 2.0 * (center - viewport.xy) / viewport.zw - 1.0;
+    vec2 plane = (ndc + projectionOffset) / projectionScale;
+#ifdef FISHEYE_PROJECTION
+    float theta = min(length(plane), 1.0) * 1.5707963267948966;
+    weight *= theta > 0.000001 ? theta / sin(theta) : 1.0;
+#else
+    weight *= pow(1.0 + dot(plane, plane), 1.5);
+#endif
+#endif
+    return weight;
 }
 
 bool
@@ -234,9 +249,8 @@ integrateGalaxy(vec3 origin, vec3 direction, float rayStart)
     }
     vec3  rate            = abs(direction) * volumeSize / (2.0 * volumeBounds);
     bool  insideDisk      = separableDisk && diskEntry == rayStart;
-    int   diskMaxSteps    = separableDisk ? min(maxSteps, 64) : maxSteps;
     int   steps           = insideDisk ? min(192, 2 * maxSteps + 32)
-                                       : clamp(int(ceil((diskExit - diskEntry) * max(rate.x, max(rate.y, rate.z)))), 12, diskMaxSteps);
+                                       : clamp(int(ceil((diskExit - diskEntry) * max(rate.x, max(rate.y, rate.z)))), 12, maxSteps);
     float ds              = (diskExit - diskEntry) / float(steps);
     bool  warped          = separableDisk && !insideDisk && abs(direction.y) * (diskExit - diskEntry) > 0.0001;
     float warpScale       = min(0.035, 2.0 * diskScaleHeights.z);
@@ -254,7 +268,23 @@ integrateGalaxy(vec3 origin, vec3 direction, float rayStart)
     float nearSpan = 0.82 * min(1.0, 0.5 / max(abs(direction.y), 1.0e-6));
     float farSpan = 2.0 * length(volumeBounds);
     vec2 samplePixel = renderMode == 4 ? gl_FragCoord.xy - viewport.xy : gl_FragCoord.xy;
-    float jitter          = insideDisk ? 0.5 : fract(52.9829189 * fract(dot(samplePixel, vec2(0.06711056, 0.00583715))));
+    float jitter;
+    if (insideDisk)
+    {
+        jitter = 0.5;
+    }
+    else if (separableDisk)
+    {
+        // Stratify each 2x2 block, but vary its phase so magnified dust lanes
+        // do not reveal a repeating diagonal pattern as the camera moves.
+        vec3 h = fract(floor(samplePixel.xyx * 0.5) * vec3(0.1031, 0.1030, 0.0973));
+        h += dot(h, h.yzx + 33.33);
+        jitter = fract((h.x + h.y) * h.z + dot(mod(floor(samplePixel), 2.0), vec2(0.5, 0.25)));
+    }
+    else
+    {
+        jitter = fract(52.9829189 * fract(dot(samplePixel, vec2(0.06711056, 0.00583715))));
+    }
     float mipScale        = dirLength * pixelAngle * volumeSize.x / (2.0 * volumeBounds.x);
     vec3  invVerticalNorm = 1.0 / max(4.0 * diskScaleHeights * tanh(min(vec3(volumeBounds.y) / (2.0 * diskScaleHeights), vec3(20.0))), vec3(1.0e-6));
     vec3  transmission    = vec3(1.0);
@@ -331,22 +361,24 @@ galaxyPixel(vec2 pixel)
     vec2  plane = (ndc + projectionOffset) / projectionScale;
     vec3  eyeRay;
     float solidAngle = 4.0 / (viewport.z * viewport.w * abs(projectionScale.x * projectionScale.y));
-    if (fisheye)
-    {
-        float radius = length(plane);
-        if (radius > 1.0)
-            return vec3(0.0);
-        float theta = radius * 1.5707963267948966;
-        eyeRay      = vec3(
-            plane * (radius > 0.000001 ? sin(theta) / radius : 1.5707963267948966),
-            -cos(theta));
-        solidAngle *= 2.4674011002723395 * (theta > 0.000001 ? sin(theta) / theta : 1.0);
-    }
-    else
-    {
-        eyeRay = normalize(vec3(plane, -1.0));
-        solidAngle *= pow(1.0 + dot(plane, plane), -1.5);
-    }
+#ifdef FISHEYE_PROJECTION
+    float radius = length(plane);
+    if (radius > 1.0)
+        return vec3(0.0);
+    float theta = radius * 1.5707963267948966;
+    eyeRay      = vec3(
+        plane * (radius > 0.000001 ? sin(theta) / radius : 1.5707963267948966),
+        -cos(theta));
+    solidAngle *= 2.4674011002723395;
+#ifndef SURFACE_BRIGHTNESS
+    solidAngle *= theta > 0.000001 ? sin(theta) / theta : 1.0;
+#endif
+#else
+    eyeRay = normalize(vec3(plane, -1.0));
+#ifndef SURFACE_BRIGHTNESS
+    solidAngle *= pow(1.0 + dot(plane, plane), -1.5);
+#endif
+#endif
     vec3  origin   = cameraGalaxy;
     float rayStart = 0.0;
     if (planeOrigin)
@@ -359,34 +391,51 @@ galaxyPixel(vec2 pixel)
            * (radianceScale * logicalPixelArea * solidAngle);
 }
 
+void writeGalaxyLight(vec3 radiance)
+{
+    vec3 color = min(radiance * cameraExposure, vec3(65504.0));
+#ifdef CONVERT_TO_SRGB
+    color = mix(12.92 * color, 1.055 * pow(max(color, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
+                step(vec3(0.0031308), color));
+#endif
+    fragColor = vec4(color, 1.0);
+    meterColor = vec4(min(radiance * (cameraExposure * physicalLightScale), vec3(65504.0)), 1.0);
+}
+
 void
 main(void)
 {
-    if (fisheye && length(gl_FragCoord.xy - viewport.xy - 0.5 * viewport.zw) > 0.5 * viewport.w)
+#ifdef FISHEYE_PROJECTION
+    if (length(gl_FragCoord.xy - viewport.xy - 0.5 * viewport.zw) > 0.5 * viewport.w)
     {
         fragColor = vec4(0.0);
         meterColor = vec4(0.0);
         return;
     }
+#endif
     if (renderMode == 3)
     {
         vec2 ndc = 2.0 * (gl_FragCoord.xy - viewport.xy) / viewport.zw - 1.0;
         vec3 q = reprojection * vec3(ndc, 1.0);
         vec2 uv = halfResBorder + (0.5 * q.xy / q.z + 0.5) * halfResUvScale;
-        // Correct the cached pixel solid angle by the perspective Jacobian.
-        vec3 radiance = texture(galaxySurface, min(uv, halfResUvMax)).rgb
-                        * (radianceScale * logicalPixelArea / (q.z * q.z * q.z));
-        fragColor = vec4(min(radiance * (cameraExposure * visualGain), vec3(65504.0)), 1.0);
-        meterColor = vec4(min(radiance * (cameraExposure * physicalLightScale), vec3(65504.0)), 1.0);
+        float scale = radianceScale * logicalPixelArea;
+#ifndef SURFACE_BRIGHTNESS
+        // Only flux per pixel changes with the reprojected pixel's solid angle.
+        scale /= q.z * q.z * q.z;
+#endif
+        vec3 radiance = texture(galaxySurface, min(uv, halfResUvMax)).rgb * scale;
+        writeGalaxyLight(radiance);
         return;
     }
     if (renderMode == 2)
     {
         vec3 radiance = batchFlux * pointPixel(batchCenter, batchSigma);
-        fragColor     = vec4(min(radiance * (cameraExposure * visualGain), vec3(65504.0)), 1.0);
-        meterColor    = vec4(min(radiance * (cameraExposure * physicalLightScale), vec3(65504.0)), 1.0);
+        writeGalaxyLight(radiance);
         return;
     }
+#ifdef SINGLE_SAMPLE_DISK
+    vec3 radiance = galaxyPixel(gl_FragCoord.xy);
+#else
     vec3 radiance = vec3(0.0);
     if (volumeWeight > 0.0)
     {
@@ -408,11 +457,11 @@ main(void)
         radiance += (renderMode == 1 ? batchFlux : pointFlux)
                     * (pointPixel(renderMode == 1 ? batchCenter : pointCenter, pointSigma)
                        * (1.0 - volumeWeight));
+#endif
     if (renderMode == 4)
     {
         fragColor = vec4(min(radiance, vec3(65504.0)), 1.0);
         return;
     }
-    fragColor  = vec4(min(radiance * (cameraExposure * visualGain), vec3(65504.0)), 1.0);
-    meterColor = vec4(min(radiance * (cameraExposure * physicalLightScale), vec3(65504.0)), 1.0);
+    writeGalaxyLight(radiance);
 }

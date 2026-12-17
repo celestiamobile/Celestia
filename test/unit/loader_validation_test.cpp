@@ -22,6 +22,7 @@
 
 #include <doctest.h>
 
+#include <celengine/galaxy.h>
 #include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
@@ -699,6 +700,29 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
     core.charEntered('[');
     CHECK(renderer->getStarExposure() == doctest::Approx(20.0f));
     CHECK(renderer->getCameraExposure() == doctest::Approx(4.0f));
+}
+
+TEST_CASE("Galaxy light gain shortcuts only affect Legacy exposure")
+{
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("galaxy-gain.cfg");
+    std::ofstream(path) << "Configuration {}";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(path));
+    auto* renderer = core.getRenderer();
+    renderer->setVolumetricGalaxies(true);
+    const float original = Galaxy::getLightGain();
+    Galaxy::setLightGain(0.5f);
+    for (auto mode : { ExposureMode::Manual, ExposureMode::Auto, ExposureMode::Legacy })
+    {
+        renderer->setExposureMode(mode);
+        CHECK(renderer->usesVolumetricGalaxies());
+        core.charEntered(')');
+        CHECK(Galaxy::getLightGain() == doctest::Approx(mode == ExposureMode::Legacy ? 0.55f : 0.5f));
+        core.charEntered('(');
+        CHECK(Galaxy::getLightGain() == doctest::Approx(0.5f));
+    }
+    Galaxy::setLightGain(original);
 }
 
 TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")

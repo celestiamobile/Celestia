@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <celastro/astro.h>
+#include <celengine/framebuffer.h>
 #include <celengine/galaxy.h>
 #include <celengine/galaxylight.h>
 #include <celengine/glsupport.h>
@@ -31,6 +32,48 @@ namespace celestia::render
 
 namespace
 {
+int
+rowsPerFrame(int width)
+{
+    constexpr int raysPerFrame = 48 * 1024;
+    return std::max(1, raysPerFrame / width);
+}
+
+bool
+fitsField(const Eigen::Matrix3f& transform, int width, int height, int border)
+{
+    // A homography maps the viewport to a quadrilateral. All four corners
+    // must be in front and inside the cached field, including filter taps.
+    for (int i = 0; i < 4; ++i)
+    {
+        Eigen::Vector3f q = transform * Eigen::Vector3f(i & 1 ? 1 : -1, i & 2 ? 1 : -1, 1);
+        if (q.z() <= 0 || std::abs(q.x()) * width > (width + 2 * border - 1) * q.z()
+                       || std::abs(q.y()) * height > (height + 2 * border - 1) * q.z())
+            return false;
+    }
+    return true;
+}
+
+Eigen::Matrix3f
+skyProjection(const Eigen::Matrix4f& projection)
+{
+    Eigen::Matrix3f k;
+    k.topRows<2>() = projection.topLeftCorner<2, 3>();
+    k.row(2) << 0, 0, -1;
+    return k;
+}
+
+CelestiaGLProgram* getGalaxyProgram(Renderer& renderer, StaticShaderOptions options = StaticShaderOptions::None)
+{
+    if (!renderer.usesCalibratedLighting())
+    {
+        options |= StaticShaderOptions::SurfaceBrightness;
+        if (!gl::sRGBRendering)
+            options |= StaticShaderOptions::ConvertToSRGB;
+    }
+    return renderer.getShaderManager().getShader(StaticShader::GalaxyVolume, options);
+}
+
 struct VolumeData
 {
     VolumeData(GalaxyType type, const engine::GalaxyProfile& profile, bool pointOnly) :
@@ -396,13 +439,6 @@ GalaxyVolumeRenderer::~GalaxyVolumeRenderer()
         glDeleteTextures(1, &noiseTexture);
     if (dummy2DTexture != 0)
         glDeleteTextures(1, &dummy2DTexture);
-    for (auto& target : targets)
-    {
-        if (target.fbo == 0)
-            continue;
-        glDeleteTextures(1, &target.texture);
-        glDeleteFramebuffers(1, &target.fbo);
-    }
 }
 
 GalaxyVolumeRenderer::Volume*
@@ -492,12 +528,7 @@ GalaxyVolumeRenderer::request(const Galaxy& galaxy, engine::ResourceSystem& syst
 }
 
 bool
-GalaxyVolumeRenderer::render(
-    const Galaxy          &galaxy,
-    const Eigen::Vector3f &offset,
-    const Eigen::Matrix4f &projection,
-    float                  pixelSize,
-    engine::ResourceSystem& system)
+GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset, const Eigen::Matrix4f& projection, float pixelSize, float legacyBrightness, engine::ResourceSystem& system)
 {
     float radius     = galaxy.getRadius();
     auto  luminosity = engine::detail::globularLuminosity(galaxy.getLogReferenceIrradiance());
@@ -505,10 +536,10 @@ GalaxyVolumeRenderer::render(
         || !std::isfinite(pixelSize) || pixelSize <= 0)
     {
         util::GetLogger()->error(
-            "Invalid galaxy luminosity, radius, or observer for calibrated rendering\n");
+            "Invalid galaxy luminosity, radius, or observer for volumetric rendering\n");
         return false;
     }
-    auto *program = renderer.getShaderManager().getShader(StaticShader::GalaxyVolume);
+    auto *program = getGalaxyProgram(renderer);
     if (program == nullptr)
         return false;
     if (quad.count() == 0)
@@ -537,10 +568,20 @@ GalaxyVolumeRenderer::render(
     Eigen::Vector3d eyeCenter = eyeToWorld.transpose().cast<double>() * offset.cast<double>() / radius;
     if (fisheye && eyeCenter.z() * radius >= galaxy.getCullingRadius())
         return true;
-    // Largest local projection derivative: sec^2(theta) for a perspective
-    // camera, theta/sin(theta) in the tangential direction for a fisheye.
     if (fisheye)
         pixelSize *= std::numbers::pi_v<float> / 2.f;
+    const auto& definition = *galaxy.getGalaxyModel();
+    double displayLuminosity = *luminosity * definition.luminosityScale;
+    if (!renderer.usesCalibratedLighting())
+    {
+        // Legacy's magnitude curve sets surface brightness. Cancel pixel area
+        // and ease down the foreground as the observer enters the galaxy.
+        double pixelRadius = radius / (pixelSize * dpi);
+        double foreground = std::clamp(distance / radius - 1., 0., 1.);
+        displayLuminosity = legacyBrightness * std::lerp(.004, .025, foreground) * pixelRadius * pixelRadius;
+    }
+    // Largest local projection derivative: sec^2(theta) for a perspective
+    // camera, theta/sin(theta) in the tangential direction for a fisheye.
     float filterScale = 1.f;
     if (distance > radius)
     {
@@ -562,8 +603,6 @@ GalaxyVolumeRenderer::render(
     float t            = std::clamp((logicalRadius - 4) / 4, 0.0f, 1.0f);
     float volumeWeight = distance <= radius ? 1.f : t * t * (3 - 2 * t);
 
-    const auto& definition = *galaxy.getGalaxyModel();
-    double calibratedLuminosity = *luminosity * definition.luminosityScale;
     Eigen::Matrix3f worldToGalaxy = galaxy.getOrientation().toRotationMatrix();
     if (definition.patternPhase != 0)
         worldToGalaxy = Eigen::AngleAxisf(definition.patternPhase, Eigen::Vector3f::UnitY()) * worldToGalaxy;
@@ -677,7 +716,7 @@ GalaxyVolumeRenderer::render(
             pointFlux = photometry->light(viewDirection) / referenceLight;
         else
             pointFlux = irregular ? engine::GalaxyLightModel::irregularColor() : Eigen::Vector3f(1.22f, 1.f, .76f);
-        pointFlux *= static_cast<float>(calibratedLuminosity / (distance * distance) * dpi * dpi);
+        pointFlux *= static_cast<float>(displayLuminosity / (distance * distance) * dpi * dpi);
         if (!pointFlux.allFinite())
             return false;
     }
@@ -702,7 +741,7 @@ GalaxyVolumeRenderer::render(
     else
         camera = (-worldToGalaxy * offset / radius).cwiseQuotient(axes);
     double radiance
-        = calibratedLuminosity / (static_cast<double>(radius) * radius * axes.prod() * referenceLight);
+        = displayLuminosity / (static_cast<double>(radius) * radius * axes.prod() * referenceLight);
     if (!std::isfinite(radiance) || radiance > std::numeric_limits<float>::max())
     {
         util::GetLogger()->error("Unrepresentable galaxy radiance\n");
@@ -758,6 +797,22 @@ GalaxyVolumeRenderer::render(
         float sigma = .002f * logicalRadius;
         clusterWeight *= std::clamp(2 * sigma - 1, 0.f, 1.f) * std::clamp((6 - sigma) / 3.5f, 0.f, 1.f);
     }
+    float featureScale = model.isAnalytic() ? .045f : .015f;
+    if (model.isSeparableDisk())
+        featureScale = std::min(
+            featureScale,
+            std::max(std::min(model.diskScaleHeights().y(), model.diskScaleHeights().z()),
+                     featureScale * std::abs(viewDirection.y())));
+    float feature = featureScale * axes.minCoeff() * angularPixels;
+    int samplingGrid
+        = (gl::colorBufferHalfFloat || model.isAnalytic())
+              ? (feature < 0.15f ? 2 : 1)
+              : static_cast<int>(std::clamp(std::ceil(.65f / feature), 1.0f, 4.0f));
+    if (model.isSeparableDisk() && !fisheye && samplingGrid == 1 && volumeWeight == 1.f)
+    {
+        if (auto* disk = getGalaxyProgram(renderer, StaticShaderOptions::SingleSampleDisk))
+            program = disk;
+    }
     program->use();
     program->intParam("renderMode")        = 0;
     program->vec4Param("screenRect")       = rect;
@@ -786,7 +841,6 @@ GalaxyVolumeRenderer::render(
         = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
     program->vec2Param("projectionScale")   = Eigen::Vector2f(projection(0, 0), projection(1, 1));
     program->vec2Param("projectionOffset")  = Eigen::Vector2f(projection(0, 2), projection(1, 2));
-    program->intParam("fisheye")            = fisheye ? 1 : 0;
     program->intParam("planeOrigin")        = planeOrigin ? 1 : 0;
     program->vec2Param("rayCenter")         = rayCenter;
     program->floatParam("planeDistance")    = static_cast<float>(-eyeCenter.z());
@@ -794,22 +848,10 @@ GalaxyVolumeRenderer::render(
     program->floatParam("radianceScale")    = static_cast<float>(radiance) * diffuseFraction;
     program->floatParam("logicalPixelArea") = dpi * dpi;
     program->floatParam("volumeWeight")     = volumeWeight;
-    program->floatParam("visualGain")       = 1 + 4 * Galaxy::getLightGain();
     program->floatParam("pointSigma")       = pointSigma;
     program->vec2Param("pointCenter")       = pointCenter;
     program->vec3Param("pointFlux")         = pointFlux;
     program->floatParam("pixelAngle")       = pixelSize;
-    float featureScale                      = model.isAnalytic() ? .045f : .015f;
-    if (model.isSeparableDisk())
-        featureScale = std::min(
-            featureScale,
-            std::max(std::min(model.diskScaleHeights().y(), model.diskScaleHeights().z()),
-                     featureScale * std::abs(viewDirection.y())));
-    float feature = featureScale * axes.minCoeff() * angularPixels;
-    int samplingGrid
-        = (gl::colorBufferHalfFloat || model.isAnalytic())
-              ? (feature < 0.15f ? 2 : 1)
-              : static_cast<int>(std::clamp(std::ceil(.65f / feature), 1.0f, 4.0f));
     program->intParam("samplingGrid") = samplingGrid;
     program->intParam("maxSteps")
         = static_cast<int>(40 + 40 * std::clamp(galaxy.getDetail(), 0.0f, 1.0f));
@@ -845,77 +887,205 @@ GalaxyVolumeRenderer::render(
             if (retention(candidate) < retention(*target))
                 target = &candidate;
         }
-        target->scene = scene;
+        if (target->scene != scene)
+        {
+            // Reuse the buffers, not another view's image or motion history.
+            target->view.galaxy = nullptr;
+            target->previousView.galaxy = nullptr;
+            target->scene = scene;
+        }
         target->lastUsed = frame;
         target->area = rectPxW * rectPxH;
     }
-    auto& halfResFbo = target->fbo;
-    auto& halfResTexture = target->texture;
-    auto& halfResWidth = target->width;
-    auto& halfResHeight = target->height;
     auto& lastView = target->view;
-    int halfW = viewport[2] / 2;
-    int halfH = viewport[3] / 2;
+    HalfResView view{ &galaxy, offset, eyeToGalaxy, projection, viewport[2], viewport[3], samplingGrid,
+                      pixelSize, dpi, galaxy.getDetail(), resolvedStars, renderer.usesCalibratedLighting() };
+    // Ignore sub-texel drift (e.g. planetary motion) relative to the
+    // integrated camera, not the last frame. Never accumulate this error.
+    bool interior = model.isSeparableDisk() && distance <= radius;
+    // A pixel at the nucleus spans much less than a pixel at one galaxy
+    // radius when flying near the center. Rotation cannot correct parallax.
+    float centerPixel = static_cast<float>(distance * pixelSize);
+    if (useHalfRes && interior && lastView.galaxy == &galaxy
+        && (offset - lastView.offset).norm() <= std::min(radius * 1.e-6f, .01f * centerPixel))
+        view.offset = lastView.offset;
+    // During motion reduce only the diffuse pass. Keep at least 180 rows
+    // and avoid undersampling small projected disks and their nuclei.
+    const auto& previous = target->previousView;
+    bool sameGalaxy = useHalfRes && model.isSeparableDisk() && previous.galaxy == &galaxy;
+    // Hold motion across short gaps between camera updates. Keep the
+    // angular rate independent of translation and zoom for reprojection.
+    const int maxPoseInterval = interior ? 4 : 6;
+    if (useHalfRes)
+    {
+        if (!sameGalaxy)
+            target->motionHold = 0;
+        else if (view.offset != previous.offset || projection.topRows<2>() != previous.projection.topRows<2>())
+            target->motionHold = maxPoseInterval;
+        else if (target->motionHold > 0)
+            --target->motionHold;
+
+        if (sameGalaxy && eyeToGalaxy != previous.eyeToGalaxy)
+        {
+            int interval = target->repeatedFrames + 1;
+            target->turnSquared = (eyeToGalaxy - previous.eyeToGalaxy).squaredNorm() / (interval * interval);
+            target->repeatedFrames = 0;
+        }
+        else if (sameGalaxy && target->turnSquared > 0.f && target->repeatedFrames + 1 < maxPoseInterval)
+        {
+            ++target->repeatedFrames;
+        }
+        else
+        {
+            target->repeatedFrames = 0;
+            target->turnSquared = 0.f;
+        }
+    }
+    float turnSquared = target->turnSquared;
+    bool moving = sameGalaxy && (target->motionHold > 0 || turnSquared > .01f * pixelSize * pixelSize);
+    int motionDivisor = 2;
+    if (useHalfRes && model.isSeparableDisk() && (interior || logicalRadius >= 64.f))
+    {
+        int limit = std::clamp(std::min(viewport[2], viewport[3]) / 180, 2, interior ? 6 : 3);
+        motionDivisor = std::clamp(static_cast<int>(std::ceil(2 * dpi)), 2, limit);
+    }
+    bool turning = turnSquared > 0.f;
+    constexpr float zoomTolerance = .01f;
+    bool stationary = sameGalaxy && view == previous;
+    bool zoomingOut = sameGalaxy && pixelSize > previous.pixelSize
+                      && pixelSize - previous.pixelSize <= zoomTolerance * previous.pixelSize;
+    if (useHalfRes)
+        target->previousView = view;
     // A small border lets a rotating observer reuse the sky without
     // resampling or accumulating errors in the stored image.
     // At extreme zoom float rotation roundoff can reach a visible fraction of a pixel.
     constexpr float minRotationPixel = 32 * std::numeric_limits<float>::epsilon();
     bool canRotate = !fisheye && model.isSeparableDisk() && pixelSize > minRotationPixel;
-    // Keep the interior sky padded. Outside, wait for a rotation so travel
-    // and zoom don't pay for extra rays that cannot be reused.
+    // Keep a complete preview while rebuilding the full field in
+    // strips. A full-screen quad overwrites every pixel without a clear.
+    bool staged = motionDivisor > 2 && rect == Eigen::Vector4f(-1, -1, 1, 1);
+    Eigen::Matrix3f reprojection = Eigen::Matrix3f::Identity();
+    auto tryReproject = [&](bool requireFullCoverage)
+    {
+        Eigen::Matrix3f transform = skyProjection(lastView.projection) * lastView.eyeToGalaxy.transpose()
+                                    * eyeToGalaxy * skyProjection(projection).inverse();
+        if (!fitsField(transform, viewport[2] / target->divisor, viewport[3] / target->divisor, target->border))
+            return false;
+        // A preview used during refinement must also fit the completed field.
+        if (requireFullCoverage && !fitsField(transform, viewport[2] / 2, viewport[3] / 2, viewport[3] / 24))
+            return false;
+        reprojection = transform;
+        return true;
+    };
+    // Try the complete padded field before downgrading a pan to a preview.
+    bool fullField = canRotate && target->divisor == 2 && target->border > 0;
+    if ((moving ? fullField : staged) && lastView.galaxy == &galaxy
+        && (moving || eyeToGalaxy != lastView.eyeToGalaxy))
+    {
+        // A tracking camera can turn by a fraction of a pixel every frame.
+        // Integrate all strips at one orientation and rotate only the composite.
+        auto anchor = view;
+        anchor.eyeToGalaxy = lastView.eyeToGalaxy;
+        // Off-axis projection stretch changes the exterior filter footprint.
+        if (!interior && std::abs(pixelSize - lastView.pixelSize) <= .01f * lastView.pixelSize)
+            anchor.pixelSize = lastView.pixelSize;
+        bool sameCamera = anchor == lastView && planeOrigin == (target->planeDistance != 0);
+        if (sameCamera && canRotate)
+        {
+            if (tryReproject(!fullField))
+            {
+                view = anchor;
+                moving = false;
+            }
+            else if (fullField)
+            {
+                // Crossing the padded field must not trigger a full march.
+                moving = true;
+            }
+        }
+        else if (!canRotate)
+        {
+            // A small rotation's matrix distance is sqrt(2) times its angle.
+            float drift = (eyeToGalaxy - lastView.eyeToGalaxy).norm();
+            float limit = pixelSize * std::numbers::sqrt2_v<float> * .5f;
+            if (turning && sameCamera && drift <= limit)
+            {
+                view = anchor;
+                if (target->showingPreview)
+                {
+                    // Keep the preview if the remaining strips would outlive
+                    // its half-pixel drift budget at the current turn rate.
+                    int rows = viewport[3] / 2 - target->completedRows;
+                    int futureFrames = (rows - 1) / rowsPerFrame(viewport[2] / 2);
+                    moving = drift + futureFrames * std::sqrt(turnSquared) > limit;
+                }
+            }
+            else
+                moving = true;
+        }
+    }
+    bool settling = staged && !moving && lastView.galaxy == &galaxy && target->showingPreview;
+    // After a zoom, keep displaying the reprojected preview while building
+    // strips at the final projection, not the preview's projection.
+    bool zoomPreview = staged && !interior && canRotate && sameGalaxy && lastView.galaxy == &galaxy
+                       && eyeToGalaxy == lastView.eyeToGalaxy && offset == lastView.offset
+                       && projection.topRows<2>() != lastView.projection.topRows<2>();
+    bool reuseZoom = false;
+    if (zoomPreview && target->showingPreview && target->divisor == motionDivisor
+        && (moving || stationary)
+        && std::abs(pixelSize - lastView.pixelSize) <= zoomTolerance * lastView.pixelSize)
+    {
+        auto anchor = view;
+        anchor.projection = lastView.projection;
+        anchor.pixelSize = lastView.pixelSize;
+        reuseZoom = anchor == lastView && tryReproject(false);
+    }
+    bool refine = settling && (view == lastView || reuseZoom);
+    // Re-anchor only if the cached camera cannot cover both fields.
+    int divisor = moving || (settling && !refine) ? motionDivisor : 2;
+    int halfW = viewport[2] / divisor;
+    int halfH = viewport[3] / divisor;
+    bool drawPreview = staged && divisor > 2;
+    // Pad zoom previews for a small increase in field of view. The pan
+    // border is already reserved, but marching all of it costs extra rays.
     int border = 0;
     if (useHalfRes && canRotate)
     {
-        if (distance <= radius)
+        if (interior || (staged && !drawPreview))
             border = halfH / 12;
-        else if (lastView.galaxy == &galaxy && offset == lastView.offset && projection == lastView.projection)
-            border = eyeToGalaxy == lastView.eyeToGalaxy ? target->border : halfH / 12;
+        else if (zoomPreview && zoomingOut)
+            border = std::min(halfH / 12, static_cast<int>(.5f * zoomTolerance * std::max(halfW, halfH)) + 1);
+        else if (lastView.galaxy == &galaxy && offset == lastView.offset && projection == lastView.projection
+                 && (target->border > 0 || eyeToGalaxy != lastView.eyeToGalaxy))
+            border = halfH / 12;
     }
     int fieldW = halfW + 2 * border;
     int fieldH = halfH + 2 * border;
     if (useHalfRes)
     {
-        if (halfResFbo == 0 || halfResWidth < fieldW || halfResHeight < fieldH)
+        if (!refine)
+            target->completedRows = 0;
+        // Size both surfaces up front so the first pan doesn't resize the field.
+        auto reserve = [&](std::unique_ptr<FramebufferObject>& buffer, int scale)
         {
+            int padding = staged && canRotate ? 2 * (viewport[3] / scale / 12) : 2 * border;
+            auto width = static_cast<GLuint>(viewport[2] / scale + padding);
+            auto height = static_cast<GLuint>(viewport[3] / scale + padding);
+            if (buffer && buffer->width() >= width && buffer->height() >= height)
+                return true;
+            if (buffer)
+            {
+                width = std::max(width, buffer->width());
+                height = std::max(height, buffer->height());
+            }
             lastView.galaxy = nullptr;
-            int allocW = std::max(halfResWidth, fieldW);
-            int allocH = std::max(halfResHeight, fieldH);
-            if (halfResTexture == 0)
-                glGenTextures(1, &halfResTexture);
+            refine = false;
+            reuseZoom = false;
+            GLint readFbo;
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
             glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, halfResTexture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, allocW, allocH, 0, GL_RGBA, GL_FLOAT, nullptr);
-            if (halfResFbo == 0)
-                glGenFramebuffers(1, &halfResFbo);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, halfResFbo);
-            glFramebufferTexture2D(
-                GL_DRAW_FRAMEBUFFER,
-                GL_COLOR_ATTACHMENT0,
-                GL_TEXTURE_2D,
-                halfResTexture,
-                0);
-            bool complete = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(scene));
-            if (complete)
-            {
-                halfResWidth  = allocW;
-                halfResHeight = allocH;
-            }
-            else
-            {
-                glDeleteFramebuffers(1, &halfResFbo);
-                glDeleteTextures(1, &halfResTexture);
-                halfResFbo          = 0;
-                halfResTexture      = 0;
-                halfResWidth        = 0;
-                halfResHeight       = 0;
-                halfResUnavailable  = true;
-                useHalfRes          = false;
-            }
+            buffer = std::make_unique<FramebufferObject>(width, height, FramebufferObject::Attachment::Color, 1, true);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFbo));
             // Restore the galaxy surface before ray marching.
             if (model.isSeparableDisk())
                 volume->bind();
@@ -925,17 +1095,49 @@ GalaxyVolumeRenderer::render(
                 glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
             }
             glActiveTexture(GL_TEXTURE0);
+            return buffer->isValid();
+        };
+        if (!reserve(target->field, staged ? 2 : divisor)
+            || (staged && !reserve(target->preview, motionDivisor)))
+        {
+            halfResUnavailable = true;
+            useHalfRes = false;
         }
     }
-    float fieldScale = 1.f;
-    if (model.isAnalytic() || model.isSeparableDisk())
+    bool sameScale = useHalfRes && target->divisor == divisor && target->showingPreview == drawPreview;
+    bool reuse = sameScale && (view == lastView || reuseZoom);
+    // Perspective stretch changes the filter footprint even for pure rotation.
+    // Bound the change relative to the original integration, not the last pan.
+    if (!reuse && !settling && sameScale && border > 0 && target->border == border
+        && lastView.galaxy == &galaxy
+        && std::abs(pixelSize - lastView.pixelSize) <= (moving && interior ? .03f : .01f) * lastView.pixelSize)
     {
-        engine::GalaxyLightModel::Components sigma, coeff;
-        float pixelWidth = filterScale * (useHalfRes ? 2.0f : 1.0f) / (angularPixels * axes.minCoeff() * samplingGrid);
+        auto reprojected = view;
+        reprojected.eyeToGalaxy = lastView.eyeToGalaxy;
+        reprojected.pixelSize = lastView.pixelSize;
+        if (interior && (moving || projection.topRows<2>() == lastView.projection.topRows<2>()))
+        {
+            reprojected.projection = lastView.projection;
+            if (moving && (offset - lastView.offset).norm() <= std::min(radius * .0001f, .1f * centerPixel))
+                reprojected.offset = lastView.offset;
+        }
+        reuse = reprojected == lastView && tryReproject(false);
+    }
+
+    float fieldScale = 1.f;
+    float filterWidth = filterScale / (angularPixels * axes.minCoeff() * samplingGrid);
+    bool refineAtAnchor = refine && !reuseZoom;
+    float pixelWidth = (refineAtAnchor ? target->filterWidth : filterWidth) * (useHalfRes ? divisor : 1);
+    if (model.isSeparableDisk())
+    {
         // A sech^2(z/2h) layer has sigma = pi*h/sqrt(3). Keep at least
         // half a sample of vertical dispersion; the shader renormalizes it.
         float minHeight = .276f * pixelWidth * std::sqrt(std::max(0.f, 1.f - viewDirection.y() * viewDirection.y()));
         program->vec3Param("diskScaleHeights") = model.diskScaleHeights().cwiseMax(minHeight);
+    }
+    if (!reuse && (model.isAnalytic() || model.isSeparableDisk()))
+    {
+        engine::GalaxyLightModel::Components sigma, coeff;
         model.filteredSpheroid(pixelWidth, sigma, coeff);
         // Keep the normalized central column of compact bulges in FP16 range.
         float peak = 0;
@@ -951,63 +1153,42 @@ GalaxyVolumeRenderer::render(
     {
         // Cache linear light in units of the central pixel's solid angle.
         // Exposure, display gain and metering all apply at composition.
-        HalfResView view{ &galaxy, offset, eyeToGalaxy, projection, viewport[2], viewport[3], samplingGrid,
-                          pixelSize, dpi, galaxy.getDetail(), resolvedStars };
         float solidAngle = 4.f / (viewport[2] * static_cast<float>(viewport[3]) * std::abs(projection(0, 0) * projection(1, 1)));
-        Eigen::Matrix3f reprojection = Eigen::Matrix3f::Identity();
-        bool reuse = view == lastView;
-        // Perspective stretch changes the filter footprint even for pure rotation.
-        // Bound the change relative to the original integration, not the last pan.
-        if (!reuse && border > 0 && target->border == border
-            && lastView.galaxy == &galaxy
-            && std::abs(pixelSize - lastView.pixelSize) <= .01f * lastView.pixelSize)
+        if ((reuse || refineAtAnchor) && clusterWeight != target->clusterWeight)
         {
-            auto rotated = view;
-            rotated.eyeToGalaxy = lastView.eyeToGalaxy;
-            rotated.pixelSize = lastView.pixelSize;
-            if (rotated == lastView)
-            {
-                Eigen::Matrix3f k;
-                k << projection(0, 0), 0, projection(0, 2),
-                     0, projection(1, 1), projection(1, 2),
-                     0, 0, -1;
-                Eigen::Matrix3f transform = k * lastView.eyeToGalaxy.transpose() * eyeToGalaxy * k.inverse();
-                // A homography maps the viewport to a quadrilateral. All
-                // four corners must be in front and inside the cached sky.
-                reuse = true;
-                for (int i = 0; i < 4; ++i)
-                {
-                    Eigen::Vector3f q = transform * Eigen::Vector3f(i & 1 ? 1 : -1, i & 2 ? 1 : -1, 1);
-                    if (q.z() <= 0 || std::abs(q.x()) * halfW > (fieldW - 1) * q.z()
-                                   || std::abs(q.y()) * halfH > (fieldH - 1) * q.z())
-                        reuse = false;
-                }
-                if (reuse)
-                    reprojection = transform;
-            }
+            clusterWeight = target->clusterWeight;
+            program->floatParam("clusterWeight") = clusterWeight;
         }
-        if (reuse)
-        {
-            // Composite with the normalization and resolved light split used at integration.
-            fieldScale = target->fieldScale;
-            if (clusterWeight != target->clusterWeight)
-            {
-                clusterWeight = target->clusterWeight;
-                program->floatParam("clusterWeight") = clusterWeight;
-            }
-        }
-        else
+        if (!reuse)
         {
             GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
             if (scissorEnabled)
                 glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, halfResFbo);
-            glViewport(0, 0, fieldW, fieldH);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (drawPreview ? target->preview : target->field)->id());
+            int row = refine ? target->completedRows : 0;
+            if (refineAtAnchor)
+            {
+                // Distant disks start their rays on a camera-dependent plane.
+                // Keep the plane and filter fixed across all strips too.
+                program->mat3Param("eyeToGalaxy") = view.eyeToGalaxy;
+                program->vec2Param("rayCenter") = target->rayCenter;
+                program->floatParam("planeDistance") = target->planeDistance;
+            }
+            else if (!refine)
+            {
+                // A fresh draw uses the live camera even if we found a usable
+                // anchor before changing resolution or allocating a surface.
+                view = target->previousView;
+                reprojection.setIdentity();
+            }
+            int rows = refine ? std::min(fieldH - row, rowsPerFrame(fieldW)) : fieldH;
+            glViewport(0, row, fieldW, rows);
             Renderer::PipelineState halfState;
             halfState.blending = false;
             renderer.setPipelineState(halfState);
             constexpr std::array<float, 4> clearZero{};
-            glClearBufferfv(GL_COLOR, 0, clearZero.data());
+            if (!staged)
+                glClearBufferfv(GL_COLOR, 0, clearZero.data());
 
             float areaRatio = static_cast<float>(halfW * halfH)
                               / static_cast<float>(viewport[2] * viewport[3]);
@@ -1017,7 +1198,7 @@ GalaxyVolumeRenderer::render(
             program->floatParam("radianceScale") = fieldScale / solidAngle;
             program->floatParam("logicalPixelArea") = areaRatio;
             program->floatParam("pixelAngle")
-                = pixelSize * (static_cast<float>(viewport[2]) / static_cast<float>(halfW));
+                = view.pixelSize * (static_cast<float>(viewport[2]) / static_cast<float>(halfW));
             // Cover the border even when the galaxy is clipped by the current viewport.
             if (border > 0)
             {
@@ -1031,10 +1212,31 @@ GalaxyVolumeRenderer::render(
             quad.draw();
             if (border > 0)
                 program->vec4Param("screenRect") = rect;
-            lastView = view;
-            target->border = border;
-            target->fieldScale = fieldScale;
-            target->clusterWeight = clusterWeight;
+            if (row + rows < fieldH)
+            {
+                target->completedRows = row + rows;
+                if (reuseZoom && clusterWeight != target->clusterWeight)
+                {
+                    clusterWeight = target->clusterWeight;
+                    program->floatParam("clusterWeight") = clusterWeight;
+                }
+            }
+            else
+            {
+                if (!refineAtAnchor)
+                {
+                    reprojection.setIdentity();
+                    target->rayCenter = rayCenter;
+                    target->planeDistance = planeOrigin ? static_cast<float>(-eyeCenter.z()) : 0.f;
+                    target->filterWidth = filterWidth;
+                }
+                lastView = view;
+                target->divisor = divisor;
+                target->showingPreview = drawPreview;
+                target->border = border;
+                target->fieldScale = fieldScale;
+                target->clusterWeight = clusterWeight;
+            }
 
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(scene));
             if (scissorEnabled)
@@ -1042,21 +1244,28 @@ GalaxyVolumeRenderer::render(
             glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             renderer.setPipelineState(state);
         }
+        // Composite only the last complete field, even while drawing new strips.
+        int cachedW = viewport[2] / target->divisor;
+        int cachedH = viewport[3] / target->divisor;
+        int padding = 2 * target->border;
+        const auto& cached = target->showingPreview ? target->preview : target->field;
+        float halfResWidth = static_cast<float>(cached->width());
+        float halfResHeight = static_cast<float>(cached->height());
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, halfResTexture);
+        glBindTexture(GL_TEXTURE_2D, cached->colorTexture());
         glActiveTexture(GL_TEXTURE0);
         program->intParam("renderMode")         = 3;
         program->mat3Param("reprojection") = reprojection;
-        program->vec2Param("halfResBorder") = Eigen::Vector2f(static_cast<float>(border) / halfResWidth,
-                                                             static_cast<float>(border) / halfResHeight);
-        program->floatParam("radianceScale") = static_cast<float>(radiance) * diffuseFraction * solidAngle / fieldScale;
+        program->vec2Param("halfResBorder") = Eigen::Vector2f(static_cast<float>(target->border) / halfResWidth,
+                                                             static_cast<float>(target->border) / halfResHeight);
+        program->floatParam("radianceScale") = static_cast<float>(radiance) * diffuseFraction * solidAngle / target->fieldScale;
         program->vec4Param("viewport")          = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
         program->vec2Param("halfResUvScale") = Eigen::Vector2f(
-            static_cast<float>(halfW) / static_cast<float>(halfResWidth),
-            static_cast<float>(halfH) / static_cast<float>(halfResHeight));
+            static_cast<float>(cachedW) / halfResWidth,
+            static_cast<float>(cachedH) / halfResHeight);
         program->vec2Param("halfResUvMax") = Eigen::Vector2f(
-            (static_cast<float>(fieldW) - 0.5f) / static_cast<float>(halfResWidth),
-            (static_cast<float>(fieldH) - 0.5f) / static_cast<float>(halfResHeight));
+            (cachedW + padding - 0.5f) / halfResWidth,
+            (cachedH + padding - 0.5f) / halfResHeight);
         program->floatParam("logicalPixelArea") = dpi * dpi;
         program->floatParam("pixelAngle")       = pixelSize;
     }
@@ -1066,6 +1275,8 @@ GalaxyVolumeRenderer::render(
     {
         if (useHalfRes)
             volume->bind();
+        if (refine)
+            program->mat3Param("eyeToGalaxy") = eyeToGalaxy;
         Eigen::Matrix3f galaxyToEye = eyeToWorld.transpose() * worldToGalaxy.transpose() * axes.asDiagonal();
         if (irregular)
             program->floatParam("radianceScale") = static_cast<float>(radiance * axes.prod());
@@ -1104,7 +1315,7 @@ GalaxyVolumeRenderer::flush()
     ++frame;
     if (points.empty())
         return;
-    auto *program = renderer.getShaderManager().getShader(StaticShader::GalaxyVolume);
+    auto *program = getGalaxyProgram(renderer);
     if (program == nullptr)
     {
         points.clear();
@@ -1170,12 +1381,13 @@ GalaxyVolumeRenderer::flush()
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     program->vec4Param("viewport") = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
-    program->intParam("fisheye") = std::abs(renderer.getProjectionMatrix()(3, 3)) > .5f ? 1 : 0;
+    const auto& projection = renderer.getProjectionMatrix();
+    program->vec2Param("projectionScale")  = Eigen::Vector2f(projection(0, 0), projection(1, 1));
+    program->vec2Param("projectionOffset") = Eigen::Vector2f(projection(0, 2), projection(1, 2));
     program->samplerParam("galaxyVolume")  = 0;
     program->samplerParam("galaxySurface") = 1;
     program->samplerParam("dustNoise")     = 2;
     program->floatParam("volumeWeight")    = 0;
-    program->floatParam("visualGain")      = 1 + 4 * Galaxy::getLightGain();
     program->floatParam("pointSigma")      = 1.2f * std::max(1.0f, renderer.getScaleFactor());
     pointQuad.drawInstances(static_cast<GLsizei>(points.size()));
     points.clear();

@@ -24,7 +24,6 @@ uniform mat4      projectionMatrix;
 uniform vec4      viewport;
 uniform vec2      projectionScale;
 uniform vec2      projectionOffset;
-uniform bool      fisheye;
 uniform bool      separableDisk;
 uniform float     pixelAngle;
 uniform float     logicalPixelArea;
@@ -67,27 +66,24 @@ main(void)
             return;
         }
         vec2 ndc;
-        if (fisheye)
+#ifdef FISHEYE_PROJECTION
+        vec3  dir   = eyePos / distR;
+        float rXY   = length(dir.xy);
+        float theta = acos(clamp(-dir.z, -1.0, 1.0));
+        vec2  plane = (rXY > 1.0e-6 ? dir.xy / rXY : vec2(0.0)) * (theta / 1.5707963267948966);
+        ndc         = plane * projectionScale - projectionOffset;
+#else
+        vec4 clip = projectionMatrix * vec4(eyePos, 1.0);
+        if (clip.w <= 0.0)
         {
-            vec3  dir   = eyePos / distR;
-            float rXY   = length(dir.xy);
-            float theta = acos(clamp(-dir.z, -1.0, 1.0));
-            vec2  plane = (rXY > 1.0e-6 ? dir.xy / rXY : vec2(0.0)) * (theta / 1.5707963267948966);
-            ndc         = plane * projectionScale - projectionOffset;
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            batchCenter = vec2(0.0);
+            batchFlux   = vec3(0.0);
+            batchSigma  = 1.0;
+            return;
         }
-        else
-        {
-            vec4 clip = projectionMatrix * vec4(eyePos, 1.0);
-            if (clip.w <= 0.0)
-            {
-                gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-                batchCenter = vec2(0.0);
-                batchFlux   = vec3(0.0);
-                batchSigma  = 1.0;
-                return;
-            }
-            ndc = clip.xy / clip.w;
-        }
+        ndc = clip.xy / clip.w;
+#endif
         float dpi       = sqrt(max(logicalPixelArea, 1.0));
         float rawSigma  = radius / max(distR * pixelAngle, 1.0e-7);
         float sigmaPx = clamp(rawSigma, 0.55 * dpi, 4.5 * dpi);

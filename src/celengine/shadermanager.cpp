@@ -3300,14 +3300,18 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
+    std::string_view surfaceBrightnessDefine =
+        util::is_set(options, StaticShaderOptions::SurfaceBrightness) ? "#define SURFACE_BRIGHTNESS\n"sv : ""sv;
     std::string_view bloomDefine =
         util::is_set(options, StaticShaderOptions::Bloom) ? "#define BLOOM\n"sv : ""sv;
     std::string_view bloomPrefilterDefine =
         util::is_set(options, StaticShaderOptions::BloomPrefilter) ? "#define BLOOM_PREFILTER\n"sv : ""sv;
     std::string_view bloomCoarseDefine =
         util::is_set(options, StaticShaderOptions::BloomCoarse) ? "#define BLOOM_COARSE\n"sv : ""sv;
+    std::string_view singleSampleDiskDefine =
+        util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, convertToSRGBDefine, preserveDepthDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     DumpVSSource(vsSrc);
     DumpFSSource(fsSrc);

@@ -4871,10 +4871,17 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     openClusterRep = MarkerRepresentation(MarkerSymbol::Circle,   8.0f, colors.OpenClusterLabel);
     globularRep    = MarkerRepresentation(MarkerSymbol::Circle,   8.0f, colors.GlobularLabel);
 
+    // Let the octree include galaxies whose two-pixel sprite overlaps the viewport.
+    float searchFov = math::degToRad(fov);
+    if (usesCalibratedLighting() && util::is_set(renderFlags, RenderFlags::ShowGalaxies))
+    {
+        float padding = 2.f * std::max(getPointWidth(), getPointHeight());
+        searchFov = 2.f * std::atan(std::tan(searchFov * 0.5f) * (1.f + padding));
+    }
     dsoDB->findVisibleDSOs(dsoRenderer,
                            obsPos,
                            cameraOrientation,
-                           math::degToRad(fov),
+                           searchFov,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
 

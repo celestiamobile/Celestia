@@ -2064,16 +2064,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '(':
-        {
-            Galaxy::decreaseLightGain();
-            auto buf = fmt::format(loc, fmt::runtime(_("Light gain: {:3.0f} %")), Galaxy::getLightGain() * 100.0f);
-            flash(buf);
-        }
-        break;
-
     case ')':
+        if (!renderer->usesCalibratedLighting())
         {
-            Galaxy::increaseLightGain();
+            if (C == '(')
+                Galaxy::decreaseLightGain();
+            else
+                Galaxy::increaseLightGain();
             auto buf = fmt::format(loc, fmt::runtime(_("Light gain: {:3.0f} %")), Galaxy::getLightGain() * 100.0f);
             flash(buf);
         }
@@ -3256,7 +3253,7 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     std::unique_ptr<DSODatabase> dsoCatalog = loadDSO(*config, progressNotifier, *geometryPaths, *universe->getUrlManager());
     if (dsoCatalog == nullptr)
         return failCatalogLoad(_("Cannot read DSO database."));
-    if (config->renderDetails.output.exposureMode != ExposureMode::Legacy)
+    if (renderer->usesVolumetricGalaxies())
     {
         // Preload volumes containing the catalog origin while other catalogs load.
         for (std::uint32_t i = 0; i < dsoCatalog->size(); ++i)
