@@ -34,6 +34,7 @@
 #include <celutil/tokenizer.h>
 #include "asyncresourcecache.h"
 #include "geometrytraits.h"
+#include "gltf.h"
 #include "modelgeometry.h"
 #include "resourcesystem.h"
 #include "spheremesh.h"
@@ -331,7 +332,8 @@ Convert3DSModel(const M3DScene& scene,
 
         if (!material->getTextureMap().empty())
         {
-            util::TextureHandle tex = texturePaths.getHandle(material->getTextureMap(), texPath, TextureFlags::WrapTexture);
+            util::TextureHandle tex = texturePaths.getHandle(material->getTextureMap(), texPath,
+                                                            TextureFlags::WrapTexture | TextureFlags::Mesh);
             newMaterial.setMap(cmod::TextureSemantic::DiffuseMap, tex);
         }
 
@@ -401,7 +403,7 @@ ModelLoader::ModelLoader(TexturePaths& paths, const std::filesystem::path& direc
 celestia::util::TextureHandle
 ModelLoader::getHandle(const std::filesystem::path& filename, bool linear)
 {
-    TextureFlags flags = TextureFlags::WrapTexture;
+    TextureFlags flags = TextureFlags::WrapTexture | TextureFlags::Mesh;
     if (linear)
         flags |= TextureFlags::LinearColorspace;
     return m_paths.getHandle(filename, m_directory, flags);
@@ -593,6 +595,10 @@ GeometryTraits::decode(const Info& info) const
     std::unique_ptr<cmod::Model> model;
     switch (DetermineFileType(info.path))
     {
+    case ContentType::Gltf:
+        model = LoadGltf(info, *m_texturePaths);
+        break;
+
     case ContentType::_3DStudio:
         model = Load3DSModel(info, *m_texturePaths);
         break;

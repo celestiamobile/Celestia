@@ -57,6 +57,7 @@ public:
     std::unique_ptr<Image> computeNormalMap(float scale, bool wrap) const;
 
     void forceLinear();
+    void forceSRGB();
 
     static bool canSave(ContentType type);
     bool save(const std::filesystem::path &path, ContentType type) const;

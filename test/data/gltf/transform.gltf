@@ -1,0 +1,28 @@
+{
+  "asset": { "version": "2.0" },
+  "scene": 0,
+  "scenes": [{ "nodes": [0, 1, 2, 4, 6] }],
+  "nodes": [
+    { "mesh": 0, "scale": [10000000, 1, 1] },
+    { "mesh": 1, "scale": [1, 1, 0], "translation": [100, 0, 0] },
+    { "children": [3], "scale": [0, 1, 1], "translation": [100, 0, 0] },
+    { "mesh": 0, "rotation": [0, 0.7071067811865476, 0, 0.7071067811865476] },
+    { "children": [5], "scale": [0, 1, 10000000], "translation": [100, 0, 0] },
+    { "mesh": 0, "scale": [0, 1, 1], "rotation": [0, 0.7071067811865476, 0, 0.7071067811865476] },
+    { "children": [7], "scale": [0, 1e16, 1] },
+    { "mesh": 0, "scale": [1, 1e-16, 1], "rotation": [0, 0, 0, 1] }
+  ],
+  "meshes": [
+    { "primitives": [{ "attributes": { "POSITION": 0 } }] },
+    { "primitives": [{ "attributes": { "POSITION": 1 } }] }
+  ],
+  "accessors": [
+    { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [0,1,1] },
+    { "bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,1] }
+  ],
+  "bufferViews": [{ "buffer": 0, "byteLength": 72, "byteStride": 12 }],
+  "buffers": [{
+    "byteLength": 72,
+    "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAgD8AAAAAzczMPc3MzD0AAIA/"
+  }]
+}

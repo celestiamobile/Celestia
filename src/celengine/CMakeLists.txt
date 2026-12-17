@@ -207,6 +207,8 @@ if(ENABLE_FFMPEG)
 endif()
 
 add_library(celengine OBJECT ${CELENGINE_SOURCES})
+include(gltf.cmake)
+celestia_add_gltf(celengine)
 
 gperf_add_table(celengine location.gperf location.cpp 4)
 gperf_add_table(celengine solarsys.gperf solarsys.cpp 4)

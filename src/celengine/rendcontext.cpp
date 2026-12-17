@@ -19,6 +19,7 @@
 #include <celutil/texhandle.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "gltfmaterial.h"
 #include "lightenv.h"
 #include "radiometry.h"
 #include "rendcontext.h"
@@ -129,8 +130,45 @@ RenderContext::getCameraOrientation() const
 }
 
 void
+RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& projection,
+                             const Eigen::Matrix4f& modelView, float scale)
+{
+    ShaderProperties props;
+    props.lightModel = LightingModel::GltfModel;
+    props.effects = LightingEffects::CalibratedEmission;
+    auto* prog = renderer->getShaderManager().getShader(props);
+    if (!prog)
+    {
+        skipDraw = true;
+        return;
+    }
+    prog->use();
+    prog->setMVPMatrices(projection, modelView);
+    engine::bindGltfMaterial(*prog, m, nullptr, *renderer->getTextureManager(), 1.0f);
+    prog->emissiveScale = scale;
+    Renderer::PipelineState ps;
+    ps.depthTest = true;
+    ps.depthMask = !m.pbr->blend;
+    ps.blending = m.pbr->blend;
+    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    renderer->setPipelineState(ps);
+    blendMode = m.pbr->blend ? cmod::BlendMode::NormalBlend : cmod::BlendMode::InvalidBlend;
+}
+
+void
 RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& group)
 {
+    if (skipDraw)
+        return;
+
+    // The base texture supplies coverage in both the color and shadow passes.
+    if (material->pbr)
+    {
+        auto base = material->getMap(cmod::TextureSemantic::DiffuseMap);
+        if (base != util::TextureHandle::Invalid && renderer->getTextureManager()->isLoading(base))
+            return;
+    }
+
     // Skip rendering if this is the emissive pass but there's no
     // emissive texture.
     if (util::TextureHandle emissiveMap = material->getMap(cmod::TextureSemantic::EmissiveMap);
@@ -153,7 +191,12 @@ RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& grou
         glActiveTexture(GL_TEXTURE0);
     }
 
+    bool twoSided = material && material->pbr && material->pbr->doubleSided && glIsEnabled(GL_CULL_FACE);
+    if (twoSided)
+        glDisable(GL_CULL_FACE);
     vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
+    if (twoSided)
+        glEnable(GL_CULL_FACE);
 
 #ifndef GL_ES
     if (drawPoints)
@@ -164,7 +207,7 @@ RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& grou
 }
 
 void
-RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType)
+RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType, bool gltf)
 {
     // Normally, the shader that will be used depends only on the material.
     // But the presence of point size and normals can also affect the
@@ -174,7 +217,7 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
                             == cmod::VertexAttributeFormat::Float1);
     bool useNormalsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Normal).format
                           == cmod::VertexAttributeFormat::Float3);
-    bool useColorsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Color0).format
+    bool useColorsNow = !(gltf && isLocked()) && (desc.getAttribute(cmod::VertexAttributeSemantic::Color0).format
                          != cmod::VertexAttributeFormat::InvalidFormat);
     bool useTexCoordsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Texture0).format
                             != cmod::VertexAttributeFormat::InvalidFormat);
@@ -197,6 +240,55 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 }
 
 /***** GLSL render context ******/
+
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog) :
+    RenderContext(r), program(prog)
+{
+    // The preceding color pass may have left the current depth attachment on unit zero.
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
+}
+
+void
+Shadow_RenderContext::makeCurrent(const cmod::Material& m)
+{
+    Eigen::Vector3f mask = Eigen::Vector3f::Zero();
+    if (m.pbr && !m.pbr->blend)
+    {
+        auto handle = m.getMap(cmod::TextureSemantic::DiffuseMap);
+        auto* texture = handle == util::TextureHandle::Invalid ? nullptr : renderer->getTextureManager()->find(handle);
+        if (m.pbr->alphaCutoff > 0.0f)
+        {
+            mask.x() = m.pbr->alphaCutoff;
+            mask.y() = m.opacity;
+            if (texture)
+            {
+                glActiveTexture(GL_TEXTURE0);
+                texture->bind();
+                mask.z() = 1.0f;
+            }
+        }
+    }
+    program.vec3Param("maskParams") = mask;
+    program.intParam("secondaryUV") = m.pbr ? (m.pbr->secondaryUV & 1) : 0;
+}
+
+void
+Shadow_RenderContext::drawGroup(gl::VertexObject& vao, const cmod::PrimitiveGroup& group)
+{
+    const auto& pbr = getMaterial()->pbr;
+    if (pbr && pbr->blend)
+        return;
+
+    // Single-sided glTF sheets may have no back faces to cast a shadow.
+    bool frontCaster = pbr && !pbr->doubleSided;
+    if (frontCaster)
+        glCullFace(GL_BACK);
+    RenderContext::drawGroup(vao, group);
+    if (frontCaster)
+        glCullFace(GL_FRONT);
+}
 
 GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
                                        const LightingState& ls,
@@ -257,6 +349,13 @@ GLSL_RenderContext::initLightingEnvironment()
 void
 GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 {
+    skipDraw = false;
+    if (m.pbr && m.pbr->unlit)
+    {
+        bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, renderer->usesCalibratedLighting() ? emissiveScale : 1.0f);
+        return;
+    }
+
     std::array<Texture*, 5> textures{};
     unsigned int nTextures = 0;
 
@@ -268,7 +367,11 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     ShaderProperties shaderProps = modelShaderProps;
 
-    if (useNormals)
+    if (m.pbr)
+    {
+        shaderProps.lightModel = LightingModel::GltfModel;
+    }
+    else if (useNormals)
     {
         if (lunarLambert == 0.0f)
             shaderProps.lightModel = LightingModel::DiffuseModel;
@@ -289,7 +392,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (util::TextureHandle diffuseMap = m.getMap(cmod::TextureSemantic::DiffuseMap);
-        diffuseMap != util::TextureHandle::Invalid && (useTexCoords || usePointSize))
+        !m.pbr && diffuseMap != util::TextureHandle::Invalid && (useTexCoords || usePointSize))
     {
         baseTex = renderer->getTextureManager()->find(diffuseMap);
         if (baseTex != nullptr)
@@ -300,7 +403,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (util::TextureHandle normalMap = m.getMap(cmod::TextureSemantic::NormalMap);
-        normalMap != util::TextureHandle::Invalid)
+        !m.pbr && normalMap != util::TextureHandle::Invalid)
     {
         bumpTex = renderer->getTextureManager()->find(normalMap);
         if (bumpTex != nullptr)
@@ -332,7 +435,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (util::TextureHandle emissiveMap = m.getMap(cmod::TextureSemantic::EmissiveMap);
-        emissiveMap != util::TextureHandle::Invalid)
+        !m.pbr && emissiveMap != util::TextureHandle::Invalid)
     {
         emissiveTex = renderer->getTextureManager()->find(emissiveMap);
         if (emissiveTex != nullptr)
@@ -343,7 +446,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     bool calibrated = renderer->usesCalibratedLighting();
-    if (calibrated && (emissiveTex != nullptr || m.emissive != cmod::Color(0.0f, 0.0f, 0.0f)))
+    if (!m.pbr && calibrated && (emissiveTex != nullptr || m.emissive != cmod::Color(0.0f, 0.0f, 0.0f)))
         shaderProps.effects = LightingEffects::SurfaceEmission;
 
     if (lightingState.shadowingRingSystem)
@@ -407,7 +510,10 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
     if (prog == nullptr)
+    {
+        skipDraw = true;
         return;
+    }
 
     prog->use();
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
@@ -430,32 +536,40 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         prog->floatParam("shadowMapSize") = static_cast<float>(shadowMapWidth);
     }
 
-    const auto diffuse = convertMaterialColor(m.diffuse);
-    const auto specular = convertMaterialColor(m.specular);
-    auto emissive = convertMaterialColor(m.emissive).toVector3();
-    if (calibrated)
-        emissive *= emissiveScale;
     prog->materialEmissiveScale = emissiveScale;
 
-    if (gl::sRGBRendering)
+    if (m.pbr)
     {
-        prog->setLightParameters(lightingState,
-                                 diffuse.toVector3(),
-                                 specular.toVector3(),
-                                 emissive,
-                                 m.opacity,
-                                 true,
-                                 baseTex != nullptr ? textureCalibrationScale : 1.0f);
+        engine::bindGltfMaterial(*prog, m, &lightingState, *renderer->getTextureManager(), calibrated ? emissiveScale : 1.0f);
     }
     else
     {
-        // Preserve the legacy 8-bit material path when sRGB rendering is disabled.
-        prog->setLightParameters(lightingState,
-                                 Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
-                                 Color(specular.toVector3()),
-                                 Color(emissive),
-                                 true,
-                                 1.0f);
+        const auto diffuse = convertMaterialColor(m.diffuse);
+        const auto specular = convertMaterialColor(m.specular);
+        auto emissive = convertMaterialColor(m.emissive).toVector3();
+        if (calibrated)
+            emissive *= emissiveScale;
+
+        if (gl::sRGBRendering)
+        {
+            prog->setLightParameters(lightingState,
+                                     diffuse.toVector3(),
+                                     specular.toVector3(),
+                                     emissive,
+                                     m.opacity,
+                                     true,
+                                     baseTex != nullptr ? textureCalibrationScale : 1.0f);
+        }
+        else
+        {
+            // Preserve the legacy 8-bit material path when sRGB rendering is disabled.
+            prog->setLightParameters(lightingState,
+                                     Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
+                                     Color(specular.toVector3()),
+                                     Color(emissive),
+                                     true,
+                                     1.0f);
+        }
     }
 
     if (shaderProps.hasEclipseShadows() != 0)
@@ -488,7 +602,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
             prog->modelUnitsPerRadius = atmospherePlanetRadius / objRadius;
             prog->hasAtmosphereShell = hasAtmosphereShell;
         }
-        disableDepthWriteOnBlend = false;
+        disableDepthWriteOnBlend = m.pbr && m.pbr->blend;
     }
 
     if (usePointSize)
@@ -507,9 +621,9 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
             objScale);
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
-    if (m.opacity != 1.0f ||
-        m.blend == cmod::BlendMode::AdditiveBlend ||
-        (baseTex != nullptr && baseTex->hasAlpha()))
+    if (m.pbr ? m.pbr->blend :
+        (m.opacity != 1.0f || m.blend == cmod::BlendMode::AdditiveBlend ||
+         (baseTex != nullptr && baseTex->hasAlpha())))
     {
         newBlendMode = m.blend;
     }
@@ -583,7 +697,6 @@ GLSLUnlit_RenderContext::GLSLUnlit_RenderContext(Renderer* renderer,
                                                  const Eigen::Matrix4f* _modelViewMatrix,
                                                  const Eigen::Matrix4f* _projectionMatrix) :
     RenderContext(renderer),
-    blendMode(cmod::BlendMode::InvalidBlend),
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
@@ -599,13 +712,6 @@ GLSLUnlit_RenderContext::GLSLUnlit_RenderContext(Renderer* renderer,
 GLSLUnlit_RenderContext::~GLSLUnlit_RenderContext() = default;
 
 void
-GLSLUnlit_RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& group)
-{
-    if (!diffuseTextureLoading)
-        RenderContext::drawGroup(vao, group);
-}
-
-void
 GLSLUnlit_RenderContext::initLightingEnvironment()
 {
     // Set the light and shadow environment, which is constant for the entire model.
@@ -616,7 +722,12 @@ GLSLUnlit_RenderContext::initLightingEnvironment()
 void
 GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
 {
-    diffuseTextureLoading = false;
+    skipDraw = false;
+    if (m.pbr)
+    {
+        bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, calibrated ? emissiveScale : 1.0f);
+        return;
+    }
     Texture* textures[4] = { nullptr, nullptr, nullptr, nullptr };
     unsigned int nTextures = 0;
 
@@ -634,7 +745,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         if (baseTex == nullptr && renderer->getTextureManager()->isLoading(diffuseMap))
         {
             // Avoid flashing the flat material color while the texture loads.
-            diffuseTextureLoading = true;
+            skipDraw = true;
             return;
         }
         if (baseTex != nullptr)
@@ -670,7 +781,10 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
     if (prog == nullptr)
+    {
+        skipDraw = true;
         return;
+    }
 
     prog->use();
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);

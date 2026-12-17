@@ -36,8 +36,9 @@ public:
     virtual ~RenderContext() = default;
 
     virtual void makeCurrent(const cmod::Material&) = 0;
-    virtual void updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType);
+    virtual void updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType, bool gltf = false);
     virtual void drawGroup(celestia::gl::VertexObject &vao, const cmod::PrimitiveGroup& group);
+    virtual const Eigen::Matrix4f* getModelView() const { return nullptr; }
 
     enum class MaterialColorSpace
     {
@@ -68,8 +69,12 @@ public:
 
 protected:
     cmod::Color convertMaterialColor(const cmod::Color&) const;
+    void bindUnlitGltf(const cmod::Material&, const Eigen::Matrix4f& projection,
+                       const Eigen::Matrix4f& modelView, float scale);
 
     Renderer* renderer;
+    cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
+    bool skipDraw{ false };
     bool usePointSize{ false };
     bool useStaticPointSize{ false };
     bool useNormals{ true };
@@ -91,13 +96,12 @@ private:
 class Shadow_RenderContext : public RenderContext
 {
 public:
-    Shadow_RenderContext(Renderer *r) :
-        RenderContext(r)
-    {
-    }
-    void makeCurrent(const cmod::Material&) override
-    {
-    }
+    Shadow_RenderContext(Renderer*, CelestiaGLProgram&);
+    void makeCurrent(const cmod::Material&) override;
+    void drawGroup(celestia::gl::VertexObject&, const cmod::PrimitiveGroup&) override;
+
+private:
+    CelestiaGLProgram& program;
 };
 
 
@@ -118,6 +122,7 @@ public:
                        const Eigen::Matrix4f *_projectionMatrix);
     ~GLSL_RenderContext() override;
 
+    const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }
     void makeCurrent(const cmod::Material&) override;
     void setLunarLambert(float);
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
@@ -131,7 +136,6 @@ private:
     const LightingState& lightingState;
     const Atmosphere* atmosphere{ nullptr };
     GLuint scatteringTexture{ 0 };
-    cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
     float objRadius;
     float atmospherePlanetRadius{ 1.0f };
     bool hasAtmosphereShell{ false };
@@ -159,15 +163,13 @@ public:
                             const Eigen::Matrix4f *_projectionMatrix);
     ~GLSLUnlit_RenderContext() override;
 
+    const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }
     void makeCurrent(const cmod::Material&) override;
     void setEmissiveScale(float scale, bool isCalibrated) { emissiveScale = scale; calibrated = isCalibrated; }
-    void drawGroup(celestia::gl::VertexObject &vao, const cmod::PrimitiveGroup& group) override;
 
 private:
     void initLightingEnvironment();
 
-    cmod::BlendMode blendMode;
-    bool diffuseTextureLoading{ false };
     bool calibrated{ false };
     float emissiveScale{ 1.0f };
 

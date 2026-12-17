@@ -129,6 +129,7 @@ enum class LightingModel : std::uint16_t
     ParticleModel         = 0x0200,
     UnlitModel            = 0x0400,
     StarModel             = 0x0800,
+    GltfModel             = 0x1000,
 };
 
 ENUM_CLASS_BITWISE_OPS(LightingModel);

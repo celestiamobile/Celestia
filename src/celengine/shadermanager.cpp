@@ -9,6 +9,8 @@
 // of the License, or (at your option) any later version.
 
 #include "shadermanager.h"
+#include "gltfmaterial.h"
+#include "gltfshader.h"
 #include "terrainshader.h"
 
 #include <algorithm>
@@ -276,7 +278,7 @@ ApplyShadow(bool hasSpecular)
     constexpr std::string_view code = R"glsl(
 if (cosNormalLightDir > 0.0)
 {{
-    shadowMapCoeff = calculateShadow();
+    shadowMapCoeff = calculateShadow(cosNormalLightDir);
     diff.rgb *= shadowMapCoeff;
     {}
 }}
@@ -722,7 +724,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         source += LunarLambert();
         source += AssignDiffuse(i, props) + " mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight);\n";
     }
-    else if (props.usesShadows())
+    else if (props.usesShadows() || props.lightModel == LightingModel::GltfModel)
     {
         // When there are shadows, we need to track the diffuse contributions
         // separately for each light.
@@ -1665,11 +1667,11 @@ CalculateShadow()
 {
     std::string source;
     source += R"glsl(
-float calculateShadow()
+float calculateShadow(float normalLightCosine)
 {
     float texelSize = 1.0 / shadowMapSize;
     float s = 0.0;
-    float bias = max(0.005 * (1.0 - cosNormalLightDir), 0.0005);
+    float bias = max(0.005 * (1.0 - normalLightCosine), 0.0005);
 )glsl"sv;
     float boxFilterWidth = static_cast<float>(ShadowSampleKernelWidth) - 1.0f;
     float firstSample = -boxFilterWidth / 2.0f;
@@ -1830,6 +1832,11 @@ R"glsl(
     source += VertexHeader;
     const bool terrain = util::is_set(props.texUsage, TexUsage::Terrain);
     source += terrain ? celestia::engine::TerrainAttributes : CommonAttribs;
+    if (props.lightModel == LightingModel::GltfModel)
+    {
+        source += DeclareAttribute("in_Tangent", Shader_Vector4, CelestiaGLProgram::TangentAttributeIndex);
+        source += celestia::engine::gltf::VertexDeclarations;
+    }
     if (props.hasSelfShadows())
     {
         source += celestia::engine::TerrainShadowWidth;
@@ -1914,6 +1921,8 @@ R"glsl(
 
     if (props.usesTangentSpaceLighting())
         source += "tangent = in_Tangent;\n";
+    if (props.lightModel == LightingModel::GltfModel)
+        source += celestia::engine::gltf::Vertex;
 
     if (props.lightModel == LightingModel::UnlitModel && util::is_set(props.texUsage, TexUsage::VertexColors))
         source += "diff = in_Color;\n";
@@ -2207,6 +2216,10 @@ buildFragmentShader(const ShaderProperties& props)
 
     source += DeclareLights(props);
 
+    const bool gltf = props.lightModel == LightingModel::GltfModel;
+    if (gltf)
+        source += celestia::engine::gltf::FragmentDeclarations;
+
     source += "\nvoid main(void)\n{\n";
     source += "vec4 color;\n";
 
@@ -2252,8 +2265,17 @@ buildFragmentShader(const ShaderProperties& props)
     if (util::is_set(props.texUsage, TexUsage::NightTexture))
         source += "float totalLight = 0.0;\n";
 
+    if (gltf)
+    {
+        source += celestia::engine::gltf::Surface;
+        if (props.effects == LightingEffects::CalibratedEmission)
+            source += "diff.rgb = base.rgb + emission;\n";
+    }
+
     if (usesDisplacedAtmosphere(props))
         source += "vec3 eyeDir = normalize(eyePosition - atmospherePosition);\n";
+    else if (gltf)
+        source += "vec3 eyeDir = normalize(eyePosition - position);\n";
     else if (props.isViewDependent() || props.hasScattering())
         source += "vec3 eyeDir = normalize(eyePosition - nposition);\n";
 
@@ -2295,7 +2317,23 @@ buildFragmentShader(const ShaderProperties& props)
 
     // Sum the illumination from each light source, computing a total diffuse and specular
     // contributions from all sources.
-    if (props.usesTangentSpaceLighting())
+    if (gltf)
+    {
+        for (unsigned i = 0; i < props.nLights; ++i)
+        {
+            bool shadows = props.hasShadowsForLight(i);
+            if (shadows)
+                source += ShadowsForLightSource(props, i);
+            std::string weight = shadows ? "shadow" : SeparateDiffuse(i);
+            if (props.hasShadowMap() && i == 0)
+                weight += " * calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir)";
+            source += "diff.rgb += " + weight + " * " + SurfaceLight(i, "diffuse", props)
+                    + " * gltfBRDF(N, eyeDir, " + LightProperty(i, "direction") + ", base.rgb, mr.x, mr.y);\n";
+        }
+        if (props.multipleScattering && props.nLights > 0)
+            source += "skyLight *= indirectColor;\n";
+    }
+    else if (props.usesTangentSpaceLighting())
     {
         // Get the normal in tangent space. Ordinarily it comes from the normal texture, but if one
         // isn't provided, we'll simulate a smooth surface by using a constant (in tangent space)
@@ -3839,6 +3877,9 @@ void
 CelestiaGLProgram::initSamplers()
 {
     program.use();
+
+    if (props.lightModel == LightingModel::GltfModel)
+        celestia::engine::initGltfSamplers(*this);
 
     unsigned int nSamplers = 0;
 

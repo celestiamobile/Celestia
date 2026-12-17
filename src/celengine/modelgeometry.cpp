@@ -22,6 +22,7 @@
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "glsupport.h"
+#include "gltfdraworder.h"
 #include "rendcontext.h"
 
 using celestia::util::GetLogger;
@@ -73,6 +74,12 @@ convert(cmod::VertexAttributeSemantic semantic)
         return CelestiaGLProgram::ColorAttributeIndex;
     case cmod::VertexAttributeSemantic::Texture0:
         return CelestiaGLProgram::TextureCoord0AttributeIndex;
+    case cmod::VertexAttributeSemantic::Texture1:
+        return CelestiaGLProgram::TextureCoord1AttributeIndex;
+    case cmod::VertexAttributeSemantic::Texture2:
+        return CelestiaGLProgram::TextureCoord2AttributeIndex;
+    case cmod::VertexAttributeSemantic::Texture3:
+        return CelestiaGLProgram::TextureCoord3AttributeIndex;
     case cmod::VertexAttributeSemantic::Tangent:
         return CelestiaGLProgram::TangentAttributeIndex;
     case cmod::VertexAttributeSemantic::PointSize:
@@ -118,6 +125,7 @@ public:
 private:
     std::shared_ptr<const cmod::Model> m_model;
     std::vector<gl::VertexObject> m_vaos;
+    celestia::engine::GltfDrawOrder m_blends;
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
     float m_boundingRadius{ 1.0f };
@@ -138,7 +146,8 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
     for (unsigned int i = 0; i < model->getMeshCount(); ++i)
     {
         const cmod::Mesh* mesh = model->getMesh(i);
-        bbox.extend(mesh->getBoundingBox());
+        auto bounds = mesh->getBoundingBox();
+        bbox.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
         const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
@@ -155,6 +164,12 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
 
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
         auto indexBuffer = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray, std::as_bytes(std::span{indices}));
+        if (mesh->getGroupCount() == 1)
+        {
+            auto* material = model->getMaterial(mesh->getGroup(0)->materialIndex);
+            if (material && material->pbr && material->pbr->blend)
+                m_blends.add(i, bounds.center());
+        }
         indices.clear();
 
         gl::VertexObject& vao = m_vaos.emplace_back(gl::VertexObject::Primitive::Triangles);
@@ -177,12 +192,11 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
 void
 ModelRenderGeometry::render(RenderContext& rc, double /* t */)
 {
-    unsigned int lastMaterial = ~0u;
-    unsigned int materialCount = m_model->getMaterialCount();
-
     // Iterate over all meshes in the model
-    for (unsigned int meshIndex = 0; meshIndex < m_model->getMeshCount(); ++meshIndex)
+    m_blends.sort(rc.getModelView());
+    for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)
     {
+        unsigned int meshIndex = m_blends.index(i);
         const cmod::Mesh* mesh = m_model->getMesh(meshIndex);
 
         if (meshIndex >= m_vboCount)
@@ -195,16 +209,9 @@ ModelRenderGeometry::render(RenderContext& rc, double /* t */)
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
         {
             const cmod::PrimitiveGroup* group = mesh->getGroup(groupIndex);
-            rc.updateShader(mesh->getVertexDescription(), group->prim);
 
-            // Set up the material
-            const cmod::Material* material = nullptr;
-            unsigned int materialIndex = group->materialIndex;
-            if (materialIndex != lastMaterial && materialIndex < materialCount)
-            {
-                material = m_model->getMaterial(materialIndex);
-            }
-
+            const auto* material = m_model->getMaterial(group->materialIndex);
+            rc.updateShader(mesh->getVertexDescription(), group->prim, material && material->pbr);
             rc.setMaterial(material, RenderContext::MaterialColorSpace::sRGB);
             rc.drawGroup(m_vaos[meshIndex], *group);
         }
