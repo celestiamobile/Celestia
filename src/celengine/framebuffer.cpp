@@ -529,12 +529,14 @@ FramebufferObject::resolve(Attachment attachments) const
 void
 FramebufferObject::discard(Attachment attachments) const
 {
-    std::array<GLenum, 3> tokens{};
+    std::array<GLenum, 4> tokens{};
     GLsizei count = 0;
     if (celestia::util::is_set(attachments, Attachment::Color))
         tokens[count++] = GL_COLOR_ATTACHMENT0;
     if (celestia::util::is_set(attachments, Attachment::Depth))
         tokens[count++] = GL_DEPTH_ATTACHMENT;
+    if (celestia::util::is_set(attachments, Attachment::Stencil))
+        tokens[count++] = GL_STENCIL_ATTACHMENT;
     if (celestia::util::is_set(attachments, Attachment::Meter))
         tokens[count++] = GL_COLOR_ATTACHMENT1;
     invalidateAttachments(GL_FRAMEBUFFER, count, tokens.data());

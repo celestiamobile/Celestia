@@ -30,8 +30,7 @@ bool ViewportEffect::preprocess(Renderer* renderer, FramebufferObject* fbo)
 bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, FramebufferObject* dst)
 {
     auto attachments = sourceAttachments();
-    // Discard unused attachments now. MSAA path skips this since resolve()
-    // invalidates the MSAA renderbuffers itself.
+    // The MSAA scene already discarded unused depth/stencil before entering the effect chain.
     if (!fbo->isMultisample())
     {
         constexpr auto allAttachments =

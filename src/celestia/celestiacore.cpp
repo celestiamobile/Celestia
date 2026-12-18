@@ -2668,6 +2668,12 @@ void CelestiaCore::draw(View* view)
     renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
     bool preserveDepth = renderer->annotationsRequireDepth();
+    if (sceneFbo->isMultisample())
+    {
+        // Discard before the first blit so tile GPUs can skip storing unused depth/stencil.
+        using Attachment = FramebufferObject::Attachment;
+        sceneFbo->discard(preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth);
+    }
     sceneDisplayEffect->setPreserveDepth(preserveDepth);
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
