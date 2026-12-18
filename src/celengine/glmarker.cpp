@@ -165,7 +165,9 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
                           const Matrices &m)
 {
     assert(shaderManager != nullptr);
-    auto* prog = shaderManager->getShader(StaticShader::Crosshair);
+    auto* prog = m_annotationCrosshairShader;
+    if (prog == nullptr)
+        prog = shaderManager->getShader(StaticShader::Crosshair);
     if (prog == nullptr)
         return;
 

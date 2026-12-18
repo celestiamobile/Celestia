@@ -2674,7 +2674,9 @@ void CelestiaCore::draw(View* view)
         using Attachment = FramebufferObject::Attachment;
         sceneFbo->discard(preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth);
     }
-    sceneDisplayEffect->setPreserveDepth(preserveDepth, sceneFbo->multisampleDepthTexture() != 0);
+    GLuint msDepth = sceneFbo->multisampleDepthTexture();
+    bool sampleDepth = preserveDepth && msDepth != 0 && renderer->canSampleAnnotationDepth();
+    sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth != 0);
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 
@@ -2736,7 +2738,7 @@ void CelestiaCore::draw(View* view)
         return;
     }
 
-    renderer->renderAnnotations();
+    renderer->renderAnnotations(sampleDepth ? msDepth : 0);
     if (needsComposition)
     {
         auto* composition = view->getFBO(nEffects);

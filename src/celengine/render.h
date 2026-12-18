@@ -180,8 +180,10 @@ class Renderer
                      float faintestVisible,
                      const Selection& sel);
     // Draw after scene display mapping, using retained scene depth.
-    void renderAnnotations();
+    void renderAnnotations(GLuint multisampleDepth = 0);
     bool annotationsRequireDepth() const;
+    bool canSampleAnnotationDepth() const;
+    CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
     void discardAnnotations();
 
     bool getInfo(std::map<std::string, std::string>& info) const;
@@ -888,6 +890,8 @@ class Renderer
     std::vector<std::vector<const RenderListEntry*>> depthPartitionEntries;
     std::vector<Annotation> backgroundAnnotations;
     std::vector<Annotation> foregroundAnnotations;
+    CelestiaGLProgram* m_annotationTextShader{ nullptr };
+    CelestiaGLProgram* m_annotationCrosshairShader{ nullptr };
     std::vector<Annotation> depthSortedAnnotations;
     std::vector<Annotation> objectAnnotations;
     struct BackgroundAnnotationBatch

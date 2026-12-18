@@ -1687,10 +1687,43 @@ void Renderer::renderScene(const Observer& observer,
 }
 
 
-void Renderer::renderAnnotations()
+bool Renderer::canSampleAnnotationDepth() const
+{
+    // Filled and hollow markers share general-purpose scene shaders.
+    auto needsSceneDepth = [](const Annotation& a)
+    {
+        return a.markerRep && a.markerRep->symbol() != celestia::engine::MarkerSymbol::Crosshair;
+    };
+    return std::ranges::none_of(depthSortedAnnotations, needsSceneDepth)
+        && std::ranges::none_of(backgroundAnnotations, needsSceneDepth)
+        && std::ranges::none_of(objectAnnotations, needsSceneDepth)
+        && shaderManager->getShader(StaticShader::Text, StaticShaderOptions::MultisampleDepth)
+        && shaderManager->getShader(StaticShader::Crosshair, StaticShaderOptions::MultisampleDepth);
+}
+
+
+void Renderer::renderAnnotations(GLuint multisampleDepth)
 {
     if (!annotationsPending)
         return;
+
+    if (multisampleDepth != 0)
+    {
+        // The destination depth buffer still orders annotations against each other.
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, multisampleDepth);
+        glActiveTexture(GL_TEXTURE0);
+        auto prepare = [&](StaticShader shader)
+        {
+            auto* prog = shaderManager->getShader(shader, StaticShaderOptions::MultisampleDepth);
+            prog->use();
+            prog->samplerParam("depthTex") = 1;
+            prog->vec2Param("viewOrigin") = Eigen::Vector2f(m_viewport[0], m_viewport[1]);
+            return prog;
+        };
+        m_annotationTextShader = prepare(StaticShader::Text);
+        m_annotationCrosshairShader = prepare(StaticShader::Crosshair);
+    }
 
     PipelineState ps;
     ps.blending = true;
@@ -1728,6 +1761,14 @@ void Renderer::renderAnnotations()
                           FontStyle::Normal);
     }
 
+    if (multisampleDepth != 0)
+    {
+        m_annotationTextShader = nullptr;
+        m_annotationCrosshairShader = nullptr;
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     glDepthRange(0.0, 1.0);
     renderForegroundAnnotations(FontStyle::Normal);
     if (selectionPointerPosition)

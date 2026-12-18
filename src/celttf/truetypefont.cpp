@@ -796,6 +796,8 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
 CelestiaGLProgram *
 TextureFontPrivate::getProgram()
 {
+    if (auto* prog = m_renderer->annotationTextShader())
+        return prog;
     if (m_prog == nullptr)
         m_prog = m_renderer->getShaderManager().getShader(StaticShader::Text);
     return m_prog;
