@@ -4,11 +4,14 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 #include <doctest.h>
 
 #include <celastro/astro.h>
+#include <celengine/octreebuilder.h>
 #include <celengine/staroctree.h>
+#include <celephem/orbit.h>
 
 namespace
 {
@@ -42,6 +45,94 @@ struct Fixture
 } // namespace
 
 TEST_SUITE_BEGIN("Star culling");
+
+TEST_CASE("The visual cutoff preserves nearby, orbiting and extinction-brightened stars")
+{
+    using celestia::engine::StellarClass, celestia::engine::SpectralClass;
+    Fixture fixture;
+    auto details = StarDetails::GetStarDetails(StellarClass(SpectralClass::Barycenter));
+    Star star(1, details);
+    star.setAbsoluteMagnitude(6.0f);
+    constexpr float preciseRange = 5.0f;
+    const float visualCutoff = star.getApparentIrradiance(1.0f);
+    Fixture::Processor visual{ &fixture.handler, Eigen::Vector3f::Zero(), fixture.planes,
+                               fixture.minimumIrradiance, { preciseRange, visualCutoff } };
+    for (float distance : { 2.0f, preciseRange, 6.0f })
+    {
+        CAPTURE(distance);
+        star.setPosition(Eigen::Vector3f(distance, 0, 0));
+        REQUIRE(star.getApparentIrradiance(distance) >= fixture.minimumIrradiance);
+        REQUIRE(star.getApparentIrradiance(distance) < visualCutoff);
+        REQUIRE(fixture.processor.checkNode(star.getPosition(), 0.0f, star.getAbsoluteMagnitude()));
+        REQUIRE(visual.checkNode(star.getPosition(), 0.0f, star.getAbsoluteMagnitude()));
+        fixture.handler.count = 0;
+        visual.process(star);
+        CHECK(fixture.handler.count == (distance <= preciseRange ? 1 : 0));
+    }
+
+    StarDetails::setOrbit(details, std::make_shared<celestia::ephem::FixedOrbit>(Eigen::Vector3d::UnitX()));
+    Star binary(2, details);
+    binary.setAbsoluteMagnitude(star.getAbsoluteMagnitude());
+    binary.setPosition(star.getPosition());
+    visual.process(binary);
+    CHECK(fixture.handler.count == 1);
+    star.setExtinction(-1.0f);
+    visual.process(star);
+    CHECK(fixture.handler.count == 2);
+
+    // The center is outside the range but the node overlaps it.
+    star.setExtinction(0.0f);
+    REQUIRE(visual.checkNode(star.getPosition(), 1.5f, star.getAbsoluteMagnitude()));
+    star.setPosition(Eigen::Vector3f(4.5f, 0, 0));
+    visual.process(star);
+    CHECK(fixture.handler.count == 3);
+}
+
+TEST_CASE("The visual cutoff preserves stars rounded onto the nearby boundary")
+{
+    using celestia::engine::StellarClass, celestia::engine::SpectralClass;
+    Fixture fixture;
+    Star star(1, StarDetails::GetStarDetails(StellarClass(SpectralClass::Barycenter)));
+    star.setAbsoluteMagnitude(6.0f);
+    star.setPosition(Eigen::Vector3f(1.0f, 0.00035f, 0.0f));
+    REQUIRE(star.getPosition().squaredNorm() > 1.0f);
+    REQUIRE(star.getPosition().norm() == 1.0f);
+    Fixture::Processor visual{ &fixture.handler, Eigen::Vector3f::Zero(), fixture.planes,
+                               fixture.minimumIrradiance, { 1.0f, star.getApparentIrradiance(0.5f) } };
+    REQUIRE(visual.checkNode(star.getPosition(), 0.0f, star.getAbsoluteMagnitude()));
+    visual.process(star);
+    CHECK(fixture.handler.count == 1);
+}
+
+TEST_CASE("A sparse octant keeps nearby stars on its original split plane")
+{
+    struct Traits
+    {
+        using ObjectType = Star;
+        using PrecisionType = float;
+        static Eigen::Vector3f getPosition(const Star& star) { return star.getPosition(); }
+        static float getRadius(const Star&) { return 0.0f; }
+        static float getMagnitude(const Star& star) { return star.getAbsoluteMagnitude(); }
+        static float applyDecay(float factor) { return factor; }
+    };
+
+    using celestia::engine::StellarClass, celestia::engine::SpectralClass;
+    Fixture fixture;
+    auto details = StarDetails::GetStarDetails(StellarClass(SpectralClass::Barycenter));
+    std::vector<Star> stars;
+    stars.emplace_back(1, details);
+    stars.emplace_back(2, details);
+    stars[0].setPosition(Eigen::Vector3f(1000, 2000, 2000));
+    stars[0].setAbsoluteMagnitude(5.0f);
+    stars[1].setPosition(Eigen::Vector3f::Zero());
+    stars[1].setAbsoluteMagnitude(20.0f);
+    auto tree = celestia::engine::makeDynamicOctree<Traits>(
+        std::move(stars), Eigen::Vector3f::Constant(1000.0f), 1.0e9f, -10.0f, 1)->build();
+    Fixture::Processor visual{ &fixture.handler, Eigen::Vector3f(999.5f, 2000, 2000), fixture.planes,
+                               celestia::astro::magToIrradiance(6.0f), { 1.0f, celestia::astro::magToIrradiance(3.0f) } };
+    tree->processDepthFirst(visual);
+    CHECK(fixture.handler.count == 1);
+}
 
 TEST_CASE("Magnitude prefilter retains stars rounded onto the visibility boundary")
 {

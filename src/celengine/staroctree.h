@@ -31,6 +31,12 @@ using StarOctree = StaticOctree<Star, float>;
 // Callbacks receive distance in light years and Vega-normalized visual irradiance.
 using StarHandler = OctreeProcessor<Star, float>;
 
+struct DistantStarFilter
+{
+    float distance{ 0.0f };
+    float minimumIrradiance{ 0.0f };
+};
+
 // Frustum tests are node-level; callbacks may receive stars outside the view.
 // Nearby orbiting stars may be below the irradiance limit so their precise
 // distances can be checked by the callback.
@@ -42,12 +48,17 @@ public:
     StarOctreeVisibleObjectsProcessor(StarHandler*,
                                       const StarOctree::PointType&,
                                       std::span<const PlaneType, 5>,
-                                      float);
+                                      float minimumIrradiance,
+                                      DistantStarFilter = {});
 
     bool checkNode(const StarOctree::PointType&, float, float);
     inline void process(const Star& obj) const
     {
         if (obj.getLuminosityDouble() < m_minNodeLum && obj.getExtinction() >= 0.0f)
+            return;
+
+        // Orbiting stars may brighten when evaluated at their true position.
+        if (obj.getLuminosityDouble() < m_minVisualLum && obj.getExtinction() >= 0.0f && !obj.getOrbit())
             return;
 
         float distSq = (m_obsPosition - obj.getPosition()).squaredNorm();
@@ -74,6 +85,9 @@ private:
     std::span<const PlaneType, 5> m_frustumPlanes;
     std::array<float, 5> m_projectedRadiusFactors;
     float m_minimumIrradiance;
+    float m_distantRangeSq{ 0.0f };
+    double m_visualLumPerLySq{ 0.0 };
+    double m_minVisualLum{ 0.0 };
     double m_minNodeLum{ 0.0 };
     double m_minLumPerLySq{ 0.0 };
 };

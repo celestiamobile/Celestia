@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <type_traits>
@@ -398,7 +400,10 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
 
     prevByDepth.push_back(staticNodeIdx);
 
-    PrecisionType nodeSize = nodeBox.sizes().maxCoeff() / PrecisionType{ 2 };
+    // The rounded center need not be equidistant from the two faces.
+    const auto extent = std::max((node.center - nodeBox.min()).maxCoeff(),
+                                 (nodeBox.max() - node.center).maxCoeff());
+    const auto nodeSize = std::nextafter(extent, std::numeric_limits<PrecisionType>::infinity());
     auto& staticNode = staticOctree.m_nodes.emplace_back(node.center, nodeSize, depth);
 
     if (node.objIndices.empty())

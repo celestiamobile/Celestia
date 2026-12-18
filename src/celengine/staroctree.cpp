@@ -27,7 +27,8 @@ namespace celestia::engine
 StarOctreeVisibleObjectsProcessor::StarOctreeVisibleObjectsProcessor(StarHandler* starHandler, // cppcheck-suppress uninitMemberVar
                                                                      const StarOctree::PointType& obsPosition,
                                                                      std::span<const PlaneType, 5> frustumPlanes,
-                                                                     float minimumIrradiance) :
+                                                                     float minimumIrradiance,
+                                                                     DistantStarFilter distantFilter) :
     m_starHandler(starHandler),
     m_obsPosition(obsPosition),
     m_frustumPlanes(frustumPlanes),
@@ -41,7 +42,15 @@ StarOctreeVisibleObjectsProcessor::StarOctreeVisibleObjectsProcessor(StarHandler
         constexpr double tenParsecsInLy = 10.0 * astro::LY_PER_PARSEC<double>;
         constexpr double lumScale = static_cast<double>(astro::SOLAR_IRRADIANCE_AT_TEN_PARSECS) * tenParsecsInLy * tenParsecsInLy;
         // Keep a tiny conservative margin so boundary-rounded stars still take the exact path.
-        m_minLumPerLySq = (static_cast<double>(minimumIrradiance) / lumScale) * (1.0 - 1.0e-5);
+        constexpr double scale = (1.0 - 1.0e-5) / lumScale;
+        m_minLumPerLySq = minimumIrradiance * scale;
+        if (distantFilter.minimumIrradiance > minimumIrradiance)
+        {
+            // Keep stars whose float distance rounds back to the nearby boundary.
+            const float range = std::nextafter(distantFilter.distance, std::numeric_limits<float>::infinity());
+            m_distantRangeSq = range * range;
+            m_visualLumPerLySq = distantFilter.minimumIrradiance * scale;
+        }
     }
 }
 
@@ -70,6 +79,7 @@ StarOctreeVisibleObjectsProcessor::checkNode(const StarOctree::PointType& center
         return false;
 
     m_minNodeLum = 0.0;
+    m_minVisualLum = 0.0;
     if (m_minimumIrradiance > 0.0f)
     {
         // Clamp in catalog coordinates so the lower bound uses the same
@@ -80,6 +90,8 @@ StarOctreeVisibleObjectsProcessor::checkNode(const StarOctree::PointType& center
             minStarDistSq > MAX_STAR_ORBIT_RADIUS * MAX_STAR_ORBIT_RADIUS)
         {
             m_minNodeLum = m_minLumPerLySq * static_cast<double>(minStarDistSq);
+            if (minStarDistSq > m_distantRangeSq)
+                m_minVisualLum = m_visualLumPerLySq * minStarDistSq;
         }
     }
 

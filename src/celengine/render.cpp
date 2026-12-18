@@ -4746,6 +4746,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.glareVertexBuffer->setPointScale(scale);
 
     float minimumStarIrradiance = astro::magToIrradiance(faintestMagNight);
+    DistantStarFilter distantFilter;
     starRenderer.psf.minimumMeterIrradiance = minimumStarIrradiance;
     Renderer::PipelineState ps;
     ps.blending = true;
@@ -4781,6 +4782,9 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         // daylight shifts this threshold brighter instead of restoring the
         // night-sky cutoff.
         minimumStarIrradiance = std::min(minimumStarIrradiance, starRenderer.psf.minimumIrradiance);
+        // Nearby stars can become resolved discs instead of PSF points.
+        if (!isMeteringScene())
+            distantFilter = { SolarSystemMaxDistance, starRenderer.psf.minimumIrradiance };
     }
     else
     {
@@ -4800,7 +4804,8 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
                             getCameraOrientationf(),
                             math::degToRad(fov),
                             getAspectRatio(),
-                            minimumStarIrradiance);
+                            minimumStarIrradiance,
+                            distantFilter);
 
     if (starStyle == StarStyle::PointSpreadFunction)
     {
