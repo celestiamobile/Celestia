@@ -266,6 +266,7 @@ CelestiaCore::~CelestiaCore()
     if (resourceSystem != nullptr)
         resourceSystem->shutdown();
 
+    viewManager.reset();
     delete timer;
     delete renderer;
 

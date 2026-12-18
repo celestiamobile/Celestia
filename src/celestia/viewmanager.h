@@ -43,6 +43,9 @@ class ViewManager
 {
 public:
     explicit ViewManager(View*);
+    ~ViewManager();
+    ViewManager(const ViewManager&) = delete;
+    ViewManager& operator=(const ViewManager&) = delete;
 
     const std::list<View*>& views() const;
     const View* activeView() const;
