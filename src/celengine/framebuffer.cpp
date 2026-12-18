@@ -207,8 +207,8 @@ FramebufferObject::generateColorTexture(GLuint &texture)
 }
 
 
-void
-FramebufferObject::generateDepthTexture(bool stencil)
+GLenum
+FramebufferObject::attachDepthTexture(bool stencil)
 {
     // Create and bind the texture
     glGenTextures(1, &m_depthTexId);
@@ -236,8 +236,10 @@ FramebufferObject::generateDepthTexture(bool stencil)
         glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, m_width, m_height, 0,
                      stencil ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT, stencil ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT, nullptr);
 
-    // Unbind the texture
     glBindTexture(GL_TEXTURE_2D, 0);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                           GL_TEXTURE_2D, m_depthTexId, 0);
+    return glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
 }
 
 void
@@ -285,14 +287,13 @@ FramebufferObject::generateFbo(Attachment attachments)
     }
 #endif
 
-    if (celestia::util::is_set(attachments, Attachment::Depth))
-    {
-        const bool stencil = celestia::util::is_set(attachments, Attachment::Stencil);
-        generateDepthTexture(stencil);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
-                               GL_TEXTURE_2D, m_depthTexId, 0);
+    if (useRenderbufferMSAA)
+        generateMSAAFbo(attachments);
 
-        m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    // The display pass normally samples multisample depth directly.
+    if (m_msaaDepthTexId == 0 && celestia::util::is_set(attachments, Attachment::Depth))
+    {
+        m_status = attachDepthTexture(celestia::util::is_set(attachments, Attachment::Stencil));
         if (m_status != GL_FRAMEBUFFER_COMPLETE)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
@@ -301,11 +302,7 @@ FramebufferObject::generateFbo(Attachment attachments)
         }
     }
 
-    // Restore previous framebuffer before potentially creating the MSAA FBO.
     glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
-
-    if (useRenderbufferMSAA)
-        generateMSAAFbo(attachments);
 }
 
 void
@@ -313,9 +310,6 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
 {
     // Create an MSAA FBO. The scene is rendered here;
     // resolve() blits the color buffer to the texture-based m_fboId afterward.
-    GLint oldFboId;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
-
     // Clamp the requested sample count to what the driver actually supports.
     // This avoids the most common reason for glCheckFramebufferStatus failure.
     GLint maxSamples = 1;
@@ -382,7 +376,7 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
     }
 
     m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_fboId);
 
     if (m_status != GL_FRAMEBUFFER_COMPLETE)
     {
@@ -393,6 +387,11 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
         // the texture-based FBO without MSAA.
         glDeleteFramebuffers(1, &m_msaaFboId);
         m_msaaFboId = 0;
+        if (m_msaaDepthTexId != 0)
+        {
+            glDeleteTextures(1, &m_msaaDepthTexId);
+            m_msaaDepthTexId = 0;
+        }
         if (m_colorRboId != 0)
         {
             glDeleteRenderbuffers(1, &m_colorRboId);
@@ -410,10 +409,8 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
             m_meterRboId = 0;
         }
 
-        // The single-sample color and depth textures are already attached.
-        glBindFramebuffer(GL_FRAMEBUFFER, m_fboId);
+        // generateFbo will attach single-sample depth if requested.
         m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-        glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
     }
 }
 
@@ -496,12 +493,32 @@ FramebufferObject::unbind(GLint oldfboId)
 }
 
 bool
-FramebufferObject::resolve(Attachment attachments) const
+FramebufferObject::resolve(Attachment attachments)
 {
     assert(m_owned && "resolve() called on non-owning FBO wrapper");
     // No explicit resolve needed for non-MSAA FBOs (m_msaaFboId == 0, m_samples == 1).
     if (m_msaaFboId == 0)
         return true;
+
+    // Older shader packs may need a resolved copy even with a multisample depth texture.
+    if (m_msaaDepthTexId != 0 && m_depthTexId == 0 && celestia::util::is_set(attachments, Attachment::Depth))
+    {
+        GLint oldTexture, oldDrawFbo;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTexture);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, m_fboId);
+        GLenum status = attachDepthTexture(true);
+        glBindTexture(GL_TEXTURE_2D, oldTexture);
+        if (status != GL_FRAMEBUFFER_COMPLETE)
+        {
+            celestia::util::GetLogger()->error("Unable to allocate resolved MSAA depth texture (status {:#x}).\n", status);
+            glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDrawFbo);
+            glDeleteTextures(1, &m_depthTexId);
+            m_depthTexId = 0;
+            return false;
+        }
+    }
 
     // glBlitFramebuffer is affected by the scissor test, but the caller's scissor
     // is in window coordinates while the blit destination is FBO-local. For views

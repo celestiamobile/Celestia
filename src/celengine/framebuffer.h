@@ -71,13 +71,14 @@ class FramebufferObject
     }
 
     GLuint colorTexture() const;
+    // With directly sampleable MSAA depth, this is zero until the first depth resolve.
     GLuint depthTexture() const;
     GLuint multisampleDepthTexture() const { return m_msaaDepthTexId; }
     GLuint meterTexture() const { return m_meterTexId; }
 
     bool bind();
     bool unbind(GLint oldfboId);
-    bool resolve(Attachment attachments = Attachment::Color) const;
+    bool resolve(Attachment attachments = Attachment::Color);
 
     // True for MSAA FBOs whose contents must be resolved before sampling.
     bool isMultisample() const { return m_msaaFboId != 0; }
@@ -90,7 +91,7 @@ class FramebufferObject
     explicit FramebufferObject(GLuint fboId); // non-owning wrapper; only id() and bind() are valid
 
     void generateColorTexture(GLuint &texture);
-    void generateDepthTexture(bool stencil);
+    GLenum attachDepthTexture(bool stencil);
     void generateFbo(Attachment attachments);
     void generateMSAAFbo(Attachment attachments);
     void cleanup();
