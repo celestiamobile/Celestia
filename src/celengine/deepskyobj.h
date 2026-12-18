@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iosfwd>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -120,6 +121,7 @@ protected:
 private:
     Eigen::Vector3d position{ Eigen::Vector3d::Zero() };
     Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
+    double       luminosity{ std::numeric_limits<double>::infinity() }; // DSO_DEFAULT_ABS_MAGNITUDE
     float        radius{ 1 };
     float        absMag{ DSO_DEFAULT_ABS_MAGNITUDE } ;
     AstroCatalog::IndexNumber indexNumber{ AstroCatalog::InvalidIndex };
