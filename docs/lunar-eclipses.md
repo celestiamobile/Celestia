@@ -119,9 +119,3 @@ for the roles of refraction, absorption and focusing in lunar eclipses.
 The normal unit target covers finite-disk contacts, annularity, small sources,
 shadow indexing across lights, atmospheric reddening, ray-energy conservation
 and SSC overrides. Run `ctest --test-dir build --output-on-failure`.
-
-On macOS desktop OpenGL, build the optional GPU checks with
-`cmake --build build --target eclipse-rendercheck`, then run
-`build/test/integration/eclipse-rendercheck` from the repository root.
-They compare shader attenuation with the numerical model, exercise RGB atlas
-rows across lights and verify surface and atmosphere shader combinations.
