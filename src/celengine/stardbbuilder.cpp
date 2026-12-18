@@ -796,6 +796,9 @@ StarDatabaseBuilder::finish()
 {
     GetLogger()->info(_("Total star count: {}\n"), unsortedStars.size());
 
+    // Loading is complete; release the temporary indexes before building the octree.
+    std::vector<Star*>().swap(binFileCatalogNumberIndex);
+    stcFileCatalogNumberIndex.clear();
     buildOctree();
     buildIndexes();
 
