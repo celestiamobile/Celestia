@@ -69,6 +69,27 @@ globularLuminosity(double logReferenceIrradiance)
     return static_cast<float>(luminosity);
 }
 
+// Area integral of King's (1962, Eq. 14) projected profile
+// (1 / sqrt(1 + (r / rc)^2) - edge)^2, truncated at the tidal radius.
+inline double
+globularProfileArea(double coreRadius, double tidalRadius)
+{
+    double ratio = tidalRadius / coreRadius;
+    double edge = 1.0 / std::sqrt(1.0 + ratio * ratio);
+    return std::numbers::pi * coreRadius * coreRadius *
+           (std::log1p(ratio * ratio) - (1.0 - edge) * (3.0 - edge));
+}
+
+// Limit the expected central star density to one sprite per logical pixel.
+// Overlapping faint sprites lose light to rounding in an RGBA16F blend target.
+inline float
+globularResolutionBudget(float projectedRadius, float kingRatio)
+{
+    double peak = 1.0 - 1.0 / std::hypot(1.0, kingRatio);
+    double area = globularProfileArea(projectedRadius / kingRatio, projectedRadius);
+    return static_cast<float>(area / (peak * peak));
+}
+
 inline float
 reflectedLuminosity(float luminosity, float distance, float radius, float geometricAlbedo)
 {

@@ -21,6 +21,34 @@ namespace astro = celestia::astro;
 
 TEST_SUITE_BEGIN("Irradiance");
 
+TEST_CASE("Globular resolution limits blending in dense cores without suppressing loose clusters")
+{
+    using celestia::engine::detail::globularResolutionBudget;
+    float dense = globularResolutionBudget(1466.f, 883.f);
+    CHECK(dense < 128.f);
+    CHECK(dense > 0.f);
+    CHECK(globularResolutionBudget(1466.f, 1.f) > 8192.f);
+    CHECK(globularResolutionBudget(2932.f, 883.f) == doctest::Approx(4.f * dense));
+}
+
+TEST_CASE("Globular King profile preserves integrated light across core sizes")
+{
+    using celestia::engine::detail::globularProfileArea;
+    constexpr double tidal = 150.0;
+    constexpr double step = tidal / 32768;
+    for (double core : { 0.5, 2.0, 50.0 })
+    {
+        double edge = 1.0 / std::hypot(1.0, tidal / core);
+        double area = 0.0;
+        for (double r = step / 2; r < tidal; r += step)
+        {
+            double profile = 1.0 / std::hypot(1.0, r / core) - edge;
+            area += 2 * std::numbers::pi * r * step * profile * profile;
+        }
+        CHECK(globularProfileArea(core, tidal) == doctest::Approx(area).epsilon(1e-6));
+    }
+}
+
 TEST_CASE("Comet dust scattering follows the quadrature-normalized Halley-Marcus curve")
 {
     using celestia::engine::detail::cometDustPhase;

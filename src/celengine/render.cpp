@@ -4831,7 +4831,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     m_galaxyRenderer->update(cameraOrientation, pixelSize, fov, observer.getZoom());
     dsoRenderer.galaxyRenderer = m_galaxyRenderer.get();
 
-    m_globularRenderer->update(cameraOrientation, pixelSize, fov, observer.getZoom());
+    m_globularRenderer->update(cameraOrientation, pixelSize, observer.getZoom());
     dsoRenderer.globularRenderer = m_globularRenderer.get();
 
     m_nebulaRenderer->update(cameraOrientation, pixelSize, fov, observer.getZoom());
@@ -4871,11 +4871,13 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     openClusterRep = MarkerRepresentation(MarkerSymbol::Circle,   8.0f, colors.OpenClusterLabel);
     globularRep    = MarkerRepresentation(MarkerSymbol::Circle,   8.0f, colors.GlobularLabel);
 
-    // Let the octree include galaxies whose two-pixel sprite overlaps the viewport.
+    // Include calibrated sprites that overlap the viewport with their center outside it.
     float searchFov = math::degToRad(fov);
-    if (usesCalibratedLighting() && util::is_set(renderFlags, RenderFlags::ShowGalaxies))
+    if (usesCalibratedLighting() && util::is_set(renderFlags, RenderFlags::ShowGalaxies | RenderFlags::ShowGlobulars))
     {
-        float padding = 2.f * std::max(getPointWidth(), getPointHeight());
+        float radius = util::is_set(renderFlags, RenderFlags::ShowGlobulars)
+            ? GlobularRenderer::spritePadding(getScaleFactor()) : 2.f;
+        float padding = radius * std::max(getPointWidth(), getPointHeight());
         searchFov = 2.f * std::atan(std::tan(searchFov * 0.5f) * (1.f + padding));
     }
     dsoDB->findVisibleDSOs(dsoRenderer,

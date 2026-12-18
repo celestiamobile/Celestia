@@ -69,6 +69,12 @@ void DSORenderer::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
     if (distanceToDSO > distanceLimit || !dso->isVisible())
         return;
 
+    const bool renderObject = util::is_set(renderFlags, dso->getRenderMask());
+    const auto labelMask = labelMode == RenderLabels::NoLabels ? RenderLabels::NoLabels : dso->getLabelMask();
+    const bool renderLabel = util::is_set(labelMode, labelMask);
+    if (!renderObject && !renderLabel)
+        return;
+
     Eigen::Vector3f relPos = (dso->getPosition() - obsPos).cast<float>();
     Eigen::Vector3f center = orientationMatrixT * relPos;
 
@@ -76,21 +82,26 @@ void DSORenderer::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
     // avoid this stage, overcrowded octree cells may hit performance badly:
     // each object (even if it's not visible) would be sent to the OpenGL
     // pipeline.
-    double dsoRadius = dso->getBoundingSphereRadius();
     float cullingRadius = dso->getCullingRadius();
-    if (dso->getObjType() == DeepSkyObjectType::Galaxy && renderer->usesCalibratedLighting() &&
-        dso->getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE)
-        cullingRadius += 2.f * renderer->getLogicalPixelAngularWidth() * center.norm();
+    if (renderer->usesCalibratedLighting() && dso->getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE)
+    {
+        if (dso->getObjType() == DeepSkyObjectType::Galaxy)
+            cullingRadius += 2.f * renderer->getLogicalPixelAngularWidth() * center.norm();
+        else if (dso->getObjType() == DeepSkyObjectType::Globular)
+            cullingRadius += celestia::render::GlobularRenderer::spritePadding(renderer->getScaleFactor()) *
+                             renderer->getLogicalPixelAngularWidth() * center.norm();
+    }
     if (frustum.testSphere(center, cullingRadius) == math::FrustumAspect::Outside)
         return;
 
     double irradianceScale = celestia::engine::detail::dsoIrradianceScale(distanceToDSO);
-    double logReferenceIrradiance = dso->getLogReferenceIrradiance();
 
-    if (util::is_set(renderFlags, dso->getRenderMask()))
+    if (renderObject)
     {
         dsosProcessed++;
 
+        double dsoRadius = dso->getBoundingSphereRadius();
+        double logReferenceIrradiance = dso->getLogReferenceIrradiance();
         float nearZ = 0.0f, farZ = 0.0f;
         if (dsoRadius < 1000.0)
         {
@@ -136,10 +147,7 @@ void DSORenderer::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
 
     // Only render those labels that are in front of the camera:
     // Place labels for DSOs brighter than the specified label threshold brightness
-    //
-    RenderLabels labelMask = dso->getLabelMask();
-
-    if (util::is_set(labelMode, labelMask))
+    if (renderLabel)
     {
         Color labelColor;
         double labelIrradiance = irradiance;

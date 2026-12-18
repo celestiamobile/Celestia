@@ -16,7 +16,6 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
-class CelestiaGLProgram;
 class Globular;
 class Renderer;
 class Texture;
@@ -32,15 +31,17 @@ public:
 
     void add(const Globular *globular, const Eigen::Vector3f &offset, float brightness, float nearZ, float farZ);
 
-    void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom);
+    void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float zoom);
 
     void render();
+
+    static float spritePadding(float dpi);
 
 private:
     class FormManager;
     struct Object;
 
-    void renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *globProg, const Object &obj) const;
+    void renderForm(const Object &obj) const;
 
     // global state
     std::unique_ptr<FormManager> m_formManager;
@@ -51,7 +52,6 @@ private:
     Eigen::Quaternionf m_viewerOrientation{ Eigen::Quaternionf::Identity() };
     Eigen::Matrix3f    m_viewMat{ Eigen::Matrix3f::Identity() };
     float              m_pixelSize{ 1.0f };
-    float              m_fov{ 45.0f };
     float              m_zoom{ 1.0f };
 };
 

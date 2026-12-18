@@ -1,20 +1,33 @@
-layout(location = 0) in vec3 in_Position;
-layout(location = 2) in vec3 in_TexCoord0; // reuse [3] as colorIndex
-
+layout(location = 3) in vec2 corner;
+uniform vec4 screenAxes;
+#ifdef CALIBRATED_LIGHTING
+uniform vec3 diffuseLight;
+#else
 uniform sampler2D colorTex;
-uniform mat3 viewMat;
-uniform float tidalSize;
 uniform float brightness;
 uniform float pixelWeight;
+#endif
 
 out vec2 texCoord;
 out vec4 color;
+#ifdef FISHEYE_PROJECTION
+out vec2 lensCoord;
+#endif
 
 void main(void)
 {
-    vec3 p = viewMat * in_Position.xyz * tidalSize;
-    texCoord = in_TexCoord0.st;
-    float colorIndex = in_TexCoord0.p;
-    color = vec4(texture(colorTex, vec2(colorIndex, 0.0)).rgb, min(1.0, 2.0 * brightness * pixelWeight));
-    set_vp(vec4(p, 1.0));
+    // Clip the extended profile at the lens rim, not at its center.
+    set_vp(vec4(0.0, 0.0, 0.0, 1.0));
+    gl_Position.z = clamp(gl_Position.z, -abs(gl_Position.w), abs(gl_Position.w));
+    gl_Position.xy += (mat2(screenAxes.xy, screenAxes.zw) * corner) * gl_Position.w;
+#ifdef FISHEYE_PROJECTION
+    lensCoord = gl_Position.xy / vec2(ProjectionMatrix[0][0], ProjectionMatrix[1][1]);
+#endif
+#ifdef CALIBRATED_LIGHTING
+    texCoord = corner;
+    color = vec4(diffuseLight, 1.0);
+#else
+    texCoord = corner * 0.5 + 0.5;
+    color = vec4(texture(colorTex, vec2(0.0)).rgb, min(1.0, 2.0 * brightness * pixelWeight));
+#endif
 }

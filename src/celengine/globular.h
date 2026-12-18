@@ -70,6 +70,7 @@ public:
     DeepSkyObjectType getObjType() const override;
 
     int getFormId() const;
+    float getKingConcentration() const { return c; }
 
 protected:
     bool loadDetails(const celestia::util::AssociativeArray*,

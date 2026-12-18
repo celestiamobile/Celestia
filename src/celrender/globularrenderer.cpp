@@ -15,7 +15,11 @@
 #include <cassert>
 #include <cstdint>
 #include <cmath>
+#include <numbers>
+#include <optional>
+#include <random>
 #include <span>
+#include <unordered_map>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
@@ -23,6 +27,7 @@
 #include <celengine/autoexposure.h>
 #include <celengine/globular.h>
 #include <celengine/glsupport.h>
+#include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>
@@ -32,6 +37,7 @@
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/vertexobject.h>
 #include <celutil/color.h>
+#include <celutil/logger.h>
 
 namespace gl = celestia::gl;
 namespace util = celestia::util;
@@ -71,8 +77,9 @@ struct Blob
 struct GlobularForm
 {
     std::vector<Blob> gblobs;
-    mutable gl::VertexObject vo;
-    mutable bool GLDataInitialized{ false };
+    mutable std::vector<Eigen::Vector3f> cumulativeLight;
+    mutable std::optional<gl::VertexObject> legacyVO;
+    mutable std::unordered_map<float, gl::VertexObject> calibratedVOs;
 };
 
 float
@@ -130,11 +137,9 @@ centerCloudTexEval(float u, float v, std::byte *pixel)
     *pixel = static_cast<std::byte>(relStarDensity(eta) * profile_2d * 255.99f);
 }
 
-void
-colorTextureEval(float u, float /*v*/, std::byte *pixel)
+Color
+starColor(int i)
 {
-    auto i = static_cast<int>((u * 0.5f + 0.5f) * 255.99f); // [-1, 1] -> [0, 255]
-
     // Build RGB color table, using hue, saturation, value as input.
     // Hue in degrees.
 
@@ -152,7 +157,7 @@ colorTextureEval(float u, float /*v*/, std::byte *pixel)
     if (i == 255)
     {
         // Red Giant star color: i = 255:
-        Color::fromHSV(25.0f, 0.65f, 1.0f).get(std::span<std::byte, 4>{pixel, 4});
+        return Color::fromHSV(25.0f, 0.65f, 1.0f);
     }
     else
     {
@@ -172,13 +177,59 @@ colorTextureEval(float u, float /*v*/, std::byte *pixel)
         if (hue > 60.0 && hue < 180.0)
             sat = 0.0f;
 
-        Color::fromHSV(hue, sat, 0.85f).get(std::span<std::byte, 4>{pixel, 4});
+        return Color::fromHSV(hue, sat, 0.85f);
     }
 }
 
 void
-initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
+colorTextureEval(float u, float /*v*/, std::byte *pixel)
 {
+    auto i = static_cast<int>((u * 0.5f + 0.5f) * 255.99f);
+    starColor(i).get(std::span<std::byte, 4>{pixel, 4});
+}
+
+// Abel inversion of the projected King profile gives a radial density
+// proportional to r^2 (acos(q) - q sqrt(1-q^2)) / (1+r^2)^(3/2),
+// in core radii. Propose uniformly in log(1+r^2) and reject the excess.
+float
+sampleKingRadius(std::mt19937& rng, float ratio)
+{
+    // At small concentrations the acceptance weight shrinks as ratio^4.
+    // Bound each factor separately so diffuse add-on clusters remain cheap.
+    double limit = static_cast<double>(ratio) * ratio;
+    double logLimit = std::log1p(limit);
+    double bound = ratio / std::sqrt(1.0 + limit) * (std::atan(ratio) - ratio / (1.0 + limit));
+    for (;;)
+    {
+        double r2 = std::expm1(math::RealDists<float>::Unit(rng) * logLimit);
+        double t = std::sqrt(std::max(0.0, limit - r2) / (1.0 + r2));
+        double weight = std::sqrt(r2 / (1.0 + r2)) * (std::atan(t) - t / (1.0 + t * t));
+        if (math::RealDists<float>::Unit(rng) * bound < weight)
+            return static_cast<float>(std::sqrt(r2 / limit));
+    }
+}
+
+void
+initGlobularData(gl::VertexObject& vo, const GlobularForm& form, float ratio,
+                 const gl::Buffer::SharedPtr& corners = {})
+{
+    const bool calibrated = corners != nullptr;
+    const auto& points = form.gblobs;
+    Eigen::Vector3d light = Eigen::Vector3d::Zero();
+    std::array<Eigen::Vector3d, 256> palette;
+    const bool buildLight = calibrated && form.cumulativeLight.empty();
+    if (buildLight)
+    {
+        form.cumulativeLight.reserve(points.size() + 1);
+        form.cumulativeLight.push_back(Eigen::Vector3f::Zero());
+        for (std::size_t i = 0; i < palette.size(); ++i)
+        {
+            Eigen::Vector3f tint = starColor(static_cast<int>(i)).toVector3();
+            if (gl::sRGBRendering)
+                tint = tint.unaryExpr(&Color::linearizeScalar);
+            palette[i] = (tint / tint.y()).cast<double>();
+        }
+    }
     struct GlobularVtx
     {
         Eigen::Matrix<short, 3, 1> position;
@@ -186,13 +237,7 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
     };
 
     std::vector<GlobularVtx> globularVtx;
-    globularVtx.reserve(4 + points.size());
-
-    // Reuse the buffer for a tidal. Tidal uses color index 0.
-    globularVtx.push_back({{-32767, -32767, 0}, {  0,   0, 0}});
-    globularVtx.push_back({{ 32767, -32767, 0}, {255,   0, 0}});
-    globularVtx.push_back({{ 32767,  32767, 0}, {255, 255, 0}});
-    globularVtx.push_back({{-32767,  32767, 0}, {  0, 255, 0}});
+    globularVtx.reserve(points.size());
 
     // regarding used constants:
     // pow2 = 128;           // Associate "Red Giants" with the 128 biggest star-sprites
@@ -201,6 +246,7 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
 
     float starSize = 0.5f;
     std::size_t pow2 = 128;
+    std::mt19937 rng(1312);
     for (std::size_t i = 0; i < points.size(); ++i)
     {
         /*! Note that the [axis,angle] input in globulars.dsc transforms the
@@ -220,9 +266,7 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
 
         const auto &b = points[i];
         GlobularVtx vtx;
-        vtx.position    = (b.position * 32767.99f).cast<short>();
         vtx.texCoord[0] = static_cast<std::uint8_t>(starSize * 255.99f);
-        vtx.texCoord[1] = static_cast<std::uint8_t>(relStarDensity(b.radius_2d) * 255.99f);
 
         /* Colors of normal globular stars are given by color profile.
          * Associate orange "Red Giant" stars with the largest sprite
@@ -231,12 +275,34 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
 
         vtx.texCoord[2] = (pow2 < 256) ? 255 : b.colorIndex;
 
+        if (calibrated)
+        {
+            float radius = sampleKingRadius(rng, ratio);
+            vtx.position = (math::randomOnSphere<float>(rng) * (16383.99f * radius)).cast<short>();
+            vtx.texCoord[1] = 0;
+            if (buildLight)
+            {
+                // Colors and weights are shared within a bin; only positions vary.
+                double size = vtx.texCoord[0] / 255.0;
+                light += palette[vtx.texCoord[2]] * (size * size);
+                form.cumulativeLight.push_back(light.cast<float>());
+            }
+        }
+        else
+        {
+            vtx.position = (b.position * 32767.99f).cast<short>();
+            vtx.texCoord[1] = static_cast<std::uint8_t>(relStarDensity(b.radius_2d) * 255.99f);
+        }
         globularVtx.push_back(vtx);
     }
 
     auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{globularVtx}));
-    vo = gl::VertexObject(gl::VertexObject::Primitive::Points);
-    vo.addVertexBuffer(
+    using VO = gl::VertexObject;
+    vo = VO(calibrated ? VO::Primitive::TriangleFan : VO::Primitive::Points);
+    if (calibrated)
+        vo.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex, 2, VO::DataType::Float);
+    auto add = calibrated ? &VO::addInstanceBuffer : &VO::addVertexBuffer;
+    (vo.*add)(
         bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
@@ -244,7 +310,7 @@ initGlobularData(gl::VertexObject &vo, std::span<const Blob> points)
         true,
         sizeof(GlobularVtx),
         offsetof(GlobularVtx, position));
-    vo.addVertexBuffer(
+    (vo.*add)(
         bo,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
         3,
@@ -407,6 +473,10 @@ class GlobularRenderer::FormManager
 public:
     FormManager()
     {
+        constexpr std::array<float, 8> quad{ -1, -1, 1, -1, 1, 1, -1, 1 };
+        corners = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{quad}));
+        tidalQuad.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex,
+                                  2, gl::VertexObject::DataType::Float);
         initializeForms();
     }
 
@@ -414,6 +484,8 @@ public:
     Texture* getCenterTex(int);
     Texture* getGlobularTex();
     Texture* getColorTex();
+    gl::Buffer::SharedPtr corners;
+    gl::VertexObject tidalQuad{gl::VertexObject::Primitive::TriangleFan};
 
 private:
     void initializeForms();
@@ -512,13 +584,18 @@ GlobularRenderer::GlobularRenderer(Renderer &renderer) :
 
 GlobularRenderer::~GlobularRenderer() = default; // define here as Object is not defined in the header file
 
+float
+GlobularRenderer::spritePadding(float dpi)
+{
+    return std::max(3.f, 4.5f / dpi);
+}
+
 void
-GlobularRenderer::update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom)
+GlobularRenderer::update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float zoom)
 {
     m_viewerOrientation = viewerOrientation;
     m_viewMat = viewerOrientation.conjugate().toRotationMatrix();
     m_pixelSize = pixelSize;
-    m_fov = fov;
     m_zoom = zoom;
 }
 
@@ -534,36 +611,18 @@ GlobularRenderer::render()
     if (m_objects.empty())
         return;
 
-    auto *tidalProg = m_renderer.getShaderManager().getShader(StaticShader::Tidal);
-    auto *globProg  = m_renderer.getShaderManager().getShader(StaticShader::Globular);
-    if (tidalProg == nullptr || globProg == nullptr)
-        return;
-
-    // The legacy sprites are authored at display brightness for a dark sky.
-    float exposure = m_renderer.usesCalibratedLighting()
-        ? m_renderer.getEffectiveCameraExposure() / AutoExposure::MaximumExposure
-        : 1.0f;
-    tidalProg->setCameraExposure(exposure);
-    globProg->setCameraExposure(exposure);
-
     if (m_formManager == nullptr)
         m_formManager = std::make_unique<FormManager>();
 
     glActiveTexture(GL_TEXTURE0);
     m_formManager->getColorTex()->bind();
 
-    Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
-    m_renderer.setPipelineState(ps);
-
 #ifndef GL_ES
     glEnable(GL_PROGRAM_POINT_SIZE);
 #endif
 
     for (const auto &obj : m_objects)
-        renderForm(tidalProg, globProg, obj);
+        renderForm(obj);
 
     m_objects.clear();
 #ifndef GL_ES
@@ -573,7 +632,7 @@ GlobularRenderer::render()
 }
 
 void
-GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *globProg, const Object &obj) const
+GlobularRenderer::renderForm(const Object &obj) const
 {
     const Globular *globular = obj.globular;
 
@@ -581,58 +640,36 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     if (form == nullptr)
         return;
 
-    float radius = globular->getRadius();
-    float distanceToDSO = std::max(0.0f, obj.offset.norm() - radius);
-    float minimumFeatureSize = 0.5f * m_pixelSize * distanceToDSO;
-    float diskSizeInPixels = radius / minimumFeatureSize;
-
-    /*
-     * Is the globular's apparent size big enough to
-     * be noticeable on screen? If it's not, break right here to
-     * avoid all the overhead of the matrix transformations and
-     * GL state changes:
-     */
-
-    if (diskSizeInPixels < 1.0f)
-        return;
-
-    /*
-     * When resolution (zoom) varies, the blended texture opacity is controlled by the
-     * factor 'pixelWeight'. At low resolution, the latter starts at 1, but tends to 0,
-     * if the resolution increases sufficiently (diskSizeInPixels >= P1 pixels)!
-     * The smaller P2 (<1), the faster pixelWeight -> 0, for diskSizeInPixels >= P1.
-     */
-
-    float pixelWeight = 1.0f;
-    if (diskSizeInPixels >= P1)
-        pixelWeight = 1.0f / (P2 + (1.0f - P2) * diskSizeInPixels / P1);
-
-    /* Use same 8 c-bins as in globularForms below!
-     * center value of (ic+1)th c-bin
-     */
-
-    float cbin = Globular::MinC
-           + (static_cast<float>(globular->getFormId()) + 0.5f) * Globular::BinWidth;
-
-    RRatio = std::pow(10.0f, cbin);
-    XI = 1.0f / std::sqrt(1.0f + RRatio * RRatio);
-
-    float tidalSize = 2.0f * globular->getBoundingSphereRadius();
-
-    /* Render central cloud sprite (centerTex). It fades away when
-     * distance from center or resolution increases sufficiently.
-     */
-
-    gl::VertexObject &vo = form->vo;
-
-    if (!form->GLDataInitialized)
+    const bool hasMagnitude = globular->getAbsoluteMagnitude() != DSO_DEFAULT_ABS_MAGNITUDE;
+    const bool calibratedLighting = m_renderer.usesCalibratedLighting();
+    const bool calibrated = calibratedLighting && hasMagnitude;
+    float radius = globular->getBoundingSphereRadius();
+    float distance = obj.offset.norm();
+    float minimumFeatureSize = 0.f;
+    float pixelWeight = 0.f;
+    if (!calibrated)
     {
-        initGlobularData(vo, form->gblobs);
-        form->GLDataInitialized = true;
+        float legacyRadius = globular->getRadius();
+        minimumFeatureSize = 0.5f * m_pixelSize * std::max(0.f, distance - legacyRadius);
+        if (legacyRadius < minimumFeatureSize)
+            return;
+
+        // Fade the legacy cloud as individual stars resolve. Inside the
+        // cluster the cloud has zero weight.
+        if (minimumFeatureSize > 0.f)
+        {
+            float diskSizeInPixels = legacyRadius / minimumFeatureSize;
+            pixelWeight = diskSizeInPixels < P1 ? 1.f : 1.f / (P2 + (1.f - P2) * diskSizeInPixels / P1);
+        }
     }
 
-    glActiveTexture(GL_TEXTURE1);
-    m_formManager->getCenterTex(obj.globular->getFormId())->bind();
+    auto options = calibrated ? StaticShaderOptions::CalibratedLighting : StaticShaderOptions::None;
+    auto *tidalProg = m_renderer.getShaderManager().getShader(StaticShader::Tidal, options);
+    auto *globProg  = m_renderer.getShaderManager().getShader(StaticShader::Globular, options);
+    if (tidalProg == nullptr || globProg == nullptr)
+        return;
+
+    float tidalSize = 2.0f * radius;
 
     Eigen::Matrix4f mv = math::translate(m_renderer.getModelViewMatrix(), obj.offset);
     Eigen::Matrix4f pr;
@@ -641,16 +678,162 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     else
         pr = m_renderer.getProjectionMatrix();
 
-    tidalProg->use();
-    tidalProg->setMVPMatrices(pr, mv);
-    tidalProg->mat3Param("viewMat")      = m_viewMat;
-    tidalProg->floatParam("brightness")  = obj.brightness;
-    tidalProg->floatParam("pixelWeight") = pixelWeight;
-    tidalProg->floatParam("tidalSize")   = tidalSize;
-    tidalProg->samplerParam("colorTex")  = 0;
-    tidalProg->samplerParam("tidalTex")  = 1;
+    Renderer::PipelineState ps;
+    ps.blending = true;
+    ps.smoothLines = true;
+    if (calibrated)
+        ps.blendFunc = { GL_ONE, GL_ONE };
+    else
+        ps.blendFunc = { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA };
+    m_renderer.setPipelineState(ps);
 
-    vo.draw(gl::VertexObject::Primitive::TriangleFan, 4);
+    float exposure = m_renderer.getEffectiveCameraExposure();
+    // Add-ons without AbsMag use legacy sprites authored for a dark sky.
+    if (calibratedLighting && !hasMagnitude)
+        exposure /= AutoExposure::MaximumExposure;
+    tidalProg->setCameraExposure(exposure);
+    globProg->setCameraExposure(exposure);
+
+    Eigen::Matrix3f mx = globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
+    float dpi = m_renderer.getScaleFactor();
+    float angularPixel = m_renderer.getLogicalPixelAngularWidth();
+    Eigen::Vector3f eye = m_viewerOrientation * obj.offset;
+    // Preserve projected area while accounting for the different radial and
+    // tangential magnifications away from the optical axis.
+    float axisRatio;
+    const bool fisheye = std::abs(pr(3, 3)) > .5f;
+    const bool visibleProfile = eye.z() < 0.f || (fisheye && eye.z() < distance && eye.z() < radius);
+    if (fisheye)
+    {
+        float theta = std::atan2(eye.head<2>().norm(), std::max(-eye.z(), 0.f));
+        axisRatio = theta > 0 ? std::sin(theta) / theta : 1.f;
+        angularPixel *= std::numbers::pi_v<float> * .5f * std::sqrt(axisRatio);
+    }
+    else
+    {
+        Eigen::Vector2f slope = eye.head<2>() / std::max(-eye.z(), radius);
+        axisRatio = std::sqrt(1.f + slope.squaredNorm());
+        angularPixel /= axisRatio * std::sqrt(axisRatio);
+    }
+
+    auto screenAxes = [&](float size, float resolved)
+    {
+        Eigen::Vector2f radial = eye.head<2>();
+        if (radial.squaredNorm() > 0.f)
+            radial.normalize();
+        else
+            radial = Eigen::Vector2f::UnitX();
+        float stretch = std::sqrt(std::lerp(1.f, axisRatio, resolved));
+        float x = m_renderer.getPointWidth() * size;
+        float y = m_renderer.getPointHeight() * size;
+        return Eigen::Vector4f(radial.x() * x * stretch, radial.y() * y * stretch,
+                               -radial.y() * x / stretch, radial.x() * y / stretch);
+    };
+
+    if (calibrated)
+    {
+        auto luminosity = engine::detail::globularLuminosity(globular->getLogReferenceIrradiance());
+        float kingRatio = std::pow(10.f, globular->getKingConcentration());
+        if (!luminosity || !std::isfinite(distance) || !std::isfinite(radius) || radius <= 0 ||
+            !std::isfinite(kingRatio) || kingRatio < 1.e-3f)
+        {
+            util::GetLogger()->error("Invalid globular luminosity, distance, tidal radius or concentration\n");
+            return;
+        }
+
+        // The core keeps growing on screen after crossing the tidal surface.
+        float profileDistance = std::max(distance, std::min(radius, radius / kingRatio));
+        float projectedRadius = radius / (profileDistance * angularPixel);
+        // Grow the sample budget with projected area, starting at the legacy
+        // resolution threshold. Omitted stars stay in the diffuse component.
+        float population = static_cast<float>(form->gblobs.size());
+        float limit = population * std::clamp(globular->getDetail(), 0.f, 1.f);
+        float span = std::max(0.f, 2.f * projectedRadius - P1);
+        float samples = std::min(limit, span * span / 256.f);
+        // Relax the exterior detail limit on approach, but keep the density
+        // limit while the unresolved profile is visible.
+        float approach = std::clamp(2.f - distance / radius, 0.f, 1.f);
+        approach = approach * approach * (3.f - 2.f * approach);
+        samples = std::lerp(samples, population, approach);
+        Eigen::Vector3f diffuseLight = *luminosity * Eigen::Vector3f(1.22f, 1.f, .76f);
+        if (samples > 0.f)
+        {
+            // Relax crowding gradually as the core leaves the viewport. Its
+            // center crossing the camera plane must not switch the star count.
+            float outside = eye.z();
+            if (!fisheye)
+                outside += std::max(std::abs(eye.x() * pr(0, 0)), std::abs(eye.y() * pr(1, 1)));
+            float fade = std::clamp(outside / profileDistance, 0.f, 1.f);
+            float budget = engine::detail::globularResolutionBudget(projectedRadius, kingRatio);
+            samples = std::lerp(std::min(samples, budget), samples, fade * fade * (3.f - 2.f * fade));
+            int count = static_cast<int>(std::ceil(samples));
+
+            // Unresolved clusters need no star buffer. Cache resolved positions
+            // by the catalog ratio rather than the legacy concentration bin.
+            auto [it, inserted] = form->calibratedVOs.try_emplace(kingRatio);
+            if (inserted)
+                initGlobularData(it->second, *form, kingRatio, m_formManager->corners);
+            // Leave the omitted stars' RGB light in the diffuse profile.
+            const auto& total = form->cumulativeLight.back();
+            Eigen::Vector3f scale = diffuseLight.cwiseQuotient(total);
+            int full = static_cast<int>(samples);
+            Eigen::Vector3f remaining = total - form->cumulativeLight[count];
+            remaining += (count - samples) * (form->cumulativeLight[count] - form->cumulativeLight[full]);
+            diffuseLight = remaining.cwiseProduct(scale);
+            constexpr float sigma = 0.75f;
+            constexpr float normalization = 1.f / (2.f * std::numbers::pi_v<float> * sigma * sigma);
+            globProg->use();
+            globProg->setMVPMatrices(pr, mv);
+            globProg->mat3Param("m") = mx;
+            globProg->vec3Param("offset") = obj.offset;
+            globProg->vec2Param("starRadius") =
+                Eigen::Vector2f(m_renderer.getPointWidth(), m_renderer.getPointHeight()) * (4.f * sigma);
+            globProg->vec3Param("starLight") = scale * normalization;
+            globProg->floatParam("samples") = samples;
+            globProg->samplerParam("colorTex") = 0;
+            it->second.drawInstances(count, 4);
+        }
+
+        if (samples < population && visibleProfile)
+        {
+            // Broaden subpixel cores before normalization to avoid sampling spikes.
+            float padding = spritePadding(dpi);
+            float tidal = std::max(projectedRadius, padding);
+            float core = std::max(padding / 3.f, projectedRadius / kingRatio);
+            float ratio = tidal / core;
+            double d = profileDistance;
+            float amplitude = static_cast<float>(1.0 / (d * d * engine::detail::globularProfileArea(core, tidal)));
+            tidalProg->use();
+            tidalProg->setMVPMatrices(pr, mv);
+            tidalProg->vec3Param("diffuseLight") = diffuseLight;
+            tidalProg->vec4Param("screenAxes") = screenAxes(tidal, projectedRadius / tidal);
+            tidalProg->vec3Param("kingProfile") = Eigen::Vector3f(ratio, 1.f / std::sqrt(1.f + ratio * ratio), amplitude);
+            m_formManager->tidalQuad.draw(4);
+        }
+        return;
+    }
+
+    float cbin = Globular::MinC
+           + (static_cast<float>(globular->getFormId()) + 0.5f) * Globular::BinWidth;
+    RRatio = std::pow(10.0f, cbin);
+    XI = 1.0f / std::sqrt(1.0f + RRatio * RRatio);
+    if (!form->legacyVO)
+        initGlobularData(form->legacyVO.emplace(), *form, RRatio);
+    auto& vo = *form->legacyVO;
+
+    if (visibleProfile && pixelWeight > 0.f)
+    {
+        glActiveTexture(GL_TEXTURE1);
+        m_formManager->getCenterTex(obj.globular->getFormId())->bind();
+        tidalProg->use();
+        tidalProg->setMVPMatrices(pr, mv);
+        tidalProg->vec4Param("screenAxes")   = screenAxes(tidalSize / (distance * angularPixel), 1.f);
+        tidalProg->floatParam("brightness")  = obj.brightness;
+        tidalProg->floatParam("pixelWeight") = pixelWeight;
+        tidalProg->samplerParam("colorTex")  = 0;
+        tidalProg->samplerParam("tidalTex")  = 1;
+        m_formManager->tidalQuad.draw(4);
+    }
 
     /*! Next, render globular cluster via distinct "star" sprites (globularTex)
      * for sufficiently large resolution and distance from center of globular.
@@ -661,12 +844,10 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     glActiveTexture(GL_TEXTURE2);
     m_formManager->getGlobularTex()->bind();
 
-    Eigen::Matrix3f mx = obj.globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
-
     int w, h; // NOSONAR
     m_renderer.getViewport(nullptr, nullptr, &w, &h);
     float size = CalculateSpriteSize(w, h, pr, mv, m_viewMat, m_renderer.getProjectionMode().get());
-    if (m_renderer.usesCalibratedLighting() && obj.brightness > 0.0f)
+    if (calibratedLighting && obj.brightness > 0.0f)
         size = std::min(size, kMaxSpriteDiameter / obj.brightness);
 
     globProg->use();
@@ -679,7 +860,7 @@ GlobularRenderer::renderForm(CelestiaGLProgram *tidalProg, CelestiaGLProgram *gl
     globProg->samplerParam("colorTex")  = 0;
     globProg->samplerParam("starTex")   = 2;
 
-    vo.draw(gl::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 4);
+    vo.draw(gl::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 0);
 }
 
 } // namespace celestia::render
