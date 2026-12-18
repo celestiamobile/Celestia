@@ -16,6 +16,22 @@
 namespace celestia::gl
 {
 
+namespace
+{
+GLenum bindForUpload(Buffer& buffer)
+{
+    // Element-array bindings belong to the current VAO, not the upload.
+    if (buffer.targetHint() == Buffer::TargetHint::ElementArray)
+    {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, buffer.id());
+        return GL_COPY_WRITE_BUFFER;
+    }
+
+    buffer.bind();
+    return static_cast<GLenum>(buffer.targetHint());
+}
+}
+
 Buffer::Buffer(GLuint id, Buffer::TargetHint targetHint) :
     m_id(id),
     m_targetHint(targetHint)
@@ -78,8 +94,7 @@ Buffer::setData(const void* data, GLsizeiptr size, Buffer::BufferUsage usage) //
 {
     m_bufferSize = size;
     m_usage = usage;
-    Binder::get().bind(*this);
-    glBufferData(static_cast<GLenum>(m_targetHint),
+    glBufferData(bindForUpload(*this),
                  size,
                  data,
                  static_cast<GLenum>(m_usage));
@@ -88,8 +103,7 @@ Buffer::setData(const void* data, GLsizeiptr size, Buffer::BufferUsage usage) //
 Buffer&
 Buffer::setSubData(GLintptr offset, std::span<const std::byte> data)
 {
-    Binder::get().bind(*this);
-    glBufferSubData(static_cast<GLenum>(m_targetHint), offset, data.size(), data.data());
+    glBufferSubData(bindForUpload(*this), offset, data.size(), data.data());
     return *this;
 }
 
@@ -105,6 +119,16 @@ Buffer::create(TargetHint targetHint)
 {
     GLuint id;
     glGenBuffers(1, &id);
+#ifdef __EMSCRIPTEN__
+    // WebGL 2 permanently classifies a new buffer by its first binding.
+    if (targetHint == TargetHint::ElementArray)
+    {
+        GLint previous;
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(previous));
+    }
+#endif
     return Buffer::SharedPtr(new Buffer(id, targetHint), false);
 }
 

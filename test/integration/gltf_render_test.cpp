@@ -13,6 +13,7 @@
 #include <celengine/renderglsl.h>
 #include <celengine/renderinfo.h>
 #include <celmodel/model.h>
+#include <celrender/gl/buffer.h>
 
 #ifdef GL_ES
 #include <EGL/egl.h>
@@ -72,6 +73,42 @@ struct Context
     }
 #endif
 };
+}
+
+TEST_CASE("Index uploads do not require or modify a vertex array")
+{
+    using celestia::gl::Buffer;
+    Context context;
+    REQUIRE(celestia::gl::init());
+    constexpr std::array<GLushort, 3> indices{ 0, 1, 2 };
+    auto data = std::as_bytes(std::span{indices});
+    glBindVertexArray(0);
+    auto buffer = Buffer::create(Buffer::TargetHint::ElementArray, data);
+    CHECK(glGetError() == GL_NO_ERROR);
+
+    GLuint vao;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    buffer->bind();
+    GLint size;
+    glGetBufferParameteriv(GL_ELEMENT_ARRAY_BUFFER, GL_BUFFER_SIZE, &size);
+    CHECK(size == static_cast<GLint>(data.size()));
+
+    auto original = Buffer::create(Buffer::TargetHint::ElementArray);
+    GLint binding;
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
+    CHECK(static_cast<GLuint>(binding) == buffer->id());
+    original->bind();
+    buffer->setData(data, Buffer::BufferUsage::StreamDraw);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
+    CHECK(static_cast<GLuint>(binding) == original->id());
+    original->bind();
+    buffer->setSubData(0, data);
+    glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
+    CHECK(static_cast<GLuint>(binding) == original->id());
+    CHECK(glGetError() == GL_NO_ERROR);
+    original->unbind();
+    glDeleteVertexArrays(1, &vao);
 }
 
 TEST_CASE("glTF GPU material and shadow passes")
