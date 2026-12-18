@@ -36,15 +36,8 @@ constexpr const int minStep        = 128;
 
 constexpr int maxThetaSteps = thetaDivisions / minStep;
 constexpr int maxPhiSteps   = phiDivisions / minStep;
-constexpr int maxVertices   = (maxPhiSteps + 1) * (maxThetaSteps + 1);
 constexpr int nIndices      = maxPhiSteps * 2 * (maxThetaSteps + 2) - 2;
 static_assert(nIndices < std::numeric_limits<unsigned short>::max());
-
-// largest vertex:
-//     position   - 3 floats, (re-used for normals)
-//     tangent    - 3 floats,
-//     tex coords - 2 floats * MAX_SPHERE_MESH_TEXTURES
-constexpr const int MaxVertexSize = 3 + 3 + LODSphereMesh::MAX_SPHERE_MESH_TEXTURES * 2;
 
 
 using ThetaArray = std::array<float, thetaDivisions + 1>;
@@ -367,6 +360,14 @@ void LODSphereMesh::render(unsigned int attributes,
             ri.step /= ri.step / phiExtent;
     }
 
+    if (split > 1 && vertexBuffers.front() == 0)
+    {
+        while(glGetError() != GL_NO_ERROR);
+        glGenBuffers(vertexBuffers.size(), vertexBuffers.data());
+        if (glGetError() != GL_NO_ERROR)
+            return;
+    }
+
     // Set the current textures
     nTexturesUsed = nTextures;
     for (int i = 0; i < nTextures; i++)
@@ -378,34 +379,9 @@ void LODSphereMesh::render(unsigned int attributes,
             glActiveTexture(GL_TEXTURE0 + i);
     }
 
-    if (!vertexBuffersInitialized)
-    {
-        // TODO: assumes that the same context is used every time we
-        // render.  Valid now, but not necessarily in the future.  Still,
-        // would only cause problems if we rendered in two different contexts
-        // and only one had vertex buffer objects.
-        while(glGetError() != GL_NO_ERROR);
-        glGenBuffers(vertexBuffers.size(), vertexBuffers.data());
-        if (glGetError() != GL_NO_ERROR)
-            return;
-        vertexBuffersInitialized = true;
-        for (auto vertexBuffer : vertexBuffers)
-        {
-            glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer);
-            glBufferData(GL_ARRAY_BUFFER,
-                         maxVertices * MaxVertexSize * sizeof(float),
-                         nullptr,
-                         GL_STREAM_DRAW);
-        }
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-
+    if (vao == 0)
         glGenVertexArrays(1, &vao);
-    }
-
     glBindVertexArray(vao);
-
-    currentVB = 0;
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers[currentVB]);
 
     // Compute the size of a vertex
     vertexSize = 3;
@@ -418,7 +394,8 @@ void LODSphereMesh::render(unsigned int attributes,
     if ((attributes & Normals) != 0)
         glEnableVertexAttribArray(CelestiaGLProgram::NormalAttributeIndex);
 
-    glEnableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
+    if (nTextures > 0)
+        glEnableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
 
     if ((attributes & Tangents) != 0)
         glEnableVertexAttribArray(CelestiaGLProgram::TangentAttributeIndex);
@@ -429,8 +406,8 @@ void LODSphereMesh::render(unsigned int attributes,
     }
     else
     {
-        // Render the sphere section by section.
-        //
+        currentVB = 0;
+
         // Compute the vertices of the view frustum.  These will be used for
         // culling patches.
         ri.fp[0] = intersect3(frustum.plane(math::FrustumPlane::Near),
@@ -481,7 +458,8 @@ void LODSphereMesh::render(unsigned int attributes,
         tex[i]->endUsage();
     }
 
-    glDisableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
+    if (nTextures > 0)
+        glDisableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
 
     if (nTextures > 1)
         glActiveTexture(GL_TEXTURE0);
@@ -584,10 +562,37 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
 
     // Get or create the cached index buffer
     CachedIndexBuffer* cachedIB = getOrCreateIndexBuffer(nSlices);
+    TextureCoords tc{ nTexturesUsed };
+
+    // Whole spheres share vertex data at a given LOD and layout. Texture
+    // transforms are uniforms; split patches also depend on their origin.
+    const bool fullSphere = extent == maxDivisions;
+    const bool tangents = (ri.attributes & Tangents) != 0;
+    auto& cachedVertices = cachedIB->fullSphereVertices[(tangents ? 2 : 0) + (nTexturesUsed > 0 ? 1 : 0)];
+    if (fullSphere && cachedVertices)
+        cachedVertices->bind();
+    else
+    {
+        assert(nSlices <= maxThetaSteps && phiExtent / ri.step <= maxPhiSteps);
+        vertices.resize((phiExtent / ri.step + 1) * (nSlices + 1) * vertexSize);
+        if (tangents)
+            createVertices<true>(vertices, phi0, phi0 + phiExtent, theta0, theta0 + thetaExtent, ri.step, tc);
+        else
+            createVertices<false>(vertices, phi0, phi0 + phiExtent, theta0, theta0 + thetaExtent, ri.step, tc);
+
+        if (fullSphere)
+            cachedVertices = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array,
+                                                         std::as_bytes(std::span{vertices}));
+        else
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers[currentVB]);
+            glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_STREAM_DRAW);
+            currentVB = (currentVB + 1) % NUM_SPHERE_VERTEX_BUFFERS;
+        }
+    }
 
     cachedIB->buffer->bind();
     auto stride = static_cast<GLsizei>(vertexSize * sizeof(float));
-    int texCoordOffset = ((ri.attributes & Tangents) != 0) ? 6 : 3;
 
     glVertexAttribPointer(CelestiaGLProgram::VertexCoordAttributeIndex,
                           3, GL_FLOAT, GL_FALSE,
@@ -599,25 +604,20 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
                               stride, PTR(0));
     }
 
-    glVertexAttribPointer(CelestiaGLProgram::TextureCoord0AttributeIndex,
-                          2, GL_FLOAT, GL_FALSE,
-                          stride, PTR(texCoordOffset * sizeof(float)));
+    if (nTexturesUsed > 0)
+    {
+        int texCoordOffset = tangents ? 6 : 3;
+        glVertexAttribPointer(CelestiaGLProgram::TextureCoord0AttributeIndex,
+                              2, GL_FLOAT, GL_FALSE,
+                              stride, PTR(texCoordOffset * sizeof(float)));
+    }
 
-    if ((ri.attributes & Tangents) != 0)
+    if (tangents)
     {
         glVertexAttribPointer(CelestiaGLProgram::TangentAttributeIndex,
                               3, GL_FLOAT, GL_FALSE,
                               stride, PTR(3 * sizeof(float))); // 3 == tangentOffset
     }
-
-    // assert(ri.step >= minStep);
-    // assert(phi0 + extent <= maxDivisions);
-    // assert(theta0 + extent / 2 < maxDivisions);
-    // assert(isPow2(extent));
-    int theta1 = theta0 + thetaExtent;
-    int phi1 = phi0 + phiExtent;
-
-    TextureCoords tc{ nTexturesUsed };
 
     // Set the current texture.  This is necessary because the texture
     // may be split into subtextures.
@@ -675,29 +675,11 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         }
     }
 
-    int perVertexFloats = (ri.attributes & Tangents) == 0 ? 3 : 6;
-    int expectedVertices = ((phi1 - phi0) / ri.step + 1) *
-                           ((theta1 - theta0) / ri.step + 1) * (perVertexFloats + (nTexturesUsed > 0 ? 2 : 0));
-    assert(expectedVertices <= maxVertices * MaxVertexSize);
-    vertices.resize(expectedVertices);
-    if ((ri.attributes & Tangents) == 0)
-        createVertices<false>(vertices, phi0, phi1, theta0, theta1, ri.step, tc);
-    else
-        createVertices<true>(vertices, phi0, phi1, theta0, theta1, ri.step, tc);
-
-    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_STREAM_DRAW);
-
     // Use the cached index count for the draw call
     glDrawElements(GL_TRIANGLE_STRIP,
                    cachedIB->indexCount,
                    GL_UNSIGNED_SHORT,
                    nullptr);
-
-    // Cycle through the vertex buffers
-    currentVB++;
-    if (currentVB == NUM_SPHERE_VERTEX_BUFFERS)
-        currentVB = 0;
-    glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers[currentVB]);
 }
 
 

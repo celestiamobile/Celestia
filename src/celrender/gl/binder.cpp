@@ -94,22 +94,15 @@ Binder::bindVAO(GLuint id)
 Binder&
 Binder::bindVBO(Buffer::TargetHint target, GLuint id)
 {
+    // Raw GL calls can change the binding without updating the tracked IDs.
     glBindBuffer(static_cast<GLenum>(target), id);
     switch (target)
     {
     case Buffer::TargetHint::Array:
-        if (m_boundVbo != id)
-        {
-            m_boundVbo = id;
-            glBindBuffer(GL_ARRAY_BUFFER, id);
-        }
+        m_boundVbo = id;
         break;
     case Buffer::TargetHint::ElementArray:
-        if (m_boundIbo != id)
-        {
-            m_boundIbo = id;
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
-        }
+        m_boundIbo = id;
         break;
     default:
         break;

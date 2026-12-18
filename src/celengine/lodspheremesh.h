@@ -85,6 +85,7 @@ public:
     {
         celestia::gl::Buffer::SharedPtr buffer;
         int indexCount{ 0 };
+        std::array<celestia::gl::Buffer::SharedPtr, 4> fullSphereVertices;
     };
 
     CachedIndexBuffer* getOrCreateIndexBuffer(int nSlices);
@@ -99,7 +100,6 @@ public:
     std::array<Texture*, MAX_SPHERE_MESH_TEXTURES> textures{};
     std::array<unsigned int, MAX_SPHERE_MESH_TEXTURES> subtextures{};
 
-    bool vertexBuffersInitialized{ false };
     GLuint currentVB{ 0 };
     std::array<GLuint, NUM_SPHERE_VERTEX_BUFFERS> vertexBuffers{};
     GLuint vao{ 0 };
