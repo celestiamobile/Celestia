@@ -46,6 +46,7 @@ struct StaticOctreeNode
     OctreeObjectIndex first{ 0 };
     OctreeObjectIndex last{ 0 };
     float brightFactor{ 1000.0 };
+    float maxLuminosity{ 0.0f };
 };
 
 template<class PREC>
@@ -136,6 +137,14 @@ StaticOctree<OBJ, PREC>::processDepthFirst(PROCESSOR& processor) const
         {
             nodeIdx = node.right;
             continue;
+        }
+        if constexpr (requires { processor.checkLuminosity(node.maxLuminosity); })
+        {
+            if (!processor.checkLuminosity(node.maxLuminosity))
+            {
+                nodeIdx = node.right;
+                continue;
+            }
         }
 
         for (OctreeObjectIndex idx = node.first; idx < node.last; ++idx)

@@ -417,6 +417,10 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
     {
         ObjectType& obj = m_objects[objIdx];
         staticNode.brightFactor = std::min(staticNode.brightFactor, TRAITS::getMagnitude(obj));
+        if constexpr (requires { TRAITS::getLuminosityBound(obj); })
+            staticNode.maxLuminosity = std::max(staticNode.maxLuminosity, TRAITS::getLuminosityBound(obj));
+        else
+            staticNode.maxLuminosity = std::numeric_limits<float>::infinity();
         staticOctree.m_objects.emplace_back(std::move(obj));
     }
 
@@ -425,10 +429,11 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
     for (OctreeNodeIndex parentDepth = depth; parentDepth-- > 0;)
     {
         auto& parentNode = staticOctree.m_nodes[prevByDepth[parentDepth]];
-        if (parentNode.brightFactor <= staticNode.brightFactor)
+        if (parentNode.brightFactor <= staticNode.brightFactor && parentNode.maxLuminosity >= staticNode.maxLuminosity)
             break;
 
-        parentNode.brightFactor = staticNode.brightFactor;
+        parentNode.brightFactor = std::min(parentNode.brightFactor, staticNode.brightFactor);
+        parentNode.maxLuminosity = std::max(parentNode.maxLuminosity, staticNode.maxLuminosity);
     }
 }
 

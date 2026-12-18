@@ -913,6 +913,10 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     // and avoid undersampling small projected disks and their nuclei.
     const auto& previous = target->previousView;
     bool sameGalaxy = useHalfRes && model.isSeparableDisk() && previous.galaxy == &galaxy;
+    const float translationLimit = std::min(radius * .0001f, .1f * centerPixel);
+    // Keep the pan border on the first move: a camera cut may be followed by a turn.
+    const bool translating = interior && sameGalaxy && target->motionHold > 0
+                             && (view.offset - previous.offset).norm() > translationLimit;
     // Hold motion across short gaps between camera updates. Keep the
     // angular rate independent of translation and zoom for reprojection.
     const int maxPoseInterval = interior ? 4 : 6;
@@ -1051,7 +1055,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     int border = 0;
     if (useHalfRes && canRotate)
     {
-        if (interior || (staged && !drawPreview))
+        // Beyond the parallax limit the next translation needs fresh rays.
+        // Keep just the bilinear filter taps around the moving preview.
+        if (drawPreview && translating)
+            border = 1;
+        else if (interior || (staged && !drawPreview))
             border = halfH / 12;
         else if (zoomPreview && zoomingOut)
             border = std::min(halfH / 12, static_cast<int>(.5f * zoomTolerance * std::max(halfW, halfH)) + 1);
@@ -1108,7 +1116,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     bool reuse = sameScale && (view == lastView || reuseZoom);
     // Perspective stretch changes the filter footprint even for pure rotation.
     // Bound the change relative to the original integration, not the last pan.
-    if (!reuse && !settling && sameScale && border > 0 && target->border == border
+    if (!reuse && !settling && sameScale && border > 0 && (interior ? target->border > 0 : target->border == border)
         && lastView.galaxy == &galaxy
         && std::abs(pixelSize - lastView.pixelSize) <= (moving && interior ? .03f : .01f) * lastView.pixelSize)
     {
@@ -1118,7 +1126,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if (interior && (moving || projection.topRows<2>() == lastView.projection.topRows<2>()))
         {
             reprojected.projection = lastView.projection;
-            if (moving && (offset - lastView.offset).norm() <= std::min(radius * .0001f, .1f * centerPixel))
+            if (moving && (offset - lastView.offset).norm() <= translationLimit)
                 reprojected.offset = lastView.offset;
         }
         reuse = reprojected == lastView && tryReproject(false);
@@ -1269,6 +1277,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         program->floatParam("logicalPixelArea") = dpi * dpi;
         program->floatParam("pixelAngle")       = pixelSize;
     }
+    renderer.clearSceneIfNeeded();
     quad.draw();
 
     if (clusterWeight > 0.0f)

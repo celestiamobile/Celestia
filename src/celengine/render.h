@@ -236,6 +236,7 @@ class Renderer
     bool isMSAAEnabled() const noexcept;
 
     void setPipelineState(const PipelineState &ps) noexcept;
+    void clearSceneIfNeeded();
     // Nonzero only while the scene pass owns stencil bit 0 of this draw target.
     void setRingStencilTarget(GLuint fbo);
     GLuint getRingStencilTarget() const { return ringStencilTarget; }
@@ -961,6 +962,7 @@ class Renderer
     int currentIntervalIndex{ 0 };
 
     PipelineState m_pipelineState;
+    bool m_sceneClearPending{ false };
     bool m_blendTransparentBackground{ false };
 
     std::array<int, 4> m_viewport { 0, 0, 0, 0 };

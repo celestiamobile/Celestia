@@ -1582,24 +1582,24 @@ void Renderer::renderScene(const Observer& observer,
 
     ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gl::sRGBRendering);
 
-    // glClear(GL_DEPTH_BUFFER_BIT) is masked by glDepthMask. A previous pass
-    // (e.g. a post-process quad from a prior view) may have left depthMask=false,
-    // which would silently skip clearing the depth buffer for this view.
     PipelineState clearPs;
     clearPs.depthMask = true;
     setPipelineState(clearPs);
 
-    glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-
-    // Render sky grids first--these will always be in the background
-    renderSkyGrids(observer);
-
-    // Render deep sky objects
-    if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
+    // Clearing before a galaxy's offscreen pass forces tile GPUs to store
+    // and reload an otherwise empty multisample scene. Clear at its first draw.
+    m_sceneClearPending = true;
+    constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
+                           RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
+    if (util::is_set(renderFlags, grids))
     {
-        renderDeepSkyObjects(universe, observer, faintestMag);
+        clearSceneIfNeeded();
+        renderSkyGrids(observer);
     }
+    if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
+        renderDeepSkyObjects(universe, observer, faintestMag);
+    else
+        clearSceneIfNeeded();
 
     // Planets also use PSF buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
@@ -4864,6 +4864,21 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     if (toggleAA)
         enableMSAA();
 #endif
+}
+
+void Renderer::clearSceneIfNeeded()
+{
+    if (!m_sceneClearPending)
+        return;
+
+    // The galaxy composite disables depth writes, which also masks glClear.
+    if (!m_pipelineState.depthMask)
+        glDepthMask(GL_TRUE);
+    glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    if (!m_pipelineState.depthMask)
+        glDepthMask(GL_FALSE);
+    m_sceneClearPending = false;
 }
 
 void Renderer::renderDeepSkyObjects(const Universe& universe,

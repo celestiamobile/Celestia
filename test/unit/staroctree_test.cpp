@@ -27,6 +27,17 @@ struct Handler : celestia::engine::StarHandler
     }
 };
 
+struct Traits
+{
+    using ObjectType = Star;
+    using PrecisionType = float;
+    static Eigen::Vector3f getPosition(const Star& star) { return star.getPosition(); }
+    static float getRadius(const Star&) { return 0.0f; }
+    static float getMagnitude(const Star& star) { return star.getAbsoluteMagnitude(); }
+    static float getLuminosityBound(const Star& star) { return celestia::engine::starLuminosityBound(star); }
+    static float applyDecay(float factor) { return factor; }
+};
+
 struct Fixture
 {
     using Processor = celestia::engine::StarOctreeVisibleObjectsProcessor;
@@ -45,6 +56,42 @@ struct Fixture
 } // namespace
 
 TEST_SUITE_BEGIN("Star culling");
+
+TEST_CASE("Distant subtree pruning retains exceptional descendants and skips ordinary faint stars")
+{
+    namespace engine = celestia::engine;
+    struct Counter : Fixture::Processor
+    {
+        using Fixture::Processor::Processor;
+        unsigned int visited{};
+        void process(const Star& star)
+        {
+            ++visited;
+            Fixture::Processor::process(star);
+        }
+    };
+
+    Fixture fixture;
+    auto details = StarDetails::GetStarDetails(engine::StellarClass(engine::SpectralClass::Barycenter));
+    std::vector<Star> stars;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i == 3)
+            StarDetails::setOrbit(details, std::make_shared<celestia::ephem::FixedOrbit>(Eigen::Vector3d::UnitX()));
+        Star& star = stars.emplace_back(i, details);
+        star.setPosition(Eigen::Vector3f(97.0f + 2.0f * i, 1.0f, 1.0f));
+        star.setAbsoluteMagnitude(6.0f);
+        if (i == 1)
+            star.setExtinction(-0.1f);
+    }
+    auto tree = engine::makeDynamicOctree<Traits>(
+        std::move(stars), Eigen::Vector3f(100, 0, 0), 4.0f, -10.0f, 1)->build();
+    Counter visual(&fixture.handler, Eigen::Vector3f::Zero(), fixture.planes,
+                   celestia::astro::magToIrradiance(12.0f), { 5.0f, fixture.minimumIrradiance });
+    tree->processDepthFirst(visual);
+    CHECK(visual.visited == 2);
+    CHECK(fixture.handler.count == 2);
+}
 
 TEST_CASE("The visual cutoff preserves nearby, orbiting and extinction-brightened stars")
 {
@@ -106,16 +153,6 @@ TEST_CASE("The visual cutoff preserves stars rounded onto the nearby boundary")
 
 TEST_CASE("A sparse octant keeps nearby stars on its original split plane")
 {
-    struct Traits
-    {
-        using ObjectType = Star;
-        using PrecisionType = float;
-        static Eigen::Vector3f getPosition(const Star& star) { return star.getPosition(); }
-        static float getRadius(const Star&) { return 0.0f; }
-        static float getMagnitude(const Star& star) { return star.getAbsoluteMagnitude(); }
-        static float applyDecay(float factor) { return factor; }
-    };
-
     using celestia::engine::StellarClass, celestia::engine::SpectralClass;
     Fixture fixture;
     auto details = StarDetails::GetStarDetails(StellarClass(SpectralClass::Barycenter));

@@ -134,10 +134,8 @@ GalaxyRenderer::purgeStale(const engine::ResourceSystem& system)
 void
 GalaxyRenderer::render(engine::ResourceSystem& system)
 {
-    if (m_objects.empty())
-        return;
-
-    if (m_renderer.usesVolumetricGalaxies())
+    bool drawVolumes = !m_objects.empty() && m_renderer.usesVolumetricGalaxies();
+    if (drawVolumes)
     {
         std::erase_if(m_objects, [&](const Object& obj) {
             if (!obj.galaxy->hasVolume())
@@ -149,10 +147,14 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
                 projection = m_renderer.getProjectionMatrix();
             return m_volumeRenderer->render(*obj.galaxy, obj.offset, projection, m_pixelSize, obj.brightness, system);
         });
-        m_volumeRenderer->flush();
-        if (m_objects.empty())
-            return;
     }
+
+    // A point-only or empty batch never drew a volume into the scene.
+    m_renderer.clearSceneIfNeeded();
+    if (drawVolumes)
+        m_volumeRenderer->flush();
+    if (m_objects.empty())
+        return;
 
     CelestiaGLProgram *prog =  m_renderer.getShaderManager().getShader(StaticShader::Galaxy);
     if (prog == nullptr)
@@ -177,6 +179,10 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
     ps.blending = true;
     ps.smoothLines = true;
 
+    auto samplesParam = prog->floatParam("calibratedSamples");
+    auto sizeParam = prog->floatParam("size");
+    auto brightnessParam = prog->floatParam("brightness");
+    auto matrixParam = prog->mat4Param("m");
     for (const auto &obj : m_objects)
     {
         float brightness = 0.0f;
@@ -196,10 +202,10 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
         m_renderer.setPipelineState(ps);
         prog->setMVPMatrices(pr, m_renderer.getModelViewMatrix());
 
-        prog->floatParam("calibratedSamples")  = calibratedSamples;
-        prog->floatParam("size")               = size;
-        prog->floatParam("brightness")         = brightness;
-        prog->mat4Param("m")                   = m;
+        samplesParam = calibratedSamples;
+        sizeParam = size;
+        brightnessParam = brightness;
+        matrixParam = m;
 
         m_renderData[obj.galaxy->getFormId()].vo.drawInstances(nPoints);
     }

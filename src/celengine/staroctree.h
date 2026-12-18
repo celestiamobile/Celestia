@@ -31,6 +31,19 @@ using StarOctree = StaticOctree<Star, float>;
 // Callbacks receive distance in light years and Vega-normalized visual irradiance.
 using StarHandler = OctreeProcessor<Star, float>;
 
+inline float starLuminosityBound(const Star& star)
+{
+    // Neither orbital motion nor negative extinction is bounded by catalog luminosity.
+    constexpr float unbounded = std::numeric_limits<float>::infinity();
+    if (star.getOrbit() || !(star.getExtinction() >= 0.0f))
+        return unbounded;
+
+    double luminosity = star.getLuminosityDouble();
+    if (!(luminosity <= std::numeric_limits<float>::max()))
+        return unbounded;
+    return std::nextafter(static_cast<float>(luminosity), unbounded);
+}
+
 struct DistantStarFilter
 {
     float distance{ 0.0f };
@@ -52,6 +65,11 @@ public:
                                       DistantStarFilter = {});
 
     bool checkNode(const StarOctree::PointType&, float, float);
+    bool checkLuminosity(float maximum) const
+    {
+        return maximum >= m_minNodeLum && maximum >= m_minVisualLum;
+    }
+
     inline void process(const Star& obj) const
     {
         if (obj.getLuminosityDouble() < m_minNodeLum && obj.getExtinction() >= 0.0f)
