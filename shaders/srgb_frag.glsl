@@ -7,7 +7,9 @@ uniform highp sampler2D bloomTex;
 uniform float bloomStrength;
 #endif
 
-#ifdef PRESERVE_DEPTH
+#ifdef MULTISAMPLE_DEPTH
+uniform highp sampler2DMS depthTex;
+#elif defined(PRESERVE_DEPTH)
 uniform highp sampler2D depthTex;
 #endif
 
@@ -64,8 +66,13 @@ void main(void)
     fragColor = color;
     meterColor = vec4(0.0);
 #ifdef PRESERVE_DEPTH
+#ifdef MULTISAMPLE_DEPTH
+    ivec2 size = textureSize(depthTex);
+#else
     ivec2 size = textureSize(depthTex, 0);
+#endif
     ivec2 coord = clamp(ivec2(texCoord * vec2(size)), ivec2(0), size - ivec2(1));
+    // Sample zero for multisample depth, mip level zero for resolved depth.
     gl_FragDepth = texelFetch(depthTex, coord, 0).r;
 #endif
 }

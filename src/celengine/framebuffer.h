@@ -72,6 +72,7 @@ class FramebufferObject
 
     GLuint colorTexture() const;
     GLuint depthTexture() const;
+    GLuint multisampleDepthTexture() const { return m_msaaDepthTexId; }
     GLuint meterTexture() const { return m_meterTexId; }
 
     bool bind();
@@ -104,6 +105,7 @@ class FramebufferObject
     GLuint m_msaaFboId{ 0 };
     GLuint m_colorRboId{ 0 };
     GLuint m_depthRboId{ 0 };
+    GLuint m_msaaDepthTexId{ 0 };
     GLuint m_meterRboId{ 0 };
     int    m_samples;
     int    m_requestedSamples;

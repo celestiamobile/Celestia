@@ -58,9 +58,11 @@ extern CELAPI bool EXT_texture_sRGB_R8; //NOSONAR
 extern CELAPI bool MESA_pack_invert; //NOSONAR
 #ifdef GL_ES
 extern CELAPI bool OES_texture_border_clamp; //NOSONAR
+extern CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE; //NOSONAR
 #endif
 extern CELAPI GLint maxPointSize; //NOSONAR
 extern CELAPI GLint maxTextureSize; //NOSONAR
+extern CELAPI GLint maxDepthTextureSamples; //NOSONAR
 extern CELAPI GLfloat maxLineWidth; //NOSONAR
 extern CELAPI GLint maxTextureAnisotropy; //NOSONAR
 extern CELAPI bool sRGBRendering; //NOSONAR

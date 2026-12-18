@@ -71,6 +71,7 @@ enum class StaticShaderOptions : std::uint16_t
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
     TransparentBackground = 0x1000,
+    MultisampleDepth = 0x2000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

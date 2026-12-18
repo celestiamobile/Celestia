@@ -100,6 +100,7 @@ FramebufferObject::FramebufferObject(FramebufferObject &&other) noexcept:
     m_msaaFboId(other.m_msaaFboId),
     m_colorRboId(other.m_colorRboId),
     m_depthRboId(other.m_depthRboId),
+    m_msaaDepthTexId(other.m_msaaDepthTexId),
     m_meterRboId(other.m_meterRboId),
     m_samples(other.m_samples),
     m_requestedSamples(other.m_requestedSamples),
@@ -112,6 +113,7 @@ FramebufferObject::FramebufferObject(FramebufferObject &&other) noexcept:
     other.m_msaaFboId  = 0;
     other.m_colorRboId = 0;
     other.m_depthRboId = 0;
+    other.m_msaaDepthTexId = 0;
     other.m_meterRboId = 0;
     other.m_meterTexId = 0;
     other.m_status     = GL_FRAMEBUFFER_UNSUPPORTED;
@@ -128,6 +130,7 @@ FramebufferObject& FramebufferObject::operator=(FramebufferObject &&other) noexc
     m_msaaFboId     = other.m_msaaFboId;
     m_colorRboId    = other.m_colorRboId;
     m_depthRboId    = other.m_depthRboId;
+    m_msaaDepthTexId = other.m_msaaDepthTexId;
     m_meterRboId    = other.m_meterRboId;
     m_samples       = other.m_samples;
     m_requestedSamples = other.m_requestedSamples;
@@ -140,6 +143,7 @@ FramebufferObject& FramebufferObject::operator=(FramebufferObject &&other) noexc
     other.m_msaaFboId  = 0;
     other.m_colorRboId = 0;
     other.m_depthRboId = 0;
+    other.m_msaaDepthTexId = 0;
     other.m_meterRboId = 0;
     other.m_meterTexId = 0;
     other.m_status     = GL_FRAMEBUFFER_UNSUPPORTED;
@@ -307,7 +311,7 @@ FramebufferObject::generateFbo(Attachment attachments)
 void
 FramebufferObject::generateMSAAFbo(Attachment attachments)
 {
-    // Create an MSAA FBO backed by renderbuffers.  The scene is rendered here;
+    // Create an MSAA FBO. The scene is rendered here;
     // resolve() blits the color buffer to the texture-based m_fboId afterward.
     GLint oldFboId;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
@@ -342,13 +346,39 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
 
     if (celestia::util::is_set(attachments, Attachment::Depth))
     {
-        glGenRenderbuffers(1, &m_depthRboId);
-        glBindRenderbuffer(GL_RENDERBUFFER, m_depthRboId);
         const bool stencil = celestia::util::is_set(attachments, Attachment::Stencil);
-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24,
-                                         m_width, m_height);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
-                                  GL_RENDERBUFFER, m_depthRboId);
+        if (stencil && m_samples <= celestia::gl::maxDepthTextureSamples)
+        {
+            glGenTextures(1, &m_msaaDepthTexId);
+            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId);
+#ifdef GL_ES
+            auto storage = celestia::gl::texStorage2DMultisampleANGLE;
+            if (storage == nullptr)
+                storage = glTexStorage2DMultisample;
+            storage(GL_TEXTURE_2D_MULTISAMPLE, m_samples, GL_DEPTH24_STENCIL8, m_width, m_height, GL_TRUE);
+#else
+            glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, m_samples, GL_DEPTH24_STENCIL8,
+                                    m_width, m_height, GL_TRUE);
+#endif
+            glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
+                                   GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+            {
+                celestia::util::GetLogger()->warn("MSAA depth texture unavailable; using a renderbuffer.\n");
+                glDeleteTextures(1, &m_msaaDepthTexId);
+                m_msaaDepthTexId = 0;
+            }
+        }
+        if (m_msaaDepthTexId == 0)
+        {
+            glGenRenderbuffers(1, &m_depthRboId);
+            glBindRenderbuffer(GL_RENDERBUFFER, m_depthRboId);
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24,
+                                             m_width, m_height);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                                      GL_RENDERBUFFER, m_depthRboId);
+        }
     }
 
     m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
@@ -398,6 +428,11 @@ FramebufferObject::cleanup()
     {
         glDeleteFramebuffers(1, &m_msaaFboId);
         m_msaaFboId = 0;
+    }
+    if (m_msaaDepthTexId != 0)
+    {
+        glDeleteTextures(1, &m_msaaDepthTexId);
+        m_msaaDepthTexId = 0;
     }
 
     if (m_colorRboId != 0)
@@ -510,7 +545,7 @@ FramebufferObject::resolve(Attachment attachments) const
         glReadBuffer(GL_COLOR_ATTACHMENT0);
     }
 
-    // The effect chain samples the resolved textures, not these renderbuffers.
+    // Keep multisample depth textures alive for direct sampling in the display pass.
     std::array<GLenum, 3> msaaAttachments{};
     GLsizei count = 0;
     if (m_colorRboId != 0)

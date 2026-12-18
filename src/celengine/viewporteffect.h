@@ -55,7 +55,7 @@ public:
 
     bool needsFloatSource() const override { return m_needsFloatSource; }
     bool isIdentity() const override { return m_baseOptions == StaticShaderOptions::None; }
-    void setPreserveDepth(bool);
+    void setPreserveDepth(bool enabled, bool multisample = false);
     void setMetering(bool enabled) { m_metering = enabled; }
     void setBloomTexture(GLuint texture) { m_bloomTexture = texture; }
     FramebufferObject::Attachment sourceAttachments() const override;

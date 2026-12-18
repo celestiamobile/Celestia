@@ -3318,6 +3318,18 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
+    auto version = VersionHeader;
+    if (util::is_set(options, StaticShaderOptions::MultisampleDepth))
+    {
+        if (fs.find("MULTISAMPLE_DEPTH") == std::string_view::npos)
+            return nullptr;
+#ifdef GL_ES
+        version = gl::checkVersion(gl::GLES_3_1)
+            ? "#version 310 es\n"sv
+            : "#version 300 es\n#extension GL_ANGLE_texture_multisample : require\n"sv;
+#endif
+        preserveDepthDefine = "#define PRESERVE_DEPTH\n#define MULTISAMPLE_DEPTH\n"sv;
+    }
     std::string_view surfaceBrightnessDefine =
         util::is_set(options, StaticShaderOptions::SurfaceBrightness) ? "#define SURFACE_BRIGHTNESS\n"sv : ""sv;
     std::string_view bloomDefine =
@@ -3330,10 +3342,10 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
         util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
-    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, calibratedDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
+    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}{}{}\n", version, CommonHeader, VertexHeader, billboardDefine, fisheyeDefine, calibratedDefine, VPFunction(fisheyeEnabled), PointVPFunction, vs);
     std::string_view transparentDefine =
         util::is_set(options, StaticShaderOptions::TransparentBackground) ? "#define TRANSPARENT_BACKGROUND\n"sv : ""sv;
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", VersionHeader, CommonHeader, calibratedDefine, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", version, CommonHeader, calibratedDefine, FragmentHeader, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
 
     DumpVSSource(vsSrc);
     DumpFSSource(fsSrc);
@@ -3588,7 +3600,8 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
         it->second = loadShader(props);
         // Exposure, bloom and volumetric galaxies have their own fallbacks.
         if (!it->second && !isExposureShader(staticShader) && !isBloomShader(staticShader)
-            && staticShader != StaticShader::GalaxyVolume)
+            && staticShader != StaticShader::GalaxyVolume
+            && !util::is_set(options, StaticShaderOptions::MultisampleDepth))
             it->second = getErrorProgram();
     }
 

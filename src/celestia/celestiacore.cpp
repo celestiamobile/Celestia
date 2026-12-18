@@ -2674,7 +2674,7 @@ void CelestiaCore::draw(View* view)
         using Attachment = FramebufferObject::Attachment;
         sceneFbo->discard(preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth);
     }
-    sceneDisplayEffect->setPreserveDepth(preserveDepth);
+    sceneDisplayEffect->setPreserveDepth(preserveDepth, sceneFbo->multisampleDepthTexture() != 0);
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 

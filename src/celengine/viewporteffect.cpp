@@ -67,19 +67,18 @@ PassthroughViewportEffect::PassthroughViewportEffect(bool needsFloatSource, bool
 {
 }
 
-void PassthroughViewportEffect::setPreserveDepth(bool enabled)
+void PassthroughViewportEffect::setPreserveDepth(bool enabled, bool multisample)
 {
-    if (enabled)
-        m_baseOptions |= StaticShaderOptions::PreserveDepth;
-    else
-        m_baseOptions &= ~StaticShaderOptions::PreserveDepth;
+    util::set_or_unset(m_baseOptions, StaticShaderOptions::PreserveDepth, enabled);
+    util::set_or_unset(m_baseOptions, StaticShaderOptions::MultisampleDepth, enabled && multisample);
 }
 
 FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() const
 {
-    auto attachments = util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth)
-        ? FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth
-        : FramebufferObject::Attachment::Color;
+    auto attachments = FramebufferObject::Attachment::Color;
+    if (util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth)
+        && !util::is_set(m_baseOptions, StaticShaderOptions::MultisampleDepth))
+        attachments |= FramebufferObject::Attachment::Depth;
     return m_metering ? attachments | FramebufferObject::Attachment::Meter : attachments;
 }
 
@@ -102,6 +101,17 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     if (bloom)
         options |= StaticShaderOptions::Bloom;
     auto *prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
+    bool multisampleDepth = util::is_set(options, StaticShaderOptions::MultisampleDepth);
+    if (prog == nullptr && multisampleDepth)
+    {
+        // Older shader packs and drivers may need the resolved depth texture.
+        auto dst = FramebufferObject::wrapCurrentBinding();
+        if (!fbo->resolve(FramebufferObject::Attachment::Depth) || !dst.bind())
+            return false;
+        multisampleDepth = false;
+        options &= ~StaticShaderOptions::MultisampleDepth;
+        prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
+    }
     if (prog == nullptr)
         return false;
 
@@ -125,11 +135,20 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     prog->samplerParam("tex") = 0;
     prog->samplerParam("depthTex") = 1;
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, preserveDepth ? fbo->depthTexture() : 0);
+    if (multisampleDepth)
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, fbo->multisampleDepthTexture());
+    else
+        glBindTexture(GL_TEXTURE_2D, preserveDepth ? fbo->depthTexture() : 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, fbo->colorTexture());
     vo.draw();
     glBindTexture(GL_TEXTURE_2D, 0);
+    if (multisampleDepth)
+    {
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
+        glActiveTexture(GL_TEXTURE0);
+    }
     if (bloom)
     {
         glActiveTexture(GL_TEXTURE2);
