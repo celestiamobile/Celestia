@@ -60,7 +60,7 @@ constexpr E& operator<<=(E& f1, int f2)                                 \
 constexpr E& operator>>=(E& f1, int f2)                                 \
 {                                                                       \
     using type = std::underlying_type_t<E>;                             \
-    f1 = static_cast<E>(static_cast<type>(f1) << f2);                   \
+    f1 = static_cast<E>(static_cast<type>(f1) >> f2);                   \
     return f1;                                                          \
 }                                                                       \
 constexpr E operator<<(E f1, int f2)                                    \
