@@ -33,16 +33,18 @@ namespace celestia::engine
 {
 void
 readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& paths,
-            const std::filesystem::path& path, const std::optional<std::filesystem::path>& map)
+            const std::filesystem::path& path, const std::optional<std::filesystem::path>& map,
+            const std::optional<std::filesystem::path>& groundMap)
 {
     auto shadows = data.getBoolean("HeightMapShadows");
-    if (!map && !shadows && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
+    if (!map && !shadows && !groundMap && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
         return;
     if (map && map->empty())
     {
         surface.heightTexture = util::TextureHandle::Invalid;
         surface.heightMinElevation = surface.heightMaxElevation = 0.0f;
         surface.heightMapShadows = false;
+        surface.groundAlbedoTexture = util::TextureHandle::Invalid;
         return;
     }
 
@@ -67,6 +69,16 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
     surface.heightMinElevation = *low;
     surface.heightMaxElevation = *high;
     surface.heightMapShadows = shadows.value_or(surface.heightMapShadows);
+    if (map || (groundMap && groundMap->empty()))
+        surface.groundAlbedoTexture = util::TextureHandle::Invalid;
+    if (groundMap && !groundMap->empty())
+    {
+        auto ground = paths.getHandle(*groundMap, path, TextureFlags::LinearColorspace);
+        if (ground == util::TextureHandle::Invalid)
+            util::GetLogger()->error("Unresolved GroundAlbedoMap.\n");
+        else
+            surface.groundAlbedoTexture = ground;
+    }
 }
 
 TerrainBounds::TerrainBounds(const Image& image)

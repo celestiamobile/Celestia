@@ -1530,7 +1530,8 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
     }
 
     engine::readTerrain(surface, surfaceData, *m_texturePaths, path,
-                        GetFilename(surfaceData, "HeightMap"sv, "Invalid filename in HeightMap\n"));
+                        GetFilename(surfaceData, "HeightMap"sv, "Invalid filename in HeightMap\n"),
+                        GetFilename(surfaceData, "GroundAlbedoMap"sv, "Invalid filename in GroundAlbedoMap\n"));
 }
 
 bool

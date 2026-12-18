@@ -27,6 +27,24 @@ adds up to 30 height samples per vertex and is off by default. Distant
 occluders, sparse detail and polar regions may not cast accurate shadows.
 Shadows baked into aerial imagery are not removed.
 
+`GroundAlbedoMap "ground.ctx"` optionally estimates light reflected onto
+slopes by nearby terrain. Use a low-resolution equirectangular image or
+virtual texture of neighborhood-average diffuse reflectance. RGB channels
+are linear (0 to 1), not sRGB. For partial coverage, multiply RGB by
+alpha before filtering and saving. Transparent black preserves the original
+sky lighting. Use matching longitude edges for edge-clamped global images
+and `BaseSplit 0` for virtual maps. Filter across tile boundaries before
+splitting the map. Include intermediate virtual texture levels to keep
+coarser terrain patches from falling back to an unrelated base color.
+Avoid reusing the surface photograph directly, since
+it can contain baked shadows. This approximation requires atmospheric
+multiple scattering and height-derived normals. Tiled maps can add draw
+calls and streaming work. The shader adds one texture lookup per fragment
+and assumes the nearby ground receives unobstructed sunlight. It can
+overestimate bounce in deep shadow. `GroundAlbedoMap ""` disables it.
+Replacing or clearing `HeightMap` also clears the map unless a replacement
+is supplied with the new height map.
+
 For larger data, point `HeightMap` at a standard `.ctx` virtual texture:
 
 ```text

@@ -301,6 +301,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         textures.push_back(ri.overlayTex);
     }
 
+    auto groundIndex = std::dynamic_extent;
     GLuint scatteringTexture = 0;
     const float planetRadius = atmosphere != nullptr && atmosphere->multipleScattering ? ri.planetRadius : radius;
     float atmosphereRadius = 0.0f;
@@ -317,6 +318,16 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                     scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius);
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
                     shadprop.texUsage |= TexUsage::BelowDatum;
+                if (shadprop.multipleScattering && ri.terrain &&
+                    !shadprop.usesTangentSpaceLighting() && shadprop.lightModel != LightingModel::UnlitModel)
+                {
+                    if (auto* ground = ri.terrain->groundAlbedo(*renderer->getTextureManager()))
+                    {
+                        shadprop.texUsage |= TexUsage::GroundAlbedoTexture;
+                        groundIndex = textures.size();
+                        textures.push_back(ground);
+                    }
+                }
             }
         }
 
@@ -329,7 +340,9 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
 
             // The current implementation of cloud shadows is not compatible
             // with virtual or split textures.
-            bool allowCloudShadows = std::none_of(textures.cbegin(), textures.cend(),
+            // The terrain-only ground map has its own transform and does not affect cloud coordinates.
+            const auto surfaceEnd = textures.cbegin() + std::min(groundIndex, textures.size());
+            bool allowCloudShadows = std::none_of(textures.cbegin(), surfaceEnd,
                                                   [](const Texture* tex) { return tex != nullptr &&
                                                                                   (tex->getLODCount() > 1 ||
                                                                                    tex->getUTileCount(0) > 1 ||
@@ -435,7 +448,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
     if (ri.terrain)
-        ri.terrain->render(frustum, maps, *prog);
+        ri.terrain->render(frustum, maps, *prog, groundIndex);
     else
         lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog);
 }

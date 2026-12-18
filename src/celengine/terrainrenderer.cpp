@@ -172,14 +172,35 @@ TerrainRenderer::init()
     glVertexAttribDivisor(0, 1);
 }
 
+Texture*
+TerrainRenderer::groundAlbedo(TextureManager& manager) const
+{
+    if (historySurface->groundAlbedoTexture == util::TextureHandle::Invalid)
+        return nullptr;
+    auto* texture = manager.find(historySurface->groundAlbedoTexture);
+    // Every geometry patch must fit a base albedo tile without forcing subdivision.
+    if (texture && ((texture->getUTileCount(0) != 1 && texture->getUTileCount(0) != 2) ||
+                    texture->getVTileCount(0) != 1))
+    {
+        if (!heightMap->warnedMaterial)
+        {
+            util::GetLogger()->warn("Ignoring GroundAlbedoMap: expected a 1x1 or 2x1 base grid.\n");
+            heightMap->warnedMaterial = true;
+        }
+        return nullptr;
+    }
+    return texture;
+}
+
 void
 TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> textures,
-                        CelestiaGLProgram& program)
+                        CelestiaGLProgram& program, std::size_t groundIndex)
 {
     std::array<int, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> levels{};
     std::array<bool, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> nearTransition{};
     int minLevel = 0;
     int maxLevel = 0;
+    int albedoLevel = 0;
     bool tiled = false;
     for (std::size_t i = 0; i < textures.size(); ++i)
     {
@@ -191,8 +212,15 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
             levels[i] = std::clamp(static_cast<int>(lod), 0, texture.getLODCount() - 1);
             nearTransition[i] = lod < levels[i] + 0.5f;
         }
-        minLevel = std::max(minLevel, tileLevel(texture, 0));
-        maxLevel = std::max(maxLevel, tileLevel(texture, levels[i]));
+        if (i == groundIndex)
+        {
+            albedoLevel = tileLevel(texture, levels[i]);
+        }
+        else
+        {
+            minLevel = std::max(minLevel, tileLevel(texture, 0));
+            maxLevel = std::max(maxLevel, tileLevel(texture, levels[i]));
+        }
         tiled |= texture.getUTileCount(levels[i]) > 1 || texture.getVTileCount(levels[i]) > 1;
     }
 
@@ -216,6 +244,8 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         program.heightTile = Eigen::Vector4f::Zero();
     }
     const auto& patches = lod.select(view);
+    // Bounce affects draw grouping, never the geometry refinement budget.
+    maxLevel = std::max(maxLevel, albedoLevel);
     instances.clear();
     draws.clear();
     for (const auto& patch : patches)
@@ -276,6 +306,9 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                 else if (level > 0 && level == levels[i] && nearTransition[i])
                     texture.getTile(level - 1, x >> 1, y >> 1);
                 glBindTexture(GL_TEXTURE_2D, t.texID);
+                // Zero scale signals missing coverage while a virtual albedo tile loads.
+                if (!t.texID && i == groundIndex)
+                    t.du = t.dv = 0.0f;
                 program.texCoordTransforms[i] = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv,
                                                                cols * t.du, rows * t.dv);
             }

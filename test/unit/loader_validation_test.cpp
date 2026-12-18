@@ -179,34 +179,61 @@ TEST_CASE("Virtual texture loader rejects unsafe dimensions")
     CHECK(texture == nullptr);
 }
 
-TEST_CASE("An invalid height update leaves the previous terrain and shadow setting intact")
+TEST_CASE("Terrain updates preserve valid height, shadow and ground albedo settings")
 {
     using namespace celestia;
     TemporaryDirectory directory;
-    std::filesystem::create_directories(directory.getPath("textures/medres"));
-    std::ofstream(directory.getPath("textures/medres/height.png"));
+    const auto root = directory.getPath("");
+    const auto textures = root / "textures/medres";
+    std::filesystem::create_directories(textures);
+    std::ofstream(textures / "height.png");
+    std::ofstream(textures / "ground.png");
+    std::ofstream(textures / "other.png");
     engine::TexturePaths paths;
     Surface surface;
     util::AssociativeArray initial;
     initial.addValue("HeightMapMaxElevation", util::Value(2.0));
-    engine::readTerrain(surface, initial, paths, directory.getPath(""), std::filesystem::path("height.png"));
+    engine::readTerrain(surface, initial, paths, root, "height.png");
     REQUIRE(surface.heightTexture != util::TextureHandle::Invalid);
+
+    engine::readTerrain(surface, {}, paths, root, std::nullopt, "ground.png");
+    const auto ground = surface.groundAlbedoTexture;
+    engine::TextureInfo info;
+    REQUIRE(paths.getInfo(ground, engine::TextureResolution::medres, info));
+    CHECK(util::is_set(info.flags, engine::TextureFlags::LinearColorspace));
+    CHECK_FALSE(util::is_set(info.flags, engine::TextureFlags::WrapTexture));
+
+    engine::readTerrain(surface, {}, paths, root, std::nullopt, "missing.png");
+    CHECK(surface.groundAlbedoTexture == ground);
+
+    auto cleared = surface;
+    engine::readTerrain(cleared, {}, paths, root, std::nullopt, "");
+    CHECK(cleared.groundAlbedoTexture == util::TextureHandle::Invalid);
+    CHECK(cleared.heightTexture == surface.heightTexture);
+
+    auto replaced = surface;
+    engine::readTerrain(replaced, {}, paths, root, "other.png", "missing.png");
+    CHECK(replaced.heightTexture != surface.heightTexture);
+    CHECK(replaced.groundAlbedoTexture == util::TextureHandle::Invalid);
 
     util::AssociativeArray update;
     update.addValue("HeightMapShadows", util::Value(true));
     engine::readTerrain(surface, update, paths, {}, std::nullopt);
     REQUIRE(surface.heightMapShadows);
+    CHECK(surface.groundAlbedoTexture == ground);
 
     util::AssociativeArray invalid;
     invalid.addValue("HeightMapShadows", util::Value(false));
     invalid.addValue("HeightMapMinElevation", util::Value(3.0));
-    engine::readTerrain(surface, invalid, paths, {}, std::nullopt);
+    engine::readTerrain(surface, invalid, paths, root, std::nullopt, "");
     CHECK(surface.heightMinElevation == 0.0f);
     CHECK(surface.heightMapShadows);
+    CHECK(surface.groundAlbedoTexture == ground);
 
     engine::readTerrain(surface, {}, paths, {}, std::filesystem::path{});
     CHECK(surface.heightTexture == util::TextureHandle::Invalid);
     CHECK_FALSE(surface.heightMapShadows);
+    CHECK(surface.groundAlbedoTexture == util::TextureHandle::Invalid);
 }
 
 TEST_CASE("Virtual terrain requires complete base coverage and shares each pole")

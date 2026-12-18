@@ -118,6 +118,7 @@ enum class TexUsage : std::uint32_t
     ScatteringFallback      = 0x400000,
     MeshScattering          = 0x800000,
     BelowDatum              = 0x1000000,
+    GroundAlbedoTexture     = 0x2000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);

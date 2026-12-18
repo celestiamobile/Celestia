@@ -20,7 +20,8 @@ namespace celestia::engine
 class TexturePaths;
 
 void readTerrain(Surface&, const util::AssociativeArray&, TexturePaths&,
-                 const std::filesystem::path&, const std::optional<std::filesystem::path>&);
+                 const std::filesystem::path&, const std::optional<std::filesystem::path>&,
+                 const std::optional<std::filesystem::path>& groundMap = std::nullopt);
 
 // Two longitude roots; each level doubles the resolution on both axes.
 struct TerrainBounds

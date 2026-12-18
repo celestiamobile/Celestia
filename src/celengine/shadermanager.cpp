@@ -59,7 +59,8 @@ constexpr TexUsage TransformableTexturesMask = TexUsage::DiffuseTexture
                                              | TexUsage::NormalTexture
                                              | TexUsage::NightTexture
                                              | TexUsage::EmissiveTexture
-                                             | TexUsage::OverlayTexture;
+                                             | TexUsage::OverlayTexture
+                                             | TexUsage::GroundAlbedoTexture;
 
 constexpr const int ShadowSampleKernelWidth = 2;
 
@@ -683,6 +684,14 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         {
             source += "vec3 skyLight = " + LightProperty(i, "diffuse") +
                       " * groundIrradiance(atmosphereUV(solarRadius, solarMu).x);\n";
+            if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+            {
+                // Project isotropic sky and Lambertian ground onto the slope before local self-shadowing.
+                source += "vec3 groundLight = skyLight + max(solarMu, 0.0) * " + SurfaceLight(i, "diffuse", props) + ";\n";
+                source += "vec4 groundAlbedo = texture(groundAlbedoTex, groundTexCoord.xy);\n"
+                          "float groundView = 0.5 * (1.0 - clamp(dot(N, nposition), -1.0, 1.0)) * groundTexCoord.z;\n"
+                          "skyLight += groundView * (groundLight * groundAlbedo.rgb - skyLight * groundAlbedo.a);\n";
+            }
         }
     }
 
@@ -1572,6 +1581,8 @@ TextureSamplerDeclarations(const ShaderProperties& props)
     {
         source += DeclareUniform("overlayTex", Shader_Sampler2D);
     }
+    if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+        source += DeclareUniform("groundAlbedoTex", Shader_Sampler2D);
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
     {
@@ -1605,6 +1616,8 @@ TextureCoordDeclarations(const ShaderProperties& props, ShaderInOut inOut)
             source += declare("emissiveTexCoord", Shader_Vector2);
         if (util::is_set(props.texUsage, TexUsage::OverlayTexture))
             source += declare("overlayTexCoord", Shader_Vector2);
+        if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+            source += declare("groundTexCoord", Shader_Vector3);
     }
     else if (util::is_set(props.texUsage, TransformableTexturesMask))
     {
@@ -1993,6 +2006,12 @@ R"glsl(
         {
             source += "overlayTexCoord = " + TexCoord2D(nTexCoords, true) + ";\n";
             nTexCoords++;
+        }
+        if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+        {
+            source += fmt::format("groundTexCoord = vec3({}, sign(texCoordTransform[{}].z));\n",
+                                  TexCoord2D(nTexCoords, true), nTexCoords);
+            ++nTexCoords;
         }
     }
     else if (util::is_set(props.texUsage, TransformableTexturesMask))
@@ -3955,6 +3974,8 @@ CelestiaGLProgram::initSamplers()
             glUniform1i(slot, nSamplers);
         nSamplers++;
     }
+    if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+        samplerParam("groundAlbedoTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::CloudShadowTexture))
     {

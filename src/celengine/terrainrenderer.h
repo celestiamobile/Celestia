@@ -45,8 +45,10 @@ public:
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const Observer&,
                                     const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
-    void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&);
+    void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
+                std::size_t groundIndex = std::dynamic_extent);
     bool castsShadows() const { return shadows; }
+    Texture* groundAlbedo(TextureManager&) const;
 
 private:
     void init();
