@@ -12,6 +12,7 @@
 #include <vector>
 
 class FramebufferObject;
+class CelestiaGLProgram;
 class Galaxy;
 enum class GalaxyType;
 class Renderer;
@@ -36,6 +37,8 @@ public:
     void flush();
 
 private:
+    void preparePoints(CelestiaGLProgram*, float sigma);
+
     struct HalfResView
     {
         const Galaxy* galaxy;

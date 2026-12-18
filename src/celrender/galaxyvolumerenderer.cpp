@@ -450,10 +450,24 @@ GalaxyVolumeRenderer::request(const Galaxy& galaxy, engine::ResourceSystem& syst
     const auto& profile = galaxy.getGalaxyModel()->profile;
     VolumeKey key{type, profile};
     auto it = volumes.find(key);
-    if (it != volumes.end() && detail == Detail::Point && it->second->pointReady)
+    const auto* photometry = it == volumes.end() ? engine::GalaxyPhotometry::find(type, profile)
+                                                 : it->second->photometry;
+    auto getVolume = [&]() -> Volume&
     {
-        it->second->lastUsed = system.currentFrame();
-        return it->second.get();
+        if (it == volumes.end())
+        {
+            it = volumes.emplace(key, std::make_unique<Volume>()).first;
+            it->second->photometry = photometry;
+        }
+        return *it->second;
+    };
+    // Only custom disks need a worker to integrate their point light.
+    if (detail == Detail::Point && (photometry || type == GalaxyType::Irr || type == GalaxyType::E0))
+    {
+        auto& volume = getVolume();
+        volume.pointReady = true;
+        volume.lastUsed = system.currentFrame();
+        return &volume;
     }
     if (it == volumes.end() || (!it->second->data && !it->second->pending.valid()))
     {
@@ -486,12 +500,7 @@ GalaxyVolumeRenderer::request(const Galaxy& galaxy, engine::ResourceSystem& syst
                 return nullptr;
             oldest->dropRaster();
         }
-        if (it == volumes.end())
-        {
-            it = volumes.emplace(key, std::make_unique<Volume>()).first;
-            it->second->photometry = engine::GalaxyPhotometry::find(type, profile);
-        }
-        auto& model = *it->second;
+        auto& model = getVolume();
         model.discardRaster = discardRaster;
         model.load(system, type, profile);
         model.lastUsed = model.lastRasterUse = system.currentFrame();
@@ -600,7 +609,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     }
     float angularPixels = static_cast<float>(radius / (pixelSize * std::max(distance, 1.e-6 * radius)));
     float logicalRadius = angularPixels / std::max(1.0f, dpi);
-    float t            = std::clamp((logicalRadius - 4) / 4, 0.0f, 1.0f);
+    constexpr float crossfadeStart = 4.f;
+    float t            = std::clamp((logicalRadius - crossfadeStart) / crossfadeStart, 0.0f, 1.0f);
     float volumeWeight = distance <= radius ? 1.f : t * t * (3 - 2 * t);
 
     Eigen::Matrix3f worldToGalaxy = galaxy.getOrientation().toRotationMatrix();
@@ -617,7 +627,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     Eigen::Vector3f center;
-    bool projected = (volumeWeight < 1 || fisheye) && renderer.getProjectionMode()->project(
+    bool canUsePoint = eyeCenter.z() < 0 && distance > galaxy.getCullingRadius();
+    bool projected = (volumeWeight < 1 || fisheye || canUsePoint) && renderer.getProjectionMode()->project(
         offset,
         renderer.getModelViewMatrix(),
         projection,
@@ -626,17 +637,19 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         center);
     Eigen::Vector2f pointCenter = projected ? center.head<2>().eval() : Eigen::Vector2f::Zero();
     float pointSigma = 1.2f * std::max(1.0f, dpi);
-    Eigen::Vector4f rect(-1, -1, 1, 1);
-    if (volumeWeight < 1 && projected)
+    auto pointRect = [&](float sigma)
     {
         Eigen::Vector2f local = pointCenter - Eigen::Vector2f(viewport[0], viewport[1]);
-        Eigen::Vector2f extent = Eigen::Vector2f::Constant(4 * pointSigma);
+        Eigen::Vector2f extent = Eigen::Vector2f::Constant(4 * sigma);
         Eigen::Vector2f size(viewport[2], viewport[3]);
-        rect.head<2>() = (local - extent).cwiseQuotient(size) * 2 - Eigen::Vector2f::Ones();
-        rect.tail<2>() = (local + extent).cwiseQuotient(size) * 2 - Eigen::Vector2f::Ones();
-    }
+        Eigen::Vector4f bounds;
+        bounds.head<2>() = (local - extent).cwiseQuotient(size) * 2 - Eigen::Vector2f::Ones();
+        bounds.tail<2>() = (local + extent).cwiseQuotient(size) * 2 - Eigen::Vector2f::Ones();
+        return bounds;
+    };
     if (volumeWeight == 0 && !projected)
         return true;
+    Eigen::Vector4f rect = volumeWeight < 1 && projected ? pointRect(pointSigma) : Eigen::Vector4f(-1, -1, 1, 1);
     Eigen::Vector3f axes = engine::galaxyLightAxes(type, galaxy.getAbsoluteMagnitude());
     if (volumeWeight > 0)
     {
@@ -696,10 +709,28 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         return true;
 
     // Warm the raster one zoom octave before the point-to-volume crossfade.
-    auto detail = volumeWeight > 0 ? Detail::Resolved : logicalRadius >= 2 ? Detail::Prewarm : Detail::Point;
+    auto detail = volumeWeight > 0 ? Detail::Resolved : logicalRadius >= crossfadeStart / 2 ? Detail::Prewarm : Detail::Point;
     auto* volume = request(galaxy, system, detail);
-    if (!volume && detail == Detail::Prewarm)
+    if (!volume && detail != Detail::Point && canUsePoint && projected)
+    {
+        // A fast zoom can skip prewarming and the entire crossfade.
+        if (detail == Detail::Resolved)
+        {
+            // Spread calibrated flux over the projected area instead of flashing a bright point.
+            if (renderer.usesCalibratedLighting())
+                pointSigma *= logicalRadius / crossfadeStart;
+            else
+            {
+                double scale = crossfadeStart / logicalRadius;
+                displayLuminosity *= scale * scale;
+            }
+            rect = pointRect(pointSigma).cwiseMax(-1).cwiseMin(1);
+            if (rect.x() >= rect.z() || rect.y() >= rect.w())
+                return true;
+            volumeWeight = 0;
+        }
         volume = request(galaxy, system, Detail::Point);
+    }
     if (!volume)
         return true; // Don't substitute a sprite while loading.
     const auto* photometry = volume->photometry;
@@ -722,6 +753,18 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     }
     if (volumeWeight == 0)
     {
+        if (detail == Detail::Resolved && renderer.usesCalibratedLighting())
+        {
+            // The normal point batch shares a single fixed width.
+            preparePoints(program, pointSigma);
+            program->intParam("renderMode")   = 0;
+            program->vec4Param("screenRect")  = rect;
+            program->vec2Param("pointCenter") = pointCenter;
+            program->vec3Param("pointFlux")   = pointFlux;
+            renderer.clearSceneIfNeeded();
+            quad.draw();
+            return true;
+        }
         points.push_back({ rect.x(), rect.y(), rect.z(), rect.w(), pointCenter.x(), pointCenter.y(),
                            pointFlux.x(), pointFlux.y(), pointFlux.z() });
         return true;
@@ -1368,6 +1411,15 @@ GalaxyVolumeRenderer::flush()
             6 * sizeof(float));
     }
     pointBuffer->setData(std::as_bytes(std::span{ points }), gl::Buffer::BufferUsage::StreamDraw);
+    preparePoints(program, 1.2f * std::max(1.0f, renderer.getScaleFactor()));
+    program->intParam("renderMode") = 1;
+    pointQuad.drawInstances(static_cast<GLsizei>(points.size()));
+    points.clear();
+}
+
+void
+GalaxyVolumeRenderer::preparePoints(CelestiaGLProgram* program, float sigma)
+{
     Renderer::PipelineState state;
     state.blending  = true;
     state.blendFunc = { GL_ONE, GL_ONE };
@@ -1386,7 +1438,6 @@ GalaxyVolumeRenderer::flush()
         glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
     }
     glActiveTexture(GL_TEXTURE0);
-    program->intParam("renderMode")        = 1;
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     program->vec4Param("viewport") = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -1397,9 +1448,7 @@ GalaxyVolumeRenderer::flush()
     program->samplerParam("galaxySurface") = 1;
     program->samplerParam("dustNoise")     = 2;
     program->floatParam("volumeWeight")    = 0;
-    program->floatParam("pointSigma")      = 1.2f * std::max(1.0f, renderer.getScaleFactor());
-    pointQuad.drawInstances(static_cast<GLsizei>(points.size()));
-    points.clear();
+    program->floatParam("pointSigma")      = sigma;
 }
 
 } // namespace celestia::render

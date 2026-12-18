@@ -226,6 +226,37 @@ TEST_CASE("Galaxy volume requests stay empty until the resource worker finishes"
     CHECK(point() == nullptr);
 }
 
+TEST_CASE("Stock galaxy points remain available while their volumes load")
+{
+    using namespace celestia::engine;
+    GeometryPaths geometry;
+    UrlManager urls;
+    DSODatabaseBuilder builder(geometry, urls);
+    std::istringstream catalog(R"(
+        Galaxy "Disk" { Type "Sb" AbsMag -20 GalaxyRenderer "Volumetric" }
+        Galaxy "Halo" { Type "E5" AbsMag -20 GalaxyRenderer "Volumetric" }
+        Galaxy "Cloud" { Type "Irr" AbsMag -20 GalaxyRenderer "Volumetric" }
+    )");
+    REQUIRE(builder.load(catalog, {}));
+    auto db = builder.finish();
+    REQUIRE(db->size() == 3);
+
+    Renderer renderer;
+    celestia::render::GalaxyVolumeRenderer volumes(renderer);
+    using Detail = decltype(volumes)::Detail;
+    ResourceSystem system(1);
+    system.beginFrame();
+    for (unsigned int i = 0; i < db->size(); ++i)
+    {
+        const auto& galaxy = static_cast<const Galaxy&>(*db->getDSO(i));
+        auto* point = volumes.request(galaxy, system, Detail::Point);
+        CHECK(point != nullptr);
+        CHECK(volumes.request(galaxy, system, Detail::Prewarm) == nullptr);
+        CHECK(volumes.request(galaxy, system, Detail::Resolved) == nullptr);
+        CHECK(volumes.request(galaxy, system, Detail::Point) == point);
+    }
+}
+
 TEST_CASE("Galaxy point sources do not compete for raster slots")
 {
     using namespace celestia::engine;
