@@ -1884,8 +1884,9 @@ R"glsl(
     if (props.usePointSize())
         source += PointSizeDeclaration();
 
+    // At the limb, MSAA can extrapolate a pixel-center normal onto the sunlit side.
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
-        source += DeclareOutput("normal", Shader_Vector3);
+        source += "centroid " + DeclareOutput("normal", Shader_Vector3);
 
     if (props.usesTangentSpaceLighting())
     {
@@ -2177,7 +2178,7 @@ buildFragmentShader(const ShaderProperties& props)
         source += DeclareUniform("cloudHorizon", Shader_Float);
 
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
-        source += DeclareInput("normal", Shader_Vector3);
+        source += "centroid " + DeclareInput("normal", Shader_Vector3);
 
     if (props.isViewDependent() || props.hasScattering() ||
         props.hasEclipseShadows() || props.hasRingShadows())
