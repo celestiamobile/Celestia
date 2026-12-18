@@ -56,6 +56,11 @@ void main(void)
 #ifdef CONVERT_TO_SRGB
     color.rgb = linearToSRGB(color.rgb);
 #endif
+#ifdef TRANSPARENT_BACKGROUND
+    // Additive light has no coverage. After display conversion, use the
+    // minimum alpha that preserves its RGB when composited over black.
+    color.a = max(color.a, max(color.r, max(color.g, color.b)));
+#endif
     fragColor = color;
     meterColor = vec4(0.0);
 #ifdef PRESERVE_DEPTH

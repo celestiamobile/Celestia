@@ -70,6 +70,7 @@ enum class StaticShaderOptions : std::uint16_t
     ToneMapReinhard = 0x200,
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
+    TransparentBackground = 0x1000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

@@ -396,7 +396,7 @@ class Renderer
     void  setVolumetricGalaxies(bool enabled);
     void  preloadGalaxy(const Galaxy&, celestia::engine::ResourceSystem&);
     bool  getVolumetricGalaxies() const { return volumetricGalaxies; }
-    bool  usesVolumetricGalaxies() const { return volumetricGalaxies && !getTransparentBackground(); }
+    bool  usesVolumetricGalaxies() const { return volumetricGalaxies; }
     float getEffectiveCameraExposure() const;
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);

@@ -2698,8 +2698,7 @@ void CelestiaCore::draw(View* view)
             if (toScreen)
                 renderer->setScissor(x, y, viewWidth, viewHeight);
         }
-        // Bloom spreads light beyond the scene's alpha coverage.
-        if (prepared && i == 0 && renderer->getBloomStrength() > 0.0f && !renderer->getTransparentBackground())
+        if (prepared && i == 0 && renderer->getBloomStrength() > 0.0f)
         {
             std::array<int, 4> viewport;
             renderer->getViewport(viewport);

@@ -87,6 +87,8 @@ FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() con
 bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
 {
     auto options = m_baseOptions;
+    if (renderer->getTransparentBackground())
+        options |= StaticShaderOptions::TransparentBackground;
     bool toneMap = util::is_set(options, StaticShaderOptions::ConvertToSRGB) &&
                    renderer->getToneMappingMode() != ToneMappingMode::None;
     if (toneMap)
