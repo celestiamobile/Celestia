@@ -271,8 +271,475 @@ TEST_CASE("Small camera movements retain competing terrain splits at the patch l
         });
     };
     auto warm = retained(lod.select(view));
-    lod.clearHistory();
-    CHECK(warm > retained(lod.select(view)));
+    Surface otherSurface;
+    CHECK(warm > retained(lod.select(view, nullptr, &otherSurface)));
+}
+
+namespace
+{
+struct SurveyFixture
+{
+    TerrainBounds bounds{flatMap()};
+    celestia::math::Frustum frustum{1.5f, 1.0f, 0.01f, 10.0f};
+    TerrainView view{bounds, frustum, {0.989f, 0, 0}, 1.0e-7f, 0, 0.001f, 0};
+    TerrainLOD lod;
+
+    SurveyFixture()
+    {
+        Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+        transform(2, 3) = 4.0f;
+        frustum.transform(transform);
+        view.detail = {1, 0, 0, 7};
+        view.detail.total = {0, 255};
+        view.detail.pages.fill(view.detail.total);
+        view.detail.anchored = true;
+        view.preferredDepth = 0.949f;
+    }
+};
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Sharing an atlas does not transfer the wide camera's refinement mode")
+{
+    auto settings = std::make_shared<ObserverSettings>();
+    Observer first(settings), second(settings), third(settings);
+    Surface surface;
+    auto& wide = view;
+    REQUIRE(lod.select(wide, &first).size() == 512);
+
+    TerrainRequest request{wide.detail, &first, &surface};
+    TerrainView close = wide;
+    close.detail = {2, 0, 0, 8};
+    close.preferredDepth = 2.0f;
+    request.select(close.detail, &second, &surface);
+    REQUIRE(close.detail.address() == wide.detail.address());
+    CHECK(lod.select(close, &second).size() > 512);
+    for (float depth : {0.951f, 0.949f, 1.0f})
+    {
+        wide.preferredDepth = depth;
+        CHECK(lod.select(wide, &first).size() == 512);
+        CHECK(lod.select(close, &second).size() > 512);
+        CHECK(lod.select(close, &third).size() > 512);
+    }
+    close.preferredDepth = 0.951f;
+    CHECK(lod.select(close, &second).size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Alternating surfaces retain independent survey recovery margins")
+{
+    Surface first, second;
+    view.eye.setZero();
+    view.minLevel = 4;
+    view.detail.maxLevel = 5;
+    view.pixelSize = 0.0001f;
+    REQUIRE(lod.select(view, nullptr, &first).size() == 512);
+
+    // Flatten six page interiors so the next layer fits, but without
+    // enough spare capacity to restore a previously rejected layer.
+    std::fill_n(view.detail.pages.begin(), 6, TerrainRange{128, 128});
+    CHECK(lod.select(view, nullptr, &second).size() > 512);
+    CHECK(lod.select(view, nullptr, &first).size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Incoming survey relief does not evict a layer from resident pages")
+{
+    view.eye.setZero();
+    view.minLevel = 4;
+    view.detail.maxLevel = 5;
+    view.pixelSize = 0.0001f;
+    view.detail.total = {128, 195};
+    view.detail.pages.fill(view.detail.total);
+    std::fill_n(view.detail.pages.begin(), 5, TerrainRange{});
+    view.detail.pendingPages = 0x1f;
+    for (int i = 0; i < 5; ++i)
+    {
+        view.detail.pending = true;
+        CHECK(lod.select(view).size() == 512);
+        view.detail.total = {0, 255};
+        view.detail.pages[i] = view.detail.total;
+        view.detail.pendingPages.reset(i);
+    }
+    view.detail.pending = false;
+    CHECK(lod.select(view).size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Wide survey views retain a complete refinement layer at the budget limit")
+{
+    SUBCASE("Budget exhausted after several complete layers") { view.minLevel = 1; }
+    SUBCASE("Budget exhausted on the first layer beyond the material grid") { view.minLevel = 4; }
+    view.materialLevel = view.minLevel;
+    // The whole sphere fits at depth four (512 leaves), but not five (2048).
+    for (float z : {-0.0001f, 0.0001f, 0.0f})
+    {
+        view.eye.z() = z;
+        const auto& patches = lod.select(view);
+        REQUIRE(patches.size() == 512);
+        CHECK(std::all_of(patches.begin(), patches.end(), [](const TerrainPatch& patch)
+        {
+            return patch.level == 4 && patch.stitch == 0;
+        }));
+    }
+    view.materialLevel = 5;
+    for (float depth : {0.951f, 0.949f, 1.0f})
+    {
+        view.preferredDepth = depth;
+        CHECK(lod.select(view).size() == 512);
+    }
+    auto countAt = [&](float depth)
+    {
+        view.preferredDepth = depth;
+        return lod.select(view).size();
+    };
+    auto before = countAt(1.049f);
+    auto after = countAt(1.051f);
+    CHECK(before > 512);
+    CHECK(after >= before);
+    CHECK(after - before < 12);
+    CHECK(countAt(1.25f) > after);
+    CHECK(countAt(1.051f) == after);
+    CHECK(countAt(1.0f) == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Survey splits ease in without opening shared edges")
+{
+    view.eye.setZero();
+    view.pixelSize = 0.0001f;
+    view.detail.maxLevel = 5;
+    view.minLevel = 4;
+    REQUIRE(lod.select(view).size() == 512);
+    view.preferredDepth = 1.025f;
+    const auto split = lod.select(view);
+    REQUIRE(split.size() > 512);
+    auto fading = [](const TerrainPatch& p) { return (p.morph & 7) != 0; };
+    REQUIRE(std::any_of(split.begin(), split.end(), fading));
+
+    auto edgeWeight = [](const TerrainPatch& p, int edge) { return (p.morph >> (3 * (edge + 1))) & 7; };
+    bool shared = false;
+    for (const auto& p : split)
+    {
+        if (!fading(p))
+            continue;
+        for (int edge = 0; edge < 4; ++edge)
+        {
+            if (p.stitch & (1 << edge))
+            {
+                CHECK(edgeWeight(p, edge) == 0);
+                continue;
+            }
+            int cols = 2 << p.level;
+            int x = (p.x + (edge == 1) - (edge == 0) + cols) % cols;
+            int y = p.y + (edge == 3) - (edge == 2);
+            auto other = std::find_if(split.begin(), split.end(), [&](const TerrainPatch& q)
+            {
+                return p.level == q.level && x == q.x && y == q.y;
+            });
+            if (other != split.end())
+            {
+                shared = true;
+                CHECK(edgeWeight(p, edge) == edgeWeight(*other, edge ^ 1));
+                CHECK(edgeWeight(p, edge) > 0);
+            }
+        }
+    }
+    CHECK(shared);
+    SUBCASE("Alternating surfaces advance only their own transitions")
+    {
+        Surface other;
+        const auto& fresh = lod.select(view, nullptr, &other);
+        CHECK(std::none_of(fresh.begin(), fresh.end(), fading));
+        const auto& resumed = lod.select(view);
+        CHECK(std::any_of(resumed.begin(), resumed.end(), [](const auto& p) { return (p.morph & 7) == 6; }));
+    }
+    SUBCASE("A stationary view settles")
+    {
+        for (int i = 0; i < 7; ++i)
+            lod.select(view);
+        const auto& settled = lod.select(view);
+        CHECK(std::none_of(settled.begin(), settled.end(), fading));
+    }
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A lateral camera cut at constant survey depth does not queue transitions")
+{
+    view.preferredDepth = 1.1f;
+    view.shadows = true;
+    REQUIRE(lod.select(view).size() > 512);
+    view.eye.x() = -view.eye.x();
+    const auto& patches = lod.select(view);
+    REQUIRE(patches.size() > 512);
+    CHECK(std::none_of(patches.begin(), patches.end(), [](const auto& p) { return p.morph != 0; }));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Only shadowed survey refinements need a ray budget")
+{
+    view.eye.setZero();
+    view.shadows = true;
+    view.minLevel = 4;
+    view.pixelSize = 0.0001f;
+    view.detail.maxLevel = 5;
+    REQUIRE(lod.select(view).size() == 512);
+    view.preferredDepth = 1.2f;
+    const auto target = TerrainLOD{}.select(view).size();
+    REQUIRE(target > 512 + 32 * 3);
+    SUBCASE("Without a shadow-casting light no ray budget is needed")
+    {
+        view.shadows = false;
+        CHECK(lod.select(view).size() == target);
+    }
+    SUBCASE("With terrain shadows the available detail is reached in stages")
+    {
+        std::size_t count = 512;
+        for (int i = 0; i < 20 && count < target; ++i)
+        {
+            const auto& patches = lod.select(view);
+            CHECK(patches.size() >= count);
+            CHECK(patches.size() <= count + 32 * 3);
+            count = patches.size();
+        }
+        CHECK(count == target);
+    }
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Shadowed survey patches retire gradually when the partial layer budget shrinks")
+{
+    view.eye.setZero();
+    view.shadows = true;
+    view.pixelSize = 0.0001f;
+    view.detail.maxLevel = 5;
+    view.minLevel = 4;
+    view.preferredDepth = 1.01f;
+    const auto fine = lod.select(view);
+    REQUIRE(fine.size() > 512);
+    view.preferredDepth = 1.0f;
+    auto checkStep = [&](unsigned int step)
+    {
+        const auto& patches = lod.select(view);
+        REQUIRE(patches.size() == fine.size());
+        CHECK(std::all_of(patches.begin(), patches.end(), [step](const TerrainPatch& p)
+        {
+            return p.level == 4 || (p.morph & 7) == step;
+        }));
+    };
+    for (unsigned int step = 1; step <= 3; ++step)
+        checkStep(step);
+    SUBCASE("A renewed split continues from the current shadow geometry")
+    {
+        view.preferredDepth = 1.01f;
+        const auto& resumed = lod.select(view);
+        CHECK(std::any_of(resumed.begin(), resumed.end(), [](const TerrainPatch& p)
+        {
+            return p.level == 5 && (p.morph & 7) == 2;
+        }));
+    }
+    SUBCASE("Retirement completes")
+    {
+        for (unsigned int step = 4; step < 8; ++step)
+            checkStep(step);
+        CHECK(lod.select(view).size() == 512);
+    }
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Culled siblings keep pace when a shadow transition reverses")
+{
+    Eigen::Matrix4f shift = Eigen::Matrix4f::Identity();
+    shift(0, 3) = 3.7f;
+    frustum.transform(shift);
+    view.eye.setZero();
+    view.shadows = true;
+    view.minLevel = 2;
+    view.pixelSize = 0.004f;
+    view.high = 0.05f;
+    view.detail.maxLevel = 2;
+    lod.select(view);
+    view.detail.maxLevel = 3;
+    lod.select(view);
+    const auto fine = lod.select(view);
+    auto partial = std::find_if(fine.begin(), fine.end(), [&](const auto& p)
+    {
+        return p.level == 3 && (p.morph & 7) == 6 &&
+               std::count_if(fine.begin(), fine.end(), [&](const auto& q)
+               {
+                   return q.level == 3 && q.x / 2 == p.x / 2 && q.y / 2 == p.y / 2;
+               }) < 4;
+    });
+    REQUIRE(partial != fine.end());
+    view.detail.maxLevel = 2;
+    const auto& merging = lod.select(view);
+    CHECK(merging.size() == fine.size());
+    CHECK(std::any_of(merging.begin(), merging.end(), [&](const auto& p)
+    {
+        return p.level == 3 && p.x == partial->x && p.y == partial->y && (p.morph & 7) == 7;
+    }));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Reversing a split at a missing page cannot restore rejected fine detail")
+{
+    view.eye.setZero();
+    view.shadows = true;
+    view.minLevel = 2;
+    view.pixelSize = 0.004f;
+    view.high = 0.05f;
+    view.detail.pages[0] = {};
+    view.detail.maxLevel = 2;
+    REQUIRE(lod.select(view).size() == 32);
+    view.detail.maxLevel = 3;
+    const auto& split = lod.select(view);
+    REQUIRE(std::any_of(split.begin(), split.end(), [](const auto& p)
+    {
+        return p.level == 3 && p.x == 3 && p.y == 2 && (p.morph & 7) == 7;
+    }));
+    SUBCASE("Reversing immediately")
+    {
+        view.detail.maxLevel = 2;
+        CHECK(lod.select(view).size() == 32);
+    }
+    SUBCASE("Reversing after settlement")
+    {
+        for (int i = 0; i < 7; ++i)
+            lod.select(view);
+        view.pixelSize = 0.1f;
+        for (int i = 0; i < 6; ++i)
+        {
+            const auto& merging = lod.select(view);
+            CHECK(std::any_of(merging.begin(), merging.end(), [](const auto& p)
+            {
+                return p.level == 2 && p.x == 1 && p.y == 1;
+            }));
+        }
+        view.pixelSize = 0.004f;
+        const auto& resumed = lod.select(view);
+        CHECK(std::any_of(resumed.begin(), resumed.end(), [](const auto& p)
+        {
+            return p.level == 3 && p.x == 3 && p.y == 2 && (p.morph & 7) == 7;
+        }));
+    }
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Further survey refinement waits for inherited vertices to settle")
+{
+    view.eye.setZero();
+    view.minLevel = 2;
+    view.pixelSize = 0.004f;
+    view.high = 0.05f;
+    view.detail.maxLevel = 2;
+    REQUIRE(lod.select(view).size() == 32);
+    view.detail.maxLevel = 4;
+    for (unsigned int remaining = 7; remaining > 0; --remaining)
+    {
+        const auto& patches = lod.select(view);
+        REQUIRE(patches.size() == 128);
+        CHECK(std::all_of(patches.begin(), patches.end(), [remaining](const auto& p)
+        {
+            return p.level == 3 && (p.morph & 7) == remaining;
+        }));
+    }
+    const auto& finer = lod.select(view);
+    CHECK(finer.size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A morphing page does not roll back a settled survey layer")
+{
+    view.eye.setZero();
+    view.pixelSize = 0.00032f;
+    view.detail.maxLevel = 5;
+    view.detail.pages.fill({128, 128});
+    view.detail.pages[0] = view.detail.total;
+    auto finePatches = [&]()
+    {
+        const auto& patches = lod.select(view);
+        return std::count_if(patches.begin(), patches.end(), [](const auto& p)
+        {
+            return p.level == 5 && p.x < 16 && p.y < 16 && (p.morph & 7) == 0;
+        });
+    };
+    auto settled = finePatches();
+    REQUIRE(settled > 0);
+    view.detail.pages[1] = view.detail.total;
+    CHECK(finePatches() == settled);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A settled patch waits for its younger neighbor's edge")
+{
+    view.eye.setZero();
+    view.pixelSize = 0.00032f;
+    view.detail.maxLevel = 4;
+    view.detail.pages.fill({128, 128});
+    lod.select(view);
+    view.detail.pages[0] = view.detail.total;
+    const auto& mixed = lod.select(view);
+    auto edge = std::find_if(mixed.begin(), mixed.end(), [](const TerrainPatch& p)
+    {
+        return p.level == 4 && (p.morph & 7) == 0 && p.morph != 0;
+    });
+    REQUIRE(edge != mixed.end());
+    const auto patch = *edge;
+    view.detail.maxLevel = 5;
+    const auto& next = lod.select(view);
+    CHECK(std::any_of(next.begin(), next.end(), [&](const TerrainPatch& p)
+    {
+        return p.level == patch.level && p.x == patch.x && p.y == patch.y && p.morph != 0;
+    }));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Finishing the survey transition preserves nearby refinement")
+{
+    SUBCASE("Spare capacity fully released") { view.preferredDepth = 1.2499f; }
+    SUBCASE("Layer ordering fully released") { view.preferredDepth = 1.4999f; }
+    const auto before = lod.select(view);
+    view.preferredDepth += 0.0002f;
+    const auto& after = lod.select(view);
+    auto retained = std::count_if(before.begin(), before.end(), [&](const TerrainPatch& p)
+    {
+        return std::any_of(after.begin(), after.end(), [&](const TerrainPatch& q)
+        {
+            return p.x == q.x && p.y == q.y && p.level == q.level;
+        });
+    });
+    CHECK(retained > 0.95 * before.size());
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A partial survey competes with ordinary terrain by projected error")
+{
+    // The survey covers only the first longitude root.
+    view.detail.level = 2;
+    view.detail.maxLevel = 8;
+    view.eye = {0, 0, -0.989f};
+    SUBCASE("Ordinary terrain does not wait for the survey morph")
+    {
+        view.eye.setZero();
+        view.pixelSize = 0.004f;
+        lod.select(view);
+        view.pixelSize = 0.0001f;
+        const auto& patches = lod.select(view);
+        CHECK(std::none_of(patches.begin(), patches.end(), [](const TerrainPatch& p)
+        {
+            return p.x >= (1 << p.level) && (p.morph & 7) != 0;
+        }));
+    }
+    SUBCASE("High-error survey relief takes priority over distant curvature")
+    {
+        view.high = 0.01f;
+        const auto& patches = lod.select(view);
+        REQUIRE(patches.size() <= TerrainLOD::MaxLeaves);
+        CHECK(std::none_of(patches.begin(), patches.end(), [](const TerrainPatch& patch)
+        {
+            return patch.x < (1 << patch.level) && patch.level < 4;
+        }));
+    }
+    SUBCASE("Nearby curvature outside the survey still refines independently")
+    {
+        view.eye.z() = 0.989f;
+        view.pixelSize = 0.00002f;
+        const auto& patches = lod.select(view);
+        CHECK(patches.size() <= TerrainLOD::MaxLeaves);
+        CHECK(std::any_of(patches.begin(), patches.end(), [](const TerrainPatch& patch)
+        {
+            return patch.level > 5 && patch.x >= (1 << patch.level);
+        }));
+        CHECK(std::any_of(patches.begin(), patches.end(), [](const TerrainPatch& patch)
+        {
+            return patch.level >= 4 && patch.x < (1 << patch.level);
+        }));
+    }
 }
 
 TEST_CASE("A rejected terrain split does not leave a partial chain of finer neighbors")

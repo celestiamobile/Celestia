@@ -263,7 +263,7 @@ class Renderer
     float getAtmosphereExtinctionThreshold() const noexcept;
     float getAtmosphereShellHeight(float scaleHeight) const noexcept;
     float getAtmosphereShellHeight(const Atmosphere&) const noexcept;
-    GLuint setupScattering(ShaderProperties&, const Atmosphere&, float radius);
+    GLuint setupScattering(ShaderProperties&, const Atmosphere&, float radius, bool terrainView = false);
     void setSeparateRayleighMieScaleHeights(bool) noexcept;
     bool getSeparateRayleighMieScaleHeights() const noexcept;
     bool getSeparateRayleighMieScaleHeights(const Atmosphere&) const noexcept;

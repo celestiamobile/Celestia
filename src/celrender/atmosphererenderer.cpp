@@ -363,7 +363,7 @@ AtmosphereRenderer::render(
     ShaderProperties shadprop;
     shadprop.nLights = static_cast<ushort>(std::min(ls.nLights, MaxShaderLights));
 
-    GLuint scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius);
+    GLuint scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius, ri.terrainScattering);
     if (!shadprop.hasScattering())
         return;
     shadprop.lightModel = LightingModel::AtmosphereModel;

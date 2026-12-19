@@ -28,7 +28,7 @@ public:
     ~TerrainTiles() override;
     std::unique_ptr<Image> loadBase() const;
     bool attach(ResourceSystem&);
-    TerrainWindow window(float pixWidth, const TerrainView&, int viewportSpan) const;
+    TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan) const;
     void bind(TerrainWindow&, CelestiaGLProgram&, const Observer*, const Surface*);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
@@ -45,7 +45,7 @@ private:
         TerrainWindow window;
     };
     void request(int index, int level, int x, int y);
-    void startWindow(TerrainWindow, std::bitset<16> overlap);
+    void startWindow(TerrainWindow&, std::bitset<16> overlap);
     unsigned int createAtlas() const;
 
     std::unique_ptr<VirtualTexture> texture;

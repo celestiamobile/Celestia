@@ -15,39 +15,37 @@ uniform highp sampler2D heightMap;
 uniform highp sampler2D heightDetail;
 uniform vec4 heightTile;
 uniform float heightWindowFade;
-uniform mat4 heightWeights;
+uniform highp int heightPages;
 uniform vec2 heightRange;
 uniform vec3 terrainAxes;
 uniform vec3 terrainEye;
 const float terrainPi = 3.141592653589793;
-
-float resident(ivec2 tile)
-{
-    if (heightTile.z == 2.0)
-        tile.x = (tile.x + 4) & 3;
-    if (any(lessThan(tile, ivec2(0))) || any(greaterThan(tile, ivec2(3))))
-        return 0.0;
-    return heightWeights[tile.x][tile.y];
-}
 
 float detailWeight(vec2 p)
 {
     // Bilinear coverage cannot exceed 3/4 at a corner of a missing tile.
     // Start blending above that threshold so an absent page is never sampled.
     ivec2 i = ivec2(floor(p - 0.5));
+    if (any(lessThan(i, ivec2(-1))) || any(greaterThan(i, ivec2(3))))
+        return 0.0;
+    int pages = heightPages >> ((i.y + 1) * 6 + i.x + 1);
     // Keep the interior of even an isolated tile at its measured height.
     // Interpolate residency only within 1/8 tile of the boundary.
     vec2 f = clamp(4.0 * fract(p - 0.5) - 1.5, 0.0, 1.0);
-    float top = mix(resident(i), resident(i + ivec2(1, 0)), f.x);
-    float bottom = mix(resident(i + ivec2(0, 1)), resident(i + ivec2(1, 1)), f.x);
+    float top = mix(float(pages & 1), float((pages >> 1) & 1), f.x);
+    float bottom = mix(float((pages >> 6) & 1), float((pages >> 7) & 1), f.x);
     // Leave room for the half-texel filter footprint on both axes.
     return smoothstep(0.75 + 2.0 / heightTile.w, 1.0, mix(top, bottom, f.y));
 }
 
-float elevation(vec2 uv, vec2 texel)
+float baseHeight(vec2 uv, vec2 texel)
 {
     vec2 baseUV = vec2(uv.x, clamp(uv.y, texel.y * 0.5, 1.0 - texel.y * 0.5));
-    float value = textureLod(heightMap, baseUV, 0.0).r;
+    return textureLod(heightMap, baseUV, 0.0).r;
+}
+
+float elevation(vec2 uv, vec2 texel)
+{
     if (heightTile.z > 0.0)
     {
         vec2 coord = uv * vec2(2.0, 1.0) * heightTile.z;
@@ -63,12 +61,17 @@ float elevation(vec2 uv, vec2 texel)
         float weight = detailWeight(p) * smoothstep(1.0, 16.0, width);
         weight *= 1.0 - heightWindowFade * smoothstep(0.65, 1.0, edge);
         if (weight > 0.0)
-            value = mix(value, textureLod(heightDetail, coord * 0.25, 0.0).r, weight);
+        {
+            float value = textureLod(heightDetail, coord * 0.25, 0.0).r;
+            if (weight < 1.0)
+                value = mix(baseHeight(uv, texel), value, weight);
+            return heightRange.x + heightRange.y * value;
+        }
     }
-    return heightRange.x + heightRange.y * value;
+    return heightRange.x + heightRange.y * baseHeight(uv, texel);
 }
 
-vec2 terrainUV()
+ivec2 terrainGrid()
 {
     ivec2 grid = ivec2(gl_VertexID % 17, gl_VertexID / 17);
     int mask = int(terrainPatch.w);
@@ -76,19 +79,29 @@ vec2 terrainUV()
         grid.y -= grid.y & 1;
     if ((grid.y == 0 && (mask & 4) != 0) || (grid.y == 16 && (mask & 8) != 0))
         grid.x -= grid.x & 1;
-    return terrainPatch.xy + vec2(grid) * terrainPatch.z * vec2(0.5, 1.0);
+    return grid;
 }
 )glsl";
 
 // Subtract the eye before projection. Combining planet-scale translation
 // with projection loses the small depth differences at overlapping cliffs.
 inline constexpr std::string_view TerrainProjection = R"glsl(
-    set_vp(vec4(in_Position.xyz - terrainEye, 1.0));
+    set_vp(vec4(terrainOffset, 1.0));
 )glsl";
 
-inline constexpr std::string_view TerrainVertex = R"glsl(
-    vec2 uv = terrainUV();
-    vec4 in_TexCoord0 = vec4(uv, 0.0, 1.0);
+inline constexpr std::string_view TerrainSample = R"glsl(
+struct TerrainPoint
+{
+    vec3 position;
+    vec3 normal;
+    vec3 tangent;
+    float clearance;
+    float parentClearance;
+    float weight;
+};
+
+TerrainPoint terrainPoint(vec2 uv)
+{
     float lon = (2.0 * terrainPi) * fract(uv.x);
     float lat = terrainPi * (0.5 - uv.y);
     float c = (uv.y == 0.0 || uv.y == 1.0) ? 0.0 : cos(lat);
@@ -97,7 +110,66 @@ inline constexpr std::string_view TerrainVertex = R"glsl(
     vec2 texel = 1.0 / vec2(textureSize(heightMap, 0));
     float h = elevation(uv, texel);
     float radius = 1.0 + h / length(terrainAxes * in_Normal);
-    vec4 in_Position = vec4(in_Normal * radius, 1.0);
+    vec3 pointPosition = in_Normal * radius;
+    float clearance = 0.0;
+)glsl";
+
+inline constexpr std::string_view TerrainVertex = R"glsl(
+    return TerrainPoint(pointPosition, in_Normal, in_Tangent, clearance, clearance, 0.0);
+}
+
+TerrainPoint terrainVertex(ivec2 grid, vec2 uv, vec2 stepUV, out vec3 offset)
+{
+    TerrainPoint point = terrainPoint(uv);
+    offset = point.position - terrainEye;
+    int weights = int(terrainPatch.w) >> 4;
+    if (weights != 0)
+    {
+        int shift = grid.x == 0 ? 3 : grid.x == 16 ? 6 : grid.y == 0 ? 9 : grid.y == 16 ? 12 : 0;
+        float weight = float((weights >> shift) & 7) * 0.125;
+        // Odd grid points bisect a parent edge or its bottom-left to
+        // top-right diagonal. Interpolate in eye-relative coordinates.
+        ivec2 delta = (grid & 1) * ivec2(1, -1);
+        // A settled vertex can share a triangle with a younger edge.
+        // Keep both horizons on that one-cell border until the edge settles.
+        bool moving = weight > 0.0;
+#ifdef TERRAIN_SHADOWS
+        moving = (weights & 7) != 0 ||
+                 (grid.x <= 1 && (weights & (7 << 3)) != 0) ||
+                 (grid.x >= 15 && (weights & (7 << 6)) != 0) ||
+                 (grid.y <= 1 && (weights & (7 << 9)) != 0) ||
+                 (grid.y >= 15 && (weights & (7 << 12)) != 0);
+#endif
+        if (moving && any(notEqual(delta, ivec2(0))))
+        {
+            vec2 d = vec2(delta) * stepUV;
+            TerrainPoint a = terrainPoint(uv - d);
+            TerrainPoint b = terrainPoint(uv + d);
+            vec3 midpoint = ((a.position - terrainEye) + (b.position - terrainEye)) * 0.5;
+            if (weight > 0.0)
+            {
+                offset = mix(offset, midpoint, weight);
+                point.position = offset + terrainEye;
+                point.normal = mix(point.normal, (a.normal + b.normal) * 0.5, weight);
+            }
+            point.parentClearance = (a.clearance + b.clearance) * 0.5;
+            point.weight = weight;
+        }
+    }
+    return point;
+}
+)glsl";
+
+inline constexpr std::string_view TerrainInputs = R"glsl(
+    ivec2 grid = terrainGrid();
+    vec2 stepUV = terrainPatch.z * vec2(0.5, 1.0);
+    vec2 uv = terrainPatch.xy + vec2(grid) * stepUV;
+    vec3 terrainOffset;
+    TerrainPoint vertex = terrainVertex(grid, uv, stepUV, terrainOffset);
+    vec4 in_TexCoord0 = vec4(uv, 0.0, 1.0);
+    vec4 in_Position = vec4(vertex.position, 1.0);
+    vec3 in_Normal = vertex.normal;
+    vec3 in_Tangent = vertex.tangent;
 )glsl";
 
 inline constexpr std::string_view TerrainShadowWidth = "const float terrainPenumbra = 0.006;\n";
@@ -105,7 +177,8 @@ inline constexpr std::string_view TerrainShadowWidth = "const float terrainPenum
 // Trace the primary light on the local tangent plane. Use the same filtered
 // height field as the geometry, with close samples and a bounded distant tail.
 inline constexpr std::string_view TerrainShadow = R"glsl(
-out float terrainClearance;
+#define TERRAIN_SHADOWS
+out vec4 terrainClearance;
 float filteredGap(float gap, float d, float width)
 {
     // Keep the angular penumbra intact. Outside it, attenuate near-field

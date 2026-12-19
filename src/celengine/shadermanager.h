@@ -119,6 +119,7 @@ enum class TexUsage : std::uint32_t
     MeshScattering          = 0x800000,
     BelowDatum              = 0x1000000,
     GroundAlbedoTexture     = 0x2000000,
+    TerrainScattering       = 0x4000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -264,6 +265,7 @@ public:
     CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
 
     void use() const;
+    bool hasSelfShadows() const { return props.hasSelfShadows(); }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
 
@@ -356,7 +358,7 @@ public:
     Vec3ShaderParameter terrainEye;
     Vec4ShaderParameter heightTile;
     FloatShaderParameter heightWindowFade;
-    Mat4ShaderParameter heightWeights;
+    IntegerShaderParameter heightPages;
 
     // Parameters for atmospheric scattering; all distances are normalized for
     // a unit sphere.

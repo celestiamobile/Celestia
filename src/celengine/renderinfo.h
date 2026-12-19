@@ -30,6 +30,7 @@ struct RenderInfo
     celestia::engine::TerrainRenderer* terrain{ nullptr };
     float planetRadius{ 1.0f };
     float terrainInnerRadius{ 1.0f };
+    bool terrainScattering{ false };
     bool hasAtmosphereShell{ false };
     bool isMesh{ false };
     Color color{ 1.0f, 1.0f, 1.0f };
