@@ -17,7 +17,7 @@ namespace celestia::engine
 // Coefficients are in inverse kilometres; heights and radii in kilometres.
 struct ScatteringMedium
 {
-    ScatteringMedium(const Atmosphere&, float planetRadius, float shellHeight);
+    ScatteringMedium(const Atmosphere&, float planetRadius, float shellHeight, bool separateHeights = true);
 
     Eigen::Array3f rayleigh;
     Eigen::Array3f mie;
@@ -41,6 +41,8 @@ constexpr int TransmissionSize = 128;
 using TransmissionLut = std::vector<std::array<float, 4>>;
 
 float schlickParameter(float asymmetry);
+Eigen::Array3f solarBeamTransmission(const ScatteringMedium&, double altitude, double solarCosine,
+                                    double apparentRadius, bool eclipseShadows);
 TransmissionLut computeSolarTransmission(const ScatteringMedium&);
 ScatterLut computeMultipleScattering(const ScatteringMedium&, const TransmissionLut&);
 

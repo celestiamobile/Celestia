@@ -38,6 +38,7 @@
 #include "timelinephase.h"
 #include "skygrid.h"
 #include "modelgeometry.h"
+#include "multiscattering.h"
 #include "curveplot.h"
 #include "shadermanager.h"
 #include "rectangle.h"
@@ -6999,7 +7000,9 @@ Renderer::updateDynamicModelCasters(const Universe& universe,
     bool showDynamicRings = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
                             util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
                             util::is_set(renderFlags, RenderFlags::ShowRingShadows);
-    if ((showDynamicEclipse || showDynamicRings) &&
+    bool showDynamicAtmospheres = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
+                                  util::is_set(renderFlags, RenderFlags::ShowAtmospheres);
+    if ((showDynamicEclipse || showDynamicRings || showDynamicAtmospheres) &&
         std::ranges::any_of(renderList, [](const RenderListEntry& rle) {
             return rle.renderableType == RenderListEntry::RenderableModel;
         }))
@@ -7015,6 +7018,7 @@ Renderer::collectDynamicModelCasters(const Universe& universe,
 {
     UniversalCoord observerPos = observer.getPosition();
     bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    bool showAtmospheres = util::is_set(renderFlags, RenderFlags::ShowAtmospheres);
     const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
 
     auto collectCasters = [&](auto&& self, const FrameTree* tree) -> void
@@ -7030,7 +7034,8 @@ Renderer::collectDynamicModelCasters(const Universe& universe,
             if (body->isEllipsoid() &&
                 body->hasVisibleGeometry() &&
                 util::is_set(body->getClassification(), bodyVisibilityMask) &&
-                (showEclipse || bodyFeaturesManager->getRings(body) != nullptr))
+                (showEclipse || (showAtmospheres && bodyFeaturesManager->getAtmosphere(body) != nullptr) ||
+                 bodyFeaturesManager->getRings(body) != nullptr))
             {
                 dynamicModelCasters.push_back({ body, body->getPosition(now).offsetFromKm(observerPos) });
             }
@@ -7042,6 +7047,66 @@ Renderer::collectDynamicModelCasters(const Universe& universe,
     {
         if (SolarSystem* solarSys = universe.getSolarSystem(sun); solarSys != nullptr)
             collectCasters(collectCasters, solarSys->getFrameTree());
+    }
+}
+
+static void
+attenuateModelSunlight(const Renderer& renderer, const Body& body, const Atmosphere& atmosphere,
+                       const Vector3d& relative, float boundingRadius, double now, bool showEclipse, LightingState& lights)
+{
+    const float radius = body.getRadius();
+    if (!atmosphere.hasValidScatteringParameters())
+        return;
+
+    // A single sample cannot represent meshes spanning an atmospheric
+    // scale height. Leave those to the per-fragment eclipse renderer.
+    const float scale = atmosphere.getLegacyScaleHeight();
+    if (boundingRadius >= scale)
+        return;
+    const float weight = std::min(1.0f, 2.0f * (1.0f - boundingRadius / scale));
+    const float shell = renderer.getAtmosphereShellHeight(atmosphere);
+    const double outer2 = math::square(static_cast<double>(radius) + shell);
+    for (unsigned i = 0; i < lights.nLights; ++i)
+    {
+        auto& light = lights.lights[i];
+        if (!light.castsShadows)
+            continue;
+        if (relative.squaredNorm() >= outer2)
+        {
+            const double projection = -relative.dot(light.position);
+            const double spread = relative.norm() * light.apparentSize;
+            if (projection <= -spread * light.position.norm() || projection >= light.position.squaredNorm())
+                continue;
+            const double reach = radius + shell + spread;
+            if (relative.cross(light.position).squaredNorm() >= reach * reach * light.position.squaredNorm())
+                continue;
+        }
+        // Until a finite-disk profile is published, the geometric eclipse
+        // shader only accounts for the portion hidden by the solid body.
+        if (showEclipse && lights.shadows[i])
+        {
+            const auto& shadows = *lights.shadows[i];
+            const auto count = std::min<std::size_t>(shadows.size(), MaxShaderEclipseShadows);
+            if (std::any_of(shadows.begin(), shadows.begin() + count, [&](const EclipseShadow& shadow)
+                { return shadow.caster == &body && shadow.profile; }))
+                continue;
+        }
+        const Quaterniond rotation = body.getGeometryOrientation().cast<double>() * body.getEclipticToBodyFixed(now);
+        const Vector3d axes = body.getSemiAxes().cast<double>();
+        const Vector3d scaled = (rotation * relative).cwiseQuotient(axes);
+        const Vector3d ray = (rotation * light.position).cwiseQuotient(axes);
+        const double altitude = (scaled.norm() - 1.0) * radius;
+        const double mu = scaled.normalized().dot(ray.normalized());
+        const engine::ScatteringMedium medium(atmosphere, radius, shell,
+                                              renderer.getSeparateRayleighMieScaleHeights(atmosphere));
+        auto transmission = engine::solarBeamTransmission(medium, altitude, mu, light.apparentSize, showEclipse);
+        if ((transmission == 1.0f).all())
+            continue;
+        transmission += (1.0f - weight) * (1.0f - transmission);
+        if (!gl::sRGBRendering)
+            transmission = transmission.pow(1.0f / 2.2f);
+        // Like eclipse visibility, transmission must not reorder shadow slots.
+        light.atmosphericTint.array() *= transmission;
     }
 }
 
@@ -7110,18 +7175,26 @@ Renderer::renderDynamicModel(DynamicModelId id,
     bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
     bool showRings = util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
                      util::is_set(renderFlags, RenderFlags::ShowRingShadows);
-    if (showEclipse || showRings)
+    bool showAtmospheres = util::is_set(renderFlags, RenderFlags::ShowAtmospheres);
+    if (showEclipse || showRings || showAtmospheres)
     {
-        Vector3d posReceiver = model->position.offsetFromKm(observer.getPosition());
+        const Vector3d posReceiver = model->position.offsetFromKm(observer.getPosition());
         // For raw meshes the model radius is a scale multiplier, not a minimum physical size.
         float receiverRadius = model->playback ? std::min(radius, boundingRadius) : boundingRadius;
         const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
         for (const auto& caster : dynamicModelCasters)
         {
-            if (!showEclipse && bodyFeaturesManager->getRings(caster.body) == nullptr)
-                continue;
-            for (unsigned int li = 0; li < lights.nLights; ++li)
-                testEclipse(posReceiver, receiverRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
+            if (showEclipse || (showRings && bodyFeaturesManager->getRings(caster.body) != nullptr))
+            {
+                for (unsigned int li = 0; li < lights.nLights; ++li)
+                    testEclipse(posReceiver, receiverRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
+            }
+            if (showAtmospheres)
+            {
+                if (const auto* atmosphere = bodyFeaturesManager->getAtmosphere(caster.body))
+                    attenuateModelSunlight(*this, *caster.body, *atmosphere,
+                                           posReceiver - caster.position, boundingRadius, now, showEclipse, lights);
+            }
         }
         if (!showEclipse)
         {

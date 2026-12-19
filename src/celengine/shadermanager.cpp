@@ -4104,13 +4104,14 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
     {
         const DirectionalLight& light = ls.lights[i];
 
-        Eigen::Vector3f lightColor = light.color.toVector3() * (light.irradiance * ls.radianceScale);
-        lights.color[i] = ls.calibrated ? lightColor : light.color.toVector3();
+        const Eigen::Vector3f tint = light.color.toVector3().cwiseProduct(light.atmosphericTint);
+        Eigen::Vector3f lightColor = tint * (light.irradiance * ls.radianceScale);
+        lights.color[i] = ls.calibrated ? lightColor : tint;
         lights.direction[i] = light.direction_obj;
         lights.diffuse[i] = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
         // Preserve relative illumination for night-texture blending.
         lights.brightness[i] = ls.calibrated
-            ? (totalIrradiance > 0.0f ? light.color.toVector3().maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
+            ? (totalIrradiance > 0.0f ? tint.maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
             : lightColor.maxCoeff();
         lights.specular[i] = lightColor.cwiseProduct(materialSpecular);
 

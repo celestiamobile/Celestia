@@ -116,6 +116,82 @@ TEST_CASE("Solar transmission uses full extinction even for forward scattering")
     CHECK_FALSE(medium == ScatteringMedium(atmosphere, 6400.0f, 90.0f));
 }
 
+TEST_CASE("Direct sunlight reddens near the horizon without counting the eclipse twice")
+{
+    Atmosphere atmosphere;
+    atmosphere.rayleighScaleHeight = 8.5f;
+    atmosphere.rayleighCoeff = { 0.004847f, 0.01149f, 0.02870f };
+    atmosphere.mieScaleHeight = 1.2f;
+    atmosphere.mieCoeff.setConstant(0.01f);
+    ScatteringMedium medium(atmosphere, 6378.0f, 76.0f);
+    auto sunset = solarBeamTransmission(medium, 0.15f, 0.012f, 0.00465, true);
+    auto noon = solarBeamTransmission(medium, 0.15f, 1.0f, 0.00465, true);
+    CHECK(sunset.x() > sunset.y());
+    CHECK(sunset.y() > sunset.z());
+    CHECK((sunset < noon).all());
+    CHECK((solarBeamTransmission(medium, 10.0, 1.0, 0.22, true) < 1.0f).all());
+    const auto point = solarBeamTransmission(medium, 0.0, 0.0, 0.0, true);
+    CHECK(solarBeamTransmission(medium, 0.0, 0.0, 0.00465, true).x() > point.x());
+    CHECK((solarBeamTransmission(medium, 80.0f, 1.0f, 0.00465, true) == 1.0f).all());
+    CHECK((solarBeamTransmission(medium, 0.15, -0.1, 0.00465, false) == 1.0f).all());
+    const double horizon = std::acos(6378.0 / 10378.0);
+    const double occulted = -std::sin(horizon + 1.1 * std::asin(0.00465));
+    CHECK((solarBeamTransmission(medium, 4000.0, occulted, 0.00465, false) == 1.0f).all());
+    CHECK((solarBeamTransmission(medium, 0.15, 0.012, 0.00465, false) - sunset).abs().maxCoeff() < 1e-5f);
+    CHECK((solarBeamTransmission(medium, 3.0e7, -1.0, 0.00465, true) == 1.0f).all());
+    atmosphere.rayleighCoeff.setZero();
+    atmosphere.mieCoeff.setZero();
+    CHECK((solarBeamTransmission({ atmosphere, 6378.0f, 76.0f }, 0.0f, 0.0f, 0.00465, true) == 1.0f).all());
+}
+
+TEST_CASE("Merged scale heights preserve the vertical haze column for direct sunlight")
+{
+    Atmosphere atmosphere;
+    atmosphere.rayleighScaleHeight = 8.5f;
+    atmosphere.mieScaleHeight = 1.2f;
+    atmosphere.mieCoeff.setConstant(0.01f);
+    atmosphere.mieAbsorption.setConstant(0.02f);
+    ScatteringMedium merged(atmosphere, 6378.0f, 76.0f, false);
+    const auto overhead = solarBeamTransmission(merged, 0.0, 1.0, 0.00465, true);
+    CHECK(overhead.x() == doctest::Approx(std::exp(-0.036f)).epsilon(1e-5f));
+    ScatteringMedium separate(atmosphere, 6378.0f, 76.0f);
+    CHECK(solarBeamTransmission(merged, 0.0, 0.0, 0.00465, true).x() >
+          solarBeamTransmission(separate, 0.0, 0.0, 0.00465, true).x());
+}
+
+TEST_CASE("A grazing solar ray stays attenuated as a model leaves the atmosphere")
+{
+    Atmosphere atmosphere;
+    atmosphere.mieScaleHeight = 1.2f;
+    atmosphere.rayleighScaleHeight = 8.5f;
+    atmosphere.rayleighCoeff = { 0.004847f, 0.01149f, 0.02870f };
+    ScatteringMedium medium(atmosphere, 6378.0f, 76.0f);
+    auto grazing = [&](double height)
+    {
+        const double sine = (medium.radius + 3.0) / (medium.radius + height);
+        return solarBeamTransmission(medium, height, -std::sqrt(1.0 - sine * sine), 0.0, true);
+    };
+    const auto below = grazing(75.99);
+    const auto above = grazing(76.01);
+    CHECK(above.x() < 0.2f);
+    CHECK(above.x() > above.y());
+    CHECK((below - above).abs().maxCoeff() < 0.001f);
+    CHECK((grazing(125.0) - above).abs().maxCoeff() < 0.001f);
+    CHECK((solarBeamTransmission(medium, 125.0, -0.01, 0.00465, true) == 1.0f).all());
+    CHECK(solarBeamTransmission(medium, 77.0, 0.0, 0.16, true).x() < 1.0f);
+    const double distance = std::hypot(6378.0, 8000.0);
+    const auto disk = solarBeamTransmission(medium, distance - 6378.0, -8000.0 / distance, 0.00465, true);
+    CHECK(disk.x() > 0.3f);
+    CHECK(disk.x() < 1.0f);
+    const double clear = std::hypot(6418.0, 8000.0);
+    auto unobstructed = [&](bool eclipses)
+    {
+        return solarBeamTransmission(medium, clear - 6378.0, -8000.0 / clear, 0.00465, eclipses);
+    };
+    CHECK((unobstructed(true) == unobstructed(false)).all());
+    CHECK(solarBeamTransmission(medium, 50.0, -0.12, 0.11, true).x() < 1.0f);
+}
+
 TEST_CASE("Solar transmission integrates gas and haze absorption at independent heights")
 {
     Atmosphere atmosphere;

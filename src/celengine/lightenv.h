@@ -40,6 +40,7 @@ struct DirectionalLight
     Eigen::Vector3d position{ Eigen::Vector3d::Zero() };  // position relative to the lit object
     float apparentSize{ 0.0f };
     bool castsShadows{ false };
+    Eigen::Vector3f atmosphericTint{ Eigen::Vector3f::Ones() };
 };
 
 struct EclipseShadow
