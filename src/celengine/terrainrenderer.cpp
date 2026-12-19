@@ -13,6 +13,7 @@
 #include "body.h"
 #include "lodspheremesh.h"
 #include "renderinfo.h"
+#include "resourcesystem.h"
 #include "shadermanager.h"
 #include "surface.h"
 #include "terrain.h"
@@ -69,18 +70,21 @@ terrainClearance(TextureManager& manager, const Surface& surface, const Eigen::V
         return {gap, distance};
 
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
-    // The base image does not bound a virtual texture's incoming detail.
-    if (map && !map->tiles)
+    if (map)
     {
-        float local = map->bounds.clearance(scaled / distance, distance, axes, surface.heightMinElevation,
-                                            surface.heightMaxElevation, target);
+        float local = map->tiles
+            ? map->tiles->clearance(map->bounds, scaled / distance, distance, axes, surface.heightMinElevation,
+                                    surface.heightMaxElevation, target)
+            : map->bounds.clearance(scaled / distance, distance, axes, surface.heightMinElevation,
+                                    surface.heightMaxElevation, target);
         gap = std::max(gap, local - margin);
     }
     return {gap, distance};
 }
 
 TerrainRenderer*
-TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager, const Observer& observer,
+TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager,
+                         const ResourceSystem& system, const Observer& observer,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
                          const Eigen::Vector3f& position, int viewportSpan)
 {
@@ -117,6 +121,8 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
         renderer = std::make_unique<TerrainRenderer>();
     renderer->historyObserver = &observer;
     renderer->historySurface = &surface;
+    renderer->displayFrame = system.firstViewFrame();
+    renderer->previousFrame = system.previousViewFrame();
     renderer->heightMap = map;
     renderer->shadows = surface.heightMapShadows;
     renderer->eye = position;
@@ -230,11 +236,13 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
 
     TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
                      minLevel, axes.minCoeff(), {}, maxLevel, program.hasSelfShadows()};
+    view.displayFrame = displayFrame;
+    view.previousFrame = previousFrame;
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     glActiveTexture(GL_TEXTURE9);
     if (view.detail.level > 0)
-        heightMap->tiles->bind(view.detail, program, historyObserver, historySurface);
+        heightMap->tiles->bind(view, program, historyObserver, historySurface);
     else
     {
         heightMap->bind();

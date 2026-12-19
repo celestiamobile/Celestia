@@ -584,6 +584,21 @@ usesAtmosphericLighting(const ShaderProperties& props)
 
 
 bool
+usesIndirectLight(const ShaderProperties& props)
+{
+    return props.multipleScattering || util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+}
+
+
+bool
+needsNormalizedPosition(const ShaderProperties& props)
+{
+    return props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows() ||
+           util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+}
+
+
+bool
 usesSolarLutOnly(const ShaderProperties& props)
 {
     return props.multipleScattering &&
@@ -656,9 +671,12 @@ AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
 {
     std::string source;
 
+    const bool groundBounce = util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+    if (i == 0 && (usesAtmosphericLighting(props) || groundBounce))
+        source += "float solarMu = dot(nposition, " + LightProperty(i, "direction") + ");\n";
+
     if (i == 0 && usesAtmosphericLighting(props))
     {
-        source += "float solarMu = dot(nposition, " + LightProperty(i, "direction") + ");\n";
         source += usesDisplacedAtmosphere(props)
             ? "float solarRadius = length(atmospherePosition);\n"
             : "float solarRadius = 1.0;\n";
@@ -679,19 +697,23 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         }
         else
             source += "vec3 solarTransmission = transmittanceToSun(solarRadius, solarMu);\n";
+    }
 
-        if (props.multipleScattering && props.effects != LightingEffects::CloudLighting)
-        {
+    if (i == 0 && usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting)
+    {
+        if (props.multipleScattering)
             source += "vec3 skyLight = " + LightProperty(i, "diffuse") +
                       " * groundIrradiance(atmosphereUV(solarRadius, solarMu).x);\n";
-            if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
-            {
-                // Project isotropic sky and Lambertian ground onto the slope before local self-shadowing.
-                source += "vec3 groundLight = skyLight + max(solarMu, 0.0) * " + SurfaceLight(i, "diffuse", props) + ";\n";
-                source += "vec4 groundAlbedo = texture(groundAlbedoTex, groundTexCoord.xy);\n"
-                          "float groundView = 0.5 * (1.0 - clamp(dot(N, nposition), -1.0, 1.0)) * groundTexCoord.z;\n"
-                          "skyLight += groundView * (groundLight * groundAlbedo.rgb - skyLight * groundAlbedo.a);\n";
-            }
+        else
+            source += "vec3 skyLight = vec3(0.0);\n";
+
+        if (groundBounce)
+        {
+            // Project isotropic sky and Lambertian ground onto the slope before local self-shadowing.
+            source += "vec3 groundLight = skyLight + max(solarMu, 0.0) * " + SurfaceLight(i, "diffuse", props) + ";\n";
+            source += "vec4 groundAlbedo = texture(groundAlbedoTex, groundTexCoord.xy);\n"
+                      "float groundView = 0.5 * (1.0 - clamp(dot(N, nposition), -1.0, 1.0)) * groundTexCoord.z;\n"
+                      "skyLight += groundView * (groundLight * groundAlbedo.rgb - skyLight * groundAlbedo.a);\n";
         }
     }
 
@@ -804,7 +826,7 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
     std::string source;
 
     if (props.usesTangentSpaceLighting() ||
-        (props.multipleScattering && light == 0 && props.hasShadowsForLight(light)))
+        (usesIndirectLight(props) && light == 0 && props.hasShadowsForLight(light)))
     {
         if (props.hasShadowsForLight(light))
             source += "shadow = vec3(1.0);\n";
@@ -814,7 +836,7 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
         source += "shadow = vec3(" + SeparateDiffuse(light) + ");\n";
     }
 
-    if (props.hasSelfShadowForLight(light) && !props.multipleScattering)
+    if (props.hasSelfShadowForLight(light) && !usesIndirectLight(props))
         source += TerrainSelfShadow;
 
     if (props.hasRingShadowForLight(light))
@@ -889,8 +911,8 @@ ShadowsForLightSource(const ShaderProperties& props, unsigned int light)
         source += Shadow(light, i);
 
     // External occluders affect both terms. The surface cosine and terrain
-    // horizon affect only the direct beam, not the diffuse sky irradiance.
-    if (props.multipleScattering && light == 0 && props.hasShadowsForLight(light))
+    // horizon affect only the direct beam, not sky or ground bounce.
+    if (usesIndirectLight(props) && light == 0 && props.hasShadowsForLight(light))
     {
         if (props.effects != LightingEffects::CloudLighting)
             source += "skyLight *= shadow;\n";
@@ -898,7 +920,7 @@ ShadowsForLightSource(const ShaderProperties& props, unsigned int light)
             source += "shadow *= " + SeparateDiffuse(light) + ";\n";
     }
 
-    if (props.hasSelfShadowForLight(light) && props.multipleScattering)
+    if (props.hasSelfShadowForLight(light) && usesIndirectLight(props))
         source += TerrainSelfShadow;
 
     return source;
@@ -1937,8 +1959,7 @@ R"glsl(
     if (props.lightModel == LightingModel::UnlitModel && util::is_set(props.texUsage, TexUsage::VertexColors))
         source += DeclareOutput("diff", Shader_Vector4);
 
-    if (props.isViewDependent() || props.hasScattering() ||
-        props.hasEclipseShadows() || props.hasRingShadows())
+    if (needsNormalizedPosition(props) || props.hasRingShadows())
     {
         if (props.hasScattering())
             source += "centroid ";
@@ -1980,7 +2001,7 @@ R"glsl(
         source += celestia::engine::TerrainSample;
         if (props.hasSelfShadows())
             source += "    clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
-        if (!props.usesTangentSpaceLighting() && props.nLights > 0)
+        if (props.derivesTerrainNormals())
             source += celestia::engine::TerrainNormal;
         source += celestia::engine::TerrainVertex;
     }
@@ -2002,8 +2023,7 @@ R"glsl(
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "normal = in_Normal;\n";
 
-    if (props.isViewDependent() || props.hasScattering() ||
-        props.hasEclipseShadows() || props.hasRingShadows())
+    if (needsNormalizedPosition(props) || props.hasRingShadows())
         source += "position = in_Position.xyz;\n";
 
     if (props.usesTangentSpaceLighting())
@@ -2236,8 +2256,7 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "centroid " + DeclareInput("normal", Shader_Vector3);
 
-    if (props.isViewDependent() || props.hasScattering() ||
-        props.hasEclipseShadows() || props.hasRingShadows())
+    if (needsNormalizedPosition(props) || props.hasRingShadows())
     {
         if (props.hasScattering())
             source += "centroid ";
@@ -2321,7 +2340,7 @@ buildFragmentShader(const ShaderProperties& props)
             : "vec3 atmospherePosition = position;\n";
         source += "vec3 nposition = normalize(atmospherePosition);\n";
     }
-    else if (props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows())
+    else if (needsNormalizedPosition(props))
         source += "vec3 nposition = normalize(position);\n";
 
     if (props.lightModel != LightingModel::UnlitModel)
@@ -2524,7 +2543,7 @@ buildFragmentShader(const ShaderProperties& props)
     }
 
     // Mesh shadow maps occlude direct light, not the diffuse sky.
-    if (props.multipleScattering && props.effects != LightingEffects::CloudLighting &&
+    if (usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting &&
         props.lightModel != LightingModel::UnlitModel && props.nLights > 0)
         source += "diff.rgb += skyLight;\n";
 
@@ -3989,6 +4008,7 @@ CelestiaGLProgram::initSamplers()
         terrainAxes = vec3Param("terrainAxes");
         terrainEye = vec3Param("terrainEye");
         samplerParam("heightDetail") = 9;
+        samplerParam("heightFallback") = 11; // unit 10 is the multiple-scattering LUT
         heightTile = vec4Param("heightTile");
         heightWindowFade = floatParam("heightWindowFade");
         heightPages = intParam("heightPages");

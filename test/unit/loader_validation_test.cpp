@@ -257,6 +257,24 @@ TEST_CASE("Virtual terrain requires complete base coverage and shares each pole"
     CHECK(data->image->getPixelRow(63)[127] == std::byte{100});
 }
 
+TEST_CASE("Virtual terrain depth excludes distant peaks but respects a peak across the seam")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("height.ctx");
+    std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+    auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
+    REQUIRE(texture);
+    TerrainTiles tiles(std::move(texture));
+    Image image(PixelFormat::Luminance, 256, 128);
+    std::fill_n(image.getPixels(), image.getSize(), std::byte{128});
+    image.getPixelRow(64)[255] = std::byte{255};
+    TerrainBounds bounds(image);
+    const Eigen::Vector3f axes(240, 233, 234);
+    CHECK(tiles.clearance(bounds, {-1, 0, 0}, 1.01f, axes, -6, 6, 2) > 1.9f);
+    CHECK(tiles.clearance(bounds, {1, 0, 0}, 1.01f, axes, -6, 6, 2) == 0.0f);
+}
+
 static celestia::math::Frustum surveyFrustum(float z, float x = 1.0f)
 {
     celestia::math::Frustum frustum(1.5f, 1.0f, 0.00001f, 10.0f);
@@ -283,6 +301,7 @@ TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limi
     TerrainView view{bounds, frustum, Eigen::Vector3f::UnitX(), 0.001f, 0, 0, 0};
     auto window = tiles.window(4.0e6f, view, 4096);
     CHECK(window.level == 12);
+    CHECK(window.handoffLevel() == 12);
     CHECK(window.maxLevel == TerrainLOD::MaxLevel);
     window.total = {0, 255};
     CHECK(window.range(12, 0, 2048).valid());
@@ -303,7 +322,9 @@ TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limi
     TerrainTiles complete(std::move(pyramid));
     view.eye = Eigen::Vector3f::UnitX();
     frustum = surveyFrustum(0);
-    CHECK(complete.window(4.0e6f, view, 1920).level == 12);
+    auto fine = complete.window(4.0e6f, view, 1920);
+    CHECK(fine.level == 12);
+    CHECK(fine.handoffLevel() == 11);
     CHECK(complete.window(4.0e6f, view, 4096).level == 11);
 }
 

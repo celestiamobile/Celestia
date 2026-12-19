@@ -183,6 +183,7 @@ struct ShaderProperties
     ShaderProperties() = default;
     bool usesShadows() const;
     bool usesTangentSpaceLighting() const;
+    bool derivesTerrainNormals() const { return nLights > 0 && !usesTangentSpaceLighting(); }
     bool usePointSize() const;
 
     unsigned int getEclipseShadowCountForLight(unsigned int lightIndex) const;
@@ -266,6 +267,7 @@ public:
 
     void use() const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
+    bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
 

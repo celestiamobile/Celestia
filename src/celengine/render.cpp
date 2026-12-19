@@ -2662,7 +2662,8 @@ float Renderer::renderObject(const Vector3f& pos,
         // Keep the same view columns when subpixel relief falls back to a sphere.
         ri.terrainScattering = true;
         const Vector3f& eye = *obj.terrainEye;
-        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
+        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *m_resourceSystem,
+                                                      observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
         // If the terrain draw falls back, lower the datum only enough to
