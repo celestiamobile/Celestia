@@ -64,12 +64,14 @@ TerrainWindow::range(int depth, int u, int v) const
 {
     if (!total.valid())
         return {};
+    // Incoming relief can expand the range on every filtered page border.
+    const auto envelope = anchored && pendingPages.any() ? TerrainRange{0, 255} : total;
     if (depth < level)
     {
         int span = 1 << (level - depth);
         int dx = (x - u * span + (2 << level)) % (2 << level);
         bool overlap = (dx < span || dx + 4 > (2 << level)) && y < (v + 1) * span && y + 4 > v * span;
-        return overlap ? total : TerrainRange{};
+        return overlap ? envelope : TerrainRange{};
     }
     int shift = depth - level;
     int dx = ((u >> shift) - x + (2 << level)) % (2 << level);
@@ -82,8 +84,10 @@ TerrainWindow::range(int depth, int u, int v) const
     int mask = (1 << shift) - 1;
     if (depth > maxLevel || (u & mask) == 0 || (u & mask) == mask ||
         (v & mask) == 0 || (v & mask) == mask)
-        return total;
-    return pages[dy * 4 + dx];
+        return envelope;
+    int index = dy * 4 + dx;
+    // Reserve room for incoming survey relief without charging permanent holes.
+    return anchored && pendingPages[index] ? envelope : pages[index];
 }
 
 int
@@ -101,7 +105,7 @@ TerrainLOD::neighbor(const Node& node, int edge) const
 }
 
 void
-TerrainLOD::evaluate(const TerrainView& view, int index)
+TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
 {
     auto& node = nodes[index];
     constexpr float pi = std::numbers::pi_v<float>;
@@ -112,6 +116,8 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
     const Eigen::Vector3f axis(c * std::cos(lon), std::sin(lat), -c * std::sin(lon));
     auto range = view.bounds.at(node.level, node.x, node.y);
     auto detail = view.detail.range(node.level, node.x, node.y);
+    if (!detail.valid())
+        node.morph = 0;
     range.include(detail);
     float scale = (view.high - view.low) / 255.0f;
     float low = view.low + scale * range.low;
@@ -144,7 +150,7 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
         return;
 
     node.visible = true;
-    if (node.level == MaxLevel)
+    if (retiring || node.level == MaxLevel)
         return;
 
     // A wide patch can contain the eye in its bounding sphere even from
@@ -168,10 +174,16 @@ TerrainLOD::evaluate(const TerrainView& view, int index)
     {
         // At the patch limit, avoid trading visible splits for nearly equal
         // candidates. Only bias priority, never the refinement threshold.
-        if (node.previousChildren >= 0 && detail.valid() && node.level >= view.minLevel)
+        if (surveys.front().prioritizePrevious && node.previousChildren >= 0 && !node.wasMerging &&
+            detail.valid() && node.level >= view.minLevel)
             error *= std::numbers::sqrt2_v<float>;
-        queue.push_back({error, index});
-        std::push_heap(queue.begin(), queue.end());
+        // A fixed survey shares page ranges across many patches. At wide
+        // angles their errors are nearly tied; finish one layer at a time.
+        bool grouped = detail.valid() && surveyLevel < MaxLevel;
+        auto& candidates = grouped ? surveyQueue : queue;
+        int layer = grouped && surveyLevel >= 0 && node.level >= surveyLevel ? node.level : -1;
+        candidates.push_back({error, index, layer});
+        std::push_heap(candidates.begin(), candidates.end());
     }
 }
 
@@ -181,25 +193,182 @@ TerrainLOD::split(const TerrainView& view, int index)
     const Node node = nodes[index];
     if (node.children >= 0)
         return true;
+    // A finer grid inherits the parent's even vertices at full height.
+    // Finish their transition first, including for balancing splits.
+    if (node.level >= view.minLevel && node.morph != 0)
+        return true;
     // Balance before committing a split. Running out of budget always leaves
     // complete parent coverage, including at the longitude wrap.
     for (int edge = 0; edge < 4; ++edge)
     {
         int other = neighbor(node, edge);
-        if (other >= 0 && nodes[other].level < node.level && !split(view, other))
-            return false;
+        if (other < 0)
+            continue;
+        if (nodes[other].level < node.level)
+        {
+            if (!split(view, other))
+                return false;
+            other = neighbor(node, edge);
+            if (nodes[other].level < node.level)
+                return true;
+        }
+        // Keep any balancing work, but don't expose a finer edge until
+        // the equal neighbor (possibly just created above) has settled.
+        if (node.previousChildren < 0 && node.level >= view.minLevel && nodes[other].morph != 0)
+            return true;
     }
+    // Moving odd vertices trace two additional shadow rays. Stagger large
+    // bursts without cutting short transitions that have already started.
+    const bool start = morphSurvey && node.wasLeaf && node.level >= view.detail.level &&
+                       view.detail.range(node.level, node.x, node.y).valid();
+    if (start && view.shadows && node.level >= view.minLevel && startedSplits >= MaxTransitionGroups)
+        return true;
     if (nodes.size() + 4 > MaxNodes)
         return false;
-    nodes[index].children = static_cast<int>(nodes.size());
+    if (start)
+        ++startedSplits;
+    nodes[index].children = static_cast<std::int16_t>(nodes.size());
     for (int i = 0; i < 4; ++i)
     {
         nodes.push_back({node.x * 2 + i % 2, node.y * 2 + i / 2, node.level + 1});
+        auto& child = nodes.back();
         if (node.previousChildren >= 0)
-            nodes.back().previousChildren = previous[node.previousChildren + i];
+        {
+            const auto& old = surveys.front().previous[node.previousChildren + i];
+            child.previousChildren = old.children;
+            child.wasLeaf = old.visible && old.children < 0;
+            child.wasMerging = old.children >= 0 && old.morph != 0;
+            // Keep culled siblings in step in case the split reverses.
+            if (morphSurvey && old.children < 0 && old.morph > 0)
+                child.morph = old.morph - 1;
+        }
+        else if (start)
+            child.morph = 7;
         evaluate(view, static_cast<int>(nodes.size()) - 1);
     }
     return true;
+}
+
+void
+TerrainLOD::easeMerges(const TerrainView& view)
+{
+    // Keep retiring geometry out of selection. Each quartet replaces one
+    // visible leaf and must fit the remaining draw budget.
+    const auto end = nodes.size();
+    auto leaves = std::count_if(nodes.begin(), nodes.end(), [](const Node& n)
+    {
+        return n.visible && n.children < 0;
+    });
+    const auto& previous = surveys.front().previous;
+    for (std::size_t index = 0; index < end && nodes.size() < end + 4 * MaxTransitionGroups; ++index)
+    {
+        const auto node = nodes[index];
+        if (!node.visible || node.children >= 0 || node.previousChildren < 0 || node.level < view.detail.level)
+            continue;
+        const auto children = previous.begin() + node.previousChildren;
+        // A missing page can reset only some of the siblings. Never pull
+        // the others back toward fine detail to start a common transition.
+        auto incompatible = [morph = children->morph](const PreviousNode& n)
+        {
+            return n.children >= 0 || n.morph != morph;
+        };
+        if (children->morph == 7 || std::any_of(children, children + 4, incompatible) ||
+            std::none_of(children, children + 4, [](const PreviousNode& n) { return n.visible; }))
+            continue;
+        // A retiring child cannot stitch across two levels or expose a
+        // neighboring edge that hasn't finished refining.
+        bool compatible = true;
+        for (int edge = 0; compatible && edge < 4; ++edge)
+        {
+            int other = neighbor(node, edge);
+            if (other >= 0 && (nodes[other].level < node.level ||
+                               (nodes[other].children < 0 && nodes[other].morph != 0)))
+                compatible = false;
+        }
+        if (!compatible)
+            continue;
+        const auto weight = static_cast<std::uint8_t>(children->morph + 1);
+        const auto first = nodes.size();
+        int visibleChildren = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            nodes.push_back({node.x * 2 + i % 2, node.y * 2 + i / 2, node.level + 1});
+            nodes.back().morph = weight;
+            evaluate(view, static_cast<int>(first) + i, true);
+            // Missing coverage resets the weight and prevents reversal.
+            if (nodes.back().morph == 0)
+            {
+                compatible = false;
+                break;
+            }
+            visibleChildren += nodes.back().visible;
+        }
+        if (!compatible || leaves + visibleChildren - 1 > MaxLeaves)
+        {
+            nodes.resize(first);
+            continue;
+        }
+        nodes[index].children = static_cast<std::int16_t>(first);
+        nodes[index].morph = weight;
+        leaves += visibleChildren - 1;
+    }
+}
+
+bool
+TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, int layer, std::size_t limit)
+{
+    const auto rollback = nodes.size();
+    const int previousStarts = startedSplits;
+    if (layer >= 0)
+    {
+        // Each unresolved patch needs four children, even before balancing.
+        auto required = rollback;
+        for (const auto& candidate : candidates)
+        {
+            if (candidate.layer == layer && nodes[candidate.index].children < 0)
+                required += 4;
+            if (required > limit)
+                return false;
+        }
+        // Balancing can still reject the layer. Preserve its candidates
+        // only when the camera can use a partial layer instead.
+        if (view.preferredDepth > view.detail.level)
+            savedQueue = candidates;
+    }
+    do
+    {
+        std::pop_heap(candidates.begin(), candidates.end());
+        int index = candidates.back().index;
+        candidates.pop_back();
+        if (nodes[index].children >= 0)
+            continue;
+        if (nodes.size() + 4 > limit || !split(view, index) || nodes.size() > limit)
+        {
+            if (layer >= 0 && view.preferredDepth > view.detail.level)
+                candidates.swap(savedQueue);
+            if (nodes.size() == rollback)
+                return false;
+            nodes.resize(rollback);
+            startedSplits = previousStarts;
+            for (auto& node : nodes)
+                if (node.children >= static_cast<int>(rollback))
+                    node.children = -1;
+            // Discard background candidates created by balancing this split.
+            std::erase_if(queue, [rollback](const Candidate& c) { return c.index >= static_cast<int>(rollback); });
+            std::make_heap(queue.begin(), queue.end());
+            return false;
+        }
+    } while (layer >= 0 && nodes.size() < groupedBudget && !candidates.empty() && candidates.front().layer <= layer);
+    return true;
+}
+
+void
+TerrainLOD::releaseSurvey()
+{
+    surveyLevel = -1;
+    for (auto& candidate : surveyQueue)
+        candidate.layer = -1;
+    std::make_heap(surveyQueue.begin(), surveyQueue.end());
 }
 
 float
@@ -213,65 +382,140 @@ TerrainView::horizonAngle(float eyeDistance) const
 }
 
 const std::vector<TerrainPatch>&
-TerrainLOD::select(const TerrainView& view)
+TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surface* surface)
 {
     nodes.clear();
     queue.clear();
+    surveyQueue.clear();
     visible.clear();
+    startedSplits = 0;
     eyeDistance = view.eye.norm();
     horizon = view.horizonAngle(eyeDistance);
+    // Retain compact topology per split view, never mesh copies.
+    auto& survey = surveys.front();
+    auto matches = [&](const SurveyHistory& entry)
+    {
+        return entry.observer == observer && entry.surface == surface && entry.bounds == &view.bounds;
+    };
+    if (!matches(survey))
+    {
+        auto it = std::find_if(surveys.begin(), surveys.end(), matches);
+        if (it == surveys.end())
+        {
+            it = surveys.end() - 1;
+            *it = {observer, surface, &view.bounds};
+        }
+        std::rotate(surveys.begin(), it, it + 1);
+    }
+    // Atlas arbitration may bind another observer's window. Compare the
+    // actual bound depth with this camera's fit, never the other camera's.
+    const bool retained = survey.address == view.detail.address();
+    // First release unused capacity, then phase out the layer-first ordering
+    // itself so distant patches do not all lose refinement on the same frame.
+    float transition = (view.preferredDepth - view.detail.level) / TransitionWidth;
+    const bool fixedSurvey = view.detail.anchored && view.detail.total.valid();
+    const bool wholeLayers = fixedSurvey && transition < 2.0f;
+    groupedBudget = transition > 1.0f && wholeLayers
+        ? static_cast<std::size_t>(MaxNodes * (2.0f - transition)) : MaxNodes + 1;
+    // Only the base material grid is mandatory. A change of preferred
+    // imagery resolution must not turn a rejected layer into ordinary splits.
+    surveyLevel = wholeLayers ? std::max(view.detail.level, view.minLevel) : MaxLevel;
+    if (!wholeLayers || !retained)
+        survey.limit = MaxLevel;
+    // A cut across the handoff or half a survey tile needs the new mesh
+    // immediately, even when a lateral jump leaves zoom unchanged.
+    const float halfTile = std::numbers::pi_v<float> * 0.5f / (1 << view.detail.level);
+    morphSurvey = retained && fixedSurvey &&
+                  (view.eye - survey.eye).squaredNorm() < halfTile * halfTile &&
+                  std::abs(view.preferredDepth - survey.preferredDepth) < 2.0f * TransitionWidth;
+    survey.eye = view.eye;
+    survey.preferredDepth = view.preferredDepth;
+    survey.address = view.detail.address();
+    auto& previous = survey.previous;
     nodes.push_back({0, 0, 0});
     nodes.push_back({1, 0, 0});
     if (!previous.empty())
     {
-        nodes[0].previousChildren = previous[0];
-        nodes[1].previousChildren = previous[1];
+        nodes[0].previousChildren = previous[0].children;
+        nodes[1].previousChildren = previous[1].children;
     }
     evaluate(view, 0);
     evaluate(view, 1);
     bool budgetLimited = false;
-    while (!queue.empty())
+    std::size_t surveyBudget = MaxNodes;
+    while (!queue.empty() || (surveyBudget > 0 && !surveyQueue.empty()))
     {
-        std::pop_heap(queue.begin(), queue.end());
-        int index = queue.back().index;
-        queue.pop_back();
-        auto start = nodes.size();
-        if (!split(view, index))
+        if (surveyLevel >= 0 && nodes.size() >= groupedBudget)
+            releaseSurvey();
+        // Compare the next survey layer with ordinary terrain by projected
+        // error. Once started, finish the layer before spending more elsewhere.
+        bool takeSurvey = surveyBudget > 0 && !surveyQueue.empty() &&
+                          (queue.empty() || surveyQueue.front().error >= queue.front().error);
+        auto& candidates = takeSurvey ? surveyQueue : queue;
+        // A balancing split may already have resolved the highest error.
+        int layer = nodes[candidates.front().index].children < 0 ? candidates.front().layer : -1;
+        const auto start = nodes.size();
+        auto limit = takeSurvey ? std::min<std::size_t>(MaxNodes, start + surveyBudget) : MaxNodes;
+        if (layer >= survey.limit)
+            limit = MaxNodes * 7 / 8;
+        if (refine(view, candidates, layer, limit))
         {
-            // A failed split can leave a partial chain of balancing splits.
-            // Those neighbors would flicker as the remaining budget varies.
-            budgetLimited = true;
-            if (nodes.size() != start)
-            {
-                nodes.resize(start);
-                for (auto& node : nodes)
-                    if (node.children >= static_cast<int>(start))
-                        node.children = -1;
-            }
+            if (takeSurvey && surveyLevel < 0)
+                surveyBudget -= nodes.size() - start;
+            // Keep the recovery margin until the rejected layer actually fits.
+            if (layer >= survey.limit)
+                survey.limit = MaxLevel;
+            continue;
+        }
+        budgetLimited = true;
+        if (!takeSurvey)
             break;
+
+        surveyBudget = 0;
+        if (layer < 0)
+            continue;
+        survey.limit = layer;
+
+        // Release spare budget gradually by error, including descendants.
+        if (transition > 0.0f)
+        {
+            surveyBudget = static_cast<std::size_t>((MaxNodes - nodes.size()) * std::min(transition, 1.0f));
+            releaseSurvey();
         }
     }
-    // Only the topology is needed to match patches on the next draw.
+    survey.prioritizePrevious = budgetLimited || nodes.size() == MaxNodes;
+    if (morphSurvey && view.shadows)
+        easeMerges(view);
     previous.clear();
-    if (view.detail.total.valid() && (budgetLimited || nodes.size() == MaxNodes))
+    if (view.detail.total.valid() && (survey.prioritizePrevious || view.detail.anchored))
     {
-        static_assert(MaxNodes <= std::numeric_limits<std::int16_t>::max());
+        static_assert(MaxNodes + 4 * MaxTransitionGroups <= std::numeric_limits<std::int16_t>::max());
         previous.reserve(nodes.size());
         for (const auto& node : nodes)
-            previous.push_back(static_cast<std::int16_t>(node.children));
+            previous.push_back({node.children, node.morph, node.visible});
     }
     for (const Node& node : nodes)
     {
         if (!node.visible || node.children >= 0)
             continue;
         int stitch = 0;
+        unsigned int morph = node.morph;
         for (int edge = 0; edge < 4; ++edge)
         {
             int other = neighbor(node, edge);
-            if (other >= 0 && nodes[other].level < node.level)
+            if (other < 0)
+                continue;
+            if (nodes[other].level < node.level)
                 stitch |= 1 << edge;
+            else if (nodes[other].children < 0)
+            {
+                // Equal neighbors share the younger edge. Against finer
+                // neighbors the coarse edge must already be at full detail.
+                unsigned int weight = std::max(node.morph, nodes[other].morph);
+                morph |= weight << (3 * (edge + 1));
+            }
         }
-        visible.push_back({node.x, node.y, node.level, stitch});
+        visible.push_back({node.x, node.y, node.level, stitch, morph});
     }
     return visible;
 }

@@ -115,9 +115,6 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     }
     if (!renderer)
         renderer = std::make_unique<TerrainRenderer>();
-    // Different bodies can share the same height texture.
-    if (renderer->heightMap != map || renderer->historyObserver != &observer || renderer->historySurface != &surface)
-        renderer->lod.clearHistory();
     renderer->historyObserver = &observer;
     renderer->historySurface = &surface;
     renderer->heightMap = map;
@@ -232,7 +229,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         minLevel = std::max(minLevel, TerrainBounds::ClearanceLevel - 3);
 
     TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
-                     minLevel, axes.minCoeff(), {}, maxLevel, shadows};
+                     minLevel, axes.minCoeff(), {}, maxLevel, program.hasSelfShadows()};
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     glActiveTexture(GL_TEXTURE9);
@@ -243,7 +240,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         heightMap->bind();
         program.heightTile = Eigen::Vector4f::Zero();
     }
-    const auto& patches = lod.select(view);
+    const auto& patches = lod.select(view, historyObserver, historySurface);
     // Bounce affects draw grouping, never the geometry refinement budget.
     maxLevel = std::max(maxLevel, albedoLevel);
     instances.clear();
@@ -251,7 +248,9 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     for (const auto& patch : patches)
     {
         float size = 1.0f / static_cast<float>(1 << patch.level);
-        Instance instance{patch.x * size * 0.5f, patch.y * size, size / Grid, static_cast<float>(patch.stitch)};
+        // Four stitch bits plus five three-bit weights fit exactly in a float.
+        Instance instance{patch.x * size * 0.5f, patch.y * size, size / Grid,
+                          static_cast<float>(patch.stitch | (patch.morph << 4))};
         if (!tiled)
         {
             instances.push_back(instance);

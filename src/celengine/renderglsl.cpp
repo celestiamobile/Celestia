@@ -315,7 +315,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             {
                 atmosphereRadius = planetRadius + renderer->getAtmosphereShellHeight(*atmosphere);
                 if (planetRadius == radius || atmosphereRadius / radius > planetRadius / radius)
-                    scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius);
+                    scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius, ri.terrainScattering);
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
                     shadprop.texUsage |= TexUsage::BelowDatum;
                 if (shadprop.multipleScattering && ri.terrain &&
@@ -646,7 +646,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
              ? atmosphereRadius / cloudRadius > cloudPlanetRadius
              : cloudRadius < atmosphereRadius || insideCloudLayer))
     {
-        scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius);
+        scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius, ri.terrainScattering);
         if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f || cloudRadius < radius))
             shadprop.texUsage |= TexUsage::BelowDatum;
     }

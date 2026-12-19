@@ -2659,6 +2659,8 @@ float Renderer::renderObject(const Vector3f& pos,
                             hasVisibleAtmosphereShell(*obj.atmosphere, distance - obj.radius, pixelSize);
     if (obj.terrainEye)
     {
+        // Keep the same view columns when subpixel relief falls back to a sphere.
+        ri.terrainScattering = true;
         const Vector3f& eye = *obj.terrainEye;
         ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
@@ -2970,6 +2972,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     LightingState& ls = *lsOpt;
 
     ri.isMesh = rp.geometry != engine::GeometryHandle::Invalid;
+    ri.terrainScattering = !ri.isMesh && rp.surface->heightTexture != util::TextureHandle::Invalid;
     ri.sunDir_eye = Vector3f::UnitY();
     ri.sunDir_obj = Vector3f::UnitY();
     ri.sunColor = Color::Black;
@@ -5700,7 +5703,7 @@ Renderer::getAtmosphereShellHeight(const Atmosphere& atmosphere) const noexcept
 }
 
 GLuint
-Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere, float radius)
+Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere, float radius, bool terrainView)
 {
     GLuint texture = 0;
     if (atmosphere.multipleScattering)
@@ -5714,6 +5717,8 @@ Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere,
         texture = *result;
         if (texture == 0)
             props.texUsage |= TexUsage::ScatteringFallback;
+        if (terrainView)
+            props.texUsage |= TexUsage::TerrainScattering;
     }
 
     props.texUsage |= TexUsage::Scattering;

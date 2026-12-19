@@ -23,7 +23,9 @@ lighting normals; without one, the renderer estimates slopes from the heights.
 
 `HeightMapShadows true` enables experimental local shadows from the first
 light. This samples nearby heights at vertices, not on every fragment. It
-adds up to 30 height samples per vertex and is off by default. Distant
+is off by default. Each shadow ray takes up to 64 height samples plus 6
+refinement samples. Each filtered height uses one texture gather or four
+texel fetches per map; transition regions can sample both maps. Distant
 occluders, sparse detail and polar regions may not cast accurate shadows.
 Shadows baked into aerial imagery are not removed.
 
@@ -70,6 +72,20 @@ to the survey. Its geographic bounds are checked against the view frustum
 and horizon, allowing for offscreen shadow casters. When looking back after
 flying past a survey, its detail remains available unless another level
 provides additional terrain near the observer.
+When a fixed survey retains finer tiles than would fit in a rolling window,
+the renderer completes mesh refinement one level at a time beyond the tile
+grid. If the next level exceeds the patch budget, the last complete level
+stays in use until the finer level fits with one eighth of the budget free.
+As the survey comes into range, the renderer gradually spends the remaining
+budget on individual patches over a quarter level of zoom, then phases out
+layer ordering over the next quarter level.
+When a visible patch in a fixed survey splits, new vertices blend from
+the parent triangles to the finer surface over eight draws. Normals and
+terrain shadows follow the same transition, including along shared edges.
+During a transition the two grids' shadow visibilities crossfade.
+With local shadows enabled, at most 32 optional splits start blending per
+draw to limit extra shadow traces. Up to 32 merging quartets can also blend
+back to their parents if stitching and the remaining draw budget permit it.
 Larger levels use a rolling window with an observer-centered edge fade.
 A missing local level can fall back to a coarser one. Missing pages and
 the poles blend back to the base. If the atlas

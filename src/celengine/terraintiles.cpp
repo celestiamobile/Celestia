@@ -133,7 +133,7 @@ visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float
     float angle = halfTile * std::hypot(right - left, bottom - top);
     if (view.shadows)
     {
-        // terrainLight's 24 steps plus refinement reach < 250 texels,
+        // Allow a margin beyond terrainLight's 241-texel limit, still
         // capped at 0.04 radians. Bound the path along parallel + meridian.
         float spacing = pi / (static_cast<float>(rows) * tileSize);
         angle += std::numbers::sqrt2_v<float> * std::min(0.04f, 250.0f * spacing);
@@ -147,7 +147,7 @@ visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float
 }
 
 TerrainWindow
-TerrainTiles::window(float pixWidth, const TerrainView& view, int viewportSpan) const
+TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
 {
     if (allocationFailed)
         return {};
@@ -162,6 +162,7 @@ TerrainTiles::window(float pixWidth, const TerrainView& view, int viewportSpan) 
     float samples = 4 * pixWidth / texture->getWidth();
     float fit = 1.3f * pi * pixWidth * std::cos(lat) / (std::max(1, viewportSpan) * (1 << texture->baseSplit));
     float lod = std::log2(std::max(1.0f, std::min(samples, fit)));
+    view.preferredDepth = lod + texture->baseSplit;
     int preferred = static_cast<int>(lod);
     // A small hysteresis band avoids reloading the entire atlas when
     // the camera oscillates around a resolution threshold.
@@ -269,7 +270,7 @@ TerrainTiles::request(int index, int level, int x, int y)
 }
 
 void
-TerrainTiles::startWindow(TerrainWindow view, std::bitset<16> overlap)
+TerrainTiles::startWindow(TerrainWindow& view, std::bitset<16> overlap)
 {
     int rows = 1 << view.level;
     for (int index : TileOrder)
@@ -282,6 +283,7 @@ TerrainTiles::startWindow(TerrainWindow view, std::bitset<16> overlap)
         if (y < 0 || y >= rows || !texture->findTile(view.level, x, y))
             continue;
         request(index, view.level, x, y);
+        view.pendingPages.set(index);
         view.pending = true;
     }
 
@@ -359,11 +361,22 @@ TerrainTiles::bind(TerrainWindow& view, CelestiaGLProgram& program, const Observ
         return;
     }
     program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
-    program.heightWindowFade = coverage[view.level].fits() ? 0.0f : 1.0f;
-    Eigen::Matrix4f weights;
-    for (int i = 0; i < 16; ++i)
-        weights(i / 4, i % 4) = view.pages[i].valid() ? 1.0f : 0.0f;
-    program.heightWeights = weights;
+    view.anchored = coverage[view.level].fits();
+    program.heightWindowFade = view.anchored ? 0.0f : 1.0f;
+    // Pad the 4x4 window so one shift exposes a 2x2 neighborhood, including
+    // at the borders. Only level 1 wraps across the full longitude range.
+    int pages = 0;
+    for (int y = 0; y < 4; ++y)
+    {
+        int row = 0;
+        for (int x = 0; x < 4; ++x)
+            if (view.pages[y * 4 + x].valid())
+                row |= 1 << (x + 1);
+        if (view.level == 1)
+            row |= (row >> 4) | ((row & 2) << 4);
+        pages |= row << (6 * (y + 1));
+    }
+    program.heightPages = pages;
 }
 
 std::size_t
@@ -422,6 +435,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
             break;
         }
         int i = ready[k];
+        view.pendingPages.reset(i);
         if (auto page = pages[i].get(); page.image)
         {
             if (bytes == 0)

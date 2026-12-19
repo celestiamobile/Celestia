@@ -789,7 +789,14 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
 }
 
 
-constexpr std::string_view TerrainSelfShadow = "shadow *= smoothstep(-terrainPenumbra, terrainPenumbra, terrainClearance);\n"sv;
+constexpr std::string_view TerrainSelfShadow = R"glsl(
+{
+    // Interpolate the two horizons independently, then fade their visibility.
+    float weight = clamp(terrainClearance.z / max(terrainClearance.w, 1.0e-6), 0.0, 1.0);
+    vec2 visibility = smoothstep(-terrainPenumbra, terrainPenumbra, terrainClearance.xy);
+    shadow *= mix(visibility.x, visibility.y, weight);
+}
+)glsl"sv;
 
 std::string
 BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
@@ -920,13 +927,21 @@ ChapmanOpticalDepth(const ShaderProperties& props)
     const bool extendBelowDatum = usesAtmosphericLighting(props) &&
                                   (!usesSolarLutOnly(props) || props.lightModel == LightingModel::AtmosphereModel);
     std::string_view columnType = props.separateRayleighMieScaleHeights ? "vec2"sv : "float"sv;
-    std::string source = fmt::format(R"glsl({0} {2}(float r, float mu)
+    std::string source = fmt::format(R"glsl({0} {2}(float r, float mu, bool terrainView)
 {{
     {0} inverseScaleHeight = {1};
     mu = clamp(mu, -1.0, 1.0);
     {0} X = r * inverseScaleHeight;
     {0} density = exp(min((atmosphereRadius.z - r) * inverseScaleHeight, 0.0));
     {0} grazing = sqrt(1.5707963267948966 * X);
+    // Match the tangent slope (-X) for short terrain paths. The ordinary
+    // approximation overstates horizontal density when subtracting columns.
+    if (terrainView)
+    {{
+        {0} x = grazing * mu;
+        {0} scale = 1.0 + (1.0 - 2.0 / 3.141592653589793) * x;
+        return (density / inverseScaleHeight) * grazing * scale / (x * scale + (1.0 - mu * mu));
+    }}
     if (mu >= 0.0)
         return (density / inverseScaleHeight) * grazing / ((grazing - 1.0) * mu + 1.0);
     float sinZenith = sqrt(max(1.0e-8, 1.0 - mu * mu));
@@ -943,16 +958,28 @@ ChapmanOpticalDepth(const ShaderProperties& props)
     {
         // Below the reference radius density is constant up to the datum crossing.
         source += fmt::format(R"glsl(
-{0} chapmanToSpace(float r, float mu)
+{0} chapmanToSpace(float r, float mu, bool terrainView)
 {{
     float base = atmosphereRadius.z;
     if (r >= base)
-        return chapmanAboveDatum(r, mu);
+        return chapmanAboveDatum(r, mu, terrainView);
     float p = r * mu;
     float q = sqrt(p * p + (base - r) * (base + r));
-    return (q - p) + chapmanAboveDatum(base, q / base);
+    return (q - p) + chapmanAboveDatum(base, q / base, terrainView);
 }}
+)glsl", columnType);
+    }
 
+    source += fmt::format(R"glsl(
+{0} chapmanToSpace(float r, float mu)
+{{
+    return chapmanToSpace(r, mu, false);
+}}
+)glsl", columnType);
+
+    if (extendBelowDatum)
+    {
+        source += fmt::format(R"glsl(
 float solarVisibility(float radiusSq, float p, float width)
 {{
     float horizon = sqrt(max(0.0, radiusSq - solidRadius * solidRadius));
@@ -960,19 +987,24 @@ float solarVisibility(float radiusSq, float p, float width)
 }}
 
 // An inward view ray can cross the datum even when both endpoints are above it.
-{0} viewColumnToSpace(float r, float mu)
+{0} signedColumn(float r, float mu, bool terrainView)
 {{
     if (mu >= 0.0 || r < atmosphereRadius.z)
-        return chapmanToSpace(r, mu);
+        return chapmanToSpace(r, mu, terrainView);
     float tangent = r * sqrt(max(0.0, 1.0 - mu * mu));
-    return 2.0 * chapmanToSpace(tangent, 0.0) - chapmanToSpace(r, -mu);
+    return 2.0 * chapmanToSpace(tangent, 0.0, terrainView) - chapmanToSpace(r, -mu, terrainView);
+}}
+
+{0} viewColumnToSpace(float r, float mu)
+{{
+    return signedColumn(r, mu, {1});
 }}
 
 {0} solarColumn(float r, float mu)
 {{
-    return solidRadius < atmosphereRadius.z ? viewColumnToSpace(r, mu) : chapmanToSpace(r, mu);
+    return solidRadius < atmosphereRadius.z ? signedColumn(r, mu, false) : chapmanToSpace(r, mu);
 }}
-)glsl", columnType);
+)glsl", columnType, util::is_set(props.texUsage, TexUsage::TerrainScattering));
     }
 
     if (props.multipleScattering)
@@ -1062,9 +1094,10 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
     // Both halves of a ray share the same tangent. Only the segment
     // crossing it needs the full chord column rather than a difference.
     std::string source = fmt::format(R"glsl(
-    {0} cachedViewColumn = chapmanToSpace(viewStartRadius, abs(viewStartMu));
+    const bool terrainView = {1};
+    {0} cachedViewColumn = chapmanToSpace(viewStartRadius, abs(viewStartMu), terrainView);
     {0} chord = {0}(0.0);
-)glsl", columnType);
+)glsl", columnType, util::is_set(props.texUsage, TexUsage::TerrainScattering));
     source += props.separateRayleighMieScaleHeights
         ? "    float inverseHeight = min(mieH, rayleighH);\n"
         : "    float inverseHeight = mieH;\n";
@@ -1080,7 +1113,7 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
     float exitProjection = dot(atmLeave, viewDirection);
     if (viewStartProjection < 0.0 && exitProjection > 0.0)
     {
-        chord = 2.0 * chapmanToSpace(sqrt(impactSq), 0.0);
+        chord = 2.0 * chapmanToSpace(sqrt(impactSq), 0.0, terrainView);
 )glsl";
     source += fmt::format("        {} column = 0.5 * chord - cachedViewColumn;\n", columnType);
     source += props.separateRayleighMieScaleHeights
@@ -1100,7 +1133,7 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
         truncated = opaque > 0.0;
         if (truncated)
         {{
-            {0} farColumn = qq < 0.0 ? chapmanToSpace(1.0, exitProjection) : cachedViewColumn;
+            {0} farColumn = qq < 0.0 ? chapmanToSpace(1.0, exitProjection, terrainView) : cachedViewColumn;
             {0} depth = max(chord - cachedViewColumn - farColumn, 0.0);
 )glsl", columnType);
         source += props.separateRayleighMieScaleHeights
@@ -1179,7 +1212,7 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
         float viewEndMu = viewEndProjection / viewEndRadius;
 )glsl";
     source += fmt::format(R"glsl(
-        {0} viewEndColumn = chapmanToSpace(viewEndRadius, abs(viewEndMu));
+        {0} viewEndColumn = chapmanToSpace(viewEndRadius, abs(viewEndMu), terrainView);
         {0} depth = viewStartProjection < 0.0 && viewEndProjection > 0.0
             ? max(chord - cachedViewColumn - viewEndColumn, 0.0)
             : abs(cachedViewColumn - viewEndColumn);
@@ -1821,10 +1854,26 @@ OutPrimitive(GLint prim)
     }
 }
 
+std::string_view
+surfaceShaderVersion(const ShaderProperties& props)
+{
+    if (util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows())
+    {
+#ifdef GL_ES
+        if (gl::checkVersion(gl::GLES_3_1))
+            return "#version 310 es\n"sv;
+#else
+        if (gl::checkVersion(gl::GL_4_0))
+            return "#version 400\n"sv;
+#endif
+    }
+    return VersionHeader;
+}
+
 GLVertexShader
 buildVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
 {
-    std::string source(VersionHeader);
+    std::string source(surfaceShaderVersion(props));
     source += "// buildVertexShader\n";
     source += "/***************************************************\n";
     source += fmt::format(
@@ -1926,17 +1975,29 @@ R"glsl(
 
     source += VPFunction(props.fishEyeOverride != FisheyeOverrideMode::Disabled && fisheyeEnabled);
 
+    if (terrain)
+    {
+        source += celestia::engine::TerrainSample;
+        if (props.hasSelfShadows())
+            source += "    clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
+        if (!props.usesTangentSpaceLighting() && props.nLights > 0)
+            source += celestia::engine::TerrainNormal;
+        source += celestia::engine::TerrainVertex;
+    }
+
     // Begin main() function
     source += "\nvoid main(void)\n{\n";
     if (props.animatedMesh)
         source += AnimatedVertex;
     if (terrain)
     {
-        source += celestia::engine::TerrainVertex;
+        source += celestia::engine::TerrainInputs;
         if (props.hasSelfShadows())
-            source += "terrainClearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
-        if (!props.usesTangentSpaceLighting() && props.nLights > 0)
-            source += celestia::engine::TerrainNormal;
+            source += R"glsl(
+    // Only odd vertices can move relative to the parent triangle.
+    float odd = float((grid.x | grid.y) & 1);
+    terrainClearance = vec4(vertex.clearance, vertex.parentClearance, vertex.weight, odd);
+)glsl";
     }
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "normal = in_Normal;\n";
@@ -2117,7 +2178,7 @@ buildFragmentShader(const ShaderProperties& props)
 {
     const bool emitLineAA = util::is_set(props.texUsage, TexUsage::LineAsTriangles);
 
-    std::string source(VersionHeader);
+    std::string source(surfaceShaderVersion(props));
     source += CommonHeader;
     if (props.applyCameraExposure)
         source += CameraExposureDefine;
@@ -2158,7 +2219,7 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.hasSelfShadows())
     {
         source += celestia::engine::TerrainShadowWidth;
-        source += DeclareInput("terrainClearance", Shader_Float);
+        source += DeclareInput("terrainClearance", Shader_Vector4);
     }
 
     if (props.hasScattering())
@@ -3930,7 +3991,7 @@ CelestiaGLProgram::initSamplers()
         samplerParam("heightDetail") = 9;
         heightTile = vec4Param("heightTile");
         heightWindowFade = floatParam("heightWindowFade");
-        heightWeights = mat4Param("heightWeights");
+        heightPages = intParam("heightPages");
     }
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
