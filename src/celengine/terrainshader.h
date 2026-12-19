@@ -240,7 +240,9 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
     float filterWidth = filterTexels * spacing;
     // Keep the first sample as the light rises above the highest terrain.
     float limit = min(0.04, max(spacing, (heightRange.x + heightRange.y - h) / slope));
-    for (int i = 0; i < 24; ++i)
+    // Space the samples more closely over the same ~220-texel horizon.
+    const float stepGrowth = 0.074;
+    for (int i = 0; i < 40; ++i)
     {
         vec2 sampleUV = uv + d * rate;
         if (d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
@@ -255,14 +257,14 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
             bestGap = gap;
             best = d;
         }
-        d = d * 1.16 + spacing;
+        d = d * (1.0 + stepGrowth) + spacing;
     }
     if (best == 0.0)
         return untraced;
 
     // The coarse march can straddle a narrow crest. Search between its
     // neighbors before interpolating the signed horizon gap across the mesh.
-    float stepSize = (best * 0.16 + spacing) * 0.25;
+    float stepSize = (best * stepGrowth + spacing) * 0.25;
     for (int i = -3; i <= 3; ++i)
     {
         d = best + float(i) * stepSize;
