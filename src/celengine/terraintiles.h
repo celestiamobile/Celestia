@@ -29,20 +29,26 @@ public:
     std::unique_ptr<Image> loadBase() const;
     bool attach(ResourceSystem&);
     TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan) const;
+    float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
+                    const Eigen::Vector3f& axes, float low, float high, float target) const;
     void bind(TerrainWindow&, CelestiaGLProgram&, const Observer*, const Surface*);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
 
 private:
+    static constexpr int Blocks = 8;
+    using Peaks = std::array<std::uint8_t, Blocks * Blocks>;
     struct Page
     {
         std::unique_ptr<Image> image;
         TerrainRange range;
+        Peaks peaks{};
     };
     struct Atlas
     {
         unsigned int id{};
         TerrainWindow window;
+        std::array<Peaks, 16> peaks{};
     };
     void request(int index, int level, int x, int y);
     void startWindow(TerrainWindow&, std::bitset<16> overlap);
@@ -53,6 +59,7 @@ private:
     {
         int left{}, right{}, top{}, bottom{ -1 };
         int count{};
+        bool missingParent{};
         bool fits() const { return bottom >= 0 && right - left < 4 && bottom - top < 4; }
         bool covers(const Coverage& coarse, int scale, int columns) const;
     };

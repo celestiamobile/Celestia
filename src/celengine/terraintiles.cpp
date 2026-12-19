@@ -14,6 +14,7 @@
 #include <celutil/logger.h>
 #include "glsupport.h"
 #include "shadermanager.h"
+#include "terrain.h"
 
 namespace celestia::engine
 {
@@ -30,7 +31,7 @@ TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt) :
 {
     // A whole survey that fits the atlas needs no moving boundary. Unwrap
     // longitude around the occupied interval so a survey can cross the seam.
-    auto visit = [&](auto& self, const VirtualTexture::TileQuadtreeNode& node, int depth, int x, int y) -> void
+    auto visit = [&](auto& self, const VirtualTexture::TileQuadtreeNode& node, int depth, int x, int y, bool parent) -> void
     {
         if (node.tile && depth > static_cast<int>(texture->baseSplit))
         {
@@ -49,13 +50,14 @@ TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt) :
                 bounds.top = std::min(bounds.top, y);
                 bounds.bottom = std::max(bounds.bottom, y);
             }
+            bounds.missingParent |= !parent;
         }
         for (int i = 0; i < 4; ++i)
             if (node.children[i])
-                self(self, *node.children[i], depth + 1, x * 2 + i % 2, y * 2 + i / 2);
+                self(self, *node.children[i], depth + 1, x * 2 + i % 2, y * 2 + i / 2, node.tile != nullptr);
     };
     for (int i = 0; i < 2; ++i)
-        visit(visit, texture->tileTree[i], 0, i, 0);
+        visit(visit, texture->tileTree[i], 0, i, 0, false);
 }
 
 TerrainTiles::~TerrainTiles()
@@ -228,6 +230,10 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
             visible = visibleRegion(view, rows, size, bounds.left, bounds.top, bounds.right + 1, bounds.bottom + 1);
         if (!visible)
             continue;
+        // Zooming into a finer copy of the same survey must not restart
+        // layer-first refinement and shift the mesh back to the horizon.
+        for (int i = depth; i > 0 && !coverage[i].missingParent && coverage[i - 1].fits(); --i)
+            ++anchored.parentLevels;
         if (!local)
         {
             distant = anchored;
@@ -248,6 +254,67 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
     return nearby.level ? nearby : distant;
 }
 
+float
+TerrainTiles::clearance(const TerrainBounds& base, const Eigen::Vector3f& direction, float distance,
+                        const Eigen::Vector3f& axes, float low, float high, float target) const
+{
+    // Bound projection onto the eye direction in unit ellipsoid space. A
+    // triangle (including a morph) cannot project beyond its highest vertex.
+    const float minAxis = axes.minCoeff();
+    float gap = target;
+    auto bound = [&](int x, int y, int rows, int peak, float padding)
+    {
+        float height = low + (high - low) * (peak / 255.0f);
+        float radius = 1.0f + height / (height < 0.0f ? axes.maxCoeff() : minAxis);
+        if ((distance - radius) * minAxis >= gap)
+            return gap;
+        constexpr float pi = std::numbers::pi_v<float>;
+        float span = pi / rows;
+        float lat = pi * 0.5f - (y + 0.5f) * span;
+        float lon = (x + 0.5f) * span;
+        float c = std::cos(lat);
+        Eigen::Vector3f axis(c * std::cos(lon), std::sin(lat), -c * std::sin(lon));
+        float chord = std::max(0.0f, (direction - axis).norm() - span * (0.5f + padding) * std::numbers::sqrt2_v<float>);
+        return (distance - radius * std::max(0.0f, 1.0f - 0.5f * chord * chord)) * minAxis;
+    };
+
+    // The base may be drawn alone or blended with any resident page.
+    auto visit = [&](auto&& self, int level, int x, int y) -> void
+    {
+        float limit = bound(x, y, 1 << level, base.at(level, x, y).high, 0.0f);
+        if (limit >= gap || gap <= 0.0f)
+            return;
+        if (level + 1 == static_cast<int>(base.levels.size()))
+        {
+            gap = limit;
+            return;
+        }
+        for (int i = 0; i < 4; ++i)
+            self(self, level + 1, 2 * x + i % 2, 2 * y + i / 2);
+    };
+    visit(visit, 0, 0, 0);
+    visit(visit, 0, 1, 0);
+
+    // Uploads happen before depth partitioning. bind() can drop pages but
+    // cannot introduce new heights until the next drainReady().
+    const auto& view = active.window;
+    int rows = 1 << view.level;
+    for (int i = 0; i < 16 && gap > 0.0f; ++i)
+    {
+        if (!view.pages[i].valid())
+            continue;
+        int x = (view.x + i % 4) % (2 * rows);
+        int y = view.y + i / 4;
+        if (bound(x, y, rows, view.pages[i].high, 0.5f / size) >= gap)
+            continue;
+        const auto& peaks = active.peaks[(y % 4) * 4 + x % 4];
+        for (int j = 0; j < Blocks * Blocks; ++j)
+            gap = std::min(gap, bound(x * Blocks + j % Blocks, y * Blocks + j / Blocks,
+                                      rows * Blocks, peaks[j], 0.5f * Blocks / size));
+    }
+    return std::max(0.0f, gap);
+}
+
 void
 TerrainTiles::request(int index, int level, int x, int y)
 {
@@ -263,9 +330,22 @@ TerrainTiles::request(int index, int level, int x, int y)
             result->set_value({});
             return;
         }
-        auto* begin = image->getPixels();
-        auto [lo, hi] = std::minmax_element(begin, begin + side * side);
-        result->set_value({std::move(image), {std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)}});
+        Page page;
+        const int block = side / Blocks;
+        for (int y = 0; y < side; ++y)
+        {
+            const auto* row = image->getPixelRow(y);
+            for (int x = 0; x < side; x += block)
+            {
+                auto [lo, hi] = std::minmax_element(row + x, row + x + block);
+                TerrainRange range{std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)};
+                page.range.include(range);
+                auto& peak = page.peaks[(y / block) * Blocks + x / block];
+                peak = std::max(peak, range.high);
+            }
+        }
+        page.image = std::move(image);
+        result->set_value(std::move(page));
     });
 }
 
@@ -446,13 +526,17 @@ TerrainTiles::drainReady(std::size_t byteBudget)
                             size, size, GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
             bytes += tileBytes;
             view.pages[i] = page.range;
+            (target.id ? target : active).peaks[y * 4 + x] = page.peaks;
             view.total.include(page.range);
         }
     }
     if (switching && !view.pending)
     {
         if (replacement.id && view.total.valid())
+        {
             std::swap(active.id, replacement.id);
+            std::swap(active.peaks, replacement.peaks);
+        }
         active.window = std::exchange(view, TerrainWindow{});
         if (replacement.id)
             glDeleteTextures(1, &replacement.id);

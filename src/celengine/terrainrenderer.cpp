@@ -69,11 +69,13 @@ terrainClearance(TextureManager& manager, const Surface& surface, const Eigen::V
         return {gap, distance};
 
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
-    // The base image does not bound a virtual texture's incoming detail.
-    if (map && !map->tiles)
+    if (map)
     {
-        float local = map->bounds.clearance(scaled / distance, distance, axes, surface.heightMinElevation,
-                                            surface.heightMaxElevation, target);
+        float local = map->tiles
+            ? map->tiles->clearance(map->bounds, scaled / distance, distance, axes, surface.heightMinElevation,
+                                    surface.heightMaxElevation, target)
+            : map->bounds.clearance(scaled / distance, distance, axes, surface.heightMinElevation,
+                                    surface.heightMaxElevation, target);
         gap = std::max(gap, local - margin);
     }
     return {gap, distance};

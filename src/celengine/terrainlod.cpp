@@ -332,7 +332,7 @@ TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, 
         }
         // Balancing can still reject the layer. Preserve its candidates
         // only when the camera can use a partial layer instead.
-        if (view.preferredDepth > view.detail.level)
+        if (view.preferredDepth > view.detail.handoffLevel())
             savedQueue = candidates;
     }
     do
@@ -344,7 +344,7 @@ TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, 
             continue;
         if (nodes.size() + 4 > limit || !split(view, index) || nodes.size() > limit)
         {
-            if (layer >= 0 && view.preferredDepth > view.detail.level)
+            if (layer >= 0 && view.preferredDepth > view.detail.handoffLevel())
                 candidates.swap(savedQueue);
             if (nodes.size() == rollback)
                 return false;
@@ -412,7 +412,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     const bool retained = survey.address == view.detail.address();
     // First release unused capacity, then phase out the layer-first ordering
     // itself so distant patches do not all lose refinement on the same frame.
-    float transition = (view.preferredDepth - view.detail.level) / TransitionWidth;
+    float transition = (view.preferredDepth - view.detail.handoffLevel()) / TransitionWidth;
     const bool fixedSurvey = view.detail.anchored && view.detail.total.valid();
     const bool wholeLayers = fixedSurvey && transition < 2.0f;
     groupedBudget = transition > 1.0f && wholeLayers
@@ -425,11 +425,22 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     // A cut across the handoff or half a survey tile needs the new mesh
     // immediately, even when a lateral jump leaves zoom unchanged.
     const float halfTile = std::numbers::pi_v<float> * 0.5f / (1 << view.detail.level);
-    morphSurvey = retained && fixedSurvey &&
-                  (view.eye - survey.eye).squaredNorm() < halfTile * halfTile &&
-                  std::abs(view.preferredDepth - survey.preferredDepth) < 2.0f * TransitionWidth;
+    // The distance estimate can vanish at the highest elevation. Ignore a
+    // depth jump only within one finest patch, and never across a zoom cut.
+    const float handoff = view.detail.handoffLevel() + 2.0f * TransitionWidth;
+    const float patchSpan = std::numbers::pi_v<float> / (1 << view.detail.maxLevel);
+    const float movement2 = (view.eye - survey.eye).squaredNorm();
+    const bool steadyScale = std::max(view.pixelSize, survey.pixelSize) <
+                             std::numbers::sqrt2_v<float> * std::min(view.pixelSize, survey.pixelSize);
+    const bool continuousDepth = std::abs(view.preferredDepth - survey.preferredDepth) < 2.0f * TransitionWidth ||
+                                 (steadyScale && movement2 < patchSpan * patchSpan &&
+                                  std::min(view.preferredDepth, survey.preferredDepth) >= handoff);
+    const bool finerSurvey = survey.address[0] >= view.detail.handoffLevel() &&
+                             survey.address[0] < view.detail.level;
+    morphSurvey = (retained || finerSurvey) && fixedSurvey && continuousDepth && movement2 < halfTile * halfTile;
     survey.eye = view.eye;
     survey.preferredDepth = view.preferredDepth;
+    survey.pixelSize = view.pixelSize;
     survey.address = view.detail.address();
     auto& previous = survey.previous;
     nodes.push_back({0, 0, 0});
@@ -442,6 +453,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     evaluate(view, 0);
     evaluate(view, 1);
     bool budgetLimited = false;
+    std::size_t deferred = 0;
     std::size_t surveyBudget = MaxNodes;
     while (!queue.empty() || (surveyBudget > 0 && !surveyQueue.empty()))
     {
@@ -453,13 +465,25 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
                           (queue.empty() || surveyQueue.front().error >= queue.front().error);
         auto& candidates = takeSurvey ? surveyQueue : queue;
         // A balancing split may already have resolved the highest error.
-        int layer = nodes[candidates.front().index].children < 0 ? candidates.front().layer : -1;
+        const int index = candidates.front().index;
+        int layer = nodes[index].children < 0 ? candidates.front().layer : -1;
         const auto start = nodes.size();
         auto limit = takeSurvey ? std::min<std::size_t>(MaxNodes, start + surveyBudget) : MaxNodes;
+        // A higher-priority split waiting for a morph will need its quartet
+        // shortly. Don't lend those slots to new, short-lived refinements.
+        if (start < MaxNodes && start + deferred + 4 > MaxNodes && nodes[index].previousChildren < 0)
+        {
+            std::pop_heap(candidates.begin(), candidates.end());
+            candidates.pop_back();
+            budgetLimited = true;
+            continue;
+        }
         if (layer >= survey.limit)
             limit = MaxNodes * 7 / 8;
         if (refine(view, candidates, layer, limit))
         {
+            if (!wholeLayers && morphSurvey && nodes[index].children < 0)
+                deferred += 4;
             if (takeSurvey && surveyLevel < 0)
                 surveyBudget -= nodes.size() - start;
             // Keep the recovery margin until the rejected layer actually fits.
@@ -484,7 +508,9 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
         }
     }
     survey.prioritizePrevious = budgetLimited || nodes.size() == MaxNodes;
-    if (morphSurvey && view.shadows)
+    // Preserve complete wide layers without shadows. In adaptive views a
+    // budget-driven merge can move the silhouette even without shadow rays.
+    if (morphSurvey && (view.shadows || !wholeLayers))
         easeMerges(view);
     previous.clear();
     if (view.detail.total.valid() && (survey.prioritizePrevious || view.detail.anchored))
