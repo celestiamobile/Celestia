@@ -2661,8 +2661,9 @@ float Renderer::renderObject(const Vector3f& pos,
     {
         // Keep the same view columns when subpixel relief falls back to a sphere.
         ri.terrainScattering = true;
-        const Vector3f& eye = *obj.terrainEye;
-        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, observer, *obj.surface, ri,
+        const Vector3f eye = obj.terrainEye->cast<float>();
+        ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *m_resourceSystem,
+                                                      observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
         float inner = engine::terrainInnerRadius(*obj.surface, scaleFactors);
         // If the terrain draw falls back, lower the datum only enough to
@@ -2686,6 +2687,13 @@ float Renderer::renderObject(const Vector3f& pos,
         {
             ri.terrainInnerRadius = ri.terrain ? std::min(inner, 1.0f) : fallback;
             insidePlanet = eye.squaredNorm() < inner * inner;
+        }
+        if (ri.terrain && (!lit || !insidePlanet))
+        {
+            // Terrain vertices already subtract the float eye. Restore the
+            // remaining sub-meter camera motion in the model-view translation.
+            const Vector3f correction = (eye.cast<double>() - *obj.terrainEye).cast<float>();
+            planetMV.topRightCorner<3, 1>() = planetMV.topLeftCorner<3, 3>() * correction;
         }
     }
 
@@ -2745,8 +2753,6 @@ float Renderer::renderObject(const Vector3f& pos,
     if (obj.geometry == engine::GeometryHandle::Invalid)
     {
         // A null model indicates that this body is a sphere
-        if (ri.terrain && (!lit || !insidePlanet))
-            planetMV.topRightCorner<3, 1>().setZero(); // TerrainProjection uses camera-relative vertices.
         if (lit)
         {
             renderEllipsoid_GLSL(ri, ls,
@@ -3481,7 +3487,7 @@ void Renderer::renderPlanet(Body& body,
             // planet-sized translation first moves the camera as the body spins.
             Vector3d offset = observer.getPosition().offsetFromKm(body.getPosition(now));
             Quaterniond orientation = body.getGeometryOrientation().cast<double>() * q;
-            rp.terrainEye = (orientation * offset).cwiseQuotient((rp.semiAxes * rp.radius).cast<double>()).cast<float>();
+            rp.terrainEye = (orientation * offset).cwiseQuotient((rp.semiAxes * rp.radius).cast<double>());
         }
 
         if (lights.calibrated && starStyle == StarStyle::PointSpreadFunction && visibleAsPoint)

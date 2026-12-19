@@ -39,9 +39,11 @@ and `BaseSplit 0` for virtual maps. Filter across tile boundaries before
 splitting the map. Include intermediate virtual texture levels to keep
 coarser terrain patches from falling back to an unrelated base color.
 Avoid reusing the surface photograph directly, since
-it can contain baked shadows. This approximation requires atmospheric
-multiple scattering and height-derived normals. Tiled maps can add draw
-calls and streaming work. The shader adds one texture lookup per fragment
+it can contain baked shadows. This approximation requires height-derived
+normals, but not an atmosphere. Nearby ground reflects direct sunlight;
+atmospheric multiple scattering also supplies diffuse sky light when active.
+Tiled maps can add draw calls and streaming work. The shader adds one
+texture lookup per fragment
 and assumes the nearby ground receives unobstructed sunlight. It can
 overestimate bounce in deep shadow. `GroundAlbedoMap ""` disables it.
 Replacing or clearing `HeightMap` also clears the map unless a replacement
@@ -79,22 +81,35 @@ stays in use until the finer level fits with one eighth of the budget free.
 As the survey comes into range, the renderer gradually spends the remaining
 budget on individual patches over a quarter level of zoom, then phases out
 layer ordering over the next quarter level.
-When a visible patch in a fixed survey splits, new vertices blend from
-the parent triangles to the finer surface over eight draws. Normals and
+When a visible patch in a fixed survey or a parent-backed rolling window
+splits, new vertices blend from the parent triangles to the finer surface
+over eight draws. Normals and
 terrain shadows follow the same transition, including along shared edges.
 During a transition the two grids' shadow visibilities crossfade.
 With local shadows enabled, at most 32 optional splits start blending per
 draw to limit extra shadow traces. Up to 32 merging quartets can also blend
 back to their parents if stitching and the remaining draw budget permit it.
+When adaptive refinement runs out of room, a displaced split keeps its
+priority for up to eight draws before fading out. This lets a neighboring
+split finish without briefly coarsening terrain that is still needed.
 Larger levels use a rolling window with an observer-centered edge fade.
-A missing local level can fall back to a coarser one. Missing pages and
-the poles blend back to the base. If the atlas
+When the first rolling level has complete parent coverage that fits in one
+window, the renderer keeps that parent survey resident. The edge of the
+rolling window and missing fine pages blend into the parent instead of
+flattening distant relief. The parent uses a separate R8 texture rounded up
+to power-of-two tile dimensions (at most 16 MiB). Outside that coverage and
+at the poles, heights blend back to the base. If the detail atlas
 does not fit the device, only the base is used. The atlas uses 16 times the
 square of the tile width in bytes, in addition to the base and pending decodes.
 Overlapping windows reuse resident tiles. A replacement that needs multiple
-upload frames uses a temporary second atlas (up to 16 MiB extra).
-Two alternating views share one window, preferring the coarser level. A view
-outside that window sees base elevations, not an independent detail atlas.
+upload frames or blends adjacent fixed survey levels uses a temporary second
+atlas (up to 16 MiB extra). When staging is available, height-derived normals
+blend across those levels over eight displayed frames. Geometry and shadows
+switch immediately to the new survey. A reversal reuses the outgoing survey;
+a further adjacent level or a rolling window waits for the blend to finish
+so it cannot overwrite either source.
+Views sharing a map use one window, preferring the coarsest requested level. A view
+outside that window sees parent or base elevations, not an independent detail atlas.
 For local surveys, pad the area of interest and taper its outer heights to
 the background before downsampling the parent levels. Otherwise the change
 to an unrelated base elevation can look like a steep wall.

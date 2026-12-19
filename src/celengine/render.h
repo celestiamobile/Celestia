@@ -530,7 +530,7 @@ class Renderer
         LightingState::EclipseShadowVector* eclipseShadows{ nullptr };
 
         Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
-        std::optional<Eigen::Vector3f> terrainEye;
+        std::optional<Eigen::Vector3d> terrainEye;
         Eigen::Vector3f semiAxes{ Eigen::Vector3f::Ones() };
         float radius{ 1.0f };
         float geometryScale{ 1.0f };

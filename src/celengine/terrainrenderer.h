@@ -4,6 +4,7 @@
 #pragma once
 
 #include <compare>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -21,6 +22,7 @@ class Texture;
 
 namespace celestia::engine
 {
+class ResourceSystem;
 class TerrainTexture;
 class TextureManager;
 inline constexpr float TerrainNearFraction = 0.001f;
@@ -42,8 +44,8 @@ public:
     TerrainRenderer(const TerrainRenderer&) = delete;
     TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
-    static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const Observer&,
-                                    const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
+    static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
+                                    const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex = std::dynamic_extent);
@@ -62,6 +64,7 @@ private:
     TerrainTexture* heightMap{ nullptr };
     const Observer* historyObserver{ nullptr };
     const Surface* historySurface{ nullptr };
+    std::uint64_t displayFrame{}, previousFrame{};
     bool shadows{ false };
     Eigen::Vector3f eye, axes;
     int viewportSpan{};

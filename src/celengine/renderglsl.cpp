@@ -302,6 +302,16 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     }
 
     auto groundIndex = std::dynamic_extent;
+    if (ri.terrain && shadprop.derivesTerrainNormals() && shadprop.lightModel != LightingModel::UnlitModel)
+    {
+        if (auto* ground = ri.terrain->groundAlbedo(*renderer->getTextureManager()))
+        {
+            shadprop.texUsage |= TexUsage::GroundAlbedoTexture;
+            groundIndex = textures.size();
+            textures.push_back(ground);
+        }
+    }
+
     GLuint scatteringTexture = 0;
     const float planetRadius = atmosphere != nullptr && atmosphere->multipleScattering ? ri.planetRadius : radius;
     float atmosphereRadius = 0.0f;
@@ -318,16 +328,6 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                     scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius, ri.terrainScattering);
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
                     shadprop.texUsage |= TexUsage::BelowDatum;
-                if (shadprop.multipleScattering && ri.terrain &&
-                    !shadprop.usesTangentSpaceLighting() && shadprop.lightModel != LightingModel::UnlitModel)
-                {
-                    if (auto* ground = ri.terrain->groundAlbedo(*renderer->getTextureManager()))
-                    {
-                        shadprop.texUsage |= TexUsage::GroundAlbedoTexture;
-                        groundIndex = textures.size();
-                        textures.push_back(ground);
-                    }
-                }
             }
         }
 

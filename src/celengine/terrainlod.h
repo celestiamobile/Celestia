@@ -33,6 +33,8 @@ struct TerrainRange
 
 struct TerrainWindow
 {
+    static constexpr float LevelHysteresis = 0.05f;
+
     int level{ 0 };
     int x{}, y{};
     int maxLevel{};
@@ -41,9 +43,12 @@ struct TerrainWindow
     std::array<TerrainRange, 16> pages{};
     bool pending{ false };
     bool anchored{ false };
+    int parentLevels{};
     std::bitset<16> pendingPages{};
 
+    int handoffLevel() const { return level - parentLevels; }
     auto address() const { return std::array{level, x, y}; }
+    int pageIndex(int depth, int u, int v) const;
     bool needsReplacement(const TerrainWindow&) const;
     std::bitset<16> reusePages(const TerrainWindow&);
     TerrainRange range(int depth, int u, int v) const;
@@ -51,11 +56,17 @@ struct TerrainWindow
 
 struct TerrainRequest
 {
-    TerrainWindow window;
-    const Observer* observer{};
-    const Surface* surface{};
+    struct Candidate
+    {
+        TerrainWindow window;
+        const Observer* observer{};
+        const Surface* surface{};
+    };
+    Candidate current, previous;
+    std::uint64_t frame{};
 
-    void select(TerrainWindow&, const Observer*, const Surface*);
+    void select(TerrainWindow&, const Observer*, const Surface*, std::uint64_t displayFrame,
+                std::uint64_t previousFrame);
 };
 
 struct TerrainView
@@ -72,7 +83,20 @@ struct TerrainView
     int materialLevel{ 0 };
     bool shadows{ false };
     float preferredDepth{};
+    const TerrainWindow* fallback{};
+    std::uint64_t displayFrame{};
+    std::uint64_t previousFrame{};
 
+    // Level zero is the base height image. A rolling window without a
+    // resident parent has no stable grid for interpolation.
+    int morphLevel() const
+    {
+        if (fallback)
+            return fallback->level;
+        if (detail.level == 0 && high > low)
+            return 0;
+        return detail.anchored && detail.total.valid() ? detail.level : -1;
+    }
     float horizonAngle(float eyeDistance) const;
 };
 
@@ -98,7 +122,13 @@ public:
 private:
     static constexpr int MaxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
     static constexpr int MaxTransitionGroups = 32;
+    static constexpr std::uint8_t MergeDelay = 8; // One full transition
+    static constexpr std::uint8_t PartialLayerDelay = 5 * MergeDelay; // Split and four neighbors
+    static constexpr std::uint8_t SettlingDelay = 8 * MergeDelay;
     static constexpr float TransitionWidth = 0.25f;
+    enum class MorphMode : std::uint8_t { Disabled, ContinueOnly, Full };
+    enum class MergeGrace : std::uint8_t { Disabled, Transition, Settling, PartialLayer };
+
     struct Node
     {
         int x, y, level;
@@ -106,14 +136,15 @@ private:
         std::int16_t previousChildren{ -1 };
         bool visible{ false };
         std::uint8_t morph{};
-        bool wasLeaf{};
-        bool wasMerging{};
+        bool startMorph{};
+        std::uint8_t mergeAge{};
     };
     struct PreviousNode
     {
         std::int16_t children;
-        std::uint8_t morph;
-        bool visible;
+        std::uint8_t morph; // Internal nodes store the merge age instead.
+        bool visible : 1;
+        bool supportsFiner : 1;
     };
     struct Candidate
     {
@@ -133,15 +164,26 @@ private:
         std::array<int, 3> address{};
         int limit{ MaxLevel };
         float preferredDepth{};
+        float pixelSize{};
         Eigen::Vector3f eye{ Eigen::Vector3f::Zero() };
         bool prioritizePrevious{};
+        bool shadows{};
+        float resumeDepth{};
+        std::int16_t finestGroups{};
+        std::int16_t pendingMerges{};
+        int gridLevel{ -1 };
+        int handoffLevel{};
+        std::uint64_t frame{};
         std::vector<PreviousNode> previous{};
     };
 
-    int neighbor(const Node&, int edge) const;
+    int neighbor(int current, int edge) const;
     void evaluate(const TerrainView&, int, bool retiring = false);
-    bool split(const TerrainView&, int);
-    void easeMerges(const TerrainView&);
+    bool split(const TerrainView&, int, std::size_t limit, bool balancing);
+    bool finishingSplit(const Node&) const;
+    bool canRetainChildren(const TerrainView&, int index, bool hold) const;
+    bool shouldDelayMerge(const TerrainView&, const Node&, MergeGrace) const;
+    int easeMerges(const TerrainView&, MergeGrace);
     void releaseSurvey();
     bool refine(const TerrainView&, std::vector<Candidate>&, int layer, std::size_t limit);
 
@@ -153,7 +195,8 @@ private:
     std::array<SurveyHistory, 16> surveys{};
     int surveyLevel{};
     std::size_t groupedBudget{};
-    bool morphSurvey{};
+    MorphMode morphMode{ MorphMode::Disabled };
+    bool steadyScale{};
     int startedSplits{};
     float eyeDistance;
     float horizon;
