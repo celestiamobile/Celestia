@@ -3989,6 +3989,7 @@ CelestiaGLProgram::initSamplers()
         terrainAxes = vec3Param("terrainAxes");
         terrainEye = vec3Param("terrainEye");
         samplerParam("heightDetail") = 9;
+        samplerParam("heightFallback") = 11; // unit 10 is the multiple-scattering LUT
         heightTile = vec4Param("heightTile");
         heightWindowFade = floatParam("heightWindowFade");
         heightPages = intParam("heightPages");

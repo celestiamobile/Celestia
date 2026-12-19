@@ -298,6 +298,63 @@ struct SurveyFixture
 };
 }
 
+TEST_CASE_FIXTURE(SurveyFixture, "A rolling height window retains distant parent relief")
+{
+    view.eye.setZero();
+    view.pixelSize = 0.001f;
+    view.high = 0.05f;
+    TerrainWindow parent{2, 6, 0, 4};
+    parent.anchored = true;
+    parent.total = {0, 255};
+    parent.pages.fill(parent.total);
+    view.fallback = &parent;
+    view.detail = {3, 0, 0, 5};
+    view.detail.total = {0, 255};
+    view.detail.pages.fill(view.detail.total);
+    const auto& patches = lod.select(view);
+    // West of the seam only the parent has data; east of it keep the fine mesh.
+    CHECK(std::any_of(patches.begin(), patches.end(), [](const auto& p)
+    {
+        return p.level == 4 && p.x == 30;
+    }));
+    CHECK(std::any_of(patches.begin(), patches.end(), [](const auto& p)
+    {
+        return p.level == 5 && p.x == 2;
+    }));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Parent peaks do not force flat detail to its finest level")
+{
+    view.eye.setZero();
+    view.pixelSize = 0.001f;
+    view.high = 0.05f;
+    TerrainWindow parent{1, 0, 0, 3};
+    parent.anchored = true;
+    parent.total = {0, 255};
+    parent.pages.fill(parent.total);
+    view.fallback = &parent;
+    view.detail = {3, 0, 0, 7};
+    view.detail.total = {128, 128};
+    view.detail.pages.fill(view.detail.total);
+    const auto& patches = lod.select(view);
+    REQUIRE_FALSE(patches.empty());
+    CHECK(std::any_of(patches.begin(), patches.end(), [](const auto& p) { return p.level == 5; }));
+    CHECK(std::none_of(patches.begin(), patches.end(), [](const auto& p) { return p.level > 5; }));
+
+    // Above the flat page but below the parent peak, the radial gap is
+    // still positive. Curvature alone should not exhaust the mesh budget.
+    view.eye = Eigen::Vector3f(1, 0, -1).normalized() * 1.03f;
+    view.detail.y = 2;
+    view.detail.offsetX = view.detail.offsetY = 0.5f;
+    const auto& close = lod.select(view);
+    auto underEye = std::find_if(close.begin(), close.end(), [](const auto& p)
+    {
+        return p.level >= 2 && p.x == (1 << (p.level - 2)) && p.y == (1 << (p.level - 1));
+    });
+    REQUIRE(underEye != close.end());
+    CHECK(underEye->level == 6);
+}
+
 TEST_CASE_FIXTURE(SurveyFixture, "Sharing an atlas does not transfer the wide camera's refinement mode")
 {
     auto settings = std::make_shared<ObserverSettings>();
@@ -616,6 +673,13 @@ TEST_CASE_FIXTURE(SurveyFixture, "Reversing a split at a missing page cannot res
 
 TEST_CASE_FIXTURE(SurveyFixture, "Further survey refinement waits for inherited vertices to settle")
 {
+    float depthStep = 0.0f;
+    SUBCASE("Steady survey depth") { depthStep = 0.0f; }
+    SUBCASE("Depth estimate jumps beyond the handoff")
+    {
+        view.preferredDepth = 16.0f;
+        depthStep = 1.0f;
+    }
     view.eye.setZero();
     view.minLevel = 2;
     view.pixelSize = 0.004f;
@@ -625,6 +689,7 @@ TEST_CASE_FIXTURE(SurveyFixture, "Further survey refinement waits for inherited 
     view.detail.maxLevel = 4;
     for (unsigned int remaining = 7; remaining > 0; --remaining)
     {
+        view.preferredDepth += depthStep;
         const auto& patches = lod.select(view);
         REQUIRE(patches.size() == 128);
         CHECK(std::all_of(patches.begin(), patches.end(), [remaining](const auto& p)
@@ -634,6 +699,106 @@ TEST_CASE_FIXTURE(SurveyFixture, "Further survey refinement waits for inherited 
     }
     const auto& finer = lod.select(view);
     CHECK(finer.size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A zoom cut beyond the survey handoff immediately selects the finer mesh")
+{
+    view.eye.setZero();
+    view.minLevel = 2;
+    view.high = 0.05f;
+    view.detail.maxLevel = 4;
+    view.pixelSize = 0.05f;
+    view.preferredDepth = 16.0f;
+    REQUIRE(lod.select(view).size() == 32);
+    view.pixelSize = 0.004f;
+    view.preferredDepth = 19.64f;
+    CHECK(lod.select(view).size() == 512);
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A descent across fine patches resets the mesh even within one survey tile")
+{
+    view.detail = {4, 30, 6, 10};
+    view.detail.total = {0, 255};
+    view.detail.pages.fill(view.detail.total);
+    view.detail.anchored = true;
+    view.shadows = true;
+    view.pixelSize = 0.0001f;
+    view.eye = {1.04f, 0, 0};
+    view.preferredDepth = 6.0f;
+    lod.select(view);
+    view.eye.x() = 1.0004f;
+    view.preferredDepth = 12.64f;
+    const auto& patches = lod.select(view);
+    CHECK(std::none_of(patches.begin(), patches.end(), [](const auto& p) { return p.morph != 0; }));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "A finer survey atlas does not restart wide-view refinement")
+{
+    view.shadows = true;
+    view.preferredDepth = 2.0f;
+    const auto before = lod.select(view);
+    view.detail.level = 2;
+    view.detail.parentLevels = 1;
+    ++view.detail.maxLevel;
+    const auto& after = lod.select(view);
+    auto nearest = [](const auto& patches)
+    {
+        return std::count_if(patches.begin(), patches.end(), [](const auto& p) { return p.level >= 7; });
+    };
+    REQUIRE(nearest(before) > 0);
+    CHECK(nearest(after) > 0.95 * nearest(before));
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Unshadowed adaptive patches ease a merge and its reversal")
+{
+    view.eye.setZero();
+    view.preferredDepth = 8.0f;
+    view.minLevel = 2;
+    view.pixelSize = 0.004f;
+    view.high = 0.05f;
+    view.detail.maxLevel = 3;
+    REQUIRE(lod.select(view).size() == 128);
+    view.detail.maxLevel = 2;
+    for (unsigned int weight : {1u, 2u, 1u})
+    {
+        const auto& patches = lod.select(view);
+        REQUIRE(patches.size() == 128);
+        CHECK(std::all_of(patches.begin(), patches.end(), [weight](const auto& p)
+        {
+            return p.level == 3 && (p.morph & 7) == weight;
+        }));
+        if (weight == 2)
+            view.detail.maxLevel = 3;
+    }
+}
+
+TEST_CASE_FIXTURE(SurveyFixture, "Pending shadow splits do not lend their budget to temporary refinements")
+{
+    view.shadows = true;
+    view.preferredDepth = 8.0f;
+    view.pixelSize = 0.0001f;
+    view.detail.maxLevel = 4;
+    lod.select(view);
+
+    view.pixelSize = 0.000001f;
+    view.detail.maxLevel = 8;
+    auto previous = lod.select(view);
+    REQUIRE(std::any_of(previous.begin(), previous.end(), [](const auto& p) { return (p.morph & 7) == 7; }));
+    // Hold the camera still while successive batches of children settle.
+    for (int frame = 0; frame < 20; ++frame)
+    {
+        const auto& patches = lod.select(view);
+        REQUIRE(std::all_of(previous.begin(), previous.end(), [&](const auto& p)
+        {
+            if ((p.morph & 7) < 2)
+                return true;
+            return std::any_of(patches.begin(), patches.end(), [&](const auto& q)
+            {
+                return p.level == q.level && p.x == q.x && p.y == q.y && (q.morph & 7) == (p.morph & 7) - 1;
+            });
+        }));
+        previous = patches;
+    }
 }
 
 TEST_CASE_FIXTURE(SurveyFixture, "A morphing page does not roll back a settled survey layer")

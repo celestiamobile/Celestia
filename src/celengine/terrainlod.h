@@ -41,8 +41,10 @@ struct TerrainWindow
     std::array<TerrainRange, 16> pages{};
     bool pending{ false };
     bool anchored{ false };
+    int parentLevels{};
     std::bitset<16> pendingPages{};
 
+    int handoffLevel() const { return level - parentLevels; }
     auto address() const { return std::array{level, x, y}; }
     bool needsReplacement(const TerrainWindow&) const;
     std::bitset<16> reusePages(const TerrainWindow&);
@@ -72,6 +74,7 @@ struct TerrainView
     int materialLevel{ 0 };
     bool shadows{ false };
     float preferredDepth{};
+    const TerrainWindow* fallback{};
 
     float horizonAngle(float eyeDistance) const;
 };
@@ -133,6 +136,7 @@ private:
         std::array<int, 3> address{};
         int limit{ MaxLevel };
         float preferredDepth{};
+        float pixelSize{};
         Eigen::Vector3f eye{ Eigen::Vector3f::Zero() };
         bool prioritizePrevious{};
         std::vector<PreviousNode> previous{};

@@ -87,14 +87,18 @@ With local shadows enabled, at most 32 optional splits start blending per
 draw to limit extra shadow traces. Up to 32 merging quartets can also blend
 back to their parents if stitching and the remaining draw budget permit it.
 Larger levels use a rolling window with an observer-centered edge fade.
-A missing local level can fall back to a coarser one. Missing pages and
-the poles blend back to the base. If the atlas
+When the first rolling level has complete parent coverage that fits in one
+window, the renderer keeps that parent survey resident. The edge of the
+rolling window and missing fine pages blend into the parent instead of
+flattening distant relief. The parent uses a separate R8 texture rounded up
+to power-of-two tile dimensions (at most 16 MiB). Outside that coverage and
+at the poles, heights blend back to the base. If the detail atlas
 does not fit the device, only the base is used. The atlas uses 16 times the
 square of the tile width in bytes, in addition to the base and pending decodes.
 Overlapping windows reuse resident tiles. A replacement that needs multiple
 upload frames uses a temporary second atlas (up to 16 MiB extra).
 Two alternating views share one window, preferring the coarser level. A view
-outside that window sees base elevations, not an independent detail atlas.
+outside that window sees parent or base elevations, not an independent detail atlas.
 For local surveys, pad the area of interest and taper its outer heights to
 the background before downsampling the parent levels. Otherwise the change
 to an unrelated base elevation can look like a steep wall.

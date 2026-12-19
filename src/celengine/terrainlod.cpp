@@ -104,6 +104,23 @@ TerrainLOD::neighbor(const Node& node, int edge) const
     return index;
 }
 
+static bool
+insideFinePages(const TerrainWindow& window, int level, int x, int y)
+{
+    // The central quartet extends at least half a tile from the eye.
+    // Leave 1/8 tile for missing-neighbor blending on its outer edges.
+    if (level < window.level + 2 || !window.pages[5].valid() || !window.pages[6].valid() ||
+        !window.pages[9].valid() || !window.pages[10].valid())
+        return false;
+    int span = 1 << (level - window.level);
+    int columns = 2 << level;
+    int dx = (x - window.x * span + columns) % columns;
+    int dy = y - window.y * span;
+    float limit = 0.375f * span - 0.5f;
+    return std::abs(dx + 0.5f - (1.5f + window.offsetX) * span) <= limit &&
+           std::abs(dy + 0.5f - (1.5f + window.offsetY) * span) <= limit;
+}
+
 void
 TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
 {
@@ -119,6 +136,17 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
     if (!detail.valid())
         node.morph = 0;
     range.include(detail);
+    const auto localRange = range;
+    int maxLevel = detail.valid() ? view.detail.maxLevel : static_cast<int>(view.bounds.levels.size());
+    if (view.fallback)
+    {
+        auto coarse = view.fallback->range(node.level, node.x, node.y);
+        // The full envelope is needed for culling, but distant peaks must
+        // not drive flat fine pages past the parent sampling density.
+        range.include(coarse);
+        if (coarse.valid())
+            maxLevel = std::max(maxLevel, view.fallback->maxLevel);
+    }
     float scale = (view.high - view.low) / 255.0f;
     float low = view.low + scale * range.low;
     float high = view.low + scale * range.high;
@@ -156,13 +184,22 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
     // A wide patch can contain the eye in its bounding sphere even from
     // orbit. The radial gap is also a lower bound on viewing distance.
     float distance = std::max({1.0e-6f, eyeDistance - outer, (view.eye - center).norm() - radius});
+    if (view.fallback && localRange.high < range.high && insideFinePages(view.detail, node.level, node.x, node.y))
+    {
+        float localHigh = view.low + scale * localRange.high;
+        distance = std::max(distance, eyeDistance - (1.0f + std::max(localHigh, localHigh / view.minAxis)));
+    }
     float step = span / Grid;
     float curvature = outer * step * step * 0.25f;
     // Stop refining relief at the source sampling density. Below that scale
     // bilinear interpolation adds no new terrain detail.
-    int maxLevel = detail.valid() ? view.detail.maxLevel : static_cast<int>(view.bounds.levels.size());
     float relief = node.level < maxLevel
         ? (high - low) * 0.25f : 0.0f;
+    // Resolve the narrow page fade with at least 64 grid steps per fine tile,
+    // even if both the fine page and the base are flat.
+    if (view.fallback && node.level >= std::max(view.fallback->maxLevel, view.detail.level + 2) &&
+        node.level < maxLevel)
+        relief = (localRange.high - localRange.low) * scale * 0.25f;
     float error = std::max(curvature, relief) / (distance * view.pixelSize);
     // Flat patches still need to resolve material tiles, but wait for the
     // first height page before requesting imagery that may be occluded.
@@ -332,7 +369,7 @@ TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, 
         }
         // Balancing can still reject the layer. Preserve its candidates
         // only when the camera can use a partial layer instead.
-        if (view.preferredDepth > view.detail.level)
+        if (view.preferredDepth > view.detail.handoffLevel())
             savedQueue = candidates;
     }
     do
@@ -344,7 +381,7 @@ TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, 
             continue;
         if (nodes.size() + 4 > limit || !split(view, index) || nodes.size() > limit)
         {
-            if (layer >= 0 && view.preferredDepth > view.detail.level)
+            if (layer >= 0 && view.preferredDepth > view.detail.handoffLevel())
                 candidates.swap(savedQueue);
             if (nodes.size() == rollback)
                 return false;
@@ -412,7 +449,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     const bool retained = survey.address == view.detail.address();
     // First release unused capacity, then phase out the layer-first ordering
     // itself so distant patches do not all lose refinement on the same frame.
-    float transition = (view.preferredDepth - view.detail.level) / TransitionWidth;
+    float transition = (view.preferredDepth - view.detail.handoffLevel()) / TransitionWidth;
     const bool fixedSurvey = view.detail.anchored && view.detail.total.valid();
     const bool wholeLayers = fixedSurvey && transition < 2.0f;
     groupedBudget = transition > 1.0f && wholeLayers
@@ -425,11 +462,22 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     // A cut across the handoff or half a survey tile needs the new mesh
     // immediately, even when a lateral jump leaves zoom unchanged.
     const float halfTile = std::numbers::pi_v<float> * 0.5f / (1 << view.detail.level);
-    morphSurvey = retained && fixedSurvey &&
-                  (view.eye - survey.eye).squaredNorm() < halfTile * halfTile &&
-                  std::abs(view.preferredDepth - survey.preferredDepth) < 2.0f * TransitionWidth;
+    // The distance estimate can vanish at the highest elevation. Ignore a
+    // depth jump only within one finest patch, and never across a zoom cut.
+    const float handoff = view.detail.handoffLevel() + 2.0f * TransitionWidth;
+    const float patchSpan = std::numbers::pi_v<float> / (1 << view.detail.maxLevel);
+    const float movement2 = (view.eye - survey.eye).squaredNorm();
+    const bool steadyScale = std::max(view.pixelSize, survey.pixelSize) <
+                             std::numbers::sqrt2_v<float> * std::min(view.pixelSize, survey.pixelSize);
+    const bool continuousDepth = std::abs(view.preferredDepth - survey.preferredDepth) < 2.0f * TransitionWidth ||
+                                 (steadyScale && movement2 < patchSpan * patchSpan &&
+                                  std::min(view.preferredDepth, survey.preferredDepth) >= handoff);
+    const bool finerSurvey = survey.address[0] >= view.detail.handoffLevel() &&
+                             survey.address[0] < view.detail.level;
+    morphSurvey = (retained || finerSurvey) && fixedSurvey && continuousDepth && movement2 < halfTile * halfTile;
     survey.eye = view.eye;
     survey.preferredDepth = view.preferredDepth;
+    survey.pixelSize = view.pixelSize;
     survey.address = view.detail.address();
     auto& previous = survey.previous;
     nodes.push_back({0, 0, 0});
@@ -442,6 +490,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     evaluate(view, 0);
     evaluate(view, 1);
     bool budgetLimited = false;
+    std::size_t deferred = 0;
     std::size_t surveyBudget = MaxNodes;
     while (!queue.empty() || (surveyBudget > 0 && !surveyQueue.empty()))
     {
@@ -453,13 +502,25 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
                           (queue.empty() || surveyQueue.front().error >= queue.front().error);
         auto& candidates = takeSurvey ? surveyQueue : queue;
         // A balancing split may already have resolved the highest error.
-        int layer = nodes[candidates.front().index].children < 0 ? candidates.front().layer : -1;
+        const int index = candidates.front().index;
+        int layer = nodes[index].children < 0 ? candidates.front().layer : -1;
         const auto start = nodes.size();
         auto limit = takeSurvey ? std::min<std::size_t>(MaxNodes, start + surveyBudget) : MaxNodes;
+        // A higher-priority split waiting for a morph will need its quartet
+        // shortly. Don't lend those slots to new, short-lived refinements.
+        if (start < MaxNodes && start + deferred + 4 > MaxNodes && nodes[index].previousChildren < 0)
+        {
+            std::pop_heap(candidates.begin(), candidates.end());
+            candidates.pop_back();
+            budgetLimited = true;
+            continue;
+        }
         if (layer >= survey.limit)
             limit = MaxNodes * 7 / 8;
         if (refine(view, candidates, layer, limit))
         {
+            if (!wholeLayers && morphSurvey && nodes[index].children < 0)
+                deferred += 4;
             if (takeSurvey && surveyLevel < 0)
                 surveyBudget -= nodes.size() - start;
             // Keep the recovery margin until the rejected layer actually fits.
@@ -484,7 +545,9 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
         }
     }
     survey.prioritizePrevious = budgetLimited || nodes.size() == MaxNodes;
-    if (morphSurvey && view.shadows)
+    // Preserve complete wide layers without shadows. In adaptive views a
+    // budget-driven merge can move the silhouette even without shadow rays.
+    if (morphSurvey && (view.shadows || !wholeLayers))
         easeMerges(view);
     previous.clear();
     if (view.detail.total.valid() && (survey.prioritizePrevious || view.detail.anchored))
