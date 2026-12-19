@@ -1854,10 +1854,26 @@ OutPrimitive(GLint prim)
     }
 }
 
+std::string_view
+surfaceShaderVersion(const ShaderProperties& props)
+{
+    if (util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows())
+    {
+#ifdef GL_ES
+        if (gl::checkVersion(gl::GLES_3_1))
+            return "#version 310 es\n"sv;
+#else
+        if (gl::checkVersion(gl::GL_4_0))
+            return "#version 400\n"sv;
+#endif
+    }
+    return VersionHeader;
+}
+
 GLVertexShader
 buildVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
 {
-    std::string source(VersionHeader);
+    std::string source(surfaceShaderVersion(props));
     source += "// buildVertexShader\n";
     source += "/***************************************************\n";
     source += fmt::format(
@@ -2162,7 +2178,7 @@ buildFragmentShader(const ShaderProperties& props)
 {
     const bool emitLineAA = util::is_set(props.texUsage, TexUsage::LineAsTriangles);
 
-    std::string source(VersionHeader);
+    std::string source(surfaceShaderVersion(props));
     source += CommonHeader;
     if (props.applyCameraExposure)
         source += CameraExposureDefine;

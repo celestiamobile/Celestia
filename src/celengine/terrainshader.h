@@ -44,12 +44,35 @@ float baseHeight(vec2 uv, vec2 texel)
     return textureLod(heightMap, baseUV, 0.0).r;
 }
 
-float elevation(vec2 uv, vec2 texel)
+// Filtering R8 directly can round the interpolated height to a whole
+// elevation step. A moving shadow ray needs the fractional height.
+float shadowHeight(vec2 tile)
+{
+    vec2 cell = tile * heightTile.w - 0.5;
+    vec2 f = fract(cell);
+#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 310)
+    // Gather at the cell center so rounding cannot select a different footprint.
+    vec4 taps = textureGather(heightDetail, (floor(cell) + 1.0) / (4.0 * heightTile.w));
+    return mix(mix(taps.w, taps.z, f.x), mix(taps.x, taps.y, f.x), f.y);
+#else
+    ivec2 i = ivec2(floor(cell));
+    ivec2 mask = textureSize(heightDetail, 0) - 1;
+    float a = texelFetch(heightDetail, i & mask, 0).r;
+    float b = texelFetch(heightDetail, (i + ivec2(1, 0)) & mask, 0).r;
+    float c = texelFetch(heightDetail, (i + ivec2(0, 1)) & mask, 0).r;
+    float d = texelFetch(heightDetail, (i + ivec2(1, 1)) & mask, 0).r;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+#endif
+}
+
+float elevation(vec2 uv, vec2 texel, vec2 offsetUV, bool shadowRay)
 {
     if (heightTile.z > 0.0)
     {
-        vec2 coord = uv * vec2(2.0, 1.0) * heightTile.z;
-        vec2 p = coord - floor(heightTile.xy);
+        vec2 scale = vec2(2.0, 1.0) * heightTile.z;
+        vec2 coord = uv * scale;
+        vec2 delta = offsetUV * scale;
+        vec2 p = (coord - floor(heightTile.xy)) + delta;
         p.x = mod(p.x, 2.0 * heightTile.z);
         // Only rolling windows need an observer-centered fade. A fixed
         // survey already fades at missing pages through detailWeight.
@@ -57,18 +80,25 @@ float elevation(vec2 uv, vec2 texel)
         float edge = heightTile.z == 2.0 ? offset.y : max(offset.x, offset.y);
         // Longitudinal detail collapses to a point at the poles. Fade before
         // one entire tile projects to less than a grid cell in latitude.
-        float width = sin(terrainPi * clamp(uv.y, 0.0, 1.0)) * heightTile.w;
+        float width = sin(terrainPi * clamp(uv.y + offsetUV.y, 0.0, 1.0)) * heightTile.w;
         float weight = detailWeight(p) * smoothstep(1.0, 16.0, width);
         weight *= 1.0 - heightWindowFade * smoothstep(0.65, 1.0, edge);
         if (weight > 0.0)
         {
-            float value = textureLod(heightDetail, coord * 0.25, 0.0).r;
+            // Add the ray offset within the repeating atlas, not at planet scale.
+            float value = shadowRay ? shadowHeight(mod(coord, 4.0) + delta)
+                                    : textureLod(heightDetail, coord * 0.25, 0.0).r;
             if (weight < 1.0)
-                value = mix(baseHeight(uv, texel), value, weight);
+                value = mix(baseHeight(uv + offsetUV, texel), value, weight);
             return heightRange.x + heightRange.y * value;
         }
     }
-    return heightRange.x + heightRange.y * baseHeight(uv, texel);
+    return heightRange.x + heightRange.y * baseHeight(uv + offsetUV, texel);
+}
+
+float elevation(vec2 uv, vec2 texel)
+{
+    return elevation(uv, texel, vec2(0.0), false);
 }
 
 ivec2 terrainGrid()
@@ -215,7 +245,7 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
         vec2 sampleUV = uv + d * rate;
         if (d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
             break;
-        float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
+        float gap = slope + 0.5 * d + (h + bias - elevation(uv, texel, d * rate, true)) / d;
         clearance = min(clearance, filteredGap(gap, d, filterWidth));
         if (clearance <= -maxClearance)
             return -maxClearance;
@@ -239,7 +269,7 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
         vec2 sampleUV = uv + d * rate;
         if (i == 0 || d < spacing || d > limit || sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
             continue;
-        float gap = slope + 0.5 * d + (h + bias - elevation(sampleUV, texel)) / d;
+        float gap = slope + 0.5 * d + (h + bias - elevation(uv, texel, d * rate, true)) / d;
         clearance = min(clearance, filteredGap(gap, d, filterWidth));
     }
     return max(clearance, -maxClearance);
