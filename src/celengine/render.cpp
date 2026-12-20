@@ -3089,6 +3089,15 @@ void Renderer::renderPlanetAtmosphere(Body& body,
             cloudTex = m_textureManager->find(atmosphere->cloudTexture);
         if (atmosphere->cloudNormalMap != util::TextureHandle::Invalid)
             cloudNormalMap = m_textureManager->find(atmosphere->cloudNormalMap);
+        if (cloudTex != nullptr && atmosphere->cloudOpticalDepthScale > 0.0f && lit && !ri.isMesh &&
+            util::is_set(renderFlags, RenderFlags::ShowNightMaps) &&
+            util::is_set(rp.surface->appearanceFlags, Surface::Flags::ApplyNightMap))
+        {
+            ri.nightTex = m_textureManager->find(rp.surface->nightTexture);
+            if (usesCalibratedLighting())
+                ri.nightEmissiveScale = engine::detail::luminanceToSceneRadiance(
+                    rp.surface->nightLuminance, getLogicalPixelAngularWidth());
+        }
     }
     if (atmosphere->cloudSpeed != 0.0f)
         cloudTexOffset = static_cast<float>(-math::pfmod(now * atmosphere->cloudSpeed * 0.5 * std::numbers::inv_pi, 1.0));

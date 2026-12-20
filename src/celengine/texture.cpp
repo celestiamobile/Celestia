@@ -710,6 +710,7 @@ ImageTexture::ImageTexture(const Image& img,
     {
         mipmap = false;
     }
+    mipmapped = mipmap && expectedCount > 1;
 
     GLenum texAddress = GetGLTexAddressMode(addressMode);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texAddress);

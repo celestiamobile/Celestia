@@ -134,9 +134,11 @@ public:
     void setBorderColor(Color) override;
 
     unsigned int getName() const;
+    bool hasMipmaps() const { return mipmapped; }
 
 private:
     unsigned int glName;
+    bool mipmapped{ false };
 };
 
 template<typename F>
