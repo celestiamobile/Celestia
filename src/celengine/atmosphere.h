@@ -38,6 +38,7 @@ struct Atmosphere
     Eigen::Vector3f absorptionCoeff{ Eigen::Vector3f::Zero() };
 
     float cloudShadowDepth{ 0.0f };
+    float cloudOpticalDepthScale{ 0.0f };
 
     float refractivity{ 0.0f };
     float refractionScaleHeight{ 0.0f };

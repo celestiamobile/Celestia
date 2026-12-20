@@ -834,7 +834,7 @@ TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
     CHECK(config.renderDetails.output.presentAaSamples == 1);
 }
 
-TEST_CASE("SSC atmosphere refraction overrides preserve existing atmosphere data")
+TEST_CASE("SSC atmosphere refraction and cloud overrides preserve existing atmosphere data")
 {
     TemporaryDirectory directory;
     auto stars = directory.getPath("stars.stc");
@@ -861,6 +861,8 @@ TEST_CASE("SSC atmosphere refraction overrides preserve existing atmosphere data
 }
 Modify "Earth" "Sol" { Atmosphere { Refractivity 0.000277 RefractionScaleHeight 8 } }
 Modify "Earth" "Sol" { Atmosphere { Refractivity 0.001 RefractionScaleHeight -1 } }
+Modify "Earth" "Sol" { Atmosphere { CloudOpticalDepthScale 2.5 } }
+Modify "Earth" "Sol" { Atmosphere { CloudOpticalDepthScale -1 } }
 )";
         REQUIRE(out.good());
     }
@@ -878,6 +880,7 @@ Modify "Earth" "Sol" { Atmosphere { Refractivity 0.001 RefractionScaleHeight -1 
     REQUIRE(atmosphere != nullptr);
     CHECK(atmosphere->refractivity == doctest::Approx(.000277).scale(0));
     CHECK(atmosphere->refractionScaleHeight == 8);
+    CHECK(atmosphere->cloudOpticalDepthScale == 2.5f);
     CHECK(atmosphere->mieScaleHeight == 8.5f);
     CHECK(atmosphere->rayleighScaleHeight == 0);
     CHECK(atmosphere->height == 100);

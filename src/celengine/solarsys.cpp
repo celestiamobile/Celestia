@@ -735,6 +735,14 @@ void ReadClouds(Atmosphere& atmosphere,
         atmosphere.cloudHeight = *cloudHeight;
     if (auto cloudSpeed = atmosData.getNumber<float>("CloudSpeed"); cloudSpeed.has_value())
         atmosphere.cloudSpeed = math::degToRad(*cloudSpeed);
+    if (atmosData.getValue("CloudOpticalDepthScale") != nullptr)
+    {
+        auto scale = atmosData.getNumber<float>("CloudOpticalDepthScale");
+        if (scale && std::isfinite(*scale) && *scale >= 0.0f)
+            atmosphere.cloudOpticalDepthScale = *scale;
+        else
+            GetLogger()->error("CloudOpticalDepthScale must be a finite non-negative number.\n");
+    }
 
     if (auto cloudTexture = GetFilename(atmosData, "CloudMap"sv, "Invalid filename in CloudMap\n");
         cloudTexture.has_value())

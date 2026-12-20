@@ -40,6 +40,7 @@
 #include <celutil/logger.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "cloudshader.h"
 #include "eclipse.h"
 #include "glsupport.h"
 #include "lightenv.h"
@@ -594,7 +595,8 @@ bool
 needsNormalizedPosition(const ShaderProperties& props)
 {
     return props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows() ||
-           util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+           util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture) ||
+           (props.hasCloudShadows() && util::is_set(props.texUsage, TexUsage::CloudOpticalDepth));
 }
 
 
@@ -856,7 +858,11 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
 
     if (props.hasCloudShadowForLight(light))
     {
-        source += "shadow *= 1.0 - texture(cloudShadowTex, " + CloudShadowTexCoord(light) + ").a * 0.75;\n";
+        if (util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
+            source += "shadow *= cloudShadow(texture(cloudShadowTex, " + CloudShadowTexCoord(light) +
+                      ").a, position, " + LightProperty(light, "direction") + ");\n";
+        else
+            source += "shadow *= 1.0 - texture(cloudShadowTex, " + CloudShadowTexCoord(light) + ").a * 0.75;\n";
     }
 
     return source;
@@ -2049,8 +2055,7 @@ R"glsl(
     unsigned int nTexCoords = 0;
 
     // Output the texture coordinates. Use just a single texture coordinate if all textures are mapped
-    // identically. The texture offset is added for cloud maps; specular and night texture are not offset
-    // because cloud layers never have these textures.
+    // identically. Only the cloud layer moves; the night map stays fixed to the surface.
     if (props.hasTextureCoordTransform())
     {
         if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
@@ -2252,6 +2257,12 @@ buildFragmentShader(const ShaderProperties& props)
 
     if (props.effects == LightingEffects::CloudLighting)
         source += DeclareUniform("cloudHorizon", Shader_Float);
+    if (util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
+    {
+        source += celestia::engine::CloudOpticalDepth;
+        if (props.hasCloudShadows())
+            source += celestia::engine::CloudShadow;
+    }
 
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
         source += "centroid " + DeclareInput("normal", Shader_Vector3);
@@ -2588,6 +2599,9 @@ buildFragmentShader(const ShaderProperties& props)
         source += "fragColor = color * diff;\n";
     }
 
+    if (props.effects == LightingEffects::CloudLighting && util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
+        source += celestia::engine::CloudOpacity;
+
     if (util::is_set(props.texUsage, TexUsage::NightTexture))
     {
         if (useSeparateDiffuse && props.nLights > 0)
@@ -2598,7 +2612,9 @@ buildFragmentShader(const ShaderProperties& props)
         }
 
         source += NightTextureBlend();
-        if (props.effects == LightingEffects::SurfaceEmission)
+        if (props.effects == LightingEffects::CloudLighting)
+            source += celestia::engine::CloudNightGlow;
+        else if (props.effects == LightingEffects::SurfaceEmission)
             source += "fragColor.rgb += texture(nightTex, " + nightTexCoord + ".st).rgb * (totalLight * nightEmissiveScale);\n";
         else
             source += "fragColor += texture(nightTex, " + nightTexCoord + ".st) * totalLight;\n";
@@ -3950,7 +3966,7 @@ CelestiaGLProgram::initParameters()
     if (props.hasSpecular())
         shininess            = floatParam("shininess");
 
-    if (props.isViewDependent() || props.hasScattering())
+    if (props.isViewDependent() || props.hasScattering() || util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
         eyePosition          = vec3Param("eyePosition");
 
     opacity      = floatParam("opacity");
@@ -3968,6 +3984,8 @@ CelestiaGLProgram::initParameters()
 
     if (props.effects == LightingEffects::CloudLighting)
         cloudHorizon = floatParam("cloudHorizon");
+    if (util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
+        cloudOptics = vec4Param("cloudOptics");
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
         ShadowMatrix0       = mat4Param("ShadowMatrix0");

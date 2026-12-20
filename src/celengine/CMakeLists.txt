@@ -17,6 +17,7 @@ set(CELENGINE_SOURCES
   boundaries.h
   category.cpp
   category.h
+  cloudshader.h
   completion.cpp
   completion.h
   console.cpp

@@ -363,6 +363,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             if (cloudTex != nullptr && allowCloudShadows && atmosphere->cloudShadowDepth > 0.0f)
             {
                 shadprop.texUsage |= TexUsage::CloudShadowTexture;
+                if (atmosphere->cloudOpticalDepthScale > 0.0f)
+                    shadprop.texUsage |= TexUsage::CloudOpticalDepth;
                 textures.push_back(cloudTex);
                 glActiveTexture(GL_TEXTURE0 + textures.size());
                 cloudTex->bind();
@@ -418,6 +420,9 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         {
             prog->shadowTextureOffset = cloudTexOffset;
             prog->cloudHeight = 1.0f + atmosphere->cloudHeight / radius;
+            if (atmosphere->cloudOpticalDepthScale > 0.0f)
+                prog->cloudOptics = Eigen::Vector4f(atmosphere->cloudOpticalDepthScale, atmosphere->cloudShadowDepth,
+                                                    radius / (radius + std::max(atmosphere->cloudHeight, 0.0f)), 0);
         }
 
         if (shadprop.hasScattering())
@@ -635,6 +640,17 @@ void renderClouds_GLSL(const RenderInfo& ri,
             shadprop.texUsage |= TexUsage::CompressedNormalTexture;
     }
 
+    if (atmosphere != nullptr && atmosphere->cloudOpticalDepthScale > 0.0f)
+    {
+        shadprop.texUsage |= TexUsage::CloudOpticalDepth;
+        // The blur needs a continuous mip chain across the entire ground map.
+        if (auto* night = dynamic_cast<ImageTexture*>(ri.nightTex); night && night->hasMipmaps())
+        {
+            shadprop.texUsage |= TexUsage::NightTexture;
+            textures.push_back(night);
+        }
+    }
+
     // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
     // ... but don't show atmospheres when there are no light sources.
     // High clouds still receive filtered sunlight, but the shell must survive normalization.
@@ -679,6 +695,13 @@ void renderClouds_GLSL(const RenderInfo& ri,
 
     if (atmosphere != nullptr)
     {
+        if (atmosphere->cloudOpticalDepthScale > 0.0f)
+        {
+            prog->cloudOptics = Eigen::Vector4f(atmosphere->cloudOpticalDepthScale,
+                                                useAtmosphericLighting ? 1.0f : cloudPlanetRadius,
+                                                std::max(atmosphere->cloudHeight, 0.0f) / radius,
+                                                ri.nightEmissiveScale);
+        }
         const float solidRadius = useAtmosphericLighting ? cloudPlanetRadius * ri.terrainInnerRadius : cloudPlanetRadius;
         prog->cloudHorizon = solidRadius >= 1.0f
             ? 0.0f

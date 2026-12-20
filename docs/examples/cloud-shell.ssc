@@ -1,0 +1,15 @@
+# Experimental lit cloud shell. Uses the existing cloud and night maps.
+# Scale multiplies optical depth inferred from cloud alpha, not alpha itself.
+# The slant path is capped at 20 times the vertical path near the horizon.
+# With night maps enabled, light from the surface is blurred according to
+# CloudHeight. Use a single, mipmapped night texture for this approximation;
+# tiled or mipless night maps show through clouds but do not illuminate them.
+Modify "Earth" "Sol"
+{
+    Atmosphere
+    {
+        # 0 (default): original alpha blending. 1: preserve nadir opacity.
+        # Higher values increase optical depth, including for cloud shadows.
+        CloudOpticalDepthScale 2
+    }
+}
