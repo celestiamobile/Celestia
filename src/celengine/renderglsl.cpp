@@ -245,7 +245,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (ri.terrain)
     {
         shadprop.texUsage |= TexUsage::Terrain;
-        if (shadprop.nLights > 0 && ls.lights[0].castsShadows && ri.terrain->castsShadows())
+        if (util::is_set(renderer->getAdditionalRenderFlags(), AdditionalRenderFlags::ShowTerrainShadows) &&
+            shadprop.nLights > 0 && ls.lights[0].castsShadows)
             shadprop.setSelfShadowForLight(0, true);
     }
     if (ri.baseTex != nullptr)

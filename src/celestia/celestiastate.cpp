@@ -185,6 +185,7 @@ public:
     auto ts() const { return getField(m_ts, Field::ts); }
     auto nrf() const { return getField(m_nrf, Field::nrf); }
     auto rf() const { return getField(m_rf, Field::rf); }
+    auto arf() const { return getField(m_arf, Field::arf); }
     auto lm() const { return getField(m_lm, Field::lm); }
     auto tsrc() const { return getField(m_tsrc, Field::tsrc); }
     auto ver() const { return getField(m_ver, Field::ver); }
@@ -200,7 +201,7 @@ private:
         ow, ox, oy, oz,
         select, track,
         fov, ts,
-        nrf, rf, lm,
+        nrf, rf, arf, lm,
         tsrc, ver,
         p, ltd,
         _Max,
@@ -243,6 +244,7 @@ private:
     float m_ts{ 0.0f };
     std::uint64_t m_nrf{ 0 };
     std::uint64_t m_rf{ 0 };
+    std::uint32_t m_arf{ 0 };
     std::uint32_t m_lm{ 0 };
     int m_tsrc{ 0 };
     int m_ver{ 0 };
@@ -334,6 +336,7 @@ struct QueryFields::Parsers
         FieldParser { "ts"sv, Field::ts, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_ts); } },
         FieldParser { "nrf"sv, Field::nrf, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_nrf); } },
         FieldParser { "rf"sv, Field::rf, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_rf); } },
+        FieldParser { "arf"sv, Field::arf, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_arf); } },
         FieldParser { "lm"sv, Field::lm, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_lm); } },
         FieldParser { "tsrc"sv, Field::tsrc, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_tsrc); } },
         FieldParser { "ver"sv, Field::ver, [](QueryFields& q, std::string_view k, std::string_view v) { return parseNumber(q, k, v, q.m_ver); } },
@@ -594,6 +597,8 @@ CelestiaState::Parser::parseQuery(std::string_view urlStr) const
 
     if (!applyRenderFlags(queryFields))
         return std::nullopt;
+    if (auto flags = queryFields.arf())
+        m_state.m_additionalRenderFlags = static_cast<AdditionalRenderFlags>(*flags);
 
     if (auto x = queryFields.x(), y = queryFields.y(), z = queryFields.z(); x && y && z)
     {
@@ -743,6 +748,7 @@ CelestiaState::capture(CelestiaCore& appCore)
     state.m_pauseState = sim->getPauseState();
     state.m_lightTimeDelay = appCore.getLightDelayActive();
     state.m_renderFlags = renderer->getRenderFlags();
+    state.m_additionalRenderFlags = renderer->getAdditionalRenderFlags();
     state.m_labelMode = renderer->getLabelMode();
 
     return state;
@@ -809,6 +815,9 @@ CelestiaState::createURL(UrlTimeSource timeSource) const
                    static_cast<int>(timeSource),
                    UrlVersion);
 
+    if (m_additionalRenderFlags && *m_additionalRenderFlags != AdditionalRenderFlags::ShowNothing)
+        fmt::format_to(std::back_inserter(urlStr), "&arf={}", static_cast<std::uint32_t>(*m_additionalRenderFlags));
+
     return urlStr;
 }
 
@@ -838,6 +847,8 @@ CelestiaState::apply() const
     sim.setSelection(m_selectedBody);
     sim.setTrackedObject(m_trackedBody);
     renderer.setRenderFlags(m_renderFlags);
+    if (m_additionalRenderFlags)
+        renderer.setAdditionalRenderFlags(*m_additionalRenderFlags);
     renderer.setLabelMode(m_labelMode);
 
     class TimeVisitor

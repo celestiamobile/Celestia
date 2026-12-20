@@ -119,6 +119,17 @@ enum class RenderFlags : std::uint64_t
 
 ENUM_CLASS_BITWISE_OPS(RenderFlags);
 
+// Stored separately so upstream render flags retain their cel:// bit assignments.
+enum class AdditionalRenderFlags : std::uint32_t
+{
+    ShowNothing            = 0,
+    ShowTerrain            = 0x01,
+    ShowTerrainShadows     = 0x02,
+    ShowVolumetricGalaxies = 0x04,
+};
+
+ENUM_CLASS_BITWISE_OPS(AdditionalRenderFlags);
+
 enum class StarStyle : int
 {
     FuzzyPointStars      = 0,

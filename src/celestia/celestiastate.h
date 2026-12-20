@@ -89,6 +89,7 @@ private:
 
     RenderLabels                    m_labelMode             { RenderLabels::NoLabels };
     RenderFlags                     m_renderFlags           { RenderFlags::ShowNothing };
+    std::optional<AdditionalRenderFlags> m_additionalRenderFlags;
 
     CelestiaCore& m_appCore;
 };

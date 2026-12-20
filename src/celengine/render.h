@@ -191,6 +191,8 @@ class Renderer
 
     RenderFlags getRenderFlags() const;
     void setRenderFlags(RenderFlags);
+    AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
+    void setAdditionalRenderFlags(AdditionalRenderFlags);
     RenderLabels getLabelMode() const;
     void setLabelMode(RenderLabels);
     std::shared_ptr<celestia::engine::ProjectionMode> getProjectionMode() const;
@@ -399,8 +401,8 @@ class Renderer
     int   getAutoExposureMeteringRate() const;
     void  setVolumetricGalaxies(bool enabled);
     void  preloadGalaxy(const Galaxy&, celestia::engine::ResourceSystem&);
-    bool  getVolumetricGalaxies() const { return volumetricGalaxies; }
-    bool  usesVolumetricGalaxies() const { return volumetricGalaxies; }
+    bool  getVolumetricGalaxies() const { return celestia::util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowVolumetricGalaxies); }
+    bool  usesVolumetricGalaxies() const { return getVolumetricGalaxies(); }
     float getEffectiveCameraExposure() const;
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);
@@ -847,6 +849,7 @@ class Renderer
     bool rtl{ false };
     bool showSelectionPointer{ true };
     RenderFlags renderFlags{ RenderFlags::DefaultRenderFlags };
+    AdditionalRenderFlags additionalRenderFlags{ AdditionalRenderFlags::ShowNothing };
     BodyClassification bodyVisibilityMask{ ~BodyClassification::EmptyMask };
     BodyClassification orbitMask{ BodyClassification::Planet | BodyClassification::Moon | BodyClassification::Stellar };
     float ambientLightLevel{ 0.0f };
@@ -870,7 +873,6 @@ class Renderer
     float autoExposureCompensation{ 0.0f };
     int autoExposureMeteringRate{ 15 };
     ExposureMode exposureMode{ ExposureMode::Legacy };
-    bool volumetricGalaxies{ true };
     float toneMappingExposure{ 1.0f };
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };
     float bloomStrength{ 0.0f };

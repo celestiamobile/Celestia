@@ -1,6 +1,8 @@
 # Height maps for ellipsoids
 
-An SSC surface can displace the reference ellipsoid radially. For example:
+**Terrain** is off by default. Enable it with
+`celestia:setrenderflags({ terrain = true })` in CELX to displace the
+reference ellipsoid using an SSC surface's height map. For example:
 
 ```text
 Modify "Earth" "Sol"
@@ -21,13 +23,23 @@ visible terraces as the light moves.
 `HeightMap ""` removes displacement. An existing normal map still supplies
 lighting normals; without one, the renderer estimates slopes from the heights.
 
-`HeightMapShadows true` enables experimental local shadows from the first
-light. This samples nearby heights at vertices, not on every fragment. It
-is off by default. Each shadow ray takes up to 64 height samples plus 6
+**Terrain Shadows** is a separate global setting, off by default. It only
+takes effect when Terrain is enabled. Turn it on with
+`celestia:setrenderflags({ terrainshadows = true })` in CELX. The renderer
+ignores `HeightMapShadows` in SSC files.
+
+These experimental local shadows use the first light and sample nearby
+heights at vertices, not on every fragment. Each shadow ray takes up to 64 height samples plus 6
 refinement samples. Each filtered height uses one texture gather or four
 texel fetches per map; transition regions can sample both maps. Distant
 occluders, sparse detail and polar regions may not cast accurate shadows.
 Shadows baked into aerial imagery are not removed.
+
+`cel://` URLs store these settings separately from `rf` and `nrf` in the
+optional `arf` bitmask: Terrain (1), Terrain Shadows (2), Volumetric Galaxies
+(4). For example, `arf=3` enables terrain and its shadows. Celestia omits
+`arf` when all three settings are off. Opening a URL without `arf` preserves
+the current settings; an explicit `arf=0` turns all three off.
 
 `GroundAlbedoMap "ground.ctx"` optionally estimates light reflected onto
 slopes by nearby terrain. Use a low-resolution equirectangular image or
