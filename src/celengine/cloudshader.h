@@ -94,9 +94,10 @@ float cloudUpLight = 0.0;
     vec2 uvRate = vec2(dot(ray, east) * 0.5 / latitudeRadius, dot(ray, south)) / 3.14159265;
     float angle = 6.28318531 * texCoordOffset;
     mat2 drift = mat2(cos(angle), -sin(angle), sin(angle), cos(angle));
-    float pixelSpan = max(length(dFdx(N)), length(dFdy(N))) / depth;
-    float detail = 1.0 - smoothstep(0.4, 1.5, pixelSpan);
-    float erosion = 1.0 - smoothstep(0.08, 0.35, pixelSpan);
+    // Grazing rays can skip entire noise cells even when pixels are small.
+    float sampleSpan = max(stride, max(length(dFdx(N)), length(dFdy(N)))) / depth;
+    float detail = 1.0 - smoothstep(0.4, 1.5, sampleSpan);
+    float erosion = 1.0 - smoothstep(0.2, 0.4, sampleSpan);
     float sunMu = max(dot(N, light_direction[0]), 0.0);
     vec3 sun = light_direction[0];
     sun.xz = drift * sun.xz;
@@ -104,7 +105,7 @@ float cloudUpLight = 0.0;
     float lighting = 0.0;
     for (int i = 0; i < 16; ++i)
     {
-        if (float(i) >= steps || transmittance < 0.01)
+        if (float(i) >= steps)
             break;
         float ds = stride * min(1.0, steps - float(i));
         float t = float(i) * stride + 0.5 * ds;
@@ -148,6 +149,12 @@ float cloudUpLight = 0.0;
         lighting += absorbed * (0.48 + 0.72 * direct);
         cloudUpLight += absorbed * exp(-tau * (1.0 - above));
         transmittance -= absorbed;
+        // Even a small residual can saturate the HDR solar disc behind a cloud.
+        if (transmittance < 1e-6)
+        {
+            transmittance = 0.0;
+            break;
+        }
     }
     float cloudAlpha = 1.0 - transmittance;
     fragColor.rgb *= lighting / max(cloudAlpha, 1e-5);
