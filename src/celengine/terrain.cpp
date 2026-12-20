@@ -36,14 +36,12 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
             const std::filesystem::path& path, const std::optional<std::filesystem::path>& map,
             const std::optional<std::filesystem::path>& groundMap)
 {
-    auto shadows = data.getBoolean("HeightMapShadows");
-    if (!map && !shadows && !groundMap && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
+    if (!map && !groundMap && !data.getValue("HeightMapMinElevation") && !data.getValue("HeightMapMaxElevation"))
         return;
     if (map && map->empty())
     {
         surface.heightTexture = util::TextureHandle::Invalid;
         surface.heightMinElevation = surface.heightMaxElevation = 0.0f;
-        surface.heightMapShadows = false;
         surface.groundAlbedoTexture = util::TextureHandle::Invalid;
         return;
     }
@@ -68,7 +66,6 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
     surface.heightTexture = handle;
     surface.heightMinElevation = *low;
     surface.heightMaxElevation = *high;
-    surface.heightMapShadows = shadows.value_or(surface.heightMapShadows);
     if (map || (groundMap && groundMap->empty()))
         surface.groundAlbedoTexture = util::TextureHandle::Invalid;
     if (groundMap && !groundMap->empty())

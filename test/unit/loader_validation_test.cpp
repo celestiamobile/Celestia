@@ -37,6 +37,7 @@
 #include <celimage/imageformats.h>
 #include <celmath/frustum.h>
 #include <celestia/celestiacore.h>
+#include <celestia/celestiastate.h>
 #include <celestia/configfile.h>
 #include <celestia/progressnotifier.h>
 #ifdef CELX
@@ -179,7 +180,7 @@ TEST_CASE("Virtual texture loader rejects unsafe dimensions")
     CHECK(texture == nullptr);
 }
 
-TEST_CASE("Terrain updates preserve valid height, shadow and ground albedo settings")
+TEST_CASE("Terrain updates preserve valid height and ground albedo settings")
 {
     using namespace celestia;
     TemporaryDirectory directory;
@@ -216,23 +217,14 @@ TEST_CASE("Terrain updates preserve valid height, shadow and ground albedo setti
     CHECK(replaced.heightTexture != surface.heightTexture);
     CHECK(replaced.groundAlbedoTexture == util::TextureHandle::Invalid);
 
-    util::AssociativeArray update;
-    update.addValue("HeightMapShadows", util::Value(true));
-    engine::readTerrain(surface, update, paths, {}, std::nullopt);
-    REQUIRE(surface.heightMapShadows);
-    CHECK(surface.groundAlbedoTexture == ground);
-
     util::AssociativeArray invalid;
-    invalid.addValue("HeightMapShadows", util::Value(false));
     invalid.addValue("HeightMapMinElevation", util::Value(3.0));
     engine::readTerrain(surface, invalid, paths, root, std::nullopt, "");
     CHECK(surface.heightMinElevation == 0.0f);
-    CHECK(surface.heightMapShadows);
     CHECK(surface.groundAlbedoTexture == ground);
 
     engine::readTerrain(surface, {}, paths, {}, std::filesystem::path{});
     CHECK(surface.heightTexture == util::TextureHandle::Invalid);
-    CHECK_FALSE(surface.heightMapShadows);
     CHECK(surface.groundAlbedoTexture == util::TextureHandle::Invalid);
 }
 
@@ -755,6 +747,40 @@ TEST_CASE("Exposure shortcuts adjust the active mode without changing the other 
     CHECK(renderer->getCameraExposure() == doctest::Approx(4.0f));
 }
 
+TEST_CASE("Cel URLs store additional render flags independently of upstream flags")
+{
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("url-flags.cfg");
+    std::ofstream(path) << "Configuration {}";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(path));
+    core.getSimulation()->setTime(2451545.0);
+    auto* renderer = core.getRenderer();
+    constexpr auto local = AdditionalRenderFlags::ShowTerrain | AdditionalRenderFlags::ShowTerrainShadows |
+                           AdditionalRenderFlags::ShowVolumetricGalaxies;
+    constexpr auto shared = RenderFlags::ShowGalaxies | RenderFlags::ShowPlanetRings;
+    renderer->setRenderFlags(shared);
+    const auto url = celestia::CelestiaState::capture(core).createURL();
+    REQUIRE(url.find("arf=") == std::string::npos);
+    renderer->setAdditionalRenderFlags(local);
+    CHECK(celestia::CelestiaState::capture(core).createURL() == url + "&arf=7");
+
+    auto apply = [&](const std::string& link)
+    {
+        auto state = celestia::CelestiaState::parseURL(core, link);
+        REQUIRE(state.has_value());
+        renderer->setRenderFlags(RenderFlags::ShowStars);
+        state->apply();
+        CHECK(renderer->getRenderFlags() == shared);
+    };
+    apply(url);
+    CHECK(renderer->getAdditionalRenderFlags() == local);
+    apply(url + "&arf=0");
+    CHECK(renderer->getAdditionalRenderFlags() == AdditionalRenderFlags::ShowNothing);
+    apply(url + "&arf=5");
+    CHECK(renderer->getAdditionalRenderFlags() == (AdditionalRenderFlags::ShowTerrain | AdditionalRenderFlags::ShowVolumetricGalaxies));
+}
+
 TEST_CASE("Galaxy light gain shortcuts only affect Legacy exposure")
 {
     TemporaryDirectory directory;
@@ -763,7 +789,14 @@ TEST_CASE("Galaxy light gain shortcuts only affect Legacy exposure")
     CelestiaCore core;
     REQUIRE(core.initSimulation(path));
     auto* renderer = core.getRenderer();
+    const auto flags = renderer->getRenderFlags();
+    CHECK_FALSE(renderer->usesVolumetricGalaxies());
     renderer->setVolumetricGalaxies(true);
+    CHECK(renderer->getRenderFlags() == flags);
+    CHECK(renderer->getAdditionalRenderFlags() == AdditionalRenderFlags::ShowVolumetricGalaxies);
+    renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowNothing);
+    CHECK_FALSE(renderer->usesVolumetricGalaxies());
+    renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowVolumetricGalaxies);
     const float original = Galaxy::getLightGain();
     Galaxy::setLightGain(0.5f);
     for (auto mode : { ExposureMode::Manual, ExposureMode::Auto, ExposureMode::Legacy })

@@ -124,7 +124,6 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     renderer->displayFrame = system.firstViewFrame();
     renderer->previousFrame = system.previousViewFrame();
     renderer->heightMap = map;
-    renderer->shadows = surface.heightMapShadows;
     renderer->eye = position;
     renderer->axes = scale / radius;
     renderer->pixelSize = pixel;

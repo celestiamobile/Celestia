@@ -671,6 +671,14 @@ void Renderer::setRenderFlags(RenderFlags _renderFlags)
     markSettingsChanged();
 }
 
+void Renderer::setAdditionalRenderFlags(AdditionalRenderFlags flags)
+{
+    if (additionalRenderFlags == flags)
+        return;
+    additionalRenderFlags = flags;
+    markSettingsChanged();
+}
+
 RenderLabels Renderer::getLabelMode() const
 {
     return labelMode;
@@ -2973,7 +2981,8 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     LightingState& ls = *lsOpt;
 
     ri.isMesh = rp.geometry != engine::GeometryHandle::Invalid;
-    ri.terrainScattering = !ri.isMesh && rp.surface->heightTexture != util::TextureHandle::Invalid;
+    ri.terrainScattering = util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+                           !ri.isMesh && rp.surface->heightTexture != util::TextureHandle::Invalid;
     ri.sunDir_eye = Vector3f::UnitY();
     ri.sunDir_obj = Vector3f::UnitY();
     ri.sunColor = Color::Black;
@@ -3025,7 +3034,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
 
-    if (insidePlanet && rp.surface->heightTexture != util::TextureHandle::Invalid)
+    if (insidePlanet && ri.terrainScattering)
     {
         float inner = engine::terrainInnerRadius(*rp.surface, scaleFactors);
         insidePlanet = (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < inner * inner;
@@ -3476,7 +3485,8 @@ void Renderer::renderPlanet(Body& body,
         Quaterniond q;
         setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
                             rp, lights, q);
-        if (rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
+        if (util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+            rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
         {
             // Rotate before narrowing to float. At ground level, rounding a
             // planet-sized translation first moves the camera as the body spins.
@@ -5471,8 +5481,9 @@ void Renderer::preloadGalaxy(const Galaxy& galaxy, engine::ResourceSystem& syste
 
 void Renderer::setVolumetricGalaxies(bool enabled)
 {
-    volumetricGalaxies = enabled;
-    markSettingsChanged();
+    auto flags = additionalRenderFlags;
+    util::set_or_unset(flags, AdditionalRenderFlags::ShowVolumetricGalaxies, enabled);
+    setAdditionalRenderFlags(flags);
 }
 
 float Renderer::getEffectiveCameraExposure() const
@@ -6270,7 +6281,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
         case RenderListEntry::RenderableBody:
             radius = std::max(ri.body->getRestBoundingRadius(), ri.radius);
             convex = ri.body->isEllipsoid();
-            if (convex)
+            if (convex && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain))
                 terrain = engine::terrainSurface(*ri.body, displayedSurface);
             if (terrain)
                 radius += std::max(0.0f, terrain->heightMaxElevation);

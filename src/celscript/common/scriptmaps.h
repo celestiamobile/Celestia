@@ -34,6 +34,7 @@ struct ScriptMaps
     ScriptMaps& operator=(ScriptMaps&&) = delete;
 
     ScriptMap<RenderFlags>        RenderFlagMap;
+    ScriptMap<AdditionalRenderFlags> AdditionalRenderFlagMap;
     ScriptMap<RenderLabels>       LabelFlagMap;
     ScriptMap<std::uint64_t>      LocationFlagMap;
     ScriptMap<BodyClassification> BodyTypeMap;

@@ -246,6 +246,8 @@ static int celestia_show(lua_State* l)
 
     int argc = lua_gettop(l);
     RenderFlags flags = RenderFlags::ShowNothing;
+    AdditionalRenderFlags additional = AdditionalRenderFlags::ShowNothing;
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     const auto &RenderFlagMap = appCore->scriptMaps().RenderFlagMap;
     for (int i = 2; i <= argc; i++)
     {
@@ -254,10 +256,13 @@ static int celestia_show(lua_State* l)
             appCore->setLightDelayActive(true);
         else if (auto it = RenderFlagMap.find(renderFlag); it != RenderFlagMap.end())
             flags |= it->second;
+        else if (auto extra = additionalMap.find(renderFlag); extra != additionalMap.end())
+            additional |= extra->second;
     }
 
     Renderer* r = appCore->getRenderer();
     r->setRenderFlags(r->getRenderFlags() | flags);
+    r->setAdditionalRenderFlags(r->getAdditionalRenderFlags() | additional);
 
     return 0;
 }
@@ -269,6 +274,8 @@ static int celestia_hide(lua_State* l)
 
     int argc = lua_gettop(l);
     RenderFlags flags = RenderFlags::ShowNothing;
+    AdditionalRenderFlags additional = AdditionalRenderFlags::ShowNothing;
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     const auto &RenderFlagMap = appCore->scriptMaps().RenderFlagMap;
     for (int i = 2; i <= argc; i++)
     {
@@ -277,10 +284,13 @@ static int celestia_hide(lua_State* l)
             appCore->setLightDelayActive(false);
         else if (auto it = RenderFlagMap.find(renderFlag); it != RenderFlagMap.end())
             flags |= it->second;
+        else if (auto extra = additionalMap.find(renderFlag); extra != additionalMap.end())
+            additional |= extra->second;
     }
 
     Renderer* r = appCore->getRenderer();
     r->setRenderFlags(r->getRenderFlags() & ~flags);
+    r->setAdditionalRenderFlags(r->getAdditionalRenderFlags() & ~additional);
 
     return 0;
 }
@@ -296,6 +306,8 @@ static int celestia_setrenderflags(lua_State* l)
     }
 
     RenderFlags renderFlags = appCore->getRenderer()->getRenderFlags();
+    auto additional = appCore->getRenderer()->getAdditionalRenderFlags();
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     lua_pushnil(l);
     const auto& renderFlagMap = appCore->scriptMaps().RenderFlagMap;
     while (lua_next(l, -2) != 0)
@@ -333,6 +345,10 @@ static int celestia_setrenderflags(lua_State* l)
             else
                 renderFlags &= ~(it->second);
         }
+        else if (auto extra = additionalMap.find(key); extra != additionalMap.end())
+        {
+            util::set_or_unset(additional, extra->second, value);
+        }
         else
         {
             GetLogger()->warn("Unknown key: {}\n", key);
@@ -340,6 +356,7 @@ static int celestia_setrenderflags(lua_State* l)
         lua_pop(l,1);
     }
     appCore->getRenderer()->setRenderFlags(renderFlags);
+    appCore->getRenderer()->setAdditionalRenderFlags(additional);
 
     return 0;
 }
@@ -355,6 +372,13 @@ static int celestia_getrenderflags(lua_State* l)
         lua_pushlstring(l, rfm.first.data(), rfm.first.size());
         lua_pushboolean(l, util::is_set(renderFlags, rfm.second));
         lua_settable(l,-3);
+    }
+    const auto additional = appCore->getRenderer()->getAdditionalRenderFlags();
+    for (const auto& [name, flag] : appCore->scriptMaps().AdditionalRenderFlagMap)
+    {
+        lua_pushlstring(l, name.data(), name.size());
+        lua_pushboolean(l, util::is_set(additional, flag));
+        lua_settable(l, -3);
     }
     lua_pushstring(l, "lightdelay");
     lua_pushboolean(l, appCore->getLightDelayActive());

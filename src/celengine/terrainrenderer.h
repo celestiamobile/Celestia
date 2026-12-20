@@ -49,7 +49,6 @@ public:
                                     const Eigen::Vector3f& eye, int viewportSpan);
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex = std::dynamic_extent);
-    bool castsShadows() const { return shadows; }
     Texture* groundAlbedo(TextureManager&) const;
 
 private:
@@ -65,7 +64,6 @@ private:
     const Observer* historyObserver{ nullptr };
     const Surface* historySurface{ nullptr };
     std::uint64_t displayFrame{}, previousFrame{};
-    bool shadows{ false };
     Eigen::Vector3f eye, axes;
     int viewportSpan{};
     float low{}, high{}, pixelSize{}, pixWidth{};
