@@ -339,34 +339,14 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             if (atmosphere->cloudTexture != util::TextureHandle::Invalid)
                 cloudTex = renderer->getTextureManager()->find(atmosphere->cloudTexture);
 
-            // The current implementation of cloud shadows is not compatible
-            // with virtual or split textures.
-            // The terrain-only ground map has its own transform and does not affect cloud coordinates.
-            const auto surfaceEnd = textures.cbegin() + std::min(groundIndex, textures.size());
-            bool allowCloudShadows = std::none_of(textures.cbegin(), surfaceEnd,
-                                                  [](const Texture* tex) { return tex != nullptr &&
-                                                                                  (tex->getLODCount() > 1 ||
-                                                                                   tex->getUTileCount(0) > 1 ||
-                                                                                   tex->getVTileCount(0) > 1); });
-
-            // Split cloud shadows can't cast shadows
-            if (cloudTex != nullptr)
-            {
-                if (cloudTex->getLODCount() > 1 ||
-                    cloudTex->getUTileCount(0) > 1 ||
-                    cloudTex->getVTileCount(0) > 1)
-                {
-                    allowCloudShadows = false;
-                }
-            }
-
-            if (cloudTex != nullptr && allowCloudShadows && atmosphere->cloudShadowDepth > 0.0f)
+            // Surface tiles have independent transforms. Only the cloud map must
+            // be continuous because cloud drift can cross tile boundaries.
+            if (cloudTex != nullptr && atmosphere->cloudShadowDepth > 0.0f &&
+                cloudTex->getLODCount() == 1 &&
+                cloudTex->getUTileCount(0) == 1 && cloudTex->getVTileCount(0) == 1)
             {
                 shadprop.texUsage |= TexUsage::CloudShadowTexture;
                 textures.push_back(cloudTex);
-                glActiveTexture(GL_TEXTURE0 + textures.size());
-                cloudTex->bind();
-                glActiveTexture(GL_TEXTURE0);
 
                 for (unsigned int lightIndex = 0; lightIndex < shadprop.nLights; lightIndex++)
                 {
@@ -375,7 +355,6 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                         shadprop.setCloudShadowForLight(lightIndex, true);
                     }
                 }
-
             }
         }
     }
