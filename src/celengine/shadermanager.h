@@ -121,6 +121,7 @@ enum class TexUsage : std::uint32_t
     GroundAlbedoTexture     = 0x2000000,
     TerrainScattering       = 0x4000000,
     CloudOpticalDepth       = 0x8000000,
+    CloudVolume             = 0x10000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -355,6 +356,7 @@ public:
     FloatShaderParameter shadowTextureOffset;
     FloatShaderParameter cloudHorizon;
     Vec4ShaderParameter cloudOptics;
+    FloatShaderParameter cloudThickness;
 
     std::array<Vec4ShaderParameter, 7> texCoordTransforms;
     Vec2ShaderParameter heightRange;

@@ -622,6 +622,10 @@ void renderClouds_GLSL(const RenderInfo& ri,
     if (atmosphere != nullptr && atmosphere->cloudOpticalDepthScale > 0.0f)
     {
         shadprop.texUsage |= TexUsage::CloudOpticalDepth;
+        // Offset samples cannot cross virtual texture tiles.
+        if (shadprop.nLights > 0 && atmosphere->cloudThickness > 0.0f &&
+            atmosphere->cloudHeight > 0.0f && dynamic_cast<ImageTexture*>(cloudTex) != nullptr)
+            shadprop.texUsage |= TexUsage::CloudVolume;
         // The blur needs a continuous mip chain across the entire ground map.
         if (auto* night = dynamic_cast<ImageTexture*>(ri.nightTex); night && night->hasMipmaps())
         {
@@ -680,6 +684,8 @@ void renderClouds_GLSL(const RenderInfo& ri,
                                                 useAtmosphericLighting ? 1.0f : cloudPlanetRadius,
                                                 std::max(atmosphere->cloudHeight, 0.0f) / radius,
                                                 ri.nightEmissiveScale);
+            if (util::is_set(shadprop.texUsage, TexUsage::CloudVolume))
+                prog->cloudThickness = std::min(atmosphere->cloudThickness, atmosphere->cloudHeight) / cloudRadius;
         }
         const float solidRadius = useAtmosphericLighting ? cloudPlanetRadius * ri.terrainInnerRadius : cloudPlanetRadius;
         prog->cloudHorizon = solidRadius >= 1.0f

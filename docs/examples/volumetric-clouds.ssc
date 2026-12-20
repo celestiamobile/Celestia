@@ -1,0 +1,13 @@
+# Experimental cloud volume. CloudHeight is the top altitude;
+# CloudThickness extends downward in km, at most to the surface.
+# Requires positive CloudOpticalDepthScale and a single cloud image.
+# Tiled clouds use the thin-shell approximation.
+Modify "Earth" "Sol"
+{
+    Atmosphere
+    {
+        CloudHeight 7
+        CloudThickness 5
+        CloudOpticalDepthScale 5
+    }
+}

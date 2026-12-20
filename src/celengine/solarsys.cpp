@@ -733,6 +733,14 @@ void ReadClouds(Atmosphere& atmosphere,
 {
     if (auto cloudHeight = atmosData.getLength<float>("CloudHeight"); cloudHeight.has_value())
         atmosphere.cloudHeight = *cloudHeight;
+    if (atmosData.getValue("CloudThickness") != nullptr)
+    {
+        auto thickness = atmosData.getLength<float>("CloudThickness");
+        if (thickness && std::isfinite(*thickness) && *thickness >= 0.0f)
+            atmosphere.cloudThickness = *thickness;
+        else
+            GetLogger()->error("CloudThickness must be a finite non-negative length.\n");
+    }
     if (auto cloudSpeed = atmosData.getNumber<float>("CloudSpeed"); cloudSpeed.has_value())
         atmosphere.cloudSpeed = math::degToRad(*cloudSpeed);
     if (atmosData.getValue("CloudOpticalDepthScale") != nullptr)

@@ -24,6 +24,7 @@ struct Atmosphere
     Color sunsetColor{ 1.0f, 0.6f, 0.5f };
 
     float cloudHeight{ 0.0f };
+    float cloudThickness{ 0.0f };
     float cloudSpeed{ 0.0f };
     celestia::util::TextureHandle cloudTexture{ celestia::util::TextureHandle::Invalid };
     celestia::util::TextureHandle cloudNormalMap{ celestia::util::TextureHandle::Invalid };

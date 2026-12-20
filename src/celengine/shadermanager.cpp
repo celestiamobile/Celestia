@@ -2260,6 +2260,8 @@ buildFragmentShader(const ShaderProperties& props)
     if (util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
     {
         source += celestia::engine::CloudOpticalDepth;
+        if (util::is_set(props.texUsage, TexUsage::CloudVolume))
+            source += celestia::engine::CloudVolumeFunctions;
         if (props.hasCloudShadows())
             source += celestia::engine::CloudShadow;
     }
@@ -2599,7 +2601,9 @@ buildFragmentShader(const ShaderProperties& props)
         source += "fragColor = color * diff;\n";
     }
 
-    if (props.effects == LightingEffects::CloudLighting && util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
+    if (util::is_set(props.texUsage, TexUsage::CloudVolume))
+        source += celestia::engine::CloudVolume;
+    else if (props.effects == LightingEffects::CloudLighting && util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
         source += celestia::engine::CloudOpacity;
 
     if (util::is_set(props.texUsage, TexUsage::NightTexture))
@@ -2613,7 +2617,11 @@ buildFragmentShader(const ShaderProperties& props)
 
         source += NightTextureBlend();
         if (props.effects == LightingEffects::CloudLighting)
+        {
+            if (!util::is_set(props.texUsage, TexUsage::CloudVolume))
+                source += "float cloudUpLight = cloudTransmission(color.a, 1.0);\n";
             source += celestia::engine::CloudNightGlow;
+        }
         else if (props.effects == LightingEffects::SurfaceEmission)
             source += "fragColor.rgb += texture(nightTex, " + nightTexCoord + ".st).rgb * (totalLight * nightEmissiveScale);\n";
         else
@@ -3986,6 +3994,8 @@ CelestiaGLProgram::initParameters()
         cloudHorizon = floatParam("cloudHorizon");
     if (util::is_set(props.texUsage, TexUsage::CloudOpticalDepth))
         cloudOptics = vec4Param("cloudOptics");
+    if (util::is_set(props.texUsage, TexUsage::CloudVolume))
+        cloudThickness = floatParam("cloudThickness");
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
         ShadowMatrix0       = mat4Param("ShadowMatrix0");
