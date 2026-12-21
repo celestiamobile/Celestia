@@ -254,6 +254,7 @@ struct ShaderProperties
     bool hasCloudShadowForLight(unsigned int lightIndex) const;
     bool hasCloudShadows() const;
     bool hasShadowMap() const;
+    bool hasLocalShadowMap() const;
 
     bool hasShadowsForLight(unsigned int) const;
     bool hasTextureCoordTransform() const;

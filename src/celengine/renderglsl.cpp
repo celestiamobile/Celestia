@@ -105,6 +105,8 @@ void setEclipseShadowProperties(const LightingState& ls,
     }
 }
 
+} // end unnamed namespace
+
 void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
                                         const RenderInfo& ri,
                                         util::TextureHandle texOverride,
@@ -132,7 +134,8 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
     }
 }
 
-
+namespace
+{
 /*! Render a mesh object
  *  Parameters:
  *    tsec : animation clock time in seconds
@@ -301,6 +304,8 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.nLights > 0 && ls.lights[0].castsShadows)
             shadprop.setSelfShadowForLight(0, true);
     }
+    if (ri.localShadowMap != 0)
+        shadprop.texUsage |= TexUsage::ShadowMapTexture | TexUsage::LocalShadowMap;
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;
@@ -545,7 +550,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Matrices &m,
                          Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    auto *shadowBuffer = renderer->getShadowFBO(0);
+    auto           *shadowBuffer = ri.localShadowMap == 0 ? renderer->getShadowFBO(0) : nullptr;
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
     auto prepareShadow = [&]() -> const gpu::RenderTarget*
@@ -606,6 +611,15 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     if (!pass && shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         rc.setShadowMap(shadowBuffer, &lightMatrix);
+    }
+    else if (ri.localShadowMap != 0)
+    {
+        rc.setShadowMap(
+            ri.localShadowMap,
+            ri.localShadowSize,
+            &ri.localShadowMatrix,
+            ri.localShadowDepthPerKm,
+            true);
     }
 
     rc.setPointScale(ri.pointScale);

@@ -29,6 +29,7 @@
 #include <celastro/date.h>
 #include <celephem/orbit.h>
 #include <celephem/rotation.h>
+#include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celutil/associativearray.h>
 #include <celutil/color.h>
@@ -53,6 +54,7 @@
 #include "surface.h"
 #include "surfaceregions.h"
 #include "terrain.h"
+#include "terrainmeshshadows.h"
 #include "texmanager.h"
 #include "timeline.h"
 #include "timelinephase.h"
@@ -642,8 +644,40 @@ GetParentObject(const PlanetarySystem* system)
     return system->getStar();
 }
 
+class LongLatOrbit : public ephem::FixedOrbit
+{
+public:
+    using FixedOrbit::FixedOrbit;
+};
+
+// A later catalog can modify the parent's ellipsoid or geometry orientation.
+class TerrainOrbit final : public LongLatOrbit
+{
+public:
+    TerrainOrbit(const Body& body, const Eigen::Vector3d& coordinates, double period) :
+        LongLatOrbit(Eigen::Vector3d::Zero(), period), parent(body),
+        direction(body.planetocentricToCartesian(180.0 + coordinates.x(), coordinates.y(), 0.0).normalized()),
+        elevation(coordinates.z()) {}
+
+    Eigen::Vector3d positionAtTime(double) const override
+    {
+        const auto pos = engine::terrainMeshPosition(direction, parent.getSemiAxes().cast<double>(), elevation);
+        // BodyFixed adds a half-turn; compensate geometry rotation in that convention.
+        return math::YRot180<double> * (parent.getGeometryOrientationDouble().conjugate()
+                                       * (math::YRot180<double> * pos));
+    }
+
+    double getBoundingRadius() const override { return positionAtTime(0.0).norm() * 1.1; }
+
+private:
+    const Body& parent;
+    Eigen::Vector3d direction;
+    double elevation;
+};
+
 std::shared_ptr<const ephem::Orbit>
-CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& frame, FrameCache& frameCache)
+CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& frame, FrameCache& frameCache,
+              bool terrainMesh)
 {
     if (!centralBody)
         return nullptr;
@@ -663,7 +697,16 @@ CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& fr
 
     frame = frameCache.getFrameId(BodyFixedFrameKey(centralBody));
     double period = centralBody->getRotationModel(0.0)->getPeriod(); // backwards compatibility use t=0
-    return std::make_shared<ephem::FixedOrbit>(pos, period);
+    if (terrainMesh)
+    {
+        if (centralBody->getSemiAxes().minCoeff() <= 0.0f)
+        {
+            GetLogger()->error("TerrainMesh LongLat requires an ellipsoidal parent.\n");
+            return nullptr;
+        }
+        return std::make_shared<TerrainOrbit>(*centralBody, *longlat, period);
+    }
+    return std::make_shared<LongLatOrbit>(pos, period);
 }
 
 void
@@ -1153,8 +1196,13 @@ SolarSystemsBuilder::createBody(const std::string& name, //NOSONAR
         }
     }
 
+    const bool previousTerrainMesh = body->isTerrainMesh();
+    if (auto enabled = planetData.getBoolean("TerrainMesh"); enabled.has_value())
+        body->setTerrainMesh(*enabled);
+
     if (!createTimeline(body, system, planetData, path, disposition, bodyType))
     {
+        body->setTerrainMesh(previousTerrainMesh);
         // No valid timeline given; give up.
         if (body != existingBody)
             system->removeBody(body);
@@ -1734,9 +1782,25 @@ SolarSystemsBuilder::createLegacyTimeline(Body* body, //NOSONAR
     if (!newOrbit)
     {
         FrameId longLatFrame;
-        newOrbit = CreateLongLat(planetData, parentObject.body(), longLatFrame, m_frameCache);
+        newOrbit = CreateLongLat(planetData, parentObject.body(), longLatFrame, m_frameCache,
+                                 body->isTerrainMesh());
         if (newOrbit)
             orbitFrame = longLatFrame;
+    }
+
+    if (!newOrbit && disposition == DataDisposition::Modify && planetData.getValue("TerrainMesh"))
+    {
+        const auto* timeline = body->getTimeline();
+        for (unsigned int i = 0; i < timeline->phaseCount(); ++i)
+        {
+            const auto* fixed = dynamic_cast<const LongLatOrbit*>(timeline->getPhase(i).orbit().get());
+            if (fixed && (dynamic_cast<const TerrainOrbit*>(fixed) != nullptr) != body->isTerrainMesh())
+            {
+                GetLogger()->error("Changing TerrainMesh on '{}' requires new LongLat coordinates.\n",
+                                   body->getName());
+                return false;
+            }
+        }
     }
 
     if (!newOrbit && !orbit)
@@ -1916,7 +1980,7 @@ SolarSystemsBuilder::createTimelinePhase(Body* body, //NOSONAR
     // Get the orbit
     auto orbit = CreateOrbit(parent, phaseData, path, usePlanetUnits);
     if (!orbit)
-        orbit = CreateLongLat(phaseData, parent.body(), orbitFrame, m_frameCache);
+        orbit = CreateLongLat(phaseData, parent.body(), orbitFrame, m_frameCache, body->isTerrainMesh());
 
     if (!orbit)
     {

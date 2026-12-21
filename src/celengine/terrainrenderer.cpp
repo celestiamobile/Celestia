@@ -96,7 +96,7 @@ TerrainRenderer*
 TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager,
                          const ResourceSystem& system, const Observer& observer,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
-                         const Eigen::Vector3f& position, int viewportSpan)
+                         const Eigen::Vector3f& position, int viewportSpan, bool orthographic)
 {
     if (scale.minCoeff() <= 0.0f || surface.heightMinElevation <= -scale.minCoeff() || pixel <= 0.0f)
         return nullptr;
@@ -104,11 +104,13 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     float low = surface.heightMinElevation / radius;
     float high = surface.heightMaxElevation / radius;
     float projected = std::max(std::abs(low), std::abs(high)) * ri.pixWidth;
-    if (!surface.regionalMaterials && projected < 0.125f)
+    // At grazing angles even sub-texel relief can cast a long shadow.
+    if (!orthographic && !surface.regionalMaterials && projected < 0.125f)
         return nullptr;
 
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
-    if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
+    if (!map || (!orthographic && projected < 0.25f &&
+                 (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
@@ -136,7 +138,9 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     renderer->heightMap = map;
     renderer->eye = position;
     renderer->axes = scale / radius;
-    renderer->pixelSize = pixel;
+    // Shadow geometry resolves map texels; shared height residency follows the camera.
+    renderer->pixelSize = orthographic ? 1.0f / ri.pixWidth : pixel;
+    renderer->orthographic = orthographic;
     renderer->viewportSpan = viewportSpan;
     // The eye can be inside the bounding sphere but well above an oblate
     // surface. Bound the gap to the highest terrain in ellipsoid space.
@@ -272,7 +276,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     // Even a stitched edge spans at most two grid steps. Keep each triangle
     // inside one clearance cell, including when the refinement budget runs out.
     const float maxHeight = std::max(0.0f, high);
-    if (!heightMap->tiles && (eye.norm() - 1.0f) * axes.minCoeff() <
+    if (!orthographic && !heightMap->tiles && (eye.norm() - 1.0f) * axes.minCoeff() <
         maxHeight + 2.0f * (1.0f + maxHeight) * TerrainNearFraction + 4.0e-6f)
         minLevel = std::max(minLevel, TerrainBounds::ClearanceLevel - 3);
 
@@ -280,6 +284,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                      minLevel, axes.minCoeff(), {}, maxLevel, program.hasSelfShadows()};
     view.displayFrame = displayFrame;
     view.previousFrame = previousFrame;
+    view.orthographic = orthographic;
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     TerrainTiles::Bindings atlas;

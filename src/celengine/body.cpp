@@ -93,6 +93,7 @@ Body::setDefaultProperties()
     internalHeatFlux = 0.0f;
     geometryOrientation = Eigen::Quaternionf::Identity();
     geometry = engine::GeometryHandle::Invalid;
+    terrainMesh = false;
     animationRadius = 0.0f;
     surface = Surface(Color::White);
     auto manager = GetBodyFeaturesManager();

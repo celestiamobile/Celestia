@@ -108,6 +108,7 @@ public:
 private:
     CelestiaGLProgram& program;
     Eigen::Matrix4f lightMatrix;
+    GLenum cullFace;
 };
 
 

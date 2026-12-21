@@ -27,6 +27,7 @@ enum class SurfaceDraw;
 struct Matrices;
 class Renderer;
 class RenderGeometry;
+class RenderContext;
 struct RenderInfo;
 class Texture;
 

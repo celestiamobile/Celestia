@@ -819,7 +819,7 @@ TerrainTiles::Bindings
 TerrainTiles::select(TerrainView& terrain, bool deriveNormals, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
-    requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
+    selectWindow(terrain, observer, surface);
     selectedLevel = view.level;
     advanceBlend();
     auto* map = updateWindow(view);

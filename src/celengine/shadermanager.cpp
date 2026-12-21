@@ -532,6 +532,12 @@ ShaderProperties::hasShadowMap() const
     return util::is_set(texUsage, TexUsage::ShadowMapTexture);
 }
 
+bool
+ShaderProperties::hasLocalShadowMap() const
+{
+    return hasShadowMap() && util::is_set(texUsage, TexUsage::LocalShadowMap);
+}
+
 void
 ShaderProperties::setCloudShadowForLight(unsigned int lightIndex, bool enabled)
 {
@@ -547,7 +553,8 @@ ShaderProperties::hasShadowsForLight(unsigned int light) const
     return getEclipseShadowCountForLight(light) != 0 ||
            hasRingShadowForLight(light)    ||
            hasSelfShadowForLight(light)    ||
-           hasCloudShadowForLight(light);
+           hasCloudShadowForLight(light)  ||
+           (light == 0 && hasLocalShadowMap());
 }
 
 bool

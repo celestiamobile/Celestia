@@ -207,6 +207,8 @@ class Renderer
     bool getInfo(std::map<std::string, std::string>& info) const;
 
     RenderFlags getRenderFlags() const;
+    bool isVisibleBody(const Body&) const;
+    void resolveSurfaceTextures(RenderInfo&, const Surface&, bool mesh) const;
     void setRenderFlags(RenderFlags);
     AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
     void setAdditionalRenderFlags(AdditionalRenderFlags);
@@ -544,6 +546,7 @@ class Renderer
             Eigen::Vector3d eye;
         };
 
+        const Body* body{ nullptr };
         const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };

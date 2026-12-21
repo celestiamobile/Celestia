@@ -728,6 +728,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
+    if (hasShadowMap && localShadowMap)
+        shaderProps.texUsage |= TexUsage::LocalShadowMap;
 
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);

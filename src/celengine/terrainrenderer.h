@@ -97,5 +97,6 @@ private:
     Eigen::Vector3f eye, axes;
     int viewportSpan{};
     float low{}, high{}, pixelSize{}, pixWidth{};
+    bool orthographic{};
 };
 }
