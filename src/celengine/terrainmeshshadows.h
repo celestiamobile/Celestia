@@ -7,6 +7,8 @@
 #include <Eigen/Geometry>
 #include <cstdint>
 #include <memory>
+#include <utility>
+#include <vector>
 
 class Body;
 class FramebufferObject;
@@ -56,6 +58,17 @@ public:
         const math::Frustum      *viewFrustum = nullptr);
 
 private:
+    struct GridAxis
+    {
+        const Observer *observer;
+        const Body     *planet;
+        std::uint64_t   frame;
+        Eigen::Vector3f axis;
+    };
+    std::vector<GridAxis> movingAxes;
+    // Mesh LOD tolerance of each local caster, reused when it is drawn as a receiver.
+    std::vector<std::pair<const Body *, float>> localMeshes;
+
     const Body                        *parent{ nullptr };
     const Observer                    *observer{ nullptr };
     const Surface                     *surface{ nullptr };

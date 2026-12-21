@@ -305,6 +305,8 @@ histories. glTF alpha masks and single-sided sheets use the existing mesh
 depth path; alpha-blended glTF primitives do not cast opaque shadows.
 Visible camera height requests take precedence over shadow-frustum requests.
 Meshes beyond the local gathering distance retain conventional self-shadows.
+When mesh LOD is enabled, each local mesh uses one reduction for both its shadow
+and its visible surface, with an error within one screen pixel and one shadow texel.
 Meshes do not replace the terrain below them or change collision/picking.
 
 ## Design references

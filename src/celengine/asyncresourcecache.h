@@ -119,6 +119,15 @@ public:
         return it != m_entries.end() && it->second.state == ResourceState::Queued;
     }
 
+    bool touchIfFailed(Handle handle)
+    {
+        auto it = m_entries.find(handle);
+        if (it == m_entries.end() || it->second.state != ResourceState::Failed)
+            return false;
+        it->second.lastUsedFrame = m_system->currentFrame();
+        return true;
+    }
+
     std::uint64_t completionRevision() const noexcept { return m_completionRevision; }
 
     void pin(Handle handle)

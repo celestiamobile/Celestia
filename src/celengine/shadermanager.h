@@ -124,6 +124,7 @@ enum class TexUsage : std::uint32_t
     TerrainScattering       = 0x4000000,
     PlanetshineScattering   = 0x8000000,
     LocalShadowMap          = 0x10000000,
+    MeshOnlyShadowMap       = 0x20000000,
     RegionSurface           = 0x40000000,
     RegionNormal            = 0x80000000,
 };

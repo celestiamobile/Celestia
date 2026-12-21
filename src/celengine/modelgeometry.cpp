@@ -125,6 +125,10 @@ public:
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
     float poseRadius(double) override;
+    const Eigen::AlignedBox3f* staticBounds() const override
+    {
+        return m_model->animation || m_bounds.isEmpty() ? nullptr : &m_bounds;
+    }
     double animationDuration() const override { return m_model->animation ? m_model->animation->duration : 0.0; }
     std::size_t gpuBytes() const override { return m_gpuBytes; }
 
@@ -140,6 +144,7 @@ private:
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
     float m_boundingRadius{ 1.0f };
+    Eigen::AlignedBox3f m_bounds;
 };
 
 ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> model) :
@@ -152,7 +157,6 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
     // the possibility of deleting the original data.  We can always map
     // read-only later on for things like picking, but this could be a low
     // performance path.
-    Eigen::AlignedBox<float, 3> bbox;
     std::vector<cmod::Index32> indices;
     for (unsigned int i = 0; i < model->getMeshCount(); ++i)
     {
@@ -160,7 +164,7 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         auto bounds = mesh->getBoundingBox();
         if (model->animation)
             m_meshBounds.push_back(bounds.cast<double>());
-        bbox.extend(bounds);
+        m_bounds.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
         const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
@@ -196,9 +200,9 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
 
     if (model->animation)
         m_boundingRadius = model->animation->cullingRadius;
-    else if (!bbox.isEmpty())
+    else if (!m_bounds.isEmpty())
     {
-        Eigen::Vector3f maxAbs = bbox.min().cwiseAbs().cwiseMax(bbox.max().cwiseAbs());
+        Eigen::Vector3f maxAbs = m_bounds.min().cwiseAbs().cwiseMax(m_bounds.max().cwiseAbs());
         float norm = maxAbs.norm();
         m_boundingRadius = std::isfinite(norm) ? std::max(norm, 1e-6f) : 1.0f;
     }

@@ -710,6 +710,12 @@ GeometryManager::isLoading(GeometryHandle handle) const
     return m_cache->isLoading(handle);
 }
 
+bool
+GeometryManager::touchIfFailed(GeometryHandle handle)
+{
+    return m_cache->touchIfFailed(handle);
+}
+
 std::uint64_t
 GeometryManager::completionRevision() const noexcept
 {

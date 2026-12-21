@@ -139,6 +139,7 @@ public:
     const Geometry* find(GeometryHandle);
     const Geometry* findLoaded(GeometryHandle) const;
     bool isLoading(GeometryHandle) const;
+    bool touchIfFailed(GeometryHandle);
     std::uint64_t completionRevision() const noexcept;
     bool isAnimated(GeometryHandle handle) const { return m_geometryPaths->isAnimated(handle); }
 

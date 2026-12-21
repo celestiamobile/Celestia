@@ -2856,7 +2856,8 @@ float Renderer::renderObject(const Vector3f& pos,
     {
         const double meshTime = obj.meshTime.value_or(astro::daysToSecs(now - astro::J2000));
         // Fisheye warps vertices before rasterization, so even planar reductions can distort textures.
-        if ((*m.projection)(3, 3) == 0.0f)
+        // A shared terrain shadow map has already chosen the resolution of its casters.
+        if (ri.localShadowMap == 0 && (*m.projection)(3, 3) == 0.0f)
         {
             const float scale = scaleFactors.cwiseAbs().maxCoeff();
             const float radius = geometry->poseRadius(meshTime);

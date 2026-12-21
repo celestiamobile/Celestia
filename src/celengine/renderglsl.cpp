@@ -267,7 +267,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.setSelfShadowForLight(0, true);
     }
     if (ri.localShadowMap != 0)
-        shadprop.texUsage |= TexUsage::ShadowMapTexture | TexUsage::LocalShadowMap;
+        shadprop.texUsage |= TexUsage::ShadowMapTexture | TexUsage::LocalShadowMap | TexUsage::MeshOnlyShadowMap;
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;

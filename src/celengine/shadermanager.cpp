@@ -1728,7 +1728,10 @@ TextureSamplerDeclarations(const ShaderProperties& props)
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
     {
-        source += DeclareUniform("shadowMapTex0", Shader_Sampler2DShadow);
+        if (props.hasLocalShadowMap() && !util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap))
+            source += "uniform highp sampler2D shadowMapTex0;\n";
+        else
+            source += DeclareUniform("shadowMapTex0", Shader_Sampler2DShadow);
     }
 
     return source;
@@ -1849,9 +1852,10 @@ LineFragmentDeclaration()
 }
 
 std::string
-CalculateShadow(bool local)
+CalculateShadow(const ShaderProperties& props)
 {
     std::string source;
+    const bool local = props.hasLocalShadowMap();
     if (local)
         source += "uniform float shadowBiasScale;\n";
     source += R"glsl(
@@ -1859,14 +1863,21 @@ float calculateShadow(float normalLightCosine)
 {
 )glsl"sv;
     if (local)
-        return source + R"glsl(
+    {
+        // Both displaced and smooth planets sample a mesh-only map. Extrapolating
+        // their surface across filter taps at grazing angles creates false bands.
+        const bool meshOnly = util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap);
+        if (!meshOnly)
+            source += R"glsl(
     vec3 dx = dFdx(shadowTexCoord0.xyz);
     vec3 dy = dFdy(shadowTexCoord0.xyz);
-    vec3 shadowPosition = shadowTexCoord0.xyz + vec3(0.5);
     float determinant = dx.x * dy.y - dx.y * dy.x;
     vec2 depthGradient = abs(determinant) > 1.0e-20 ?
         vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / determinant :
         vec2(0.0);
+)glsl"sv;
+        source += R"glsl(
+    vec3 shadowPosition = shadowTexCoord0.xyz + vec3(0.5);
     // A local shadow map has no authority outside its light-space volume.
     if (any(lessThan(shadowPosition, vec3(0.0))) ||
         any(greaterThan(shadowPosition, vec3(1.0))))
@@ -1875,23 +1886,59 @@ float calculateShadow(float normalLightCosine)
     // depth24 steps as a precision floor.
     float biasKm = max(0.02 * (1.0 - normalLightCosine) / shadowMapSize, 0.000025);
     float bias = max(shadowBiasScale * biasKm, 4.0 / 16777215.0);
-    // Integrate a two-texel box continuously while comparing each texel
-    // at its own receiver-plane depth, even at grazing light angles.
-    vec2 position = shadowPosition.xy * shadowMapSize;
-    vec2 center = floor(position) + 0.5;
-    float visibility = 0.0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
-        {
-            vec2 samplePosition = center + vec2(x, y);
-            vec2 weight = min(vec2(1.0), 1.5 - abs(samplePosition - position));
-            vec2 uv = samplePosition / shadowMapSize;
-            float depth = shadowPosition.z + dot(depthGradient, uv - shadowPosition.xy);
-            visibility += weight.x * weight.y * texture(shadowMapTex0, vec3(uv, depth - bias));
-        }
-    return visibility * 0.25;
+)glsl"sv;
+        if (meshOnly)
+            return source + R"glsl(
+    // Four linear comparisons integrate the same two-texel box at constant depth.
+    vec2 h = vec2(0.5, -0.5) / shadowMapSize;
+    float z = shadowPosition.z - bias;
+    return 0.25 * (texture(shadowMapTex0, vec3(shadowPosition.xy + h.xx, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.xy, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yx, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yy, z)));
 }
 )glsl";
+        return source + R"glsl(
+    // Allow for subpixel rasterization on steep slopes. Limit the allowance
+    // to 2.5 cm along the normal, with a finite cap at grazing incidence.
+    float slope = abs(depthGradient.x) + abs(depthGradient.y);
+    float slopeBias = slope / (256.0 * shadowMapSize);
+    bias = max(bias, min(slopeBias, shadowBiasScale * 0.000025 / max(abs(normalLightCosine), 0.1)));
+    // Smooth oblique silhouettes across texel rows.
+    vec2 position = shadowPosition.xy * shadowMapSize;
+    vec2 center = floor(position - 0.5) + 0.5;
+    vec2 weights[4];
+    vec2 total = vec2(0.0);
+    for (int i = 0; i < 4; ++i)
+    {
+        vec2 d = (center - position + float(i - 1)) * 0.5;
+        vec2 w = 1.0 - d * d;
+        weights[i] = w * w;
+        total += weights[i];
+    }
+    // Fade contacts unresolved within the depth span of the filter instead of
+    // switching a whole tap on and off as a narrow overhang crosses the grid.
+    float transition = max(bias, 2.0 * min(slope, 10.0) / shadowMapSize);
+    float visibility = 0.0;
+    float coverage = 0.0;
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+        {
+            vec2 samplePosition = center + vec2(x - 1, y - 1);
+            vec2 uv = samplePosition / shadowMapSize;
+            // Do not extrapolate behind the receiver across a crease.
+            float offset = dot(depthGradient, uv - shadowPosition.xy);
+            float blocker = textureLod(shadowMapTex0, uv, 0.0).r;
+            float gap = shadowPosition.z - bias - blocker;
+            float w = weights[x].x * weights[y].y / (total.x * total.y);
+            visibility += w * (1.0 - smoothstep(0.0, transition, gap + min(0.0, offset)));
+            coverage += w * smoothstep(0.0, bias, gap + offset);
+        }
+    // A broad blocker covering the receiver plane is not a subpixel contact.
+    return visibility * (1.0 - smoothstep(0.75, 1.0, coverage));
+}
+)glsl";
+    }
     source += R"glsl(
     float texelSize = 1.0 / shadowMapSize;
     float s = 0.0;
@@ -2477,7 +2524,7 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.hasShadowMap())
     {
         source += DeclareUniform("shadowMapSize", Shader_Float);
-        source += CalculateShadow(props.hasLocalShadowMap());
+        source += CalculateShadow(props);
     }
 
     source += DeclareLights(props);
