@@ -41,6 +41,10 @@ constexpr int TransmissionSize = 128;
 using TransmissionLut = std::vector<std::array<float, 4>>;
 
 float schlickParameter(float asymmetry);
+double minimumBeamDistance(const Eigen::Vector3d& planet, double outerRadius,
+                           const Eigen::Vector3d& sun, double sunRadius);
+Eigen::Array3f solarBeamTransmission(const ScatteringMedium&, double altitude, double solarCosine,
+                                    double apparentRadius, bool eclipseShadows);
 TransmissionLut computeSolarTransmission(const ScatteringMedium&);
 ScatterLut computeMultipleScattering(const ScatteringMedium&, const TransmissionLut&);
 

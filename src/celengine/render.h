@@ -29,6 +29,7 @@
 #include <celengine/lightenv.h>
 #include <celengine/marker.h>
 #include <celengine/meshmanager.h>
+#include <celengine/multiscattering.h>
 #include <celengine/universe.h>
 #include <celengine/selection.h>
 #include <celengine/shadermanager.h>
@@ -530,7 +531,7 @@ class Renderer
  public:
     struct RenderProperties
     {
-        Surface* surface{ nullptr };
+        const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };
         LightingState::EclipseShadowVector* eclipseShadows{ nullptr };
@@ -640,7 +641,9 @@ class Renderer
                       const Matrices&);
 
     bool usesCalibratedPlanetshine() const;
-    void setupPlanetLighting(Body& body,
+    const Surface* displayedBodySurface(const Body&) const;
+    std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&);
+    float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
                              float nearPlaneDistance,
@@ -648,6 +651,7 @@ class Renderer
                              RenderProperties& rp,
                              LightingState& lights,
                              Eigen::Quaterniond& q,
+                             const std::optional<Eigen::Vector3d>& modelPosition,
                              bool drawMesh = true);
 
     void renderPlanetAtmosphere(Body& body,
@@ -704,6 +708,7 @@ class Renderer
         float           radius;
         bool            referenceEmission{ false };
         std::optional<float> surfacePointWeight{};
+        Eigen::Vector3f transmission{ Eigen::Vector3f::Ones() };
     };
 
     void renderObjectAsPoint(const PointObjectInfo& info,
@@ -740,13 +745,19 @@ class Renderer
                                       const Observer& observer,
                                       double now);
 
-    void updateDynamicModelCasters(const Universe& universe,
-                                   const Observer& observer,
-                                   double now);
-
-    void collectDynamicModelCasters(const Universe& universe,
-                                    const Observer& observer,
-                                    double now);
+    void collectModelCasters(const Observer&);
+    enum class ModelLighting { Planet, Mesh, BlendedPoint, Point };
+    struct ModelRadii
+    {
+        float body;
+        float pose;
+        float shadow;
+    };
+    void applyModelLighting(const Eigen::Vector3d&, ModelRadii, double now, LightingState&,
+                            ModelLighting = ModelLighting::Mesh);
+    void setupRingShadows(LightingState&, const Eigen::Quaternionf& orientation, float pixelFootprint);
+    Eigen::Vector3f catalogPointTint(const Body&, const Eigen::Vector3d&, float poseRadius,
+                                    double now, const Surface&, ModelLighting);
 
     void renderDynamicModel(DynamicModelId id,
                             const Eigen::Vector3f& pos,
@@ -756,21 +767,18 @@ class Renderer
                             float farPlaneDistance,
                             const Matrices&);
 
-    bool testEclipse(const Body& receiver,
-                     const Body& caster,
-                     float receiverShadowRadius,
-                     LightingState& lightingState,
-                     unsigned int lightIndex,
-                     double now);
+    void setupCatalogEclipses(const Body&, float shadowReceiverRadius, LightingState&, double now, ModelLighting, bool drawMesh);
+    void setupModelEclipses(const Eigen::Vector3d&, float, float, LightingState&, double, ModelLighting);
 
-    bool testEclipse(const Eigen::Vector3d& posReceiver,
+    void testEclipse(const Eigen::Vector3d& posReceiver,
                      float receiverRadius,
                      float receiverShadowRadius,
                      const Body& caster,
                      const Eigen::Vector3d& posCaster,
                      LightingState& lightingState,
                      unsigned int lightIndex,
-                     double now);
+                     double now,
+                     ModelLighting);
 
     void labelConstellations(const AsterismList& asterisms,
                              const Observer& observer);
@@ -950,12 +958,52 @@ class Renderer
 
     std::vector<LightSource> lightSourceList;
 
-    struct DynamicModelCaster
+    struct ModelCaster
     {
         const Body* body;
         Eigen::Vector3d position;
     };
-    std::vector<DynamicModelCaster> dynamicModelCasters;
+    std::vector<ModelCaster> systemBodies;
+    struct CatalogCasters
+    {
+        static constexpr std::size_t IndexThreshold = 32;
+        struct AtmosphericCaster
+        {
+            std::size_t caster;
+            double minimumDistanceSquared;
+            celestia::engine::ScatteringMedium medium;
+            Eigen::Quaterniond rotation;
+            Eigen::Vector3d axes;
+
+            void attenuate(const Body&, const Eigen::Vector3d& relative, float boundingRadius,
+                           bool showEclipse, LightingState&, bool linearOutput) const;
+        };
+        struct ShadowCaster : ModelCaster
+        {
+            double stretch;
+            bool extended;
+        };
+        std::vector<ShadowCaster> bodies;
+        std::vector<AtmosphericCaster> atmospheres;
+        struct Node
+        {
+            Eigen::Vector3d center{ Eigen::Vector3d::Zero() };
+            double radius{ 0.0 };
+            double stretch{ 1.0 };
+            std::size_t caster;
+        };
+        std::vector<Node> nodes;
+        std::vector<std::size_t> extended;
+
+        void clear();
+        void index();
+        void candidates(const Eigen::Vector3d&, const DirectionalLight&, float,
+                        std::vector<std::size_t>&) const;
+    };
+    CatalogCasters modelCasters;
+    std::unordered_map<const FrameTree*, std::vector<ModelCaster>> catalogEclipseCasters;
+    std::unordered_map<const Body*, Eigen::Vector3d> catalogEclipsePositions;
+    std::unordered_map<const Body*, Eigen::Quaterniond> eclipseRotations;
     std::unordered_map<DynamicModelId, DynamicModel> dynamicModels;
     DynamicModelId nextDynamicModelId{ 1 };
 

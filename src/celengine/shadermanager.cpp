@@ -4175,13 +4175,14 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
     {
         const DirectionalLight& light = ls.lights[i];
 
-        Eigen::Vector3f lightColor = light.color.toVector3() * (light.irradiance * ls.radianceScale);
-        lights.color[i] = ls.calibrated ? lightColor : light.color.toVector3();
+        const Eigen::Vector3f tint = light.color.toVector3().cwiseProduct(light.atmosphericTint);
+        Eigen::Vector3f lightColor = tint * (light.irradiance * ls.radianceScale);
+        lights.color[i] = ls.calibrated ? lightColor : tint;
         lights.direction[i] = light.direction_obj;
         lights.diffuse[i] = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
         // Preserve relative illumination for night-texture blending.
         lights.brightness[i] = ls.calibrated
-            ? (totalIrradiance > 0.0f ? light.color.toVector3().maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
+            ? (totalIrradiance > 0.0f ? tint.maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
             : lightColor.maxCoeff();
         lights.specular[i] = lightColor.cwiseProduct(materialSpecular);
 
@@ -4236,6 +4237,11 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
 
                 const unsigned int row = li * MaxShaderEclipseShadows + i;
                 Eigen::Vector4f geometry(0, shadow.casterRadius, 0, static_cast<float>(row));
+                if (shadow.angularVisibility)
+                {
+                    geometry.x() = -shadow.sunAngularRadius;
+                    geometry.w() = shadow.limbOffset;
+                }
                 if (shadow.profile != nullptr)
                 {
                     rows[row] = shadow.profile;
@@ -4246,6 +4252,8 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
 
                 // Compute a transformation that will rotate points in world space to shadow space
                 Eigen::Vector3f u = shadow.direction.unitOrthogonal();
+                if (shadow.angularVisibility && !shadow.origin.isZero())
+                    u = -shadow.origin.normalized();
                 Eigen::Vector3f v = u.cross(shadow.direction);
                 Eigen::Matrix4f shadowRotation;
                 shadowRotation << u.transpose(),                0.0f,
@@ -4256,6 +4264,9 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                 // Compose the world-to-shadow matrix
                 Eigen::Matrix4f worldToShadow = shadowRotation *
                                                 Eigen::Affine3f(Eigen::Translation3f(-shadow.origin)).matrix();
+                if (shadow.angularVisibility)
+                    worldToShadow = shadowRotation;
+                worldToShadow.topLeftCorner<3, 3>() *= shadow.worldToSphere;
 
                 // Keep zero at the axis: adding and subtracting 0.5 loses tiny offsets.
                 Eigen::Matrix4f m = worldToShadow * modelToWorld;

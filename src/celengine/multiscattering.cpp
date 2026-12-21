@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
 
+#include <Eigen/Geometry>
 #include <Eigen/LU>
 
 #include "atmosphere.h"
@@ -116,6 +118,21 @@ float column(float r, float mu, float density, float scale, float radius)
            std::exp(std::min(0.0f, (radius - r * sinTheta) / scale)) - up;
 }
 
+RGB beamTransmission(const ScatteringMedium& m, float r, float mu, float gas, float haze,
+                     float gasTop, float mieTop)
+{
+    const float top = m.radius + m.height;
+    float topMu = std::sqrt(std::max(0.0f, top * top - r * r * (1.0f - mu * mu))) / top;
+    auto depth = [&](float density, float scale, float edge)
+    {
+        return std::max(0.0f, column(r, mu, density, scale, m.radius)
+                            - column(top, topMu, edge, scale, m.radius));
+    };
+    RGB tau = (m.rayleigh + m.gasAbsorption) * depth(gas, m.gasHeight, gasTop)
+            + (m.mie + m.mieAbsorption) * depth(haze, m.mieHeight, mieTop);
+    return (-tau).exp();
+}
+
 // Every incident direction at one integration point shares the same
 // altitude. Interpolate the two surrounding rows once for all of them.
 using TransmissionRow = std::array<RGB, TransmissionSize>;
@@ -144,7 +161,95 @@ RGB sampleTransmission(const TransmissionRow& row, float mu)
     return (1.0f - t) * row[i] + t * row[i + 1];
 }
 
+RGB rayTransmission(const ScatteringMedium& m, double altitude, double mu)
+{
+    if (altitude >= m.height)
+    {
+        if (mu >= 0.0)
+            return RGB::Ones();
+        // Continue from the near shell crossing, preserving the ray's impact parameter.
+        const double top = static_cast<double>(m.radius) + m.height;
+        const double r = m.radius + altitude;
+        const double entry = top * top - r * r * (1.0 - mu * mu);
+        if (entry <= 0.0)
+            return RGB::Ones();
+        mu = -std::sqrt(entry) / top;
+        altitude = m.height;
+    }
+    const float h = static_cast<float>(std::max(0.0, altitude));
+    const float r = m.radius + h;
+    // Eclipse shadows already account for the fraction of the solar disk
+    // below the limb. Attenuate the remaining rays at most to grazing depth.
+    const float horizon = -std::sqrt(h * (r + m.radius)) / r;
+    return beamTransmission(m, r, std::clamp(static_cast<float>(mu), horizon, 1.0f),
+                            std::exp(-h / m.gasHeight), std::exp(-h / m.mieHeight),
+                            std::exp(-m.height / m.gasHeight), std::exp(-m.height / m.mieHeight));
+}
+
 } // namespace
+
+double
+minimumBeamDistance(const Eigen::Vector3d& planet, double outerRadius,
+                    const Eigen::Vector3d& sun, double sunRadius)
+{
+    // Moving the receiver by x changes (planet - x) cross (sun - x)
+    // by at most |x| |planet - sun|. The shell and solar disc terms can
+    // grow by at most |x| times their radii. Allow for float light sizes.
+    constexpr double padding = 1.0 + 2.0 * std::numeric_limits<float>::epsilon();
+    const double miss = planet.cross(sun).norm() -
+                        padding * (outerRadius * sun.norm() + sunRadius * planet.norm());
+    if (miss <= 0.0)
+        return 0.0;
+    return miss / ((planet - sun).norm() + padding * (outerRadius + sunRadius));
+}
+
+Eigen::Array3f
+solarBeamTransmission(const ScatteringMedium& m, double altitude, double mu,
+                      double apparentRadius, bool eclipseShadows)
+{
+    const double h = std::max(0.0, altitude);
+    const double r = m.radius + h;
+    // A distant transit smaller than the stellar disk is handled by the
+    // eclipse renderer. Do not apply that cutoff inside the atmosphere.
+    const double distant = std::max(0.0, r - m.radius - m.height) * apparentRadius / m.radius;
+    if (distant >= 1.0)
+        return RGB::Ones();
+    double weight = std::min(1.0, 2.0 * (1.0 - distant));
+    const double horizon = -std::sqrt(h * (2.0 * m.radius + h)) / r;
+    const double sine = std::sqrt(std::max(0.0, 1.0 - mu * mu));
+    const double belowLimb = horizon * sine - mu * m.radius / r;
+    if (!eclipseShadows && mu < horizon)
+    {
+        if (belowLimb >= apparentRadius || apparentRadius <= 0.0)
+            return RGB::Ones();
+        weight *= 1.0 - belowLimb / apparentRadius;
+    }
+
+    const float blend = apparentRadius > 0.0 && belowLimb < apparentRadius
+        ? static_cast<float>(std::clamp(2.0 - mu / apparentRadius, 0.0, 1.0)) : 0.0f;
+    RGB transmission = blend == 1.0f ? RGB::Zero() : rayTransmission(m, h, mu);
+    if (blend > 0.0f)
+    {
+        // Average only the visible chords: the eclipse shader already
+        // multiplies by the visible area. Avoid a black center-ray fallback
+        // when the upper part of the star clears the dense lower atmosphere.
+        constexpr int samples = 8;
+        const double start = std::clamp(belowLimb / apparentRadius, -1.0, 1.0 - 1e-8);
+        RGB sum = RGB::Zero();
+        float area = 0.0f;
+        for (int i = 0; i < samples; ++i)
+        {
+            const double y = start + (1.0 - start) * (i + 0.5) / samples;
+            const float chord = static_cast<float>(std::sqrt(1.0 - y * y));
+            const double offset = y * apparentRadius;
+            const double sampleMu = mu * std::sqrt(std::max(0.0, 1.0 - offset * offset)) + sine * offset;
+            sum += chord * rayTransmission(m, h, sampleMu);
+            area += chord;
+        }
+        transmission += blend * (sum / area - transmission);
+    }
+    return transmission + static_cast<float>(1.0 - weight) * (1.0f - transmission);
+}
 
 // Tabulate direct-beam transmission separately from the diffuse return
 // (Bruneton & Neyret 2008). Concentrate samples near the ground and horizon.
@@ -170,15 +275,7 @@ computeSolarTransmission(const ScatteringMedium& m)
             if (t == 0.0f)
                 continue; // Fully occluded texels are already zero.
 
-            float topMu = std::sqrt(std::max(0.0f, top * top - r * r * (1.0f - mu * mu))) / top;
-            auto depth = [&](float density, float scale, float edge)
-            {
-                return std::max(0.0f, column(r, mu, density, scale, m.radius)
-                                    - column(top, topMu, edge, scale, m.radius));
-            };
-            RGB tau = (m.rayleigh + m.gasAbsorption) * depth(gas, m.gasHeight, gasTop)
-                    + (m.mie + m.mieAbsorption) * depth(haze, m.mieHeight, mieTop);
-            RGB tr = (-tau).exp();
+            RGB tr = beamTransmission(m, r, mu, gas, haze, gasTop, mieTop);
             tr *= t * t * (3.0f - 2.0f * t);
             lut[y * TransmissionSize + x] = { tr.x(), tr.y(), tr.z(), 0.0f };
         }

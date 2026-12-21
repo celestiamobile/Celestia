@@ -143,7 +143,7 @@ sampleAtmosphere(const std::vector<Ray> &rays, double height, std::span<float> r
 }
 
 Ray
-traceRay(const ProfileKey &key, double altitude)
+traceRay(const ProfileKey &key, double altitude, double *rayBending = nullptr)
 {
     constexpr int Steps = 96;
     const double tangentRadius = key.radius + altitude;
@@ -167,6 +167,8 @@ traceRay(const ProfileKey &key, double altitude)
         extinction += key.mieExtinction.cast<double>() * std::exp(-h / key.mieHeight);
         opticalDepth += extinction * (nr * ds);
     }
+    if (rayBending)
+        *rayBending = bending;
     return { b - key.distance * bending, b, (-opticalDepth.array()).exp().matrix() };
 }
 
@@ -302,6 +304,40 @@ validExtinction(const Atmosphere &a)
 
 } // namespace
 
+Eigen::Vector3f
+EclipseProfile::sample(float distance) const
+{
+    if (distance >= radius)
+        return Eigen::Vector3f::Ones();
+    const auto it = std::upper_bound(pixels.begin(), pixels.end(), distance,
+                                     [](float d, const Eigen::Vector4f& pixel) { return d < pixel.w(); });
+    if (it == pixels.begin())
+        return pixels.front().head<3>();
+    if (it == pixels.end())
+        return pixels.back().head<3>();
+    const auto& a = *(it - 1);
+    const auto& b = *it;
+    const float t = (distance - a.w()) / (b.w() - a.w());
+    return (1.0f - t) * a.head<3>() + t * b.head<3>();
+}
+
+double
+SolarDiscAboveHorizon(double axial, double offset, double radius, double sourceRatio)
+{
+    const double angularRadius = std::asin(std::clamp(sourceRatio, 0.0, 1.0));
+    const double tangent = std::sqrt(std::max(0.0, axial * axial + (offset - radius) * (offset + radius)));
+    const double casterAngle = std::atan2(radius, tangent);
+    const double separation = std::atan2(offset, axial);
+    const double elevation = separation - casterAngle;
+    if (angularRadius == 0.0)
+        return elevation >= 0.0 ? 1.0 : 0.0;
+    // A nearly straight limb needs the segment formula to avoid cancellation.
+    // Both approximations use the same angular contacts.
+    const double flat = segment(std::acos(std::clamp(-elevation / angularRadius, -1.0, 1.0))) / Pi;
+    const double blend = std::clamp(2.0 - casterAngle / (64.0 * angularRadius), 0.0, 1.0);
+    return std::lerp(flat, DiscVisibility(angularRadius, casterAngle, separation), blend);
+}
+
 double
 DiscVisibility(double sourceRadius, double occluderRadius, double separation)
 {
@@ -366,8 +402,7 @@ profileKey(
     const Atmosphere &atmosphere,
     double            radius,
     double            distance,
-    double            sunAngularRadius,
-    double            minimumRadius)
+    double            sunAngularRadius)
 {
     if (atmosphere.refractivity == 0 || distance <= 0 || sunAngularRadius <= 0
         || !validExtinction(atmosphere))
@@ -385,7 +420,7 @@ profileKey(
     // A missing Mie layer contributes zero; keep its exponential well-defined.
     const float mieHeight = atmosphere.mieScaleHeight > 0 ? atmosphere.mieScaleHeight
                                                          : atmosphere.refractionScaleHeight;
-    ProfileKey key{ radius,
+    return ProfileKey{ radius,
                     distance,
                     sourceRadius,
                     atmosphere.refractivity,
@@ -395,19 +430,19 @@ profileKey(
                     atmosphere.rayleighCoeff + atmosphere.absorptionCoeff,
                     atmosphere.mieCoeff + atmosphere.mieAbsorption,
                     EclipseAtmosphereHeight(atmosphere) };
-    // Only a crossed grazing ray can reach beyond the outer atmosphere.
-    const double inner = minimumRadius - sourceRadius;
-    if (inner > radius + key.height && inner > -traceRay(key, 0).landingRadius)
-        return std::nullopt;
-    return key;
 }
 
 std::shared_ptr<const EclipseProfile>
 GetEclipseProfile(const Atmosphere &atmosphere, double radius, double distance,
                   double sunAngularRadius, double minimumRadius)
 {
-    auto key = profileKey(atmosphere, radius, distance, sunAngularRadius, minimumRadius);
-    return key ? buildProfile(*key) : nullptr;
+    auto key = profileKey(atmosphere, radius, distance, sunAngularRadius);
+    if (!key)
+        return nullptr;
+    const double inner = minimumRadius - key->sourceRadius;
+    if (inner > radius + key->height && inner > -traceRay(*key, 0).landingRadius)
+        return nullptr;
+    return buildProfile(*key);
 }
 
 struct EclipseProfileCache::Entry
@@ -432,10 +467,35 @@ struct EclipseProfileCache::Entry
 
 std::shared_ptr<const EclipseProfile>
 EclipseProfileCache::find(ResourceSystem &system, const Atmosphere &atmosphere, double radius,
-                          double distance, double sunAngularRadius, double minimumRadius)
+                          double distance, double sunAngularRadius, double minimumRadius, double maximumRadius)
 {
-    auto key = profileKey(atmosphere, radius, distance, sunAngularRadius, minimumRadius);
+    auto key = profileKey(atmosphere, radius, distance, sunAngularRadius);
     if (!key)
+        return nullptr;
+
+    // Only a crossed grazing ray can reach beyond the outer atmosphere.
+    // Its bending is independent of the receiver and extinction coefficients.
+    constexpr std::size_t Capacity = 32;
+    auto grazing = std::ranges::find_if(m_grazingRays, [&](const GrazingRay &ray)
+    {
+        return ray.radius == radius && ray.height == key->height &&
+               ray.refractivity == key->refractivity && ray.refractionHeight == key->refractionHeight;
+    });
+    if (grazing == m_grazingRays.end())
+    {
+        double bending;
+        const auto ray = traceRay(*key, 0, &bending);
+        if (m_grazingRays.size() == Capacity)
+            m_grazingRays.erase(m_grazingRays.begin());
+        m_grazingRays.push_back({ radius, key->height, key->refractivity, key->refractionHeight, ray.impact, bending });
+        grazing = m_grazingRays.end() - 1;
+    }
+    const double landingRadius = grazing->impact - distance * grazing->bending;
+    // Before focus, even the most strongly bent ray can miss the entire receiver.
+    if (maximumRadius + key->sourceRadius < std::min(radius, landingRadius))
+        return nullptr;
+    const double inner = minimumRadius - key->sourceRadius;
+    if (inner > radius + key->height && inner > -landingRadius)
         return nullptr;
 
     // Publish completed rows together so both eyes see the same lighting.
@@ -469,7 +529,6 @@ EclipseProfileCache::find(ResourceSystem &system, const Atmosphere &atmosphere, 
     // is still valid. Never display it outside the full tolerance.
     if (pending)
         return current;
-    constexpr std::size_t Capacity = 32;
     if (m_entries.size() == Capacity)
     {
         if (oldest == m_entries.end())
@@ -479,11 +538,10 @@ EclipseProfileCache::find(ResourceSystem &system, const Atmosphere &atmosphere, 
     auto entry = std::make_shared<Entry>();
     entry->key = *key;
     entry->lastUsed = m_frame;
-    const auto grazing = traceRay(*key, 0);
     // The grazing image moves by bending * deltaDistance. Its float precision
     // depends on where it lands, not on the caster radius near the focus.
-    const double bending = (grazing.impact - grazing.landingRadius) / distance;
-    const double resolution = std::abs(grazing.landingRadius) * std::numeric_limits<float>::epsilon() * .5;
+    const double bending = grazing->bending;
+    const double resolution = std::abs(landingRadius) * std::numeric_limits<float>::epsilon() * .5;
     entry->distanceTolerance = bending > 0 ? std::max(key->sourceRadius / 512, resolution) / bending
                                            : std::numeric_limits<double>::infinity();
     m_entries.push_back(entry);
@@ -512,11 +570,12 @@ float eclipseSegment(float angle)
 
 float eclipseDiscVisibility(float a, float b, float d)
 {
-    if (b <= 0.0 || d - b >= a) return 1.0;
-    if (a <= 0.0) return d >= b ? 1.0 : 0.0;
-    if (b - d >= a) return 0.0;
+    float limb = d - b;
+    if (b <= 0.0 || limb >= a) return 1.0;
+    if (a <= 0.0) return limb >= 0.0 ? 1.0 : 0.0;
+    if (-limb >= a) return 0.0;
     if (a - b >= d) return (a - b) * (a + b) / (a * a);
-    float x = ((d - b) * (d + b) + a * a) / (2.0 * d);
+    float x = (limb * (d + b) + a * a) / (2.0 * d);
     float y = sqrt(max(0.0, (a - x) * (a + x)));
     float area = a * a * eclipseSegment(atan(y, x))
                + b * b * eclipseSegment(atan(y, d - x));
@@ -566,6 +625,30 @@ vec3 eclipseTransmission(vec2 center, vec4 geometry, float sourceRadius)
         vec4 a = texelFetch(eclipseProfileTex, ivec2(i, row), 0);
         vec4 b = texelFetch(eclipseProfileTex, ivec2(i + 1, row), 0);
         transmission = mix(a.rgb, b.rgb, clamp((radius - a.a) / (b.a - a.a), 0.0, 1.0));
+    }
+    else if (geometry.x < 0.0)
+    {
+        // Near the limb sourceRadius is signed. Recover each fragment's
+        // axial distance and match SolarDiscAboveHorizon for point models.
+        float sourceRatio = -geometry.x;
+        float axial = sourceRadius / sourceRatio;
+        float angular = asin(min(sourceRatio, 1.0));
+        float radius = geometry.y;
+        // Keep the small signed limb distance separate from the planet radius.
+        float limb = geometry.w + center.x;
+        float offset = eclipseRadius(vec2(radius + limb, center.y));
+        float radialDelta = limb * (2.0 * radius + limb) + center.y * center.y;
+        float tangent = sqrt(max(0.0, axial * axial + radialDelta));
+        // GLSL atan(y, x) is undefined for x == 0 at the surface horizon.
+        const float halfPi = 1.57079632679;
+        float casterAngle = tangent == 0.0 ? halfPi : atan(radius, tangent);
+        float separation = axial == 0.0 ? halfPi : atan(max(offset, 1e-10), axial);
+        float elevation = separation - casterAngle;
+        if (axial > 0.0 && tangent > 0.0)
+            elevation = atan(radialDelta, axial * offset + radius * tangent);
+        float fraction = eclipseSegment(acos(clamp(-elevation / angular, -1.0, 1.0))) / 3.14159265359;
+        float blend = clamp(2.0 - casterAngle / (64.0 * angular), 0.0, 1.0);
+        transmission = vec3(mix(fraction, eclipseDiscVisibility(angular, casterAngle, separation), blend));
     }
     else
         transmission = vec3(eclipseDiscVisibility(sourceRadius, geometry.y, eclipseRadius(center)));

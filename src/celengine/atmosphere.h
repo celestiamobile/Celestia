@@ -45,4 +45,5 @@ struct Atmosphere
     bool hasValidScaleHeights() const noexcept;
     bool hasValidScatteringParameters() const noexcept;
     float getLegacyScaleHeight() const noexcept;
+    Atmosphere modelExtinction(bool separateHeights) const;
 };

@@ -11,6 +11,7 @@
 #define DEBUG_SECONDARY_ILLUMINATION 0
 #define DEBUG_ORBIT_CACHE            0
 
+#include <bit>
 #include <Eigen/Geometry>
 
 #include <boost/container/static_vector.hpp>
@@ -38,6 +39,7 @@
 #include "timelinephase.h"
 #include "skygrid.h"
 #include "modelgeometry.h"
+#include "multiscattering.h"
 #include "curveplot.h"
 #include "shadermanager.h"
 #include "rectangle.h"
@@ -1535,7 +1537,11 @@ void Renderer::renderScene(const Observer& observer,
     lightSourceList.clear();
     secondaryIlluminators.clear();
     nearStars.clear();
-    dynamicModelCasters.clear();
+    systemBodies.clear();
+    modelCasters.clear();
+    catalogEclipseCasters.clear();
+    catalogEclipsePositions.clear();
+    eclipseRotations.clear();
 
     // See if we want to use AutoMag.
     if (util::is_set(renderFlags, RenderFlags::ShowAutoMag))
@@ -1659,8 +1665,6 @@ void Renderer::renderScene(const Observer& observer,
     queueBackgroundAnnotations(FontStyle::Normal);
 
     removeInvisibleItems(frustum, now);
-
-    updateDynamicModelCasters(universe, observer, now);
 
     // Sort the annotations
     // Operation is reversed because -z axis points into the screen
@@ -1986,6 +1990,9 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
 
     float greenScale = 1.0f;
     Color linearStarColor = psfGreenNormalization(color, 0.1f, greenScale, info.referenceEmission);
+    // Normalize the intrinsic color, not the reddened light reaching the observer.
+    if (!info.transmission.isOnes(0.0f))
+        linearStarColor *= Color(info.transmission);
     float peakRadCol = peaks.visual * greenScale;
 
     Eigen::Vector3f frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
@@ -2363,7 +2370,7 @@ setupObjectLighting(const vector<LightSource>& suns,
                     std::span<const SecondaryIlluminator> secondaryIlluminators,
                     const Quaternionf& objOrientation,
                     const Vector3f& objScale,
-                    const Vector3f& objPosition_eye,
+                    const Vector3d& objPosition_eye,
                     bool clampEyeDistance,
                     float logicalPixelAngularWidth,
                     bool calibrated,
@@ -2379,19 +2386,20 @@ setupObjectLighting(const vector<LightSource>& suns,
     unsigned int i;
     for (i = 0; i < nLights; i++)
     {
-        Vector3d dir = suns[i].position - objPosition_eye.cast<double>();
+        const Vector3d dir = suns[i].position - objPosition_eye;
+        const double distanceKm = dir.norm();
 
         ls.lights[i].direction_eye = dir.cast<float>();
         float distance = ls.lights[i].direction_eye.norm();
         ls.lights[i].direction_eye *= 1.0f / distance;
-        distance = astro::kilometersToAU((float) dir.norm());
+        distance = astro::kilometersToAU(static_cast<float>(distanceKm));
         ls.lights[i].irradiance = suns[i].luminosity / (distance * distance);
         ls.lights[i].color = suns[i].color;
 
         // Store the position and apparent size because we'll need them for
         // testing for eclipses.
         ls.lights[i].position = dir;
-        ls.lights[i].apparentSize = (float) (suns[i].radius / dir.norm());
+        ls.lights[i].apparentSize = static_cast<float>(suns[i].radius / distanceKm);
         ls.lights[i].castsShadows = true;
     }
 
@@ -2400,7 +2408,6 @@ setupObjectLighting(const vector<LightSource>& suns,
     {
         float maxIrr = 0.0f;
         const SecondaryIlluminator* brightest = nullptr;
-        Vector3d objpos = objPosition_eye.cast<double>();
 
         // Only account for light from the brightest secondary source
         for (const auto& illuminator : secondaryIlluminators)
@@ -2409,7 +2416,7 @@ setupObjectLighting(const vector<LightSource>& suns,
             if (calibratedPhase && illuminator.body == receiver)
                 continue;
 
-            Vector3d toIllum = illuminator.position_v - objpos;
+            Vector3d toIllum = illuminator.position_v - objPosition_eye;
             float distSquared = (float) toIllum.squaredNorm() / math::square(illuminator.radius);
             if (distSquared <= 0.01f)
                 continue;
@@ -2433,7 +2440,7 @@ setupObjectLighting(const vector<LightSource>& suns,
             }
             else
             {
-                irr *= estimateReflectedLightFraction(objpos - suns[0].position, toIllum, illuminator.radius);
+                irr *= estimateReflectedLightFraction(objPosition_eye - suns[0].position, toIllum, illuminator.radius);
             }
             if (irr > maxIrr)
             {
@@ -2448,7 +2455,7 @@ setupObjectLighting(const vector<LightSource>& suns,
             clog << "maxIrr = " << maxIrr << ", " << brightest->body->getName() << ", "
                  << brightest->reflectedIrradiance << endl;
 #endif
-            Vector3d toIllum = brightest->position_v - objpos;
+            Vector3d toIllum = brightest->position_v - objPosition_eye;
 
             ls.lights[i].direction_eye = toIllum.cast<float>();
             ls.lights[i].direction_eye.normalize();
@@ -2524,8 +2531,8 @@ setupObjectLighting(const vector<LightSource>& suns,
     }
 
     Matrix3f invScale = objScale.cwiseInverse().asDiagonal();
-    ls.eyePos_obj = invScale * m * -objPosition_eye;
-    ls.eyeDir_obj = (m * -objPosition_eye).normalized();
+    ls.eyePos_obj = invScale * m * -objPosition_eye.cast<float>();
+    ls.eyeDir_obj = (m * -objPosition_eye.cast<float>()).normalized();
 
     // When the camera is very far from the object, some view-dependent
     // calculations in the shaders can exhibit precision problems. This
@@ -2607,11 +2614,9 @@ float Renderer::renderObject(const Vector3f& pos,
     // support.)
     float radius = obj.radius;
     Vector3f scaleFactors;
-    float geometryScale;
     Matrix4f invMV;
     if (geometry == nullptr || geometry->isNormalized())
     {
-        geometryScale = obj.radius;
         scaleFactors = obj.radius * obj.semiAxes;
         ri.planetRadius = scaleFactors.maxCoeff();
         ri.pointScale = 2.0f * obj.radius / pixelSize;
@@ -2624,11 +2629,10 @@ float Renderer::renderObject(const Vector3f& pos,
     }
     else
     {
-        geometryScale = obj.geometryScale;
-        scaleFactors = Vector3f::Constant(geometryScale);
+        scaleFactors = Vector3f::Constant(obj.geometryScale);
         // Rings and atmosphere use the body radius, not MeshScale.
         ri.planetRadius = radius;
-        ri.pointScale = 2.0f * geometryScale / pixelSize;
+        ri.pointScale = 2.0f * obj.geometryScale / pixelSize;
         // Compute the inverse model/view matrix
         Affine3f invModelView = obj.orientation *
                                 Translation3f(-pos / obj.radius) *
@@ -2832,7 +2836,7 @@ float Renderer::renderObject(const Vector3f& pos,
                                 baseTexture,
                                 ls,
                                 obj.atmosphere,
-                                multipleScattering ? scaleFactors : Vector3f::Constant(geometryScale),
+                                scaleFactors,
                                 renderFlags,
                                 obj.orientation,
                                 meshTime,
@@ -3022,7 +3026,9 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     }
     else
     {
-        setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude, rp, lsOpt.emplace(), q);
+        rp.surface = displayedBodySurface(body);
+        setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude, rp, lsOpt.emplace(), q,
+                            catalogReceiver(body, *rp.surface, observer));
     }
 
     // At this point we know the optional is initialized, so the following is safe
@@ -3143,125 +3149,316 @@ void Renderer::renderPlanetAtmosphere(Body& body,
 }
 
 
-bool Renderer::testEclipse(const Body& receiver,
-                           const Body& caster,
-                           float receiverShadowRadius,
-                           LightingState& lightingState,
-                           unsigned int lightIndex,
-                           double now)
+static bool isBodyVisible(const Body*, BodyClassification);
+
+static bool showRingShadows(RenderFlags flags)
 {
-    return testEclipse(receiver.getAstrocentricPosition(now),
-                       receiver.getRadius(),
-                       receiverShadowRadius,
-                       caster,
-                       caster.getAstrocentricPosition(now),
-                       lightingState,
-                       lightIndex,
-                       now);
+    return util::is_set(flags, RenderFlags::ShowPlanetRings) && util::is_set(flags, RenderFlags::ShowRingShadows);
 }
 
+static bool needsModelCasters(RenderFlags flags)
+{
+    return util::is_set(flags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) ||
+           showRingShadows(flags);
+}
 
-bool Renderer::testEclipse(const Vector3d& posReceiver,
+static bool isEclipseCaster(const Body& body, BodyClassification mask)
+{
+    return body.isEllipsoid() && body.hasVisibleGeometry() &&
+           body.getClassification() != BodyClassification::Diffuse && isBodyVisible(&body, mask);
+}
+
+void Renderer::testEclipse(const Vector3d& posReceiver,
                            float receiverRadius,
                            float receiverShadowRadius,
                            const Body& caster,
                            const Vector3d& posCaster,
                            LightingState& lightingState,
                            unsigned int lightIndex,
-                           double now)
+                           double now,
+                           ModelLighting mode)
 {
-    if (!lightingState.lights[lightIndex].castsShadows)
-        return false;
-
-    bool isReceiverShadowed = false;
-
-    // Ignore situations where the shadow casting body is much smaller than
-    // the receiver, as these shadows aren't likely to be relevant.  Also,
-    // ignore eclipses where the caster is not an ellipsoid, since we can't
-    // generate correct shadows in this case.
-    if (caster.getRadius() >= receiverRadius * MinRelativeOccluderRadius &&
-        caster.hasVisibleGeometry() &&
-        util::is_set(caster.getClassification(), bodyVisibilityMask) &&
-        caster.extant(now) &&
-        caster.isEllipsoid())
+    // Shadows from casters much smaller than the receiver are unlikely to be relevant.
+    if (caster.getRadius() >= receiverRadius * MinRelativeOccluderRadius)
     {
         const DirectionalLight& light = lightingState.lights[lightIndex];
         LightingState::EclipseShadowVector& shadows = *lightingState.shadows[lightIndex];
 
-        // All of the eclipse related code assumes that both the caster
-        // and receiver are spherical.  Irregular receivers will work more
-        // or less correctly, but casters that are sufficiently non-spherical
-        // will produce obviously incorrect shadows.  Another assumption we
-        // make is that the distance between the caster and receiver is much
-        // less than the distance between the sun and the receiver.  This
-        // approximation works everywhere in the solar system, and is likely
-        // valid for any orbitally stable pair of objects orbiting a star.
         float appSunRadius = light.apparentSize;
 
         Vector3d dir = posCaster - posReceiver;
         const double separation = dir.norm();
         if (separation <= receiverRadius)
-            return false;
+            return;
 
-        // Both positions are relative to the receiver.
-        const Vector3d shadowDirection = (dir - light.position).normalized();
         EclipseShadow eclipse;
-        const auto [axialDistance, dist] = eclipse.setAxis(dir, shadowDirection);
-        const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
-        if (axialDistance > 0.0)
+        std::pair<double, double> projection;
+        double shadowSeparation = separation;
+        double shadowRadius = receiverShadowRadius;
+        if (mode == ModelLighting::Planet)
+        {
+            projection = eclipse.setAxis(dir, (dir - light.position).normalized());
+        }
+        else
+        {
+            if (dir.dot(light.position) >= light.position.squaredNorm())
+                return;
+            projection = eclipse.setModelAxis(dir, light.position);
+        }
+        if (mode != ModelLighting::Planet && !caster.isSphere() && caster.getSemiAxes().minCoeff() > 0.0f)
+        {
+            auto [it, inserted] = eclipseRotations.try_emplace(&caster);
+            if (inserted)
+                it->second = caster.getGeometryOrientation().cast<double>() * caster.getEclipticToBodyFixed(now);
+            projection = eclipse.projectLimb(caster.getSemiAxes().cast<double>(), it->second, dir,
+                                             -light.position.normalized(), appSunRadius);
+            appSunRadius *= eclipse.angularScale;
+            shadowSeparation = std::hypot(projection.first, projection.second);
+            shadowRadius *= static_cast<double>(caster.getRadius()) / caster.getSemiAxes().minCoeff();
+        }
+        const auto [axialDistance, shadowOffset] = projection;
+        const auto* features = GetBodyFeaturesManager();
+        const bool angular = mode != ModelLighting::Planet && appSunRadius > 0.0f;
+        const double spread = (shadowSeparation + shadowRadius) * appSunRadius;
+        // Reject tiny transits before requesting an atmospheric profile.
+        if (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
+            axialDistance > (angular ? -spread - shadowRadius : 0.0) &&
+                 (axialDistance - shadowRadius) * appSunRadius < 16 * caster.getRadius())
         {
             eclipse.setRadii(caster.getRadius(), axialDistance, appSunRadius);
-            const auto* atmosphere = bodyFeaturesManager->getAtmosphere(&caster);
+            const auto* atmosphere = features->getAtmosphere(&caster);
             // A low orbiter can be outside the atmosphere even when its
             // projection on the shadow axis is shorter than the caster radius.
-            if (atmosphere != nullptr &&
-                separation > caster.getRadius() + engine::EclipseAtmosphereHeight(*atmosphere))
+            // Unresolved sprites use direct beam extinction and geometric
+            // visibility. During crossfade both draws share the mesh profile.
+            if (axialDistance > 0.0 && mode != ModelLighting::Point &&
+                atmosphere != nullptr && atmosphere->refractivity > 0.0f &&
+                (mode == ModelLighting::Planet ||
+                 (util::is_set(renderFlags, RenderFlags::ShowAtmospheres) && eclipse.modelProfileFits())) &&
+                shadowSeparation > caster.getRadius() + engine::EclipseAtmosphereHeight(*atmosphere))
+            {
+                const auto extinction = mode == ModelLighting::Planet ? *atmosphere :
+                    atmosphere->modelExtinction(getSeparateRayleighMieScaleHeights(*atmosphere));
                 eclipse.profile = m_eclipseProfiles.find(
-                    *m_resourceSystem, *atmosphere, caster.getRadius(), axialDistance, appSunRadius,
-                    dist - receiverShadowRadius);
+                    *m_resourceSystem, extinction, caster.getRadius(), axialDistance, appSunRadius,
+                    shadowOffset - shadowRadius, shadowOffset + shadowRadius);
+            }
 
             // The geometric penumbra is a cone; profiles use a fixed receiver plane.
-            const double limit = eclipse.profile
-                ? static_cast<double>(eclipse.profile->radius) + receiverShadowRadius
-                : eclipse.casterRadius + axialDistance * appSunRadius +
-                  receiverShadowRadius * std::hypot(1.0, appSunRadius);
-            if (dist < limit)
+            double clearance = shadowOffset - axialDistance * appSunRadius;
+            double limit = eclipse.casterRadius + shadowRadius * std::hypot(1.0, appSunRadius);
+            if (eclipse.profile)
+            {
+                clearance = shadowOffset;
+                limit = eclipse.profile->radius + shadowRadius;
+            }
+            else if (angular)
+            {
+                // Test the nearest solar ray before consuming a limited shadow slot.
+                const double sine = std::min(1.0, static_cast<double>(appSunRadius));
+                const double cosine = std::sqrt(1.0 - sine * sine);
+                clearance = axialDistance * cosine + shadowOffset * sine > 0.0
+                    ? shadowOffset * cosine - axialDistance * sine : shadowSeparation;
+                limit = eclipse.casterRadius + shadowRadius;
+            }
+            if (clearance < limit)
             {
                 eclipse.caster = &caster;
-                // Keep transits that can block more than 1/256 of the disk
-                // on the side of the receiver closest to the caster.
-                if ((axialDistance - receiverShadowRadius) * appSunRadius < 16 * eclipse.casterRadius)
-                    shadows.push_back(eclipse);
-                isReceiverShadowed = true;
+                if (angular && !eclipse.profile)
+                {
+                    eclipse.angularVisibility = true;
+                    eclipse.limbOffset = static_cast<float>(shadowOffset - caster.getRadius());
+                }
+                shadows.push_back(eclipse);
             }
         }
 
-        // If the caster has a ring system, see if it casts a shadow on the receiver.
-        // Ring shadows are only supported in the OpenGL 2.0 path.
-        if (auto rings = bodyFeaturesManager->getRings(&caster); rings != nullptr)
+        if (mode == ModelLighting::Point || mode == ModelLighting::BlendedPoint || !showRingShadows(renderFlags))
+            return;
+
+        if (auto rings = features->getRings(&caster); rings != nullptr)
         {
+            const Vector3d shadowDirection = (dir - light.position).normalized();
+            const auto [ringAxialDistance, dist] = eclipse.setAxis(dir, shadowDirection);
             // The shadow volume of the rings is an oblique circular cylinder
             if (dist < rings->outerRadius + receiverShadowRadius &&
                 shadowDirection.dot(light.position) < 0.0)
             {
-                if (axialDistance <= -(rings->outerRadius + receiverShadowRadius))
-                    return isReceiverShadowed;
+                if (ringAxialDistance <= -(rings->outerRadius + receiverShadowRadius))
+                    return;
                 RingShadow& shadow = lightingState.ringShadows[lightIndex];
                 if (shadow.ringSystem == nullptr ||
                     dir.squaredNorm() < shadow.origin.cast<double>().squaredNorm())
                 {
                     shadow.origin = dir.cast<float>();
-                    shadow.direction = eclipse.direction;
+                    shadow.direction = shadowDirection.cast<float>();
                     shadow.ringSystem = rings;
                     shadow.casterOrientation = caster.getOrientation(now).cast<float>();
                 }
             }
         }
     }
-
-    return isReceiverShadowed;
 }
 
+
+void Renderer::CatalogCasters::clear()
+{
+    bodies.clear();
+    atmospheres.clear();
+    nodes.clear();
+    extended.clear();
+}
+
+void Renderer::CatalogCasters::index()
+{
+    // Store each subtree's bounding sphere at its median. Splitting along
+    // the widest axis keeps the same index usable for every light direction.
+    nodes.reserve(bodies.size());
+    for (std::size_t i = 0; i < bodies.size(); ++i)
+    {
+        // Ring shadows and refracted profiles can extend beyond the geometric cone.
+        if (bodies[i].extended)
+            extended.push_back(i);
+        else
+            nodes.emplace_back().caster = i;
+    }
+    auto build = [&](auto&& self, std::size_t first, std::size_t last) -> void
+    {
+        if (first == last)
+            return;
+        Eigen::AlignedBox3d bounds;
+        double largest = 0.0;
+        double stretch = 1.0;
+        for (auto i = first; i < last; ++i)
+        {
+            const auto& caster = bodies[nodes[i].caster];
+            bounds.extend(caster.position);
+            largest = std::max(largest, static_cast<double>(caster.body->getRadius()));
+            stretch = std::max(stretch, caster.stretch);
+        }
+        Eigen::Index axis;
+        bounds.sizes().maxCoeff(&axis);
+        const auto mid = std::midpoint(first, last);
+        std::nth_element(nodes.begin() + first, nodes.begin() + mid, nodes.begin() + last,
+                         [&](const Node& a, const Node& b)
+                         { return bodies[a.caster].position[axis] < bodies[b.caster].position[axis]; });
+        nodes[mid].center = bounds.center();
+        nodes[mid].radius = bounds.sizes().norm() * 0.5 + largest;
+        nodes[mid].stretch = stretch;
+        self(self, first, mid);
+        self(self, mid + 1, last);
+    };
+    build(build, 0, nodes.size());
+}
+
+void Renderer::CatalogCasters::candidates(const Vector3d& receiver, const DirectionalLight& light,
+                                         float radius, std::vector<std::size_t>& result) const
+{
+    const Vector3d direction = light.position.normalized();
+    auto intersects = [&](const Vector3d& center, double extent, double stretch)
+    {
+        const Vector3d delta = center - receiver;
+        // Ellipsoid projection can stretch both separation and angular radius.
+        const double reach = extent + radius * stretch +
+                             (delta.norm() + extent + radius) * light.apparentSize * stretch * stretch;
+        return delta.cross(direction).squaredNorm() <= reach * reach;
+    };
+    if (nodes.empty())
+    {
+        result.clear();
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+        {
+            const auto& caster = bodies[i];
+            if (caster.extended || intersects(caster.position, caster.body->getRadius(), caster.stretch))
+                result.push_back(i);
+        }
+        return;
+    }
+    result = extended;
+    auto visit = [&](auto&& self, std::size_t first, std::size_t last) -> void
+    {
+        if (first == last)
+            return;
+        const auto mid = std::midpoint(first, last);
+        const auto& node = nodes[mid];
+        if (!intersects(node.center, node.radius, node.stretch))
+            return;
+        const auto& caster = bodies[node.caster];
+        if (intersects(caster.position, caster.body->getRadius(), caster.stretch))
+            result.push_back(node.caster);
+        self(self, first, mid);
+        self(self, mid + 1, last);
+    };
+    visit(visit, 0, nodes.size());
+    // Preserve catalog order when more shadows intersect than the shader supports.
+    std::ranges::sort(result);
+}
+
+void Renderer::setupModelEclipses(const Vector3d& receiver, float radius, float shadowReceiverRadius,
+                                  LightingState& lights, double now, ModelLighting mode)
+{
+    // Models can pass through a shadow unrelated to their orbit frame.
+    std::vector<std::size_t> candidates;
+    for (unsigned int li = 0; li < lights.nLights; ++li)
+    {
+        if (!lights.lights[li].castsShadows)
+            continue;
+        modelCasters.candidates(receiver, lights.lights[li], shadowReceiverRadius, candidates);
+        for (auto i : candidates)
+        {
+            const auto& caster = modelCasters.bodies[i];
+            testEclipse(receiver, radius, shadowReceiverRadius, *caster.body, caster.position, lights, li, now, mode);
+        }
+    }
+}
+
+void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius,
+                                    LightingState& lights, double now, ModelLighting mode, bool drawMesh)
+{
+    auto position = [&](const Body& object) -> const Vector3d&
+    {
+        auto [it, inserted] = catalogEclipsePositions.try_emplace(&object);
+        if (inserted)
+            it->second = object.getAstrocentricPosition(now);
+        return it->second;
+    };
+    const auto& receiver = position(body);
+    auto testCaster = [&](const Body& caster, const Vector3d& center)
+    {
+        for (unsigned int li = 0; li < lights.nLights; ++li)
+            if (lights.lights[li].castsShadows)
+                testEclipse(receiver, body.getRadius(), shadowReceiverRadius,
+                            caster, center, lights, li, now, mode);
+    };
+
+    // Check direct satellites and parents along the active frame chain.
+    const Body* current = &body;
+    const Body* previous = nullptr;
+    while (current)
+    {
+        // Meshless points use ancestor eclipses only, avoiding all-pairs sibling tests.
+        if (const FrameTree* tree = current->getFrameTree(); drawMesh && tree && tree->childCount() != 0)
+        {
+            auto [it, inserted] = catalogEclipseCasters.try_emplace(tree);
+            if (inserted)
+            {
+                for (unsigned int i = 0; i < tree->childCount(); ++i)
+                {
+                    const auto* phase = tree->getChild(i);
+                    if (phase->includes(now) && isEclipseCaster(*phase->body(), bodyVisibilityMask))
+                        it->second.push_back({ phase->body(), position(*phase->body()) });
+                }
+            }
+            for (const auto& caster : it->second)
+                if (caster.body != previous)
+                    testCaster(*caster.body, caster.position);
+        }
+        previous = current;
+        current = current->getTimeline()->findPhase(now).getFrameTree()->getOwner().body();
+        if (current && current->extant(now) && isEclipseCaster(*current, bodyVisibilityMask))
+            testCaster(*current, position(*current));
+    }
+}
 
 static float bodyPoseRadius(const Body& body, RenderGeometry& geometry, double now)
 {
@@ -3269,10 +3466,30 @@ static float bodyPoseRadius(const Body& body, RenderGeometry& geometry, double n
     return std::max(body.getRadius(), scale * geometry.poseRadius(astro::daysToSecs(now - astro::J2000)));
 }
 
-// Builds the render properties, orientation and lighting (eclipse and ring
-// shadows) for a planet. Shared by the surface and atmosphere passes so their
-// lighting matches.
-void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
+const Surface* Renderer::displayedBodySurface(const Body& body) const
+{
+    if (!displayedSurface.empty())
+    {
+        if (auto* surface = GetBodyFeaturesManager()->getAlternateSurface(&body, displayedSurface))
+            return surface;
+    }
+    return &body.getSurface();
+}
+
+std::optional<Vector3d> Renderer::catalogReceiver(const Body& body, const Surface& surface, const Observer& observer)
+{
+    if (body.isEllipsoid() ||
+        util::is_set(surface.appearanceFlags, Surface::Flags::Emissive) ||
+        !needsModelCasters(renderFlags))
+        return std::nullopt;
+
+    collectModelCasters(observer);
+    return body.getPosition(observer.getTime()).offsetFromKm(observer.getPosition());
+}
+
+// Both passes supply the displayed surface. Return the physical mesh radius
+// before expanding the eclipse receiver to include atmosphere and clouds.
+float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                                    const Vector3f& pos,
                                    double now,
                                    float nearPlaneDistance,
@@ -3280,20 +3497,11 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                                    RenderProperties& rp,
                                    LightingState& lights,
                                    Quaterniond& q,
+                                   const std::optional<Vector3d>& modelPosition,
                                    bool drawMesh)
 {
     auto bodyFeaturesManager = GetBodyFeaturesManager();
 
-        if (displayedSurface.empty())
-        {
-            rp.surface = &body.getSurface();
-        }
-        else
-        {
-            rp.surface = bodyFeaturesManager->getAlternateSurface(&body, displayedSurface);
-            if (rp.surface == nullptr)
-                rp.surface = &body.getSurface();
-        }
         rp.atmosphere = bodyFeaturesManager->getAtmosphere(&body);
         rp.rings = bodyFeaturesManager->getRings(&body);
         rp.radius = body.getRadius();
@@ -3326,9 +3534,8 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
             scaleFactors = Vector3f::Constant(isNormalized ? rp.radius : rp.geometryScale);
         }
 
-        float shadowReceiverRadius = std::max(rp.radius, scaleFactors.maxCoeff());
-        if (geometry && body.getAnimationRadius() > 0.0f)
-            shadowReceiverRadius = std::max(shadowReceiverRadius, bodyPoseRadius(body, *geometry, now));
+        const float lightingRadius = geometry ? bodyPoseRadius(body, *geometry, now) : rp.radius;
+        float shadowReceiverRadius = lightingRadius;
         if (rp.atmosphere != nullptr)
         {
             float shellHeight = 0.0f;
@@ -3350,7 +3557,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             drawMesh ? std::span(secondaryIlluminators) : std::span<SecondaryIlluminator>{},
                             rp.orientation,
                             scaleFactors,
-                            pos,
+                            modelPosition.value_or(pos.cast<double>()),
                             isNormalized && body.getAnimationRadius() == 0.0f,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
                             usesCalibratedLighting(),
@@ -3373,9 +3580,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 
 
         // Add ring shadow records for each light
-        if (rp.rings != nullptr &&
-            util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
-            util::is_set(renderFlags, RenderFlags::ShowRingShadows))
+        if (rp.rings != nullptr && showRingShadows(renderFlags))
         {
             for (unsigned int li = 0; li < lights.nLights; li++)
             {
@@ -3387,116 +3592,66 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
 
         // Calculate eclipse circumstances
-        if (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows))
-        {
-            const Body* testBody = &body;
-            for (;;)
-            {
-                // Check for eclipse shadows from the satellites of the current object
-                // Note this only test direct satellites, binary satellites won't work here.
-                // Hopefully the exoplanet astronomers don't find any binary exomoons in the
-                // near future...
-                // Meshless points use ancestor eclipses only, avoiding all-pairs sibling tests.
-                if (const FrameTree* frameTree = testBody->getFrameTree(); drawMesh && frameTree)
-                {
-                    for (unsigned int i = 0, nPhases = frameTree->childCount(); i < nPhases; ++i)
-                    {
-                        const auto& phase = frameTree->getChild(i);
-                        if (phase->startTime() > now || phase->endTime() <= now) //NOSONAR
-                            continue;
+        if (modelPosition)
+            applyModelLighting(*modelPosition, { body.getRadius(), lightingRadius, shadowReceiverRadius }, now, lights);
+        else if (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows))
+            setupCatalogEclipses(body, shadowReceiverRadius, lights, now,
+                                 body.isEllipsoid() ? ModelLighting::Planet : ModelLighting::Mesh, drawMesh);
+        if (showRingShadows(renderFlags))
+            setupRingShadows(lights, rp.orientation, max(nearPlaneDistance, altitude) * pixelSize);
 
-                        for (unsigned int li = 0; li < lights.nLights; ++li) //NOSONAR
-                            testEclipse(body, *phase->body(), shadowReceiverRadius,
-                                        lights, li, now);
-                    }
-                }
-
-                testBody = testBody->getTimeline()->findPhase(now).getFrameTree()->getOwner().body();
-                if (!testBody)
-                    break;
-
-                // Check for eclipses from the parent object
-                for (unsigned int li = 0; li < lights.nLights; ++li)
-                    testEclipse(body, *testBody, shadowReceiverRadius,
-                                lights, li, now);
-            }
-        }
-
-        // Sort out the ring shadows; only one ring shadow source is supported right now. This means
-        // that exotic cases with shadows from two ring different ring systems aren't handled.
-        for (unsigned int li = 0; li < lights.nLights; li++)
-        {
-            const RingSystem* rings = lights.ringShadows[li].ringSystem;
-            if (!rings)
-                continue;
-
-            // Use the first set of ring shadows found (shadowing the brightest light
-            // source.)
-            if (lights.shadowingRingSystem == nullptr)
-            {
-                lights.shadowingRingSystem = rings;
-                lights.ringPlaneNormal = (rp.orientation * lights.ringShadows[li].casterOrientation.conjugate()) * Vector3f::UnitY();
-                lights.ringCenter = rp.orientation * lights.ringShadows[li].origin;
-            }
-
-            // Light sources have a finite size, which causes some blurring of the texture. Simulate
-            // this effect by using a lower LOD (i.e. a smaller mipmap level, indicated somewhat
-            // confusingly by a _higher_ LOD value.
-            float ringWidth = rings->outerRadius - rings->innerRadius;
-            float projectedRingSize = std::abs(lights.lights[li].direction_obj.dot(lights.ringPlaneNormal)) * ringWidth;
-            float projectedRingSizeInPixels = projectedRingSize / (max(nearPlaneDistance, altitude) * pixelSize);
-            const Texture* ringsTex = m_textureManager->find(rings->texture);
-            if (!ringsTex)
-            {
-                lights.ringShadows[li].texLod = 0.0f;
-                continue;
-            }
-
-            // Calculate the approximate distance from the shadowed object to the rings
-            Hyperplane<float, 3> ringPlane(lights.ringPlaneNormal, lights.ringCenter);
-            float cosLightAngle = lights.lights[li].direction_obj.dot(ringPlane.normal());
-            float approxRingDistance = rings->innerRadius;
-            if (abs(cosLightAngle) < 0.99999f)
-                approxRingDistance = abs(ringPlane.offset() / cosLightAngle);
-            if (lights.ringCenter.norm() < rings->innerRadius)
-                approxRingDistance = max(approxRingDistance, rings->innerRadius - lights.ringCenter.norm());
-
-            // Calculate the LOD based on the size of the smallest
-            // ring feature relative to the apparent size of the light source.
-            float ringTextureWidth = ringsTex->getWidth();
-            float ringFeatureSize = (projectedRingSize / ringTextureWidth) / approxRingDistance;
-            float relativeFeatureSize = lights.lights[li].apparentSize / ringFeatureSize;
-            //float areaLightLod = log(max(relativeFeatureSize, 1.0f)) / log(2.0f);
-            float areaLightLod = log2(max(relativeFeatureSize, 1.0f));
-
-            // Compute the LOD that would be automatically used by the GPU.
-            float texelToPixelRatio = ringTextureWidth / projectedRingSizeInPixels;
-            float gpuLod = log2(texelToPixelRatio);
-
-            //float lod = max(areaLightLod, log(texelToPixelRatio) / log(2.0f));
-            float lod = max(areaLightLod, gpuLod);
-
-            // maxLOD is the index of the smallest mipmap (or close to it for non-power-of-two
-            // textures.) We can't make the lod larger than this.
-            float maxLod = log2((float) ringsTex->getWidth());
-            if (maxLod > 1.0f)
-            {
-                // Avoid using the 1x1 mipmap, as it appears to cause 'bleeding' when
-                // the light source is very close to the ring plane. This is probably
-                // a numerical precision issue from calculating the intersection of
-                // between a ray and plane that are nearly parallel.
-                maxLod -= 1.0f;
-            }
-            lod = min(lod, maxLod);
-
-            // textureLod() is core in GLSL 1.30+ / GLSL ES 3.00, which is now
-            // the floor; the explicit LOD is always honored, so no bias-fallback
-            // adjustment is needed here.
-            lights.ringShadows[li].texLod = lod;
-        }
-
+    return lightingRadius;
 }
 
+void Renderer::setupRingShadows(LightingState& lights, const Quaternionf& orientation, float pixelFootprint)
+{
+    for (unsigned int li = 0; li < lights.nLights; ++li)
+    {
+        auto& shadow = lights.ringShadows[li];
+        const auto* rings = shadow.ringSystem;
+        if (!rings)
+            continue;
+
+        // The shader supports one ring system, selected by the brightest shadowed light.
+        if (!lights.shadowingRingSystem)
+        {
+            lights.shadowingRingSystem = rings;
+            lights.ringPlaneNormal = (orientation * shadow.casterOrientation.conjugate()) * Vector3f::UnitY();
+            lights.ringCenter = orientation * shadow.origin;
+        }
+
+        const auto* texture = m_textureManager->find(rings->texture);
+        if (!texture)
+        {
+            shadow.texLod = 0.0f;
+            continue;
+        }
+
+        // Avoid the 1x1 mipmap, which bleeds across the ring edges at grazing angles.
+        const float width = texture->getWidth();
+        float maxLod = std::log2(width);
+        if (maxLod > 1.0f)
+            maxLod -= 1.0f;
+
+        const auto& light = lights.lights[li];
+        const float cosine = std::abs(light.direction_obj.dot(lights.ringPlaneNormal));
+        const float projectedSize = cosine * (rings->outerRadius - rings->innerRadius);
+        if (projectedSize <= 0.0f)
+        {
+            shadow.texLod = maxLod;
+            continue;
+        }
+
+        float distance = rings->innerRadius;
+        if (cosine < 0.99999f)
+            distance = std::abs(lights.ringPlaneNormal.dot(lights.ringCenter)) / cosine;
+        distance = max(distance, rings->innerRadius - lights.ringCenter.norm());
+
+        // Use the coarser of the finite light source and screen pixel footprints.
+        const float footprint = max(light.apparentSize * max(distance, 1e-6f), pixelFootprint);
+        shadow.texLod = min(std::log2(max(width * footprint / projectedSize, 1.0f)), maxLod);
+    }
+}
 
 void Renderer::renderPlanet(Body& body,
                             const Vector3f& pos,
@@ -3511,9 +3666,10 @@ void Renderer::renderPlanet(Body& body,
     double now = observer.getTime();
     float altitude = static_cast<float>(distance - body.getRadius());
     float discSizeInPixels = poseRadius / (max(nearPlaneDistance, altitude) * pixelSize);
-    const Surface* pointSurface = getLightingSurface(body);
-    bool emissive = usesCalibratedLighting() &&
-        util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
+    auto* meshSurface = displayedBodySurface(body);
+    const bool calibrated = usesCalibratedLighting();
+    const Surface* pointSurface = calibrated ? meshSurface : &body.getSurface();
+    const bool emissive = calibrated && util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
     auto surfaceColor = pointSurface->color.linearize(gl::sRGBRendering);
     if (emissive && pointSurface->baseTexture != util::TextureHandle::Invalid &&
         !util::is_set(pointSurface->appearanceFlags, Surface::Flags::BlendTexture))
@@ -3522,24 +3678,56 @@ void Renderer::renderPlanet(Body& body,
     bool visibleAsPoint = body.isVisibleAsPoint() && maxCoeff > 0.0f; // Black suppresses points in old addons.
 
     float maxDiscSize = (starStyle == StarStyle::ScaledDiscStars) ? MaxScaledDiscStarSize : 1.0f;
+    PointObjectInfo point{pos, static_cast<float>(distance), body.getRadius(), emissive};
+    auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
+    float pointIrradiance = irradiance;
     const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
-    std::optional<float> surfacePointWeight;
-    auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, surfacePointWeight) : nullptr;
+    const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
+                              util::is_set(renderFlags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) &&
+                              (starStyle == StarStyle::PointSpreadFunction || discSizeInPixels < maxDiscSize + 3.0f);
+    const auto receiver = drawMesh || filterSprite ? catalogReceiver(body, *meshSurface, observer) : std::nullopt;
+    auto filterPoint = [&](float lightingRadius)
+    {
+        if (receiver && filterSprite)
+        {
+            // Keep the sprite's catalog radius stable when the animated pose
+            // first loads. Fade in its physical extent and refraction together.
+            const float profileWeight = body.hasVisibleGeometry()
+                ? std::clamp((discSizeInPixels - maxDiscSize) / 3.0f, 0.0f, 1.0f) : 0.0f;
+            Vector3f tint = Vector3f::Zero();
+            if (profileWeight < 1.0f)
+                tint = (1.0f - profileWeight) * catalogPointTint(body, *receiver, body.getRadius(), now,
+                                                                 *pointSurface, ModelLighting::Point);
+            if (profileWeight > 0.0f)
+                tint += profileWeight * catalogPointTint(body, *receiver, lightingRadius, now, *pointSurface,
+                                                        ModelLighting::BlendedPoint);
+            const float peak = tint.maxCoeff();
+            pointIrradiance *= peak;
+            if (peak > 0.0f)
+            {
+                point.transmission = tint / peak;
+                if (!gl::sRGBRendering)
+                    point.transmission = point.transmission.array().pow(1.0f / 2.2f);
+            }
+        }
+    };
     if (drawMesh || filter != nullptr)
     {
         auto bodyFeaturesManager = GetBodyFeaturesManager();
 
         RenderProperties rp;
+        rp.surface = meshSurface;
         LightingState lights;
         Quaterniond q;
-        setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
-                            rp, lights, q, drawMesh);
+        const float lightingRadius = setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
+                                                         rp, lights, q, receiver, drawMesh);
+        filterPoint(lightingRadius);
         if (lights.nLights == 0)
             filter = nullptr;
         if (filter != nullptr)
         {
             filter->prepareLighting(lights, body.getRadius(), discSizeInPixels, pos, pointSurface->lunarLambert);
-            surfacePointWeight = filter->weights.point;
+            point.surfacePointWeight = filter->weights.point;
             lights.meshWeights.x() = filter->weights.mesh;
         }
         if (drawMesh && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
@@ -3563,11 +3751,24 @@ void Renderer::renderPlanet(Body& body,
                                                                        starAtmosphereBrightness);
                 float minimum = engine::detail::psfMinimumIrradiance(peakScale,
                                                                      astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
-                float dimming = irradiance > 0.0f ? engine::detail::psfSoftClip(irradiance, minimum) / irradiance : 1.0f;
-                float attenuation = std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
-                float discScale = (1.0f - pointFade) * attenuation;
+                auto pointAttenuation = [&](float flux)
+                {
+                    const float dimming = flux > 0.0f ? engine::detail::psfSoftClip(flux, minimum) / flux
+                                                       : (irradiance > 0.0f ? 0.0f : 1.0f);
+                    return std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
+                };
+                const float attenuation = pointAttenuation(irradiance);
+                const float discScale = (1.0f - pointFade) * attenuation;
+                if (pointIrradiance != irradiance && discScale > 0.0f)
+                {
+                    // The filtered point represents direct sunlight only.
+                    const float directScale = pointAttenuation(pointIrradiance) / attenuation;
+                    for (unsigned int i = 0; i < lights.nLights; ++i)
+                        if (lights.lights[i].castsShadows)
+                            lights.lights[i].atmosphericTint *= directScale;
+                }
                 // Keep the original point/mesh split for metering in the same draw.
-                if (surfacePointWeight)
+                if (point.surfacePointWeight)
                 {
                     lights.radianceScale *= attenuation;
                     lights.meshWeights.y() = 1.0f - pointFade;
@@ -3623,15 +3824,17 @@ void Renderer::renderPlanet(Body& body,
             locationsToAnnotations(body, posd, q);
         }
     }
-
-    if (visibleAsPoint && (surfacePointWeight.value_or(1.0f) > 0.0f || m_meteringScene))
+    else
     {
-        PointObjectInfo info{pos, static_cast<float>(distance), body.getRadius(), emissive, surfacePointWeight};
-        renderObjectAsPoint(info,
-                            irradiance,
-                            discSizeInPixels,
-                            surfaceColor * (1.0f / maxCoeff), // normalize point color; 'darkness' is handled by size of point determined by GeomAlbedo.
-                            false, false);
+        filterPoint(poseRadius);
+    }
+
+    if (visibleAsPoint && pointIrradiance > 0.0f && (point.surfacePointWeight.value_or(1.0f) > 0.0f || m_meteringScene))
+    {
+        Color color = surfaceColor * (1.0f / maxCoeff);
+        if (starStyle != StarStyle::PointSpreadFunction)
+            color *= Color(point.transmission);
+        renderObjectAsPoint(point, pointIrradiance, discSizeInPixels, color, false, false);
     }
 }
 
@@ -3664,17 +3867,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
 
     // Replicate the subset of renderPlanet's setup needed for ring shading:
     // orientation, scale factors, and a LightingState.
-    const Surface* surface;
-    if (displayedSurface.empty())
-    {
-        surface = &body.getSurface();
-    }
-    else
-    {
-        surface = bodyFeaturesManager->getAlternateSurface(&body, displayedSurface);
-        if (surface == nullptr)
-            surface = &body.getSurface();
-    }
+    const Surface* surface = displayedBodySurface(body);
 
     Vector3f semiAxes = body.getSemiAxes() / radius;
     Quaterniond q = body.getRotationModel(now)->spin(now) *
@@ -3715,7 +3908,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                             secondaryIlluminators,
                             bodyOrientation,
                             scaleFactors,
-                            pos,
+                            pos.cast<double>(),
                             isNormalized,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
                             usesCalibratedLighting(),
@@ -4191,12 +4384,7 @@ void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
 
 const Surface* Renderer::getLightingSurface(const Body& body) const
 {
-    if (usesCalibratedLighting() && !displayedSurface.empty())
-    {
-        if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(&body, displayedSurface))
-            return alternate;
-    }
-    return &body.getSurface();
+    return usesCalibratedLighting() ? displayedBodySurface(body) : &body.getSurface();
 }
 
 void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
@@ -4220,8 +4408,7 @@ void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
         surface->color, star.color, gl::sRGBRendering, illum.color);
     const Body* parent = tree.getOwner().body();
     if (parent && util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
-        parent->isEllipsoid() && parent->hasVisibleGeometry() &&
-        util::is_set(parent->getClassification(), bodyVisibilityMask))
+        isEclipseCaster(*parent, bodyVisibilityMask))
         illum.illuminationScale *= engine::detail::planetshineVisibility(
             fromParent, position - star.position, illum.radius, parent->getRadius(), star.radius);
 }
@@ -4243,6 +4430,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
 
     const bool calibratedPlanetshine = usesCalibratedPlanetshine();
     unsigned int nChildren = tree != nullptr ? tree->childCount() : 0;
+    const bool collectRoots = tree && tree->getOwner().star() && needsModelCasters(renderFlags);
     for (unsigned int i = 0; i < nChildren; i++)
     {
         const TimelinePhase* phase = tree->getChild(i);
@@ -4264,6 +4452,10 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
         // to the sun.  From these, compute the position of the body
         // relative to the observer.
         Vector3d pos_v = pos_s - astrocentricObserverPos;
+
+        // Root catalogs (notably asteroids) are already visited in full.
+        if (collectRoots)
+            systemBodies.push_back({ body, pos_v });
 
         // dist_vn: distance along view normal from the viewer to the
         // projection of the object's center.
@@ -7116,59 +7308,219 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
 }
 
 void
-Renderer::updateDynamicModelCasters(const Universe& universe,
-                                    const Observer& observer,
-                                    double now)
+Renderer::collectModelCasters(const Observer& observer)
 {
-    bool showDynamicEclipse = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
-                              util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
-    bool showDynamicRings = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects) &&
-                            util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
-                            util::is_set(renderFlags, RenderFlags::ShowRingShadows);
-    if ((showDynamicEclipse || showDynamicRings) &&
-        std::ranges::any_of(renderList, [](const RenderListEntry& rle) {
-            return rle.renderableType == RenderListEntry::RenderableModel;
-        }))
-    {
-        collectDynamicModelCasters(universe, observer, now);
-    }
-}
-
-void
-Renderer::collectDynamicModelCasters(const Universe& universe,
-                                     const Observer& observer,
-                                     double now)
-{
+    if (systemBodies.empty())
+        return;
+    const double now = observer.getTime();
     UniversalCoord observerPos = observer.getPosition();
     bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    bool showAtmospheres = util::is_set(renderFlags, RenderFlags::ShowAtmospheres);
     const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
 
-    auto collectCasters = [&](auto&& self, const FrameTree* tree) -> void
+    auto collectCasters = [&](auto&& self, const Body* body, const Vector3d* position) -> void
     {
-        if (tree == nullptr)
+        if (isEclipseCaster(*body, bodyVisibilityMask))
+        {
+            const auto* atmosphere = showAtmospheres ? bodyFeaturesManager->getAtmosphere(body) : nullptr;
+            const bool rings = showRingShadows(renderFlags) && bodyFeaturesManager->getRings(body);
+            if (showEclipse || atmosphere || rings)
+            {
+                const Vector3d center = position ? *position : body->getPosition(now).offsetFromKm(observerPos);
+                if (atmosphere)
+                {
+                    const auto extinction = atmosphere->modelExtinction(getSeparateRayleighMieScaleHeights(*atmosphere));
+                    if (extinction.hasValidScatteringParameters())
+                    {
+                        const float shell = getAtmosphereShellHeight(extinction);
+                        const double outer = static_cast<double>(body->getRadius()) + shell;
+                        double minimum = std::numeric_limits<double>::infinity();
+                        for (const auto& sun : lightSourceList)
+                            minimum = std::min(minimum, engine::minimumBeamDistance(center, outer, sun.position, sun.radius));
+                        modelCasters.atmospheres.push_back({
+                            modelCasters.bodies.size(), math::square(minimum),
+                            { extinction, body->getRadius(), shell },
+                            body->getGeometryOrientation().cast<double>() * body->getEclipticToBodyFixed(now),
+                            body->getSemiAxes().cast<double>()
+                        });
+                    }
+                }
+                const double minor = body->getSemiAxes().minCoeff();
+                const double stretch = minor > 0.0 ? body->getRadius() / minor : 1.0;
+                const bool extended = rings || (atmosphere && atmosphere->refractivity > 0.0f);
+                modelCasters.bodies.push_back({ { body, center }, stretch, extended });
+            }
+        }
+        const auto* tree = body->getFrameTree();
+        if (!tree || !util::is_set(tree->childClassMask(), bodyVisibilityMask |
+                                   BodyClassification::Component | BodyClassification::SurfaceFeature))
             return;
         for (unsigned int i = 0, nPhases = tree->childCount(); i < nPhases; ++i)
         {
             const auto& phase = tree->getChild(i);
-            if (phase->startTime() > now || phase->endTime() <= now)
-                continue;
-            const Body* body = phase->body();
-            if (body->isEllipsoid() &&
-                body->hasVisibleGeometry() &&
-                util::is_set(body->getClassification(), bodyVisibilityMask) &&
-                (showEclipse || bodyFeaturesManager->getRings(body) != nullptr))
-            {
-                dynamicModelCasters.push_back({ body, body->getPosition(now).offsetFromKm(observerPos) });
-            }
-            self(self, body->getFrameTree());
+            if (phase->includes(now))
+                self(self, phase->body(), nullptr);
         }
     };
 
-    for (const Star* sun : nearStars)
+    for (const auto& root : systemBodies)
+        collectCasters(collectCasters, root.body, &root.position);
+    systemBodies.clear();
+
+    // Each level scans and partitions the casters. Count visible receivers
+    // once, not their individual lights, point sprites or depth passes.
+    if (showEclipse && modelCasters.bodies.size() >= CatalogCasters::IndexThreshold)
     {
-        if (SolarSystem* solarSys = universe.getSolarSystem(sun); solarSys != nullptr)
-            collectCasters(collectCasters, solarSys->getFrameTree());
+        int remaining = 2 * std::bit_width(modelCasters.bodies.size());
+        for (const auto& item : renderList)
+        {
+            if (item.renderableType == RenderListEntry::RenderableModel ||
+                (item.renderableType == RenderListEntry::RenderableBody && !item.body->isEllipsoid()))
+            {
+                if (--remaining == 0)
+                {
+                    modelCasters.index();
+                    break;
+                }
+            }
+        }
     }
+}
+
+void
+Renderer::CatalogCasters::AtmosphericCaster::attenuate(const Body& body, const Vector3d& relative,
+                                                       float boundingRadius, bool showEclipse,
+                                                       LightingState& lights, bool linearOutput) const
+{
+    // For extended receivers, approximate the fraction covered by a
+    // scale height instead of dropping extinction at the size threshold.
+    const float scale = std::max(medium.gasHeight, medium.mieHeight);
+    const float weight = boundingRadius > scale ? scale / boundingRadius : 1.0f;
+    const double outer2 = math::square(static_cast<double>(medium.radius) + medium.height);
+    for (unsigned i = 0; i < lights.nLights; ++i)
+    {
+        auto& light = lights.lights[i];
+        if (!light.castsShadows)
+            continue;
+        if (relative.squaredNorm() >= outer2)
+        {
+            const double projection = -relative.dot(light.position);
+            const double spread = relative.norm() * light.apparentSize;
+            if (projection <= -spread * light.position.norm() || projection >= light.position.squaredNorm())
+                continue;
+            const double reach = medium.radius + medium.height + spread;
+            if (relative.cross(light.position).squaredNorm() >= reach * reach * light.position.squaredNorm())
+                continue;
+        }
+        // Until a finite-disk profile is published, the geometric eclipse
+        // shader only accounts for the portion hidden by the solid body.
+        if (showEclipse && lights.shadows[i])
+        {
+            const auto& shadows = *lights.shadows[i];
+            const auto count = std::min<std::size_t>(shadows.size(), MaxShaderEclipseShadows);
+            const auto end = shadows.begin() + count;
+            const auto shadow = std::find_if(shadows.begin(), end, [&](const EclipseShadow& s)
+                { return s.caster == &body; });
+            if (shadow != end && shadow->profile)
+                continue;
+        }
+        const Vector3d scaled = (rotation * relative).cwiseQuotient(axes);
+        const Vector3d ray = (rotation * light.position).cwiseQuotient(axes);
+        const double altitude = (scaled.norm() - 1.0) * medium.radius;
+        const double mu = scaled.normalized().dot(ray.normalized());
+        double angularRadius = light.apparentSize;
+        if (!body.isSphere())
+            angularRadius *= EclipseShadow::projectedAngularScale(axes, scaled, ray, light.apparentSize);
+        auto transmission = engine::solarBeamTransmission(medium, altitude, mu, angularRadius, showEclipse);
+        if ((transmission == 1.0f).all())
+            continue;
+        transmission += (1.0f - weight) * (1.0f - transmission);
+        if (!linearOutput)
+            transmission = transmission.pow(1.0f / 2.2f);
+        // Like eclipse visibility, transmission must not reorder shadow slots.
+        light.atmosphericTint.array() *= transmission;
+    }
+}
+
+void
+Renderer::applyModelLighting(const Vector3d& receiver, ModelRadii radii,
+                             double now, LightingState& lights, ModelLighting mode)
+{
+    const bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    if (showEclipse || (mode == ModelLighting::Mesh && showRingShadows(renderFlags)))
+        setupModelEclipses(receiver, radii.body, radii.shadow, lights, now, mode);
+
+    const double distanceSquared = receiver.squaredNorm();
+    for (const auto& atmosphere : modelCasters.atmospheres)
+    {
+        if (distanceSquared < atmosphere.minimumDistanceSquared)
+            continue;
+        const auto& caster = modelCasters.bodies[atmosphere.caster];
+        atmosphere.attenuate(*caster.body, receiver - caster.position, radii.pose, showEclipse,
+                             lights, mode != ModelLighting::Mesh || gl::sRGBRendering);
+    }
+}
+
+Vector3f
+Renderer::catalogPointTint(const Body& body, const Vector3d& receiver, float poseRadius,
+                           double now, const Surface& surface, ModelLighting mode)
+{
+    // Match the point photometry: sum reflected light in calibrated modes,
+    // or use the brightest source in legacy mode.
+    LightingState lights;
+    lights.nLights = 1;
+    LightingState::EclipseShadowVector shadows;
+    lights.shadows[0] = &shadows;
+    auto& light = lights.lights[0];
+    light.castsShadows = true;
+    Vector3f filtered = Vector3f::Zero();
+    float total = 0.0f;
+    for (const auto& source : lightSourceList)
+    {
+        light.position = source.position - receiver;
+        light.apparentSize = static_cast<float>(source.radius / light.position.norm());
+        light.atmosphericTint.setOnes();
+        shadows.clear();
+        applyModelLighting(receiver, { body.getRadius(), poseRadius, poseRadius }, now, lights, mode);
+        // Sprites have no fragment eclipse shader. Sample the same shadow at the center.
+        for (std::size_t i = 0; i < std::min<std::size_t>(shadows.size(), MaxShaderEclipseShadows); ++i)
+        {
+            const auto& shadow = shadows[i];
+            const float offset = shadow.origin.norm();
+            Vector3f visibility;
+            if (shadow.profile)
+                visibility = shadow.profile->sample(offset);
+            else if (shadow.angularVisibility)
+                visibility.setConstant(static_cast<float>(engine::SolarDiscAboveHorizon(
+                    shadow.sourceRadius / shadow.sunAngularRadius,
+                    static_cast<double>(shadow.casterRadius) + shadow.limbOffset,
+                    shadow.casterRadius, shadow.sunAngularRadius)));
+            else
+                visibility.setConstant(static_cast<float>(engine::DiscVisibility(shadow.sourceRadius,
+                                                                                shadow.casterRadius, offset)));
+            light.atmosphericTint = light.atmosphericTint.cwiseProduct(visibility);
+        }
+        if (lightSourceList.size() == 1)
+            return light.atmosphericTint;
+
+        float reflected = body.getApparentIrradiance(source.luminosity, -light.position, receiver,
+                                                      usesCalibratedLighting(), surface.lunarLambert);
+        const Vector3f contribution = reflected * light.atmosphericTint;
+        if (usesCalibratedLighting())
+        {
+            filtered += contribution;
+            total += reflected;
+        }
+        else
+        {
+            if (contribution.maxCoeff() > filtered.maxCoeff())
+                filtered = contribution;
+            total = std::max(total, reflected);
+        }
+    }
+    if (total <= 0.0f)
+        return Vector3f::Ones();
+    return filtered / total;
 }
 
 void
@@ -7213,13 +7565,16 @@ Renderer::renderDynamicModel(DynamicModelId id,
 
     Vector3f scaleFactors = Vector3f::Constant(radius);
     bool clampEyeDistance = geometry->isNormalized() && !model->playback;
+    const bool needCasters = needsModelCasters(renderFlags);
+    const Vector3d posReceiver = needCasters ? model->position.offsetFromKm(observer.getPosition())
+                                             : pos.cast<double>();
 
     LightingState lights;
     setupObjectLighting(lightSourceList,
                         secondaryIlluminators,
                         rp.orientation,
                         scaleFactors,
-                        pos,
+                        posReceiver,
                         clampEyeDistance,
                         pixelSize * static_cast<float>(screenDpi) / 96.0f,
                         usesCalibratedLighting(),
@@ -7229,88 +7584,22 @@ Renderer::renderDynamicModel(DynamicModelId id,
     assert(lights.nLights <= MaxLights);
     lights.ambientColor = ambientColor.toVector3();
 
-    for (unsigned int li = 0; li < lights.nLights; li++)
-    {
-        eclipseShadows[li].clear();
-        lights.shadows[li] = &eclipseShadows[li];
-    }
-
-    bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
-    bool showRings = util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
-                     util::is_set(renderFlags, RenderFlags::ShowRingShadows);
-    if (showEclipse || showRings)
-    {
-        Vector3d posReceiver = model->position.offsetFromKm(observer.getPosition());
-        // For raw meshes the model radius is a scale multiplier, not a minimum physical size.
-        float receiverRadius = model->playback ? std::min(radius, boundingRadius) : boundingRadius;
-        const BodyFeaturesManager* bodyFeaturesManager = GetBodyFeaturesManager();
-        for (const auto& caster : dynamicModelCasters)
-        {
-            if (!showEclipse && bodyFeaturesManager->getRings(caster.body) == nullptr)
-                continue;
-            for (unsigned int li = 0; li < lights.nLights; ++li)
-                testEclipse(posReceiver, receiverRadius, boundingRadius, *caster.body, caster.position, lights, li, now);
-        }
-        if (!showEclipse)
-        {
-            for (unsigned int li = 0; li < lights.nLights; ++li)
-                eclipseShadows[li].clear();
-        }
-        if (!showRings)
-        {
-            for (unsigned int li = 0; li < lights.nLights; ++li)
-                lights.ringShadows[li].ringSystem = nullptr;
-        }
-    }
-
-    if (showRings)
+    if (needCasters)
     {
         for (unsigned int li = 0; li < lights.nLights; li++)
         {
-            const RingSystem* rings = lights.ringShadows[li].ringSystem;
-            if (!rings)
-                continue;
-
-            if (lights.shadowingRingSystem == nullptr)
-            {
-                lights.shadowingRingSystem = rings;
-                lights.ringPlaneNormal = (rp.orientation * lights.ringShadows[li].casterOrientation.conjugate()) * Vector3f::UnitY();
-                lights.ringCenter = rp.orientation * lights.ringShadows[li].origin;
-            }
-
-            float ringWidth = rings->outerRadius - rings->innerRadius;
-            float projectedRingSize = std::abs(lights.lights[li].direction_obj.dot(lights.ringPlaneNormal)) * ringWidth;
-            float projectedRingSizeInPixels = projectedRingSize / (max(nearPlaneDistance, altitude) * pixelSize);
-            const Texture* ringsTex = m_textureManager->find(rings->texture);
-            if (!ringsTex)
-            {
-                lights.ringShadows[li].texLod = 0.0f;
-                continue;
-            }
-
-            Hyperplane<float, 3> ringPlane(lights.ringPlaneNormal, lights.ringCenter);
-            float cosLightAngle = lights.lights[li].direction_obj.dot(ringPlane.normal());
-            float approxRingDistance = rings->innerRadius;
-            if (abs(cosLightAngle) < 0.99999f)
-                approxRingDistance = abs(ringPlane.offset() / cosLightAngle);
-            if (lights.ringCenter.norm() < rings->innerRadius)
-                approxRingDistance = max(approxRingDistance, rings->innerRadius - lights.ringCenter.norm());
-
-            float ringTextureWidth = ringsTex->getWidth();
-            float ringFeatureSize = (projectedRingSize / ringTextureWidth) / max(approxRingDistance, 1e-6f);
-            float relativeFeatureSize = ringFeatureSize > 0.0f
-                ? lights.lights[li].apparentSize / ringFeatureSize
-                : std::numeric_limits<float>::infinity();
-            float areaLightLod = std::log2(max(relativeFeatureSize, 1.0f));
-            float texelToPixelRatio = ringTextureWidth / max(projectedRingSizeInPixels, 1e-6f);
-            float gpuLod = std::log2(texelToPixelRatio);
-            float lod = max(areaLightLod, gpuLod);
-            float maxLod = std::log2(ringTextureWidth);
-            if (maxLod > 1.0f)
-                maxLod -= 1.0f;
-            lights.ringShadows[li].texLod = min(lod, maxLod);
+            eclipseShadows[li].clear();
+            lights.shadows[li] = &eclipseShadows[li];
         }
+
+        // For raw meshes the model radius is a scale multiplier, not a minimum physical size.
+        float receiverRadius = model->playback ? std::min(radius, boundingRadius) : boundingRadius;
+        collectModelCasters(observer);
+        applyModelLighting(posReceiver, { receiverRadius, boundingRadius, boundingRadius }, now, lights);
     }
+
+    if (showRingShadows(renderFlags))
+        setupRingShadows(lights, rp.orientation, max(nearPlaneDistance, altitude) * pixelSize);
 
     // Keep the existing meter samples behind an excluded model, even for blended meshes.
     constexpr std::array<GLenum, 2> sceneBuffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
