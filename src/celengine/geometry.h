@@ -38,6 +38,7 @@ public:
     virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
     virtual bool hasStaticBoundingRadius() const { return false; }
     virtual float poseRadius(double) { return boundingRadius(); }
+    virtual const Eigen::AlignedBox3f* staticBounds() const { return nullptr; }
     virtual double animationDuration() const { return 0.0; }
 
     // Approximate GL memory held by this geometry (VBOs/index buffers).
