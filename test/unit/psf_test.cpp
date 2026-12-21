@@ -22,6 +22,75 @@ using celestia::engine::detail::psfReflectiveGlowOnset;
 
 TEST_SUITE_BEGIN("PSF");
 
+TEST_CASE("Reflected light is shared between point, optical surface and mesh without double counting")
+{
+    using celestia::engine::detail::surfacePsfWeights;
+    auto previous = surfacePsfWeights(0.0f, 0.0f);
+    CHECK(previous.point == 1.0f);
+    float previousFlux = 0.0f;
+    for (int i = 1; i <= 200; ++i)
+    {
+        float radius = 0.1f * i;
+        auto weights = surfacePsfWeights(radius, radius);
+        CAPTURE(radius);
+        CHECK(weights.point <= previous.point);
+        CHECK(weights.mesh >= previous.mesh);
+        CHECK(weights.filtered >= 0.0f);
+        CHECK(weights.point + weights.filtered + weights.mesh == doctest::Approx(1.0f));
+        if (radius < 1.0f)
+            CHECK(weights.mesh == 0.0f);
+        else
+        {
+            constexpr float dark = 1.0f / 255.0f;
+            float flux = radius * radius * (dark + (1.0f - dark) * weights.pointFlux);
+            CHECK(flux >= previousFlux);
+            previousFlux = flux;
+        }
+        previous = weights;
+    }
+    CHECK(surfacePsfWeights(4.5f, 4.5f).filtered == 1.0f);
+    CHECK(previous.mesh == 1.0f);
+}
+
+TEST_CASE("Wide views and grazing eclipses cannot hand light to an absent mesh")
+{
+    using celestia::engine::detail::surfacePsfWeights;
+    CHECK(surfacePsfWeights(20.0f, 0.95f).filtered == 1.0f);
+    for (float radius : { 0.6f, 0.95f, 1.5f, 4.0f })
+    {
+        auto lit = surfacePsfWeights(4.0f, radius);
+        auto grazing = surfacePsfWeights(4.0f, radius, 0.01f);
+        auto eclipsed = surfacePsfWeights(4.0f, radius, 0.5f);
+        CHECK(grazing.filtered > 0.99f);
+        CHECK(eclipsed.mesh >= grazing.mesh);
+        if (radius < 1.0f)
+            CHECK(eclipsed.filtered == lit.filtered);
+        else
+            CHECK(grazing.filtered < lit.filtered);
+        if (radius >= 2.0f)
+            CHECK(eclipsed.filtered == 0.0f);
+    }
+}
+
+TEST_CASE("Saturated stellar cones cover edge pixels until the surface takes over")
+{
+    auto visualFade = [](float radius, float scale, float peak)
+    {
+        float fade = psfPointFade(radius, 1.5f, scale);
+        return celestia::engine::detail::psfStellarVisualFade(fade, radius, 1.5f, scale, peak);
+    };
+
+    for (float scale : { 1.0f, 2.0f, 3.0f })
+    {
+        float edge = 1.5f * scale;
+        CHECK(visualFade(edge, scale, 65504.0f) == psfPointFade(edge, 1.5f, scale));
+        CHECK(visualFade(edge, scale, 1.0e9f) > 0.0f);
+        CHECK(visualFade(edge + 0.5f, scale, 1.0e9f) > 0.0f);
+        CHECK(visualFade(edge + 0.71f, scale, 1.0e9f) == 0.0f);
+        CHECK(visualFade(1.0f, scale, 1.0e9f) == 1.0f);
+    }
+}
+
 TEST_CASE("PSF soft clipping preserves its curve without overflowing finite peaks")
 {
     using celestia::engine::detail::psfSoftClip;

@@ -7,6 +7,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <numbers>
@@ -20,6 +21,94 @@
 namespace astro = celestia::astro;
 
 TEST_SUITE_BEGIN("Irradiance");
+
+TEST_CASE("Offscreen planetshine includes distant bright reflectors")
+{
+    using celestia::engine::detail::planetshineRange;
+    CHECK(planetshineRange(0.12f) > 406700.f / 1737.f);
+    CHECK(planetshineRange(0.5f) > 300.f);
+    CHECK(planetshineRange(0.001f) < 300.f);
+}
+
+TEST_CASE("A faint blue reflector retains its light below one color step")
+{
+    using celestia::engine::detail::planetshineTint;
+    Color tint;
+    Color star(1.0f, 0.6f, 0.4f);
+    float scale = planetshineTint(Color(0.0f, 0.0f, 2.0f / 255.0f), star, false, tint);
+    CHECK(scale == doctest::Approx(star.blue() * 2.0f / 255.0f));
+    CHECK(tint == Color(0.0f, 0.0f, 1.0f));
+    CHECK(planetshineTint(Color::Black, star, true, tint) == 0.0f);
+    CHECK(tint == Color::Black);
+}
+
+TEST_CASE("A parent eclipse dims reflected light across the finite lunar disc")
+{
+    using celestia::engine::detail::planetshineVisibility;
+    auto visibility = [](double x, double y)
+    {
+        return planetshineVisibility({ x, y, 0 }, { 149597870.0 + x, y, 0 }, 1737, 6371, 696340);
+    };
+    CHECK(visibility(-384400, 0) == 1.0f);
+    CHECK(visibility(384400, 0) == 0.0f);
+    CHECK(visibility(384400, 6371) > 0.0f);
+    CHECK(visibility(384400, 6371) < 1.0f);
+    CHECK(visibility(384400, 11000) == 1.0f);
+}
+
+TEST_CASE("Planetshine converges to the distant disc and vanishes beyond the visible terminator")
+{
+    using namespace celestia::engine::detail;
+    CHECK(planetshinePhase(1.0, 1.0, 0.0f) == doctest::Approx(1.5));
+    CHECK(planetshinePhase(1.0, 0.0, 0.0f) == 0.0f);
+    for (float mix : { 0.0f, 0.5f, 1.0f })
+    {
+        for (double cosine : { -1.0, -0.5, 0.0, 0.5, 1.0 })
+            CHECK(planetshinePhase(0.0, cosine, mix) == doctest::Approx(reflectedPhase(cosine, mix)).epsilon(0.001));
+        CHECK(planetshinePhase(0.5, -0.9, mix) == 0.0f);
+        CHECK(planetshinePhase(0.5, -0.8, mix) > 0.0f);
+    }
+}
+
+TEST_CASE("Finite planetshine matches direct integration over the visible sphere")
+{
+    using namespace celestia::engine::detail;
+    // Integrate surface patches in the reflector's frame, independent of the
+    // apparent-disc quadrature. Each patch projects onto both facing planes.
+    constexpr int steps = 256;
+    for (double distance : { 2.0, 9.4, 20.0, 60.0, 221.0 })
+    {
+        for (double cosine : { 1.0, 0.5, 0.0, -0.5 })
+        {
+            CAPTURE(distance);
+            CAPTURE(cosine);
+            double lambert = 0.0;
+            double lunar = 0.0;
+            double dz = (1.0 - 1.0 / distance) / steps;
+            for (int i = 0; i < steps; ++i)
+            {
+                double z = 1.0 / distance + (i + 0.5) * dz;
+                double d2 = 1.0 + distance * distance - 2.0 * distance * z;
+                double mu = (distance * z - 1.0) / std::sqrt(d2);
+                double projection = (distance * z - 1.0) * (distance - z) / (d2 * d2);
+                double lateral = std::sqrt((1.0 - z * z) * (1.0 - cosine * cosine));
+                for (int j = 0; j < steps; ++j)
+                {
+                    double azimuth = (j + 0.5) * std::numbers::pi / steps;
+                    double nl = z * cosine + lateral * std::cos(azimuth);
+                    if (nl <= 0.0)
+                        continue;
+                    double phase = std::acos(std::clamp((distance * cosine - nl) / std::sqrt(d2), -1.0, 1.0));
+                    lambert += projection * nl;
+                    lunar += projection * std::lerp(nl, 2.0 * nl / (mu + nl), lunarWeight(phase, 1.0f));
+                }
+            }
+            double scale = 2.0 * distance * distance * dz / steps;
+            CHECK(planetshinePhase(1.0 / distance, cosine, 0.0f) == doctest::Approx(1.5 * scale * lambert).epsilon(0.0001));
+            CHECK(planetshinePhase(1.0 / distance, cosine, 1.0f) == doctest::Approx(scale * lunar).epsilon(0.0002));
+        }
+    }
+}
 
 TEST_CASE("Globular resolution limits blending in dense cores without suppressing loose clusters")
 {

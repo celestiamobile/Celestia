@@ -126,6 +126,8 @@ enum class AdditionalRenderFlags : std::uint32_t
     ShowTerrain            = 0x01,
     ShowTerrainShadows     = 0x02,
     ShowVolumetricGalaxies = 0x04,
+    ShowBodyPsf            = 0x08,
+    ShowPlanetshineScattering = 0x10,
 };
 
 ENUM_CLASS_BITWISE_OPS(AdditionalRenderFlags);

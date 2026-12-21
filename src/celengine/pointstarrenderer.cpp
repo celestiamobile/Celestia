@@ -131,6 +131,41 @@ celestia::engine::detail::psfPointFade(float discRadiusPixels,
     return smoothStep((fadeEnd - discRadiusPixels) / (fadeEnd - 1.0f));
 }
 
+celestia::engine::detail::SurfacePsfWeights
+celestia::engine::detail::surfacePsfWeights(float projectedRadius, float meshRadius, float shadowOverlap)
+{
+    // A stretched limb can span many pixels before the native mesh is drawn.
+    float meshReady = smoothStep(meshRadius - 1.0f);
+    float resolved = smoothStep((projectedRadius - 0.25f) / 0.5f);
+    constexpr float end = 18.0f;
+    float remaining = smoothStep((end - projectedRadius) / 10.0f);
+    // Hand grazing shadows to the native renderer over a quarter radius.
+    float shadow = meshReady * smoothStep(4.0f * shadowOverlap);
+    float filtered = resolved * std::lerp(1.0f, remaining * remaining * remaining, meshReady) * (1.0f - shadow);
+    // Release the normalized point's excess flux linearly with disc area.
+    // Even the darkest nonblack 8-bit grey gains more mesh light than this loses.
+    float area = projectedRadius * projectedRadius;
+    float pointFlux = resolved * (1.0f - shadow) * std::clamp((end * end - area) / (end * end - 1.0f), 0.0f, 1.0f)
+                      / std::max(1.0f, area);
+    return { 1.0f - resolved, filtered, resolved - filtered, pointFlux, meshReady };
+}
+
+float
+celestia::engine::detail::psfStellarVisualFade(float pointFade, float discRadiusPixels,
+                                              float pointRadius, float pointScale,
+                                              float peakRadiance)
+{
+    constexpr float MaxHalfFloat = 65504.0f;
+    if (peakRadiance <= MaxHalfFloat)
+        return pointFade;
+
+    // Saturated samples stay bright until the cone disappears. Keep the excess
+    // until the disc covers even the far corners of the cone's edge pixels.
+    constexpr float HalfPixelDiagonal = std::numbers::sqrt2_v<float> * 0.5f;
+    float coverage = psfPointFade(discRadiusPixels, pointRadius + HalfPixelDiagonal / pointScale, pointScale);
+    return std::lerp(pointFade, coverage, 1.0f - MaxHalfFloat / peakRadiance);
+}
+
 celestia::engine::detail::PsfPeaks
 celestia::engine::detail::psfPeakRadiances(float irradiance, float minimumIrradiance, float peakScale, bool meter)
 {

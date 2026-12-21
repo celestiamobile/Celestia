@@ -216,6 +216,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     ShaderProperties shadprop;
     shadprop.texUsage = TexUsage::TextureCoordTransform;
     shadprop.nLights = std::min(ls.nLights, MaxShaderLights);
+    if (ls.meshWeights != Eigen::Vector2f::Ones())
+        shadprop.effects = LightingEffects::SurfacePsf;
 
     // Inside the planet, draw the surface as an opaque black shell; low detail avoids patch-culling holes.
     if (insidePlanet)
@@ -380,6 +382,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
 
     prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true,
                              ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f);
+    if (shadprop.effects == LightingEffects::SurfacePsf)
+        prog->vec2Param("meshWeights") = ls.meshWeights;
     prog->nightEmissiveScale = ri.nightEmissiveScale;
     prog->materialEmissiveScale = ri.materialEmissiveScale;
 

@@ -56,6 +56,7 @@ namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner;
 namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
+namespace celestia::engine { class SurfacePsf; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -100,6 +101,9 @@ struct LightSource
 struct SecondaryIlluminator
 {
     const Body*     body;
+    Color           color;
+    float           lunarLambert;
+    float           illuminationScale{ 1.0f };
     Eigen::Vector3d position_v;       // viewer relative position
     float           radius;           // radius in km
     float           reflectedIrradiance;  // albedo times total irradiance from direct sources
@@ -565,6 +569,9 @@ class Renderer
                                const celestia::math::InfiniteFrustum &xfrustum,
                                double jd);
 
+    const Surface* getLightingSurface(const Body&) const;
+    void addSecondaryIlluminator(const Body&, const FrameTree&, const Eigen::Vector3d& position,
+                                 const Eigen::Vector3d& fromParent);
     void buildRenderLists(const Eigen::Vector3d& astrocentricObserverPos,
                           const celestia::math::InfiniteFrustum& viewFrustum,
                           const Eigen::Vector3d& viewPlaneNormal,
@@ -621,6 +628,8 @@ class Renderer
                           const Eigen::Matrix4f& planetMV,
                           const Matrices& m);
 
+    celestia::engine::SurfacePsf* getSurfacePsf(const Body&, const Surface&, const Eigen::Vector3f&, float,
+                                              std::optional<float>& pointWeight);
     void renderPlanet(Body& body,
                       const Eigen::Vector3f& pos,
                       double distance,
@@ -630,6 +639,7 @@ class Renderer
                       float, float,
                       const Matrices&);
 
+    bool usesCalibratedPlanetshine() const;
     void setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -637,7 +647,8 @@ class Renderer
                              float altitude,
                              RenderProperties& rp,
                              LightingState& lights,
-                             Eigen::Quaterniond& q);
+                             Eigen::Quaterniond& q,
+                             bool drawMesh = true);
 
     void renderPlanetAtmosphere(Body& body,
                                 const Eigen::Vector3f& pos,
@@ -692,6 +703,7 @@ class Renderer
         float           distance;
         float           radius;
         bool            referenceEmission{ false };
+        std::optional<float> surfacePointWeight{};
     };
 
     void renderObjectAsPoint(const PointObjectInfo& info,
@@ -886,6 +898,7 @@ class Renderer
     std::unique_ptr<PointStarVertexBuffer> glareVertexBuffer;
     std::unique_ptr<celestia::render::PsfStarVertexBuffer>   psfPointBuffer;
     std::unique_ptr<celestia::render::PsfStarVertexBuffer>   psfGlowBuffer;
+    std::unique_ptr<celestia::engine::SurfacePsf> m_surfacePsf;
     std::unique_ptr<celestia::render::StarPipelineOwner>     m_starPipelineOwner;
     std::vector<RenderListEntry> renderList;
     std::vector<SecondaryIlluminator> secondaryIlluminators;

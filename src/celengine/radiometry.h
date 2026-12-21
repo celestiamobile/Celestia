@@ -20,6 +20,7 @@
 #include <Eigen/Geometry>
 
 #include <celastro/astro.h>
+#include <celutil/color.h>
 
 namespace celestia::engine::detail
 {
@@ -103,6 +104,14 @@ geometricAlbedoScale(float geometricAlbedo, float lunarLambert)
     return geometricAlbedo * 3.0f / (2.0f + lunarLambert);
 }
 
+inline double
+lunarWeight(double phase, float lunarLambert)
+{
+    double degrees = phase * 180.0 / std::numbers::pi;
+    return lunarLambert * std::max(0.0, 1.0 + degrees *
+        (-0.019 + degrees * (0.242e-3 - degrees * 1.46e-6)));
+}
+
 // Disc-integrated phase law for the shader's Lambert/Lommel-Seeliger mixture.
 inline float
 reflectedPhase(double cosPhase, float lunarLambert)
@@ -113,15 +122,26 @@ reflectedPhase(double cosPhase, float lunarLambert)
         return 0.0f;
 
     double phase = std::acos(cosPhase);
-    double degrees = phase * 180.0 / std::numbers::pi;
-    double weight = lunarLambert * std::max(0.0, 1.0 + degrees *
-        (-0.019 + degrees * (0.242e-3 - degrees * 1.46e-6)));
+    double weight = lunarWeight(phase, lunarLambert);
     double lambert = (std::sin(phase) + (std::numbers::pi - phase) * cosPhase) / std::numbers::pi;
     double lommelSeeliger = 1.0 - std::sin(phase / 2.0) * std::tan(phase / 2.0)
                                   * std::log(1.0 / std::tan(phase / 4.0));
     return static_cast<float>(std::max(0.0, (2.0 * lambert * (1.0 - weight)
                                            + 3.0 * lommelSeeliger * weight) / (2.0 + lunarLambert)));
 }
+
+// At opposition the reflected fraction of incident light is Ag * (R/d)^2.
+// Keep off-screen reflectors down to about 1/20 of full moonlight on Earth.
+inline float
+planetshineRange(float geometricAlbedo)
+{
+    return std::sqrt(std::max(0.f, geometricAlbedo) / 1.0e-7f);
+}
+
+float planetshinePhase(double radiusOverDistance, double cosPhase, float lunarLambert);
+float planetshineTint(Color surface, Color star, bool srgb, Color& tint);
+float planetshineVisibility(const Eigen::Vector3d& fromParent, const Eigen::Vector3d& fromStar,
+                            double radius, double parentRadius, double starRadius);
 
 // Schleicher's Halley-Marcus dust phase function, normalized at quadrature.
 // https://asteroid.lowell.edu/comet/dustphase/details

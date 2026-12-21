@@ -69,6 +69,20 @@ float psfReflectiveGlowOnset(float glowPeak, float linkedGlowPeak);
 // Fade the cone after the mesh resolves, using physical pixels for the disc radius.
 float psfPointFade(float discRadiusPixels, float pointRadius, float pointScale);
 
+struct SurfacePsfWeights
+{
+    float point;
+    float filtered;
+    float mesh;
+    float pointFlux;
+    float secondary;
+};
+
+SurfacePsfWeights surfacePsfWeights(float projectedRadius, float meshRadius, float shadowOverlap = 0.0f);
+
+float psfStellarVisualFade(float pointFade, float discRadiusPixels, float pointRadius,
+                          float pointScale, float peakRadiance);
+
 // Visual soft-clipped peak and linear metering peak, before color normalization.
 struct PsfPeaks
 {

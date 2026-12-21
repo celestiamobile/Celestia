@@ -48,6 +48,7 @@
 #include "radiometry.h"
 #include "psfstarvertexbuffer.h"
 #include "starpipelineowner.h"
+#include "surfacepsf.h"
 #include "orbitsampler.h"
 #include "rendcontext.h"
 #include "textlayout.h"
@@ -1367,7 +1368,7 @@ setupSecondaryLightSources(vector<SecondaryIlluminator>& secondaryIlluminators,
             i.reflectedIrradiance += j.luminosity / ((float) (i.position_v - j.position).squaredNorm() * au2);
         }
 
-        i.reflectedIrradiance *= i.body->getGeomAlbedo();
+        i.reflectedIrradiance *= i.body->getGeomAlbedo() * i.illuminationScale;
     }
 }
 
@@ -1990,17 +1991,24 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     Eigen::Vector3f frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
 
     // Fade the cone as the mesh takes over, without changing the glow's peak.
-    if (float pointFade = celestia::engine::detail::psfPointFade(discSizeInPixels, r, pointScale);
-        pointFade > 0.0f)
+    float pointFade = celestia::engine::detail::psfPointFade(discSizeInPixels, r, pointScale);
+    float visualFade = info.surfacePointWeight.value_or(pointFade);
+    const bool stellarWings = emissive && usesCalibratedLighting() &&
+                              util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowBodyPsf);
+    if (stellarWings && bloomStrength > 0.0f)
+        visualFade = celestia::engine::detail::psfStellarVisualFade(pointFade, discSizeInPixels, r, pointScale, peakRadCol);
+    if (visualFade > 0.0f || (m_meteringScene && pointFade > 0.0f))
     {
-        Eigen::Vector2f radiance(peakRadCol * pointFade, peaks.meter * greenScale * pointFade);
+        Eigen::Vector2f radiance(peakRadCol * visualFade, peaks.meter * greenScale * pointFade);
         psfPointBuffer->addStar(frontPos, linearStarColor, radiance, 0.0f, 1.0f);
     }
 
     // Gate on the irradiance-based peak so the linked term only
     // enhances an already-firing glow, never starts one (keeps
     // reflective bodies with large angular radius from blooming).
-    if (peakRadCol > 1.0f && starOptimization > 0.0f)
+    // Keep the legacy halo off even below the optical transition: fading a
+    // saturated halo into a smaller crescent makes approaching moons dim.
+    if (!info.surfacePointWeight && peakRadCol > 1.0f && starOptimization > 0.0f)
     {
         // Peak radiance whose bloom radius (per the shader's PSF formula)
         // equals the body's angular disc.
@@ -2030,7 +2038,6 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
             glowPeak = (1.0f - 1.0f / (peakRadCol / starMaxIrradiance + 1.0f))
                        * starMaxIrradiance;
         }
-        Vector3f glowPos = frontPos;
         // Size tracks whichever peak is larger: glowPeak in the far/overflow
         // regime, linkedGlowPeak once the disc resolves so the sprite keeps
         // pace with the growing disc instead of capping at starMaxIrradiance.
@@ -2041,6 +2048,15 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         // continuous distance-derived value, so pass it as a float to keep
         // the transition smooth.
         float alpha = computePsfGlowAlpha(distance, radius, fadeLinkedGlowPeak, glowPeak);
+        if (stellarWings)
+        {
+            // Crossfade the foreground glow to one clipped by the mesh.
+            // Moving a single sprite through the surface would pop per pixel.
+            glowPeakToUse = glowPeak;
+            if (pointFade == 0.0f && angR * a >= std::pow(glowPeak, 0.4f))
+                return;
+            alpha = 1.0f;
+        }
         alpha *= celestia::engine::detail::psfGlowOnset(peakRadCol);
         if (!emissive)
             alpha *= celestia::engine::detail::psfReflectiveGlowOnset(glowPeak, linkedGlowPeak);
@@ -2054,15 +2070,23 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
                                                 * a / (2.0f * pointScale),
                                                 2.5f);
 
-        if (glowPeakToUse > glowPeakLargeThreshold)
+        auto addGlow = [&](const Vector3f& center, float limb, float weight)
         {
-            // Oversize glow (typical for Sol at ~1 AU): hand it to the
-            // batched billboard renderer.
-            m_psfGlowLargeRenderer->addStar(glowPos, linearStarColor, glowPeakToUse, angR, alpha);
+            if (glowPeakToUse > glowPeakLargeThreshold)
+                m_psfGlowLargeRenderer->addStar(center, linearStarColor, glowPeakToUse, limb, weight);
+            else
+                psfGlowBuffer->addStar(center, linearStarColor, glowPeakToUse, limb, weight);
+        };
+        if (stellarWings)
+        {
+            if (pointFade > 0.0f)
+                addGlow(frontPos, 0.0f, alpha * pointFade);
+            if (pointFade < 1.0f)
+                addGlow(2.0f * position - frontPos, 0.0f, alpha * (1.0f - pointFade));
         }
         else
         {
-            psfGlowBuffer->addStar(glowPos, linearStarColor, glowPeakToUse, angR, alpha);
+            addGlow(frontPos, angR, alpha);
         }
     }
 }
@@ -2327,15 +2351,24 @@ estimateReflectedLightFraction(const Vector3d& toSun,
 }
 
 
+bool
+Renderer::usesCalibratedPlanetshine() const
+{
+    return usesCalibratedLighting() && lightSourceList.size() == 1 &&
+           util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowPlanetshineScattering);
+}
+
 static void
 setupObjectLighting(const vector<LightSource>& suns,
-                    const vector<SecondaryIlluminator>& secondaryIlluminators,
+                    std::span<const SecondaryIlluminator> secondaryIlluminators,
                     const Quaternionf& objOrientation,
                     const Vector3f& objScale,
                     const Vector3f& objPosition_eye,
                     bool clampEyeDistance,
                     float logicalPixelAngularWidth,
                     bool calibrated,
+                    bool calibratedPhase,
+                    const Body* receiver,
                     LightingState& ls)
 {
     ls.calibrated = calibrated;
@@ -2366,51 +2399,61 @@ setupObjectLighting(const vector<LightSource>& suns,
     if (!secondaryIlluminators.empty() && i < MaxLights - 1)
     {
         float maxIrr = 0.0f;
-        unsigned int maxIrrSource = 0, counter = 0;
+        const SecondaryIlluminator* brightest = nullptr;
         Vector3d objpos = objPosition_eye.cast<double>();
 
         // Only account for light from the brightest secondary source
-        for (auto& illuminator : secondaryIlluminators)
+        for (const auto& illuminator : secondaryIlluminators)
         {
-            Vector3d toIllum = illuminator.position_v - objpos;  // reflector-to-object vector
+            // At high zoom the float receiver position can miss its own double-precision center.
+            if (calibratedPhase && illuminator.body == receiver)
+                continue;
+
+            Vector3d toIllum = illuminator.position_v - objpos;
             float distSquared = (float) toIllum.squaredNorm() / math::square(illuminator.radius);
+            if (distSquared <= 0.01f)
+                continue;
 
-            if (distSquared > 0.01f)
+            // A receiver above an oblate pole may be inside the bounding sphere.
+            if (calibratedPhase)
+                distSquared = std::max(1.0f, distSquared);
+
+            // A nearby disc can exceed its distant full-phase mean. Both
+            // normalized scattering laws are bounded by twice that mean.
+            float irr = illuminator.reflectedIrradiance / distSquared;
+            if (irr * (calibratedPhase ? 2.0f : 1.0f) <= maxIrr)
+                continue;
+
+            if (calibratedPhase)
             {
-                // Irradiance falls off with distance^2
-                float irr = illuminator.reflectedIrradiance / distSquared;
-
-                // Phase effects will always leave the irradiance unaffected or reduce it;
-                // don't bother calculating them if we've already found a brighter secondary
-                // source.
-                if (irr > maxIrr)
-                {
-                    // Account for the phase
-                    Vector3d toSun = objpos - suns[0].position;
-                    irr *= estimateReflectedLightFraction(toSun, toIllum, illuminator.radius);
-                    if (irr > maxIrr)
-                    {
-                        maxIrr = irr;
-                        maxIrrSource = counter;
-                    }
-                }
+                const Vector3d fromSun = illuminator.position_v - suns[0].position;
+                irr *= engine::detail::planetshinePhase(1.0 / std::sqrt(static_cast<double>(distSquared)),
+                                                        fromSun.normalized().dot(toIllum.normalized()),
+                                                        illuminator.lunarLambert);
             }
-            counter++;
+            else
+            {
+                irr *= estimateReflectedLightFraction(objpos - suns[0].position, toIllum, illuminator.radius);
+            }
+            if (irr > maxIrr)
+            {
+                maxIrr = irr;
+                brightest = &illuminator;
+            }
         }
-#if DEBUG_SECONDARY_ILLUMINATION
-        clog << "maxIrr = " << maxIrr << ", "
-             << secondaryIlluminators[maxIrrSource].body->getName() << ", "
-             << secondaryIlluminators[maxIrrSource].reflectedIrradiance << endl;
-#endif
 
-        if (maxIrr > 0.0f)
+        if (brightest != nullptr)
         {
-            Vector3d toIllum = secondaryIlluminators[maxIrrSource].position_v - objpos;
+#if DEBUG_SECONDARY_ILLUMINATION
+            clog << "maxIrr = " << maxIrr << ", " << brightest->body->getName() << ", "
+                 << brightest->reflectedIrradiance << endl;
+#endif
+            Vector3d toIllum = brightest->position_v - objpos;
 
             ls.lights[i].direction_eye = toIllum.cast<float>();
             ls.lights[i].direction_eye.normalize();
             ls.lights[i].irradiance = maxIrr;
-            ls.lights[i].color = secondaryIlluminators[maxIrrSource].body->getSurface().color.linearize(gl::sRGBRendering);
+            ls.lights[i].color = brightest->color;
             ls.lights[i].apparentSize = 0.0f;
             ls.lights[i].castsShadows = false;
             i++;
@@ -2418,11 +2461,11 @@ setupObjectLighting(const vector<LightSource>& suns,
         }
     }
 
-    // Sort light sources by brightness.  Light zero should always be the
-    // brightest.  Optimize common cases of one and two lights.
+    // Sort by brightness, except that calibrated planetshine shaders require
+    // the star in slot zero even when a nearby reflector is brighter.
     if (nLights == 2)
     {
-        if (ls.lights[0].irradiance < ls.lights[1].irradiance)
+        if (!calibratedPhase && ls.lights[0].irradiance < ls.lights[1].irradiance)
             swap(ls.lights[0], ls.lights[1]);
     }
     else if (nLights > 2)
@@ -3236,7 +3279,8 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                                    float altitude,
                                    RenderProperties& rp,
                                    LightingState& lights,
-                                   Quaterniond& q)
+                                   Quaterniond& q,
+                                   bool drawMesh)
 {
     auto bodyFeaturesManager = GetBodyFeaturesManager();
 
@@ -3262,7 +3306,7 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 
         rp.orientation = body.getGeometryOrientation() * q.cast<float>();
 
-        if (util::is_set(labelMode, RenderLabels::LocationLabels))
+        if (drawMesh && util::is_set(labelMode, RenderLabels::LocationLabels))
             bodyFeaturesManager->computeLocations(&body, *m_geometryManager->geometryManager());
 
         Vector3f scaleFactors;
@@ -3303,13 +3347,15 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
 
         setupObjectLighting(lightSourceList,
-                            secondaryIlluminators,
+                            drawMesh ? std::span(secondaryIlluminators) : std::span<SecondaryIlluminator>{},
                             rp.orientation,
                             scaleFactors,
                             pos,
                             isNormalized && body.getAnimationRadius() == 0.0f,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
                             usesCalibratedLighting(),
+                            usesCalibratedPlanetshine(),
+                            &body,
                             lights);
         assert(lights.nLights <= MaxLights);
 
@@ -3350,7 +3396,8 @@ void Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                 // Note this only test direct satellites, binary satellites won't work here.
                 // Hopefully the exoplanet astronomers don't find any binary exomoons in the
                 // near future...
-                if (const FrameTree* frameTree = testBody->getFrameTree(); frameTree)
+                // Meshless points use ancestor eclipses only, avoiding all-pairs sibling tests.
+                if (const FrameTree* frameTree = testBody->getFrameTree(); drawMesh && frameTree)
                 {
                     for (unsigned int i = 0, nPhases = frameTree->childCount(); i < nPhases; ++i)
                     {
@@ -3464,13 +3511,7 @@ void Renderer::renderPlanet(Body& body,
     double now = observer.getTime();
     float altitude = static_cast<float>(distance - body.getRadius());
     float discSizeInPixels = poseRadius / (max(nearPlaneDistance, altitude) * pixelSize);
-    const Surface* pointSurface = &body.getSurface();
-    if (usesCalibratedLighting() && !displayedSurface.empty())
-    {
-        if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(&body, displayedSurface);
-            alternate != nullptr)
-            pointSurface = alternate;
-    }
+    const Surface* pointSurface = getLightingSurface(body);
     bool emissive = usesCalibratedLighting() &&
         util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
     auto surfaceColor = pointSurface->color.linearize(gl::sRGBRendering);
@@ -3481,7 +3522,10 @@ void Renderer::renderPlanet(Body& body,
     bool visibleAsPoint = body.isVisibleAsPoint() && maxCoeff > 0.0f; // Black suppresses points in old addons.
 
     float maxDiscSize = (starStyle == StarStyle::ScaledDiscStars) ? MaxScaledDiscStarSize : 1.0f;
-    if (discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry())
+    const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
+    std::optional<float> surfacePointWeight;
+    auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, surfacePointWeight) : nullptr;
+    if (drawMesh || filter != nullptr)
     {
         auto bodyFeaturesManager = GetBodyFeaturesManager();
 
@@ -3489,8 +3533,16 @@ void Renderer::renderPlanet(Body& body,
         LightingState lights;
         Quaterniond q;
         setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
-                            rp, lights, q);
-        if (util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+                            rp, lights, q, drawMesh);
+        if (lights.nLights == 0)
+            filter = nullptr;
+        if (filter != nullptr)
+        {
+            filter->prepareLighting(lights, body.getRadius(), discSizeInPixels, pos, pointSurface->lunarLambert);
+            surfacePointWeight = filter->weights.point;
+            lights.meshWeights.x() = filter->weights.mesh;
+        }
+        if (drawMesh && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
         {
             // Rotate before narrowing to float. At ground level, rounding a
@@ -3512,17 +3564,29 @@ void Renderer::renderPlanet(Body& body,
                 float minimum = engine::detail::psfMinimumIrradiance(peakScale,
                                                                      astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor);
                 float dimming = irradiance > 0.0f ? engine::detail::psfSoftClip(irradiance, minimum) / irradiance : 1.0f;
-                float discScale = (1.0f - pointFade)
-                    * std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
-                lights.radianceScale *= discScale;
+                float attenuation = std::lerp(1.0f, dimming * starAtmosphereBrightness, pointFade);
+                float discScale = (1.0f - pointFade) * attenuation;
+                // Keep the original point/mesh split for metering in the same draw.
+                if (surfacePointWeight)
+                {
+                    lights.radianceScale *= attenuation;
+                    lights.meshWeights.y() = 1.0f - pointFade;
+                }
+                else
+                {
+                    lights.radianceScale *= discScale;
+                }
                 if (emissive)
                     rp.emissiveScale = discScale;
             }
         }
 
-        float terrainInnerRadius = renderObject(pos, distance, observer,
-                                               nearPlaneDistance, farPlaneDistance,
-                                               rp, lights, m);
+        float terrainInnerRadius = 0.0f;
+        if (drawMesh)
+            terrainInnerRadius = renderObject(pos, distance, observer, nearPlaneDistance, farPlaneDistance,
+                                              rp, lights, m);
+        if (filter != nullptr && filter->weights.filtered > 0.0f)
+            filter->composite(*this, lights, *pointSurface, body, pos, m);
 
         // Cache this lighting so the atmosphere entry can reuse it this frame;
         // only atmospheric bodies have such an entry. Copy the eclipse shadows
@@ -3543,7 +3607,7 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
-        if (bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
+        if (drawMesh && bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
         {
             // Set up location markers for this body
             using enum MarkerSymbol;
@@ -3560,9 +3624,10 @@ void Renderer::renderPlanet(Body& body,
         }
     }
 
-    if (visibleAsPoint)
+    if (visibleAsPoint && (surfacePointWeight.value_or(1.0f) > 0.0f || m_meteringScene))
     {
-        renderObjectAsPoint(PointObjectInfo{pos, static_cast<float>(distance), body.getRadius(), emissive},
+        PointObjectInfo info{pos, static_cast<float>(distance), body.getRadius(), emissive, surfacePointWeight};
+        renderObjectAsPoint(info,
                             irradiance,
                             discSizeInPixels,
                             surfaceColor * (1.0f / maxCoeff), // normalize point color; 'darkness' is handled by size of point determined by GeomAlbedo.
@@ -3654,6 +3719,8 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                             isNormalized,
                             pixelSize * static_cast<float>(screenDpi) / 96.0f,
                             usesCalibratedLighting(),
+                            usesCalibratedPlanetshine(),
+                            &body,
                             lights);
         assert(lights.nLights <= MaxLights);
         lights.ambientColor = ambientColor.toVector3();
@@ -4122,6 +4189,43 @@ void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
 }
 
 
+const Surface* Renderer::getLightingSurface(const Body& body) const
+{
+    if (usesCalibratedLighting() && !displayedSurface.empty())
+    {
+        if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(&body, displayedSurface))
+            return alternate;
+    }
+    return &body.getSurface();
+}
+
+void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
+                                      const Vector3d& position, const Vector3d& fromParent)
+{
+    const bool calibrated = usesCalibratedPlanetshine();
+    const auto* surface = calibrated ? getLightingSurface(body) : &body.getSurface();
+    auto& illum = secondaryIlluminators.emplace_back();
+    illum.body = &body;
+    illum.position_v = position;
+    illum.radius = body.getRadius();
+    illum.lunarLambert = surface->lunarLambert;
+    if (!calibrated)
+    {
+        illum.color = surface->color.linearize(gl::sRGBRendering);
+        return;
+    }
+
+    const auto& star = lightSourceList.front();
+    illum.illuminationScale = engine::detail::planetshineTint(
+        surface->color, star.color, gl::sRGBRendering, illum.color);
+    const Body* parent = tree.getOwner().body();
+    if (parent && util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
+        parent->isEllipsoid() && parent->hasVisibleGeometry() &&
+        util::is_set(parent->getClassification(), bodyVisibilityMask))
+        illum.illuminationScale *= engine::detail::planetshineVisibility(
+            fromParent, position - star.position, illum.radius, parent->getRadius(), star.radius);
+}
+
 void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                                 const math::InfiniteFrustum& viewFrustum,
                                 const Vector3d& viewPlaneNormal,
@@ -4137,6 +4241,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
     double invCosViewAngle = 1.0 / cosViewConeAngle;
     double sinViewAngle = sqrt(1.0 - math::square(cosViewConeAngle));
 
+    const bool calibratedPlanetshine = usesCalibratedPlanetshine();
     unsigned int nChildren = tree != nullptr ? tree->childCount() : 0;
     for (unsigned int i = 0; i < nChildren; i++)
     {
@@ -4175,25 +4280,25 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
         bool viewConeTestFailed = false;
         if (body->isSecondaryIlluminator())
         {
-            float influenceRadius = body->getBoundingRadius() + (body->getRadius() * PLANETSHINE_DISTANCE_LIMIT_FACTOR);
+            float range = PLANETSHINE_DISTANCE_LIMIT_FACTOR;
+            if (calibratedPlanetshine)
+                range = std::max(range, engine::detail::planetshineRange(body->getGeomAlbedo()));
+            float influenceRadius = body->getBoundingRadius() + (body->getRadius() * range);
             if (dist_vn > -influenceRadius)
             {
                 double maxPerpDist = (influenceRadius + dist_vn * sinViewAngle) * invCosViewAngle;
                 double perpDistSq = toViewNormal.squaredNorm();
                 if (perpDistSq < maxPerpDist * maxPerpDist)
                 {
-                    if ((body->getRadius() / (float) pos_v.norm()) / pixelSize > PLANETSHINE_PIXEL_SIZE_LIMIT)
+                    // A subpixel moon can still light a resolved nearby planet.
+                    if (calibratedPlanetshine ||
+                        (body->getRadius() / (float) pos_v.norm()) / pixelSize > PLANETSHINE_PIXEL_SIZE_LIMIT)
                     {
-                        // add to planetshine list if larger than 1/10 pixel
 #if DEBUG_SECONDARY_ILLUMINATION
                         clog << "Planetshine: " << body->getName()
                              << ", " << body->getRadius() / (float) pos_v.length() / pixelSize << endl;
 #endif
-                        SecondaryIlluminator illum;
-                        illum.body = body;
-                        illum.position_v = pos_v;
-                        illum.radius = body->getRadius();
-                        secondaryIlluminators.push_back(illum);
+                        addSecondaryIlluminator(*body, *tree, pos_v, pos_s - frameCenter);
                     }
                 }
                 else
@@ -4229,13 +4334,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
 
             // Calibrated modes sum sources; Legacy uses the brightest source.
             float irradiance = 0.0f;
-            const Surface* surface = &body->getSurface();
-            if (usesCalibratedLighting() && !displayedSurface.empty())
-            {
-                if (auto* alternate = GetBodyFeaturesManager()->getAlternateSurface(body, displayedSurface);
-                    alternate != nullptr)
-                    surface = alternate;
-            }
+            const Surface* surface = getLightingSurface(*body);
             if (usesCalibratedLighting() &&
                 util::is_set(surface->appearanceFlags, Surface::Flags::Emissive))
             {
@@ -4348,16 +4447,23 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             // object in the view cone.
             if (subtree->containsSecondaryIlluminators() &&
                 !traverseSubtree                         &&
-                largestPossible > PLANETSHINE_PIXEL_SIZE_LIMIT)
+                (calibratedPlanetshine || largestPossible > PLANETSHINE_PIXEL_SIZE_LIMIT))
             {
-                auto influenceRadius = (float) (subtree->boundingSphereRadius() +
-                    (subtree->maxChildRadius() * PLANETSHINE_DISTANCE_LIMIT_FACTOR));
-                if (dist_vn > -influenceRadius)
+                // A subtree has no albedo bound. Check individual reflectors before
+                // rejecting a potentially bright reflector outside the view.
+                if (calibratedPlanetshine)
                 {
-                    double maxPerpDist = (influenceRadius + dist_vn * sinViewAngle) * invCosViewAngle;
-                    double perpDistSq = toViewNormal.squaredNorm();
-                    if (perpDistSq < maxPerpDist * maxPerpDist)
-                        traverseSubtree = true;
+                    traverseSubtree = true;
+                }
+                else
+                {
+                    auto influenceRadius = static_cast<float>(subtree->boundingSphereRadius() +
+                        (subtree->maxChildRadius() * PLANETSHINE_DISTANCE_LIMIT_FACTOR));
+                    if (dist_vn > -influenceRadius)
+                    {
+                        double maxPerpDist = (influenceRadius + dist_vn * sinViewAngle) * invCosViewAngle;
+                        traverseSubtree = toViewNormal.squaredNorm() < maxPerpDist * maxPerpDist;
+                    }
                 }
             }
 
@@ -5739,6 +5845,9 @@ Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere,
     }
 
     props.texUsage |= TexUsage::Scattering;
+    // In a single-star system the second light is the brightest reflector.
+    if (usesCalibratedPlanetshine() && props.nLights == 2)
+        props.texUsage |= TexUsage::PlanetshineScattering;
     props.multipleScattering = texture != 0;
     props.separateRayleighMieScaleHeights = getSeparateRayleighMieScaleHeights(atmosphere);
     return texture;
@@ -7114,6 +7223,8 @@ Renderer::renderDynamicModel(DynamicModelId id,
                         clampEyeDistance,
                         pixelSize * static_cast<float>(screenDpi) / 96.0f,
                         usesCalibratedLighting(),
+                        usesCalibratedPlanetshine(),
+                        nullptr,
                         lights);
     assert(lights.nLights <= MaxLights);
     lights.ambientColor = ambientColor.toVector3();

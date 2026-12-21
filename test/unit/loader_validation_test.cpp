@@ -780,6 +780,14 @@ TEST_CASE("Cel URLs store additional render flags independently of upstream flag
     CHECK(renderer->getAdditionalRenderFlags() == AdditionalRenderFlags::ShowNothing);
     apply(url + "&arf=5");
     CHECK(renderer->getAdditionalRenderFlags() == (AdditionalRenderFlags::ShowTerrain | AdditionalRenderFlags::ShowVolumetricGalaxies));
+    for (auto flag : { AdditionalRenderFlags::ShowBodyPsf, AdditionalRenderFlags::ShowPlanetshineScattering })
+    {
+        renderer->setAdditionalRenderFlags(local | flag);
+        const auto link = celestia::CelestiaState::capture(core).createURL();
+        renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowNothing);
+        apply(link);
+        CHECK(renderer->getAdditionalRenderFlags() == (local | flag));
+    }
 }
 
 TEST_CASE("Galaxy light gain shortcuts only affect Legacy exposure")

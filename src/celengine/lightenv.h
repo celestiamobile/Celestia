@@ -94,6 +94,7 @@ public:
     bool calibrated{ false };
     // Convert solar-at-1-AU irradiance to logical-pixel scene radiance.
     float radianceScale{ 1.0f };
+    Eigen::Vector2f meshWeights{ Eigen::Vector2f::Ones() }; // display, exposure meter
     // Geometric albedo and opposition BRDF normalization, for the surface only.
     float surfaceReflectanceScale{ 1.0f };
     std::array<DirectionalLight, MaxLights> lights;

@@ -90,6 +90,7 @@ constexpr std::array StaticShaderBaseNames
     "bloomdownsample"sv,
     "bloomupsample"sv,
     "galaxyvolume"sv,
+    "surfacepsf"sv,
 };
 
 static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
@@ -547,13 +548,6 @@ LightDir_tan(unsigned int i)
 
 
 std::string
-ScatteredColor(unsigned int i)
-{
-    return fmt::format("scatteredColor{}", i);
-}
-
-
-std::string
 TangentSpaceTransform(std::string_view dst, std::string_view src)
 {
     return fmt::format("{0}.x = dot(T, {1});\n"
@@ -614,13 +608,25 @@ usesDisplacedAtmosphere(const ShaderProperties& props)
 }
 
 
+bool
+usesPlanetshine(const ShaderProperties& props)
+{
+    return util::is_set(props.texUsage, TexUsage::PlanetshineScattering);
+}
+
+bool
+needsTransmission(const ShaderProperties& props)
+{
+    return usesAtmosphericLighting(props) ||
+           (usesPlanetshine(props) && props.lightModel != LightingModel::AtmosphereModel);
+}
+
 std::string
 SurfaceLight(unsigned int i, std::string_view property, const ShaderProperties& props)
 {
     auto light = LightProperty(i, property);
-    // AtmosphericEffects integrates only the primary light.
-    if (i == 0 && usesAtmosphericLighting(props))
-        light += " * solarTransmission";
+    if ((i == 0 && usesAtmosphericLighting(props)) || (i == 1 && usesPlanetshine(props)))
+        light += i == 0 ? " * solarTransmission" : " * reflectedTransmission";
     return light;
 }
 
@@ -672,10 +678,22 @@ AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
     std::string source;
 
     const bool groundBounce = util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
-    if (i == 0 && (usesAtmosphericLighting(props) || groundBounce))
+    const bool reflected = i == 1 && usesPlanetshine(props);
+    const bool atmospheric = (i == 0 && usesAtmosphericLighting(props)) || reflected;
+    const bool indirect = usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting;
+    if (reflected)
+    {
+        // Reuse the solar calculations in a local scope. Only the primary
+        // sky contribution should be modulated by the Sun's shadows.
+        source += "vec3 reflectedTransmission;\n";
+        if (indirect)
+            source += "vec3 reflectedSky;\n";
+        source += "{\n";
+    }
+    if (atmospheric || (i == 0 && groundBounce))
         source += "float solarMu = dot(nposition, " + LightProperty(i, "direction") + ");\n";
 
-    if (i == 0 && usesAtmosphericLighting(props))
+    if (atmospheric)
     {
         source += usesDisplacedAtmosphere(props)
             ? "float solarRadius = length(atmospherePosition);\n"
@@ -699,7 +717,10 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
             source += "vec3 solarTransmission = transmittanceToSun(solarRadius, solarMu);\n";
     }
 
-    if (i == 0 && usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting)
+    if (reflected)
+        source += "reflectedTransmission = solarTransmission;\n";
+
+    if ((i == 0 || reflected) && indirect)
     {
         if (props.multipleScattering)
             source += "vec3 skyLight = " + LightProperty(i, "diffuse") +
@@ -715,6 +736,13 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
                       "float groundView = 0.5 * (1.0 - clamp(dot(N, nposition), -1.0, 1.0)) * groundTexCoord.z;\n"
                       "skyLight += groundView * (groundLight * groundAlbedo.rgb - skyLight * groundAlbedo.a);\n";
         }
+    }
+
+    if (reflected)
+    {
+        if (indirect)
+            source += "reflectedSky = skyLight;\n";
+        source += "}\n";
     }
 
     if (props.lightModel == LightingModel::ParticleDiffuseModel)
@@ -946,7 +974,7 @@ ChapmanOpticalDepth(const ShaderProperties& props)
 {
     // Pack Mie (x) and Rayleigh (y) columns to share ray geometry and branches.
     // Rasterized limb rays can dip below the datum even on a smooth ellipsoid.
-    const bool extendBelowDatum = usesAtmosphericLighting(props) &&
+    const bool extendBelowDatum = needsTransmission(props) &&
                                   (!usesSolarLutOnly(props) || props.lightModel == LightingModel::AtmosphereModel);
     std::string_view columnType = props.separateRayleighMieScaleHeights ? "vec2"sv : "float"sv;
     std::string source = fmt::format(R"glsl({0} {2}(float r, float mu, bool terrainView)
@@ -1175,7 +1203,7 @@ MultipleScatteringIntegral(const ShaderProperties& props, unsigned int lightInde
         ? "    vec3 vertical = mieExtinctionCoeff / mieH + rayleighExtinctionCoeff / rayleighH;\n"
         : "    vec3 vertical = extinctionCoeff / mieH;\n";
     bool unshadowed = props.getEclipseShadowCountForLight(lightIndex) == 0 && !props.hasRingShadowForLight(lightIndex);
-    if (unshadowed && props.lightModel != LightingModel::AtmosphereModel)
+    if (lightIndex == 0 && unshadowed && props.lightModel != LightingModel::AtmosphereModel)
     {
         // Away from either horizon, bound the slant depth by the vertical
         // column divided by the smaller cosine. Merge low-order samples
@@ -1449,17 +1477,35 @@ AtmosphericEffects(const ShaderProperties& props, unsigned int lightIndex)
     // The phase functions integrate to 4*pi; lightColor is irradiance/pi.
     if (props.multipleScattering)
         source += "    integratedLight = 0.25 * (integratedLight + lightColor * indirectLight);\n";
-    else if (util::is_set(props.texUsage, TexUsage::ScatteringFallback))
+    else if (lightIndex != 0 || util::is_set(props.texUsage, TexUsage::ScatteringFallback))
         source += "    integratedLight *= 0.25;\n";
-    source += "    scatterEx = ex;\n";
-
-    if (props.lightModel == LightingModel::AtmosphereModel)
-        source += "    " + ScatteredColor(lightIndex) + " = integratedLight;\n";
+    if (lightIndex == 0)
+        source += "    scatterEx = ex;\n    scatterColor = integratedLight;\n";
     else
-        source += "    scatterColor = integratedLight;\n";
+        source += "    scatterColor += reflectedWeight * integratedLight;\n";
 
     source += "}\n";
 
+    return source;
+}
+
+std::string
+AtmosphericEffects(const ShaderProperties& props)
+{
+    std::string source = "vec3 scatterEx;\nvec3 scatterColor;\n";
+    source += AtmosphericEffects(props, 0);
+    if (usesPlanetshine(props))
+    {
+        // Skip the second integral where sunlight overwhelms reflected light.
+        source += "vec3 reflected = " + LightProperty(1, "color") + ";\n";
+        source += R"glsl(
+float reflectedMax = max(reflected.r, max(reflected.g, reflected.b));
+float directMax = max(scatterColor.r, max(scatterColor.g, scatterColor.b));
+float reflectedWeight = 1.0 - smoothstep(32.0, 64.0, directMax / max(reflectedMax, 1.0e-30));
+if (reflectedWeight > 0.0)
+)glsl";
+        source += AtmosphericEffects(props, 1);
+    }
     return source;
 }
 
@@ -1508,7 +1554,7 @@ ScatteringConstantDeclarations(const ShaderProperties& props)
     std::string source;
 
     source += DeclareUniform("atmosphereRadius", Shader_Vector3);
-    if (usesAtmosphericLighting(props))
+    if (needsTransmission(props))
         source += DeclareUniform("solidRadius", Shader_Float);
     if (util::is_set(props.texUsage, TexUsage::MeshScattering))
         source += DeclareUniform("modelUnitsPerRadius", Shader_Float);
@@ -1568,7 +1614,7 @@ vec3 transmittanceToSun(float r, float mu)
 }
 )glsl";
     }
-    else if (props.multipleScattering || (usesAtmosphericLighting(props) && props.lightModel != LightingModel::AtmosphereModel))
+    else if (props.multipleScattering || (needsTransmission(props) && props.lightModel != LightingModel::AtmosphereModel))
     {
         source += R"glsl(
 vec3 transmittanceToSun(float r, float mu)
@@ -2203,6 +2249,8 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.applyCameraExposure)
         source += CameraExposureDefine;
     source += FragmentHeader;
+    if (props.effects == LightingEffects::SurfacePsf)
+        source += DeclareUniform("meshWeights", Shader_Vector2);
     if (props.effects == LightingEffects::CalibratedEmission)
         source += DeclareUniform("emissiveScale", Shader_Float);
     if (props.effects == LightingEffects::SurfaceEmission)
@@ -2429,8 +2477,6 @@ buildFragmentShader(const ShaderProperties& props)
             source += "diff.rgb += " + weight + " * " + SurfaceLight(i, "diffuse", props)
                     + " * gltfBRDF(N, eyeDir, " + LightProperty(i, "direction") + ", base.rgb, mr.x, mr.y);\n";
         }
-        if (props.multipleScattering && props.nLights > 0)
-            source += "skyLight *= indirectColor;\n";
     }
     else if (props.usesTangentSpaceLighting())
     {
@@ -2545,7 +2591,13 @@ buildFragmentShader(const ShaderProperties& props)
     // Mesh shadow maps occlude direct light, not the diffuse sky.
     if (usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting &&
         props.lightModel != LightingModel::UnlitModel && props.nLights > 0)
+    {
+        if (usesPlanetshine(props))
+            source += "skyLight += reflectedSky;\n";
+        if (gltf && props.multipleScattering)
+            source += "skyLight *= indirectColor;\n";
         source += "diff.rgb += skyLight;\n";
+    }
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {
@@ -2625,9 +2677,7 @@ buildFragmentShader(const ShaderProperties& props)
         else if (displaced)
             // For geometry beyond the far boundary the depth-tested shell owns the full ray.
             source += "if (hasAtmosphereShell == 0 || dot(atmospherePosition, atmospherePosition) <= atmosphereRadius.y) {\n";
-        source += DeclareLocal("scatterEx", Shader_Vector3);
-        source += DeclareLocal("scatterColor", Shader_Vector3);
-        source += AtmosphericEffects(props, 0);
+        source += AtmosphericEffects(props);
         source += "fragColor.rgb = fragColor.rgb * scatterEx + scatterColor;\n";
         if (cloud || displaced)
             source += "}\n";
@@ -2651,7 +2701,18 @@ buildFragmentShader(const ShaderProperties& props)
 
     if (props.effects == LightingEffects::CalibratedEmission)
         source += "fragColor.rgb *= emissiveScale;\n";
-    source += CameraExposureOutput;
+    if (props.effects == LightingEffects::SurfacePsf)
+    {
+        source += R"glsl(
+    vec3 ambient = color.rgb * ambientColor;
+    writeMeterColor(vec4(mix(ambient, fragColor.rgb, meshWeights.y) * cameraExposure, fragColor.a));
+    fragColor.rgb = mix(ambient, fragColor.rgb, meshWeights.x) * cameraExposure;
+)glsl"sv;
+    }
+    else
+    {
+        source += CameraExposureOutput;
+    }
     source += "}\n";
 
     DumpFSSource(source);
@@ -2954,31 +3015,21 @@ buildAtmosphereFragmentShader(const ShaderProperties& props)
         source += DeclareUniform("ringShadowLOD0", Shader_Float);
     }
 
-    if (!transmissionOnly)
-    {
-        for (unsigned i = 0; i < props.nLights; i++)
-            source += DeclareLocal(ScatteredColor(i), Shader_Vector3);
-    }
-
     source += "\nvoid main(void)\n{\n";
 
     source += "vec3 nposition = normalize(position);\n";
     source += "vec3 eyeDir = normalize(eyePosition - nposition);\n";
 
-    source += DeclareLocal("scatterEx", Shader_Vector3);
     if (transmissionOnly)
     {
+        source += DeclareLocal("scatterEx", Shader_Vector3);
         source += AtmosphericTransmission(props);
         source += "    fragColor = vec4(scatterEx, 1.0);\n";
     }
     else
     {
-        source += AtmosphericEffects(props, 0);
-
-        source += "vec3 color = vec3(0.0);\n";
-        for (unsigned int i = 0; i < std::min(static_cast<unsigned int>(props.nLights), 1u); ++i)
-            source += "    color += " + ScatteredColor(i) + ";\n";
-        source += "    fragColor = vec4(color, 0.0);\n";
+        source += AtmosphericEffects(props);
+        source += "    fragColor = vec4(scatterColor, 0.0);\n";
         if (dualSource)
             source += "    atmosphereTransmission = vec4(scatterEx, 1.0);\n";
     }
@@ -3638,7 +3689,7 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
         it->second = loadShader(props);
         // Exposure, bloom and volumetric galaxies have their own fallbacks.
         if (!it->second && !isExposureShader(staticShader) && !isBloomShader(staticShader)
-            && staticShader != StaticShader::GalaxyVolume
+            && staticShader != StaticShader::GalaxyVolume && staticShader != StaticShader::SurfacePsf
             && !util::is_set(options, StaticShaderOptions::MultisampleDepth))
             it->second = getErrorProgram();
     }
@@ -4270,7 +4321,7 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
 
     float r = skySphereRadius / objRadius;
     atmosphereRadius = Eigen::Vector3f(r, r * r, atmPlanetRadius / objRadius);
-    if (usesAtmosphericLighting(props))
+    if (needsTransmission(props))
         solidRadius = terrainInnerRadius * (atmPlanetRadius / objRadius);
     atmosphereSegmentCount = static_cast<int>(segmentCount);
     atmosphereExtinctionThreshold = extinctionThreshold;

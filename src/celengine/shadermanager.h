@@ -52,6 +52,7 @@ enum class StaticShader
     BloomDownsample,
     BloomUpsample,
     GalaxyVolume,
+    SurfacePsf,
     _Count,
 };
 
@@ -120,6 +121,7 @@ enum class TexUsage : std::uint32_t
     BelowDatum              = 0x1000000,
     GroundAlbedoTexture     = 0x2000000,
     TerrainScattering       = 0x4000000,
+    PlanetshineScattering   = 0x8000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
@@ -153,6 +155,7 @@ enum class LightingEffects : std::uint16_t
     AtmosphereDualSource      = 0x0020,
     CalibratedEmission        = 0x0040,
     SurfaceEmission           = 0x0080,
+    SurfacePsf                = 0x0100,
 };
 
 enum class FisheyeOverrideMode : int

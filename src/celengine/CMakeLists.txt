@@ -116,6 +116,7 @@ set(CELENGINE_SOURCES
   starpipelineowner.h
   projectionmode.cpp
   projectionmode.h
+  radiometry.cpp
   radiometry.h
   rectangle.h
   referencemark.h
@@ -165,6 +166,8 @@ set(CELENGINE_SOURCES
   stellarclass.cpp
   stellarclass.h
   surface.h
+  surfacepsf.cpp
+  surfacepsf.h
   terrain.cpp
   terrain.h
   terrainlod.cpp
