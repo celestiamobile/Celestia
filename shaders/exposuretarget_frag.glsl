@@ -3,6 +3,8 @@ uniform float maxEV;
 uniform float middleGray;
 uniform float cameraEV;
 uniform float whiteRadiance;
+uniform float radiancePerNit;
+uniform float compensationEV;
 uniform float pointArea;
 uniform float weightedTotal;
 
@@ -15,6 +17,7 @@ const float MeterSpotFraction = 4.0 / (256.0 * 256.0);
 const float LowPercentile = 0.30;
 const float HighPercentile = 0.95;
 const float MaxScreenFluxRatio = 6.0 / 0.18;
+const float DisplayWhite = 100.0; // Reference SDR white in cd/m².
 
 vec2 encodeEV(float ev)
 {
@@ -36,6 +39,26 @@ float spotCoverage(float area, float spot)
     float ratio = area / spot;
     float squared = ratio * ratio;
     return squared * squared / (1.0 + squared * squared);
+}
+
+// Ward Larson, Rushmeier and Piatko, "A Visibility Matching Tone
+// Reproduction Operator for High Dynamic Range Scenes" (1997).
+// The threshold-versus-intensity fit uses log10 luminance in cd/m².
+float thresholdEV(float luminanceEV)
+{
+    float x = luminanceEV / log2(10.0);
+    float t;
+    if (x < -3.94)
+        t = -2.86;
+    else if (x < -1.44)
+        t = pow(0.405 * x + 1.6, 2.18) - 2.86;
+    else if (x < -0.0184)
+        t = x - 0.395;
+    else if (x < 1.9)
+        t = pow(0.249 * x + 0.65, 2.7) - 0.72;
+    else
+        t = x - 1.255;
+    return t * log2(10.0);
 }
 
 void main(void)
@@ -100,7 +123,14 @@ void main(void)
             if (trimmedWeight > 0.0)
             {
                 float subjectLogLum = trimmedLogSum / trimmedWeight;
-                float rawSubjectEV = clamp(log2(middleGray) - subjectLogLum, -39.0, maxEV);
+                // Match visible contrast at half display white without lifting
+                // a dark scene all the way to middle gray.
+                float unitEV = log2(radiancePerNit);
+                float displayThresholdEV = thresholdEV(log2(DisplayWhite * 0.5));
+                float sceneThresholdEV = thresholdEV(subjectLogLum - unitEV);
+                float limitEV = displayThresholdEV - sceneThresholdEV
+                                - log2(DisplayWhite) - unitEV + compensationEV;
+                float rawSubjectEV = clamp(min(log2(middleGray) - subjectLogLum, limitEV), -39.0, maxEV);
                 float resolvedBlend = smoothstep(spotArea, 2.0 * spotArea, cumulativeTop);
                 subjectEV = mix(maxEV, rawSubjectEV, resolvedBlend);
             }

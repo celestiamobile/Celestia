@@ -354,6 +354,8 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     static const float weightedTotal = weightedScreenArea();
     target->floatParam("weightedTotal") = weightedTotal;
     target->floatParam("whiteRadiance") = whiteRadiance;
+    target->floatParam("radiancePerNit") = whiteRadiance / WhiteLuminance;
+    target->floatParam("compensationEV") = compensationEV;
     const float diameter = 2.0f * renderer.getStarPointRadius() * renderer.getScaleFactor();
     target->floatParam("pointArea") = NormalizedScreenArea * diameter * diameter /
                                      (static_cast<float>(scene.width()) * scene.height());
