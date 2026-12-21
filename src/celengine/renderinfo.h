@@ -28,6 +28,10 @@ struct RenderInfo
     Texture* glossTex{ nullptr };
     Texture* overlayTex{ nullptr };
     celestia::engine::TerrainRenderer* terrain{ nullptr };
+    unsigned int localShadowMap{ 0 };
+    unsigned int localShadowSize{ 0 };
+    float localShadowDepthPerKm{ 0.0f };
+    Eigen::Matrix4f localShadowMatrix{ Eigen::Matrix4f::Identity() };
     float planetRadius{ 1.0f };
     float terrainInnerRadius{ 1.0f };
     bool terrainScattering{ false };

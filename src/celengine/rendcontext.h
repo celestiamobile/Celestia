@@ -102,7 +102,8 @@ private:
 class Shadow_RenderContext : public RenderContext
 {
 public:
-    Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity());
+    Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity(),
+                         GLenum cullFace = GL_FRONT);
     void setNodeTransform(const Eigen::Affine3f&, bool) override;
     void makeCurrent(const cmod::Material&) override;
     void drawGroup(celestia::gl::VertexObject&, const cmod::PrimitiveGroup&) override;
@@ -110,6 +111,7 @@ public:
 private:
     CelestiaGLProgram& program;
     Eigen::Matrix4f lightMatrix;
+    GLenum cullFace;
 };
 
 
@@ -136,7 +138,8 @@ public:
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
     void setEmissiveScale(float scale) { emissiveScale = scale; }
     void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
-    void setShadowMap(GLuint, GLuint, const Eigen::Matrix4f*);
+    void setShadowMap(GLuint, GLuint, const Eigen::Matrix4f*, float biasScale = 1.0f,
+                      bool local = false);
 
 private:
     void initLightingEnvironment();
@@ -161,6 +164,8 @@ private:
     const Eigen::Matrix4f *lightMatrix { nullptr };
     GLuint shadowMap { 0 };
     GLuint shadowMapWidth { 0 };
+    float shadowBiasScale{ 1.0f };
+    bool localShadowMap{ false };
 };
 
 class GLSLUnlit_RenderContext : public RenderContext

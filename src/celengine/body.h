@@ -264,8 +264,11 @@ public:
     celestia::engine::GeometryHandle getGeometry() const { return geometry; }
     void setGeometry(celestia::engine::GeometryHandle);
     Eigen::Quaternionf getGeometryOrientation() const;
+    Eigen::Quaterniond getGeometryOrientationDouble() const { return geometryOrientation.cast<double>().normalized(); }
     void setGeometryOrientation(const Eigen::Quaternionf& orientation);
     float getGeometryScale() const { return geometryScale; }
+    bool isTerrainMesh() const { return terrainMesh; }
+    void setTerrainMesh(bool enabled) { terrainMesh = enabled; }
     float getAnimationRadius() const;
     void setAnimationRadius(float, bool normalized);
     void setGeometryScale(float scale);
@@ -385,6 +388,7 @@ private:
 
     celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
     float geometryScale{ 1.0f };
+    bool terrainMesh{ false };
     float animationRadius{ 0.0f };
     bool animationNormalized{ false };
     Surface surface{ Color(1.0f, 1.0f, 1.0f) };

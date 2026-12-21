@@ -249,6 +249,64 @@ When the fallback atlas is needed for those underlying heights, normals
 switch with the geometry instead of crossfading. A compact parent smaller
 than the rolling atlas may need reloading when it becomes the detail level.
 
+## Meshes on terrain
+
+Opt a mesh into local terrain/mesh shadows with `TerrainMesh true`. Keep it
+as a direct child of the terrain body, for example:
+
+```text
+"Survey mesh" "Sol/Earth"
+{
+    Class "SurfaceFeature"
+    Mesh "survey.cmod"
+    NormalizeMesh false
+    MeshScale 0.001
+    Radius 0.05
+    TerrainMesh true
+    LongLat [ -24.36575 14.9316 0.28 ]
+    BodyFrame { BodyFixed { Center "Sol/Earth" } }
+    FixedRotation { Inclination 0 AscendingNode 0 MeridianAngle 0 }
+}
+```
+
+Here the mesh vertices are in meters; `MeshScale 0.001` converts them to
+kilometers. Set `Radius` to bound the scaled model. Supply the rotation
+appropriate to the model's axes; the flag does not rotate or drape it.
+Existing body-fixed `FixedPosition` placements also work unchanged.
+
+With `TerrainMesh true`, `LongLat` uses the terrain image's longitude/latitude
+and the parent's ellipsoid, rather than the legacy spherical datum. Its
+altitude is in kilometers above that reference ellipsoid. Supply the DEM
+height plus the model-origin offset: terrain is not sampled automatically,
+and mesh vertices are not clamped to the surface. Include any elevation
+offset applied when generating the height map. Without the flag, existing
+`LongLat` behavior is unchanged.
+When switching the datum with `Modify`, repeat `LongLat` (or replace the
+timeline) so that the elevation is explicit in the new datum. A flag-only
+change is rejected for an existing `LongLat` orbit, but works for `FixedPosition`.
+
+Enable **Terrain**, **Terrain Shadows**, and a nonzero `ShadowMapSize`
+(for example 1024 or 2048). Frontends that do not apply this configuration
+setting must call `Renderer::setShadowMapSize`. The shared pass casts terrain
+onto meshes, meshes onto terrain, and meshes onto other opted-in meshes.
+Ambient and emissive light are not shadowed. Terrain retains its height-field
+self-shadow trace; its depth-map receiver uses only mesh casters, avoiding
+acne from independently refined terrain triangles.
+
+This is a local first-light shadow map, not planet-wide shadow coverage or
+streamed survey-mesh LOD. It gathers opted-in, extant children within 64 km
+of the observer, including offscreen casters. The Sun-view map fits meshes
+within twice the nearest eligible mesh's observer distance (minimum 500 m,
+maximum 64 km). More distant casters can still project into that volume
+without lowering its resolution. Fragments outside it remain lit by this map;
+distant terrain casters are not guaranteed. Hidden bodies do not cast.
+Depth and visible terrain use the same height sampling but independent LOD
+histories. glTF alpha masks and single-sided sheets use the existing mesh
+depth path; alpha-blended glTF primitives do not cast opaque shadows.
+Visible camera height requests take precedence over shadow-frustum requests.
+Meshes beyond the local gathering distance retain conventional self-shadows.
+Meshes do not replace the terrain below them or change collision/picking.
+
 ## Design references
 
 - [Lindstrom et al., 1996](https://doi.org/10.1145/237170.237217):

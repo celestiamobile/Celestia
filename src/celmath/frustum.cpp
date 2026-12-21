@@ -138,6 +138,19 @@ Frustum::Frustum(float l, float r, float t, float b, float n, float f)
     planes[FarIdx] = createFarPlane(f);
 }
 
+Frustum::Frustum(const Eigen::Matrix4f &clipMatrix)
+{
+    constexpr std::array<int, 3> coordinates{ 1, 0, 2 };
+    for (unsigned int i = 0; i < coordinates.size(); ++i)
+    {
+        planes[2 * i].coeffs() = (clipMatrix.row(3) + clipMatrix.row(coordinates[i])).transpose();
+        planes[2 * i + 1].coeffs()
+            = (clipMatrix.row(3) - clipMatrix.row(coordinates[i])).transpose();
+        planes[2 * i].normalize();
+        planes[2 * i + 1].normalize();
+    }
+}
+
 void
 Frustum::transform(const Eigen::Matrix3f& m)
 {

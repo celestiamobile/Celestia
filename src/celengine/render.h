@@ -58,6 +58,7 @@ namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
 namespace celestia::engine { class SurfacePsf; }
+namespace celestia::engine { class TerrainMeshShadows; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -200,6 +201,8 @@ class Renderer
     bool getInfo(std::map<std::string, std::string>& info) const;
 
     RenderFlags getRenderFlags() const;
+    bool isVisibleBody(const Body&) const;
+    void resolveSurfaceTextures(RenderInfo&, const Surface&, bool mesh) const;
     void setRenderFlags(RenderFlags);
     AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
     void setAdditionalRenderFlags(AdditionalRenderFlags);
@@ -546,6 +549,7 @@ class Renderer
             Eigen::Vector3d eye;
         };
 
+        const Body* body{ nullptr };
         const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };
@@ -1096,6 +1100,7 @@ class Renderer
 
     std::unique_ptr<LODSphereMesh> m_lodSphere;
     std::unique_ptr<celestia::engine::TerrainRenderer> m_terrain;
+    std::unique_ptr<celestia::engine::TerrainMeshShadows> m_terrainMeshShadows;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;
 

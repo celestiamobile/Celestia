@@ -78,12 +78,13 @@ struct TerrainRequest
         TerrainWindow window;
         const Observer* observer{};
         const Surface* surface{};
+        bool shadow{};
     };
     Candidate current, previous;
     std::uint64_t frame{};
 
     void select(TerrainWindow&, const Observer*, const Surface*, std::uint64_t displayFrame,
-                std::uint64_t previousFrame);
+                std::uint64_t previousFrame, bool shadow = false);
 };
 
 // Ancestors of occupied regional base pages (base split is at most four).
@@ -121,6 +122,7 @@ struct TerrainView
     int regionalLevel(int depth, int x, int y) const;
     std::uint64_t displayFrame{};
     std::uint64_t previousFrame{};
+    bool orthographic{ false };
 
     // Level zero is the base height image. A rolling window without a
     // resident parent has no stable grid for interpolation.
@@ -203,6 +205,7 @@ private:
         Eigen::Vector3f eye{ Eigen::Vector3f::Zero() };
         bool prioritizePrevious{};
         bool shadows{};
+        bool orthographic{};
         float resumeDepth{};
         std::int16_t finestGroups{};
         std::int16_t pendingMerges{};

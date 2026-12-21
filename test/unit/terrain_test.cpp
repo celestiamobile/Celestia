@@ -16,7 +16,9 @@
 #include <celengine/surface.h>
 #include <celengine/terrain.h>
 #include <celengine/terrainlod.h>
+#include <celengine/terrainmeshshadows.h>
 #include <celmath/frustum.h>
+#include <celmath/geomutil.h>
 
 namespace
 {
@@ -52,14 +54,104 @@ TEST_CASE("Terrain camera preserves ground clearance on a rotated ellipsoid")
     checkEye(spin.conjugate() * Eigen::Vector3d(polar + height, 0, 0));
 }
 
+TEST_CASE("Local terrain mesh shadows preserve sub-meter translations")
+{
+    using namespace celestia::engine;
+    Eigen::Vector3d center(6378.1366, 0.0, 0.0);
+    Eigen::Vector3d origin    = center + Eigen::Vector3d(0.00001, 0.00002, -0.00003);
+    auto            transform = localShadowTransform(
+        Eigen::Matrix4f::Identity(),
+        center,
+        origin,
+        Eigen::Matrix3d::Identity());
+    CHECK(transform(0, 3) == doctest::Approx(0.00001).scale(0));
+    CHECK(transform(1, 3) == doctest::Approx(0.00002).scale(0));
+    CHECK(transform(2, 3) == doctest::Approx(-0.00003).scale(0));
+}
+
+TEST_CASE("Terrain shadow frustum retains sunward orthographic casters")
+{
+    using celestia::math::Frustum;
+    using celestia::math::FrustumAspect;
+    Eigen::Matrix4f projection = celestia::math::Ortho(-2.5f, 2.5f, -2.5f, 2.5f, -2.5f, 2.5f);
+    Frustum         frustum(projection);
+    for (float z : { -2.0f, 0.0f, 2.0f })
+        CHECK(frustum.test(Eigen::Vector3f(1.0f, 1.0f, z)) == FrustumAspect::Inside);
+    for (int axis = 0; axis < 3; ++axis)
+        for (float sign : { -1.0f, 1.0f })
+        {
+            Eigen::Vector3f point = Eigen::Vector3f::Zero();
+            point[axis]           = sign * 3.0f;
+            CHECK(frustum.test(point) == FrustumAspect::Outside);
+        }
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform.topLeftCorner<3, 3>()
+        = Eigen::AngleAxisf(0.7f, Eigen::Vector3f::UnitY()).toRotationMatrix();
+    transform.topRightCorner<3, 1>() = Eigen::Vector3f(6378.0f, 3.0f, -4.0f);
+    Frustum translated((projection * transform.inverse()).eval());
+    CHECK(
+        translated.test((transform * Eigen::Vector4f(1.0f, 1.0f, 2.0f, 1.0f)).head<3>())
+        == FrustumAspect::Inside);
+    CHECK(
+        translated.test((transform * Eigen::Vector4f(3.0f, 0.0f, 0.0f, 1.0f)).head<3>())
+        == FrustumAspect::Outside);
+}
+
+TEST_CASE("Terrain mesh placement uses the displaced ellipsoid datum")
+{
+    Eigen::Vector3d axes(6378.1366, 6356.7519, 6378.1366);
+    Eigen::Vector3d direction = Eigen::Vector3d(0.8, 0.6, 0.0).normalized();
+    Eigen::Vector3d datum     = direction.cwiseProduct(axes);
+    Eigen::Vector3d position  = terrainMeshPosition(direction, axes, 0.125);
+    CHECK((position - datum).norm() == doctest::Approx(0.125).scale(0));
+    CHECK(position.normalized().isApprox(datum.normalized()));
+    CHECK(
+        terrainMeshPosition(direction, axes, -0.05).norm() == doctest::Approx(datum.norm() - 0.05));
+}
+
+TEST_CASE("Orthographic terrain shadows refine to texels rather than observer distance")
+{
+    TerrainBounds           bounds(flatMap());
+    celestia::math::Frustum frustum(celestia::math::Ortho(-2.0f, 2.0f, -2.0f, 2.0f, -2.0f, 2.0f));
+    TerrainView             view{ bounds, frustum, { 0.2f, 0, 0 }, 0.001f, 0, 0.001f, 0 };
+    view.orthographic = true;
+    TerrainLOD  nearLOD, farLOD, perspectiveLOD;
+    const auto &near = nearLOD.select(view);
+    REQUIRE_FALSE(near.empty());
+    CHECK(near.size() < TerrainLOD::MaxLeaves / 2);
+    view.eye.x()    = 0.8f;
+    const auto &far = farLOD.select(view);
+    CHECK(near.size() == far.size());
+    view.eye.x() = 1.05f;
+    TerrainLOD outside;
+    CHECK(outside.select(view).size() == near.size());
+    view.eye.x() = 0.8f;
+    view.orthographic = false;
+    CHECK(perspectiveLOD.select(view).size() > near.size());
+}
+
+TEST_CASE("Local terrain mesh shadow transforms share scale and orientation")
+{
+    using namespace celestia::engine;
+    Eigen::Vector3d center(4000.0, 3000.0, 2000.0);
+    Eigen::Matrix3d basis
+        = Eigen::AngleAxisd(0.5, Eigen::Vector3d::UnitY()).toRotationMatrix() * 0.001;
+    Eigen::Vector3d vertex(2.0, -3.0, 4.0);
+    Eigen::Vector3d origin = center + Eigen::Vector3d(0.1, 0.2, 0.3);
+    auto transform = localShadowTransform(Eigen::Matrix4f::Identity(), center, origin, basis);
+    Eigen::Vector3f actual   = (transform * vertex.cast<float>().homogeneous()).head<3>();
+    Eigen::Vector3f expected = (origin - center + basis * vertex).cast<float>();
+    CHECK(actual.isApprox(expected, 1.0e-6f));
+}
+
 TEST_CASE("Terrain windows reuse only overlapping pages of the same level")
 {
-    TerrainWindow old{3, 15, 2, 7};
-    old.pages[0] = {0, 255};
-    old.pages[5] = {20, 40};
-    old.pages[15] = {30, 60};
+    TerrainWindow old{ 3, 15, 2, 7 };
+    old.pages[0]  = { 0, 255 };
+    old.pages[5]  = { 20, 40 };
+    old.pages[15] = { 30, 60 };
 
-    TerrainWindow same{3, 15, 2, 7};
+    TerrainWindow same{ 3, 15, 2, 7 };
     CHECK(same.reusePages(old).all());
     CHECK(same.pages.back().high == 60);
 
@@ -79,6 +171,34 @@ TEST_CASE("Terrain windows reuse only overlapping pages of the same level")
     CHECK_FALSE(finer.needsReplacement(moved));
     finer.reusePages(moved);
     CHECK_FALSE(finer.total.valid());
+}
+
+TEST_CASE("Visible terrain requests outrank conflicting shadow frustums")
+{
+    Observer eye(std::make_shared<ObserverSettings>());
+    Surface surface;
+    for (bool shadowFirst : {false, true})
+    {
+        TerrainRequest request;
+        TerrainWindow visible{14, 120, 60, 17};
+        TerrainWindow shadow{12, 30, 15, 17};
+        if (shadowFirst)
+            request.select(shadow, &eye, &surface, 1, 0, true);
+        request.select(visible, &eye, &surface, 1, 0);
+        shadow = {12, 30, 15, 17};
+        request.select(shadow, &eye, &surface, 1, 0, true);
+        CHECK(shadow.address() == visible.address());
+
+        shadow = {12, 30, 15, 17};
+        request.select(shadow, &eye, &surface, 2, 1, true);
+        CHECK(shadow.address() == visible.address());
+        visible = {13, 61, 30, 17};
+        request.select(visible, &eye, &surface, 2, 1);
+        CHECK(visible.level == 13);
+        shadow = {12, 30, 15, 17};
+        request.select(shadow, &eye, &surface, 2, 1, true);
+        CHECK(shadow.address() == visible.address());
+    }
 }
 
 TEST_CASE("Rolling a terrain window preserves each tile's range across the seam and at a pole")

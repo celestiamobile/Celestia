@@ -815,10 +815,17 @@ TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) 
 }
 
 void
+TerrainTiles::selectWindow(TerrainView& terrain, const Observer* observer, const Surface* surface)
+{
+    requested.select(terrain.detail, observer, surface, terrain.displayFrame, terrain.previousFrame,
+                     terrain.orthographic);
+}
+
+void
 TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
-    requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
+    selectWindow(terrain, observer, surface);
     selectedLevel = view.level;
     advanceBlend();
     auto id = updateWindow(view);

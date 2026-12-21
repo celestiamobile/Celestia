@@ -286,8 +286,9 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 
 /***** GLSL render context ******/
 
-Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light) :
-    RenderContext(r), program(prog), lightMatrix(light)
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light,
+                                           GLenum face) :
+    RenderContext(r), program(prog), lightMatrix(light), cullFace(face)
 {
     // The preceding color pass may have left the current depth attachment on unit zero.
     glActiveTexture(GL_TEXTURE0);
@@ -338,7 +339,7 @@ Shadow_RenderContext::drawGroup(gl::VertexObject& vao, const cmod::PrimitiveGrou
         glCullFace(GL_BACK);
     RenderContext::drawGroup(vao, group);
     if (frontCaster)
-        glCullFace(GL_FRONT);
+        glCullFace(cullFace);
 }
 
 GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
@@ -557,6 +558,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     bool hasShadowMap = shadowMap != 0 && shadowMapWidth != 0 && lightMatrix != nullptr;
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
+    if (hasShadowMap && localShadowMap)
+        shaderProps.texUsage |= TexUsage::LocalShadowMap;
 
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
@@ -587,6 +590,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         shadowBias.col(3) = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         prog->ShadowMatrix0 = shadowBias * (*lightMatrix);
         prog->floatParam("shadowMapSize") = static_cast<float>(shadowMapWidth);
+        if (localShadowMap)
+            prog->floatParam("shadowBiasScale") = shadowBiasScale;
     }
 
     prog->materialEmissiveScale = emissiveScale;
@@ -737,11 +742,14 @@ GLSL_RenderContext::setLunarLambert(float l)
 }
 
 void
-GLSL_RenderContext::setShadowMap(GLuint _shadowMap, GLuint _width, const Eigen::Matrix4f *_lightMatrix)
+GLSL_RenderContext::setShadowMap(GLuint _shadowMap, GLuint _width, const Eigen::Matrix4f *_lightMatrix,
+                                 float biasScale, bool local)
 {
     shadowMap      = _shadowMap;
     shadowMapWidth = _width;
     lightMatrix    = _lightMatrix;
+    shadowBiasScale = biasScale;
+    localShadowMap = local;
 }
 
 /***** GLSL-Unlit render context ******/

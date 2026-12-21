@@ -860,7 +860,6 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
     return source;
 }
 
-
 constexpr std::string_view TerrainSelfShadow = R"glsl(
 {
     // Interpolate the two horizons independently, then fade their visibility.
@@ -869,6 +868,22 @@ constexpr std::string_view TerrainSelfShadow = R"glsl(
     shadow *= mix(visibility.x, visibility.y, weight);
 }
 )glsl"sv;
+
+std::string
+TerrainSelfShadowCode(const ShaderProperties &props)
+{
+    if (!props.hasLocalShadowMap())
+        return std::string(TerrainSelfShadow);
+    std::string source = R"glsl(
+{
+    // Interpolate the two horizons independently, then fade their visibility.
+    float weight = clamp(terrainClearance.z / max(terrainClearance.w, 1.0e-6), 0.0, 1.0);
+    vec2 visibility = smoothstep(-terrainPenumbra, terrainPenumbra, terrainClearance.xy);
+    float terrainVisibility = mix(visibility.x, visibility.y, weight);
+)glsl";
+    source += "shadow *= min(terrainVisibility, calculateShadow(cosNormalLightDir));\n";
+    return source + "}\n";
+}
 
 std::string
 BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
@@ -887,7 +902,7 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
     }
 
     if (props.hasSelfShadowForLight(light) && !usesIndirectLight(props))
-        source += TerrainSelfShadow;
+        source += TerrainSelfShadowCode(props);
 
     if (props.hasRingShadowForLight(light))
     {
@@ -971,7 +986,11 @@ ShadowsForLightSource(const ShaderProperties& props, unsigned int light)
     }
 
     if (props.hasSelfShadowForLight(light) && usesIndirectLight(props))
-        source += TerrainSelfShadow;
+        source += TerrainSelfShadowCode(props);
+
+    if (props.hasLocalShadowMap() && light == 0 && !props.hasSelfShadowForLight(light))
+        source += "shadow *= calculateShadow(gl_FrontFacing ? cosNormalLightDir : "
+                  "-cosNormalLightDir);\n";
 
     return source;
 }
@@ -1830,12 +1849,50 @@ LineFragmentDeclaration()
 }
 
 std::string
-CalculateShadow()
+CalculateShadow(bool local)
 {
     std::string source;
+    if (local)
+        source += "uniform float shadowBiasScale;\n";
     source += R"glsl(
 float calculateShadow(float normalLightCosine)
 {
+)glsl"sv;
+    if (local)
+        return source + R"glsl(
+    vec3 dx = dFdx(shadowTexCoord0.xyz);
+    vec3 dy = dFdy(shadowTexCoord0.xyz);
+    vec3 shadowPosition = shadowTexCoord0.xyz + vec3(0.5);
+    float determinant = dx.x * dy.y - dx.y * dy.x;
+    vec2 depthGradient = abs(determinant) > 1.0e-20 ?
+        vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / determinant :
+        vec2(0.0);
+    // A local shadow map has no authority outside its light-space volume.
+    if (any(lessThan(shadowPosition, vec3(0.0))) ||
+        any(greaterThan(shadowPosition, vec3(1.0))))
+        return 1.0;
+    // Keep the 2.5 cm minimum independent of distant casters, with four
+    // depth24 steps as a precision floor.
+    float biasKm = max(0.02 * (1.0 - normalLightCosine) / shadowMapSize, 0.000025);
+    float bias = max(shadowBiasScale * biasKm, 4.0 / 16777215.0);
+    // Integrate a two-texel box continuously while comparing each texel
+    // at its own receiver-plane depth, even at grazing light angles.
+    vec2 position = shadowPosition.xy * shadowMapSize;
+    vec2 center = floor(position) + 0.5;
+    float visibility = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            vec2 samplePosition = center + vec2(x, y);
+            vec2 weight = min(vec2(1.0), 1.5 - abs(samplePosition - position));
+            vec2 uv = samplePosition / shadowMapSize;
+            float depth = shadowPosition.z + dot(depthGradient, uv - shadowPosition.xy);
+            visibility += weight.x * weight.y * texture(shadowMapTex0, vec3(uv, depth - bias));
+        }
+    return visibility * 0.25;
+}
+)glsl";
+    source += R"glsl(
     float texelSize = 1.0 / shadowMapSize;
     float s = 0.0;
     float bias = max(0.005 * (1.0 - normalLightCosine), 0.0005);
@@ -2142,7 +2199,11 @@ R"glsl(
     if (props.hasShadowMap())
     {
         source += "cosNormalLightDir = dot(in_Normal, " + LightProperty(0, "direction") + ");\n";
-        source += "shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);\n";
+        source += terrain && props.hasLocalShadowMap() ? "shadowTexCoord0 = ShadowMatrix0 * vec4(terrainOffset, 1.0);\n" :
+                            "shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);\n";
+        // Centered varyings preserve receiver-plane derivatives on small nearby meshes.
+        if (props.hasLocalShadowMap())
+            source += "shadowTexCoord0.xyz -= vec3(0.5);\n";
     }
 
     unsigned int nTexCoords = 0;
@@ -2416,7 +2477,7 @@ buildFragmentShader(const ShaderProperties& props)
     if (props.hasShadowMap())
     {
         source += DeclareUniform("shadowMapSize", Shader_Float);
-        source += CalculateShadow();
+        source += CalculateShadow(props.hasLocalShadowMap());
     }
 
     source += DeclareLights(props);
@@ -2543,7 +2604,7 @@ buildFragmentShader(const ShaderProperties& props)
             if (shadows)
                 source += ShadowsForLightSource(props, i);
             std::string weight = shadows ? "shadow" : SeparateDiffuse(i);
-            if (props.hasShadowMap() && i == 0)
+            if (props.hasShadowMap() && !props.hasLocalShadowMap() && i == 0)
                 weight += " * calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir)";
             source += "diff.rgb += " + weight + " * " + SurfaceLight(i, "diffuse", props)
                     + " * gltfBRDF(N, eyeDir, " + LightProperty(i, "direction") + ", base.rgb, mr.x, mr.y);\n";
@@ -2631,7 +2692,8 @@ buildFragmentShader(const ShaderProperties& props)
     else if (props.hasSpecular())
     {
         source += "float NH;\n";
-        source += "float shadowMapCoeff = 1.0;\n";
+        if (!props.hasLocalShadowMap())
+            source += "float shadowMapCoeff = 1.0;\n";
 
         // Sum the contributions from each light source
         for (unsigned i = 0; i < props.nLights; i++)
@@ -2643,21 +2705,20 @@ buildFragmentShader(const ShaderProperties& props)
             source += "diff.rgb += " + illum + " * " + SurfaceLight(i, "diffuse", props) + ";\n";
             source += "NH = max(0.0, dot(N, normalize(" + LightProperty(i, "halfVector") + ")));\n";
             source += "spec.rgb += " + illum + " * pow(NH, shininess) * " + SurfaceLight(i, "specular", props) + ";\n";
-            if (props.hasShadowMap() && i == 0)
+            if (props.hasShadowMap() && !props.hasLocalShadowMap() && i == 0)
                 source += ApplyShadow(true);
         }
     }
     else if (props.usesShadows())
     {
-        source += "float shadowMapCoeff = 1.0;\n";
-
+        if (!props.hasLocalShadowMap())
+            source += "float shadowMapCoeff = 1.0;\n";
         // Sum the contributions from each light source
         for (unsigned i = 0; i < props.nLights; i++)
         {
             source += ShadowsForLightSource(props, i);
             source += "diff.rgb += shadow * " + SurfaceLight(i, "diffuse", props) + ";\n";
-
-            if (props.hasShadowMap() && i == 0)
+            if (props.hasShadowMap() && !props.hasLocalShadowMap() && i == 0)
                 source += ApplyShadow(false);
         }
     }
@@ -3550,7 +3611,7 @@ buildProgram(std::string_view vs, std::string_view fs, bool fisheyeEnabled,
 bool
 ShaderProperties::usesShadows() const
 {
-    return shadowCounts != ShadowMask::None;
+    return shadowCounts != ShadowMask::None || hasLocalShadowMap();
 }
 
 unsigned int
@@ -3635,6 +3696,12 @@ ShaderProperties::hasShadowMap() const
     return util::is_set(texUsage, TexUsage::ShadowMapTexture);
 }
 
+bool
+ShaderProperties::hasLocalShadowMap() const
+{
+    return hasShadowMap() && util::is_set(texUsage, TexUsage::LocalShadowMap);
+}
+
 void
 ShaderProperties::setCloudShadowForLight(unsigned int lightIndex, bool enabled)
 {
@@ -3650,7 +3717,8 @@ ShaderProperties::hasShadowsForLight(unsigned int light) const
     return getEclipseShadowCountForLight(light) != 0 ||
            hasRingShadowForLight(light)    ||
            hasSelfShadowForLight(light)    ||
-           hasCloudShadowForLight(light);
+           hasCloudShadowForLight(light)  ||
+           (light == 0 && hasLocalShadowMap());
 }
 
 bool
@@ -4225,6 +4293,8 @@ CelestiaGLProgram::initSamplers()
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
     {
+        if (props.hasLocalShadowMap())
+            floatParam("shadowBiasScale") = 1.0f;
         if (GLint slot = glGetUniformLocation(program.getID(), "shadowMapTex0"); slot != -1)
             glUniform1i(slot, nSamplers);
         nSamplers++;

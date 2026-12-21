@@ -41,6 +41,7 @@ public:
     float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
                     const Eigen::Vector3f& axes, float low, float high, float target) const;
     void bind(TerrainView&, CelestiaGLProgram&, const Observer*, const Surface*);
+    void selectWindow(TerrainView&, const Observer*, const Surface*);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
 

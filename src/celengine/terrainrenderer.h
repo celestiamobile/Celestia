@@ -50,12 +50,14 @@ public:
 
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
-                                    const Eigen::Vector3f& eye, int viewportSpan);
+                                    const Eigen::Vector3f& eye, int viewportSpan, bool orthographic = false);
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex = std::dynamic_extent);
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
+    void requestDetail(const math::Frustum&);
+    const Eigen::Vector3f& normalizedEye() const { return eye; }
 
 private:
     void init();
@@ -73,5 +75,6 @@ private:
     Eigen::Vector3f eye, axes;
     int viewportSpan{};
     float low{}, high{}, pixelSize{}, pixWidth{};
+    bool orthographic{};
 };
 }

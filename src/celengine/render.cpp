@@ -27,6 +27,7 @@
 #include "spheremesh.h"
 #include "lodspheremesh.h"
 #include "terrainrenderer.h"
+#include "terrainmeshshadows.h"
 #include "geometry.h"
 #include "resourcesystem.h"
 #include "scatteringcache.h"
@@ -2411,6 +2412,7 @@ setupObjectLighting(const vector<LightSource>& suns,
         // Store the position and apparent size because we'll need them for
         // testing for eclipses.
         ls.lights[i].position = dir;
+        ls.lights[i].observerRelativePosition = suns[i].position;
         ls.lights[i].apparentSize = static_cast<float>(suns[i].radius / distanceKm);
         ls.lights[i].castsShadows = true;
     }
@@ -2604,20 +2606,7 @@ float Renderer::renderObject(const Vector3f& pos,
         ? obj.surface->baseTexture : m_textureManager->meshHandle(obj.surface->baseTexture);
     if (baseTexture != util::TextureHandle::Invalid)
         ri.baseTex = m_textureManager->find(baseTexture);
-    if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::ApplyBumpMap) &&
-        obj.surface->bumpTexture != util::TextureHandle::Invalid)
-    {
-        ri.bumpTex = m_textureManager->find(obj.surface->bumpTexture);
-    }
-    if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::ApplyNightMap) &&
-        util::is_set(renderFlags, RenderFlags::ShowNightMaps))
-    {
-        ri.nightTex = m_textureManager->find(obj.surface->nightTexture);
-    }
-    if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::SeparateSpecularMap))
-        ri.glossTex = m_textureManager->find(obj.surface->specularTexture);
-    if (util::is_set(obj.surface->appearanceFlags, Surface::Flags::ApplyOverlay))
-        ri.overlayTex = m_textureManager->find(obj.surface->overlayTexture);
+    resolveSurfaceTextures(ri, *obj.surface, obj.geometry != engine::GeometryHandle::Invalid);
 
     // Scaling will be nonuniform for nonspherical planets. As long as the
     // deviation from spherical isn't too large, the nonuniform scale factor
@@ -2631,6 +2620,8 @@ float Renderer::renderObject(const Vector3f& pos,
     {
         if (obj.terrainCamera)
             scaleFactors = obj.terrainCamera->axes;
+        else if (obj.body && obj.body->isTerrainMesh())
+            scaleFactors = obj.body->getSemiAxes();
         else
             scaleFactors = obj.radius * obj.semiAxes;
         ri.planetRadius = scaleFactors.maxCoeff();
@@ -2718,11 +2709,6 @@ float Renderer::renderObject(const Vector3f& pos,
 
     // See if the surface should be lit
     bool lit = !util::is_set(obj.surface->appearanceFlags, Surface::Flags::Emissive);
-    if (lit && obj.geometry == engine::GeometryHandle::Invalid &&
-        obj.surface->emissiveTexture != util::TextureHandle::Invalid)
-    {
-        ri.emissiveTex = m_textureManager->find(obj.surface->emissiveTexture);
-    }
 
     const bool multipleScattering = usesMultipleScattering(obj.atmosphere, renderFlags);
     ri.hasAtmosphereShell = multipleScattering &&
@@ -2812,6 +2798,24 @@ float Renderer::renderObject(const Vector3f& pos,
     // largest semiaxis.)
     auto viewFrustum = projectionMode->getFrustum(nearPlaneDistance / radius, frustumFarPlane / radius, observer.getZoom());
     viewFrustum.transform(invMV);
+
+    if (m_shadowFBO && obj.body && (obj.body->isTerrainMesh() ||
+        (obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid)))
+    {
+        if (!m_terrainMeshShadows)
+            m_terrainMeshShadows = std::make_unique<engine::TerrainMeshShadows>();
+        m_terrainMeshShadows->prepare(
+            *this,
+            *m_resourceSystem,
+            *obj.body,
+            observer,
+            ls,
+            ri,
+            obj.orientation,
+            scaleFactors,
+            std::max(viewportWidth, viewportHeight),
+            &viewFrustum);
+    }
 
     // Get cloud layer parameters
     float cloudTexOffset    = 0.0f;
@@ -3535,6 +3539,7 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 {
     auto bodyFeaturesManager = GetBodyFeaturesManager();
 
+        rp.body          = &body;
         rp.atmosphere = bodyFeaturesManager->getAtmosphere(&body);
         rp.rings = bodyFeaturesManager->getRings(&body);
         rp.radius = body.getRadius();
@@ -3690,7 +3695,7 @@ Renderer::RenderProperties::TerrainCamera::TerrainCamera(const Body& body, const
                                                         const Vector3d& offset) :
     axes(body.getSemiAxes())
 {
-    const Quaterniond orientation = body.getGeometryOrientation().cast<double>().normalized() * bodyOrientation;
+    const Quaterniond orientation = body.getGeometryOrientationDouble() * bodyOrientation;
     eye = (orientation * offset).cwiseQuotient(axes.cast<double>());
 }
 
@@ -4281,6 +4286,30 @@ static bool isBodyVisible(const Body* body, BodyClassification bodyVisibilityMas
     default:
         return body->isVisible() && util::is_set(bodyClassification, bodyVisibilityMask);
     }
+}
+
+bool
+Renderer::isVisibleBody(const Body &body) const
+{
+    return body.hasVisibleGeometry() && isBodyVisible(&body, bodyVisibilityMask);
+}
+
+void
+Renderer::resolveSurfaceTextures(RenderInfo& ri, const Surface& surface, bool mesh) const
+{
+    if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyBumpMap) &&
+        surface.bumpTexture != util::TextureHandle::Invalid)
+        ri.bumpTex = m_textureManager->find(surface.bumpTexture);
+    if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyNightMap) &&
+        util::is_set(renderFlags, RenderFlags::ShowNightMaps))
+        ri.nightTex = m_textureManager->find(surface.nightTexture);
+    if (util::is_set(surface.appearanceFlags, Surface::Flags::SeparateSpecularMap))
+        ri.glossTex = m_textureManager->find(surface.specularTexture);
+    if (util::is_set(surface.appearanceFlags, Surface::Flags::ApplyOverlay))
+        ri.overlayTex = m_textureManager->find(surface.overlayTexture);
+    if (!mesh && !util::is_set(surface.appearanceFlags, Surface::Flags::Emissive) &&
+        surface.emissiveTexture != util::TextureHandle::Invalid)
+        ri.emissiveTex = m_textureManager->find(surface.emissiveTexture);
 }
 
 void Renderer::addRenderListEntries(RenderListEntry& rle, // NOSONAR(cpp:S3776)
@@ -6513,6 +6542,7 @@ Renderer::setShadowMapSize(unsigned size)
     m_shadowMapSize = std::min(size, static_cast<unsigned>(gl::maxTextureSize));
     if (m_shadowFBO != nullptr && m_shadowMapSize == m_shadowFBO->width())
         return;
+    m_terrainMeshShadows.reset();
     if (m_shadowMapSize == 0)
         m_shadowFBO = nullptr;
     else

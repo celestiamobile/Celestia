@@ -16,22 +16,27 @@ namespace celestia::engine
 {
 void
 TerrainRequest::select(TerrainWindow& view, const Observer* eye, const Surface* body,
-                       std::uint64_t displayFrame, std::uint64_t previousFrame)
+                       std::uint64_t displayFrame, std::uint64_t previousFrame, bool shadow)
 {
+    const Candidate request{view, eye, body, shadow};
+    const auto preferred = [](const Candidate& a, const Candidate& b)
+    {
+        return a.shadow != b.shadow ? !a.shadow : a.window.address() < b.window.address();
+    };
     // Keep the group's best raw request separate from the selection carried
     // over from another camera. Otherwise a departed view could win forever.
     if (frame != displayFrame)
     {
         previous = frame == previousFrame ? current : Candidate{};
-        current = {view, eye, body};
+        current = request;
         frame = displayFrame;
     }
-    else if (view.address() < current.window.address())
-        current = {view, eye, body};
+    else if (preferred(request, current))
+        current = request;
 
-    if (previous.observer == eye && previous.surface == body)
+    if (previous.observer == eye && previous.surface == body && previous.shadow == shadow)
         previous.window.level = 0;
-    const auto& selected = previous.window.level > 0 && previous.window.address() < current.window.address()
+    const auto& selected = previous.window.level > 0 && preferred(previous, current)
                          ? previous.window : current.window;
     // The pages are shared, but each eye centers its own rolling fade.
     if (selected.address() != view.address())
@@ -224,8 +229,10 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
 
     // A wide patch can contain the eye in its bounding sphere even from
     // orbit. The radial gap is also a lower bound on viewing distance.
-    float distance = std::max({1.0e-6f, eyeDistance - outer, (view.eye - center).norm() - radius});
-    if (view.fallback && localRange.high < range.high && insideFinePages(view.detail, node.level, node.x, node.y))
+    float distance = view.orthographic ? 1.0f
+        : std::max({1.0e-6f, eyeDistance - outer, (view.eye - center).norm() - radius});
+    if (!view.orthographic && view.fallback && localRange.high < range.high &&
+        insideFinePages(view.detail, node.level, node.x, node.y))
     {
         float localHigh = view.low + scale * localRange.high;
         distance = std::max(distance, eyeDistance - (1.0f + std::max(localHigh, localHigh / view.minAxis)));
@@ -617,7 +624,7 @@ TerrainView::horizonAngle(float eyeDistance) const
     // Allow for the chord of a root grid cell, including its diagonal.
     const float opaque = (1.0f + std::min(0.0f, low / minAxis)) * 0.99f;
     const float outer = 1.0f + std::max(0.0f, high / minAxis);
-    return eyeDistance <= opaque ? std::numbers::pi_v<float>
+    return orthographic || eyeDistance <= opaque ? std::numbers::pi_v<float>
         : std::acos(opaque / eyeDistance) + std::acos(opaque / outer);
 }
 
@@ -635,7 +642,8 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     auto& survey = surveys.front();
     auto matches = [&](const SurveyHistory& entry)
     {
-        return entry.observer == observer && entry.surface == surface && entry.bounds == &view.bounds;
+        return entry.observer == observer && entry.surface == surface && entry.bounds == &view.bounds &&
+               entry.orthographic == view.orthographic;
     };
     if (!matches(survey))
     {
@@ -751,6 +759,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     survey.eye = view.eye;
     survey.preferredDepth = view.preferredDepth;
     survey.pixelSize = view.pixelSize;
+    survey.orthographic = view.orthographic;
     survey.address = view.detail.address();
     survey.gridLevel = gridLevel;
     survey.handoffLevel = view.detail.handoffLevel();

@@ -123,6 +123,7 @@ enum class TexUsage : std::uint32_t
     GroundAlbedoTexture     = 0x2000000,
     TerrainScattering       = 0x4000000,
     PlanetshineScattering   = 0x8000000,
+    LocalShadowMap          = 0x10000000,
     RegionSurface           = 0x40000000,
     RegionNormal            = 0x80000000,
 };
@@ -209,6 +210,7 @@ struct ShaderProperties
     bool hasCloudShadowForLight(unsigned int lightIndex) const;
     bool hasCloudShadows() const;
     bool hasShadowMap() const;
+    bool hasLocalShadowMap() const;
 
     bool hasShadowsForLight(unsigned int) const;
     bool hasTextureCoordTransform() const;

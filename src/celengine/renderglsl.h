@@ -26,6 +26,7 @@ class LODSphereMesh;
 struct Matrices;
 class Renderer;
 class RenderGeometry;
+class RenderContext;
 struct RenderInfo;
 class Texture;
 
@@ -33,6 +34,13 @@ namespace celestia::math
 {
 class Frustum;
 }
+
+void renderGeometryWithMaterialOverride(
+    RenderGeometry *,
+    const RenderInfo &,
+    celestia::util::TextureHandle,
+    double,
+    RenderContext &);
 
 void renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,

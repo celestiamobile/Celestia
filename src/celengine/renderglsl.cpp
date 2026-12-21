@@ -103,6 +103,8 @@ void setEclipseShadowProperties(const LightingState& ls,
     }
 }
 
+} // end unnamed namespace
+
 void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
                                         const RenderInfo& ri,
                                         util::TextureHandle texOverride,
@@ -130,7 +132,8 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
     }
 }
 
-
+namespace
+{
 /*! Render a mesh object
  *  Parameters:
  *    tsec : animation clock time in seconds
@@ -263,6 +266,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.nLights > 0 && ls.lights[0].castsShadows)
             shadprop.setSelfShadowForLight(0, true);
     }
+    if (ri.localShadowMap != 0)
+        shadprop.texUsage |= TexUsage::ShadowMapTexture | TexUsage::LocalShadowMap;
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;
@@ -401,6 +406,21 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
+    if (ri.localShadowMap != 0)
+    {
+        glActiveTexture(GL_TEXTURE13);
+        glBindTexture(GL_TEXTURE_2D, ri.localShadowMap);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        prog->intParam("shadowMapTex0") = 13;
+        Eigen::Matrix4f bias            = Eigen::Matrix4f::Identity();
+        bias.diagonal().head<3>().setConstant(0.5f);
+        bias.col(3).head<3>().setConstant(0.5f);
+        prog->ShadowMatrix0                 = bias * ri.localShadowMatrix;
+        prog->floatParam("shadowMapSize")   = static_cast<float>(ri.localShadowSize);
+        prog->floatParam("shadowBiasScale") = ri.localShadowDepthPerKm;
+        glActiveTexture(GL_TEXTURE0);
+    }
+
     prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true,
                              ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f);
     if (shadprop.effects == LightingEffects::SurfacePsf)
@@ -478,7 +498,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Matrices &m,
                          Renderer* renderer)
 {
-    auto *shadowBuffer = renderer->getShadowFBO(0);
+    auto           *shadowBuffer = ri.localShadowMap == 0 ? renderer->getShadowFBO(0) : nullptr;
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
     if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
@@ -552,6 +572,15 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         rc.setShadowMap(shadowBuffer->depthTexture(), shadowBuffer->width(), &lightMatrix);
+    }
+    else if (ri.localShadowMap != 0)
+    {
+        rc.setShadowMap(
+            ri.localShadowMap,
+            ri.localShadowSize,
+            &ri.localShadowMatrix,
+            ri.localShadowDepthPerKm,
+            true);
     }
 
     rc.setCameraOrientation(ri.orientation);
