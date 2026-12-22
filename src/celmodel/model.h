@@ -19,6 +19,7 @@
 
 #include "material.h"
 #include "mesh.h"
+#include "meshlod.h"
 
 namespace cmod
 {
@@ -38,6 +39,7 @@ class Model
 public:
     Model();
     std::shared_ptr<const Animation> animation;
+    std::vector<MeshLods> lods; // Empty unless mesh LOD is enabled.
 
     const Material* getMaterial(unsigned int index) const;
     bool setMaterial(unsigned int index, const Material& material);

@@ -3,6 +3,10 @@ set(INTEGRATION_TEST_SOURCES
   gltf_test.cpp
   cmod_bin_ascii_roundtrip_test.cpp)
 
+if(HAVE_MESHOPTIMIZER AND meshoptimizer_VERSION VERSION_GREATER_EQUAL 0.22)
+  list(APPEND INTEGRATION_TEST_SOURCES meshlod_test.cpp)
+endif()
+
 if(ENABLE_CELX)
   list(APPEND INTEGRATION_TEST_SOURCES celx_concurrency_test.cpp)
   file(COPY "${CMAKE_SOURCE_DIR}/test/data/hud.stc" "${CMAKE_SOURCE_DIR}/test/data/hud.ssc"

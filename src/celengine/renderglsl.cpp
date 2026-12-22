@@ -109,6 +109,7 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
                                         double tsec,
                                         RenderContext& rc)
 {
+    rc.meshUnitsPerPixel = ri.meshUnitsPerPixel;
     // An SSC texture overrides all materials specified in the geometry file.
     if (texOverride != util::TextureHandle::Invalid)
     {

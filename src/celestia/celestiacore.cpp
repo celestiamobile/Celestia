@@ -3115,7 +3115,8 @@ void CelestiaCore::initLocale()
 bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
                                   const vector<std::filesystem::path>& extrasDirs,
                                   [[maybe_unused]] const vector<std::filesystem::path>& luaHooks,
-                                  ProgressNotifier* progressNotifier)
+                                  ProgressNotifier* progressNotifier,
+                                  bool meshLod)
 {
     config = std::make_unique<CelestiaConfig>();
     bool hasConfig = false;
@@ -3209,7 +3210,7 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     PendingResources pendingResources;
     auto& geometryPaths = pendingResources.geometryPaths;
     pendingResources.geometry = std::make_shared<engine::GeometryManager>(
-        geometryPaths, texturePaths, *pendingResources.system);
+        geometryPaths, texturePaths, *pendingResources.system, meshLod);
     pendingResources.universe = std::make_unique<Universe>(
         pendingResources.geometry, std::make_unique<engine::UrlManager>());
     auto& universe = pendingResources.universe;

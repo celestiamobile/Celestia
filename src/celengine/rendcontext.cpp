@@ -65,6 +65,18 @@ RenderContext::getMaterial() const
     return material;
 }
 
+bool
+RenderContext::hasAlphaTexture() const
+{
+    // glTF specifies coverage explicitly. Legacy meshes can also blend via a
+    // diffuse texture, including one supplied by an SSC material override.
+    const auto handle = material->getMap(cmod::TextureSemantic::DiffuseMap);
+    if (material->pbr || handle == util::TextureHandle::Invalid)
+        return false;
+    const auto* texture = renderer->getTextureManager()->find(handle);
+    return texture == nullptr || texture->hasAlpha();
+}
+
 void
 RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace colorSpace)
 {

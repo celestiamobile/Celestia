@@ -129,7 +129,8 @@ class GeometryManager
 public:
     GeometryManager(std::shared_ptr<const GeometryPaths>,
                     std::shared_ptr<TexturePaths>,
-                    ResourceSystem&);
+                    ResourceSystem&,
+                    bool meshLod = false);
     ~GeometryManager();
 
     // Returns the parsed Geometry, or nullptr while the decode is still in

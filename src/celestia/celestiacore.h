@@ -218,7 +218,8 @@ public:
     bool initSimulation(const std::filesystem::path& configFileName = std::filesystem::path(),
                         const std::vector<std::filesystem::path>& extrasDirs = {},
                         const std::vector<std::filesystem::path>& luaHooks = {},
-                        ProgressNotifier* progressNotifier = nullptr);
+                        ProgressNotifier* progressNotifier = nullptr,
+                        bool meshLod = false);
     bool initRenderer(celestia::engine::TextureResolution,
                       std::optional<bool> sRGBRendering = std::nullopt,
                       std::optional<unsigned int> aaSamples = std::nullopt,

@@ -2832,6 +2832,17 @@ float Renderer::renderObject(const Vector3f& pos,
     else if (geometry != nullptr)
     {
         const double meshTime = obj.meshTime.value_or(astro::daysToSecs(now - astro::J2000));
+        // Fisheye warps vertices before rasterization, so even planar reductions can distort textures.
+        if ((*m.projection)(3, 3) == 0.0f)
+        {
+            const float scale = scaleFactors.cwiseAbs().maxCoeff();
+            const float radius = geometry->poseRadius(meshTime);
+            ri.meshUnitsPerPixel = cmod::meshUnitsPerPixel(static_cast<float>(distance) / scale,
+                                                           -planetMV(2, 3) / scale, radius, pixelSize);
+            // Keep the caster and receiver identical at the finer of the two resolutions.
+            if (lit && ls.nLights > 0 && m_shadowFBO && m_shadowFBO->isValid())
+                ri.meshUnitsPerPixel = std::min(ri.meshUnitsPerPixel, 2.0f * radius / m_shadowFBO->width());
+        }
         if (lit)
         {
             renderGeometry_GLSL(geometry,

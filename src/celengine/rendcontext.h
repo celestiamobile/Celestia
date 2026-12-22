@@ -47,6 +47,8 @@ public:
     };
 
     const cmod::Material* getMaterial() const;
+    bool hasAlphaTexture() const;
+    float meshUnitsPerPixel{ -1.0f };
     void setMaterial(const cmod::Material*, MaterialColorSpace);
     void setAnimatedMesh(bool);
     virtual void setNodeTransform(const Eigen::Affine3f&, bool mirrored = false);

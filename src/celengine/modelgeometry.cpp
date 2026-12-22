@@ -18,6 +18,8 @@
 #include <vector>
 #include <utility>
 
+#include <Eigen/Eigenvalues>
+
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/vertexobject.h>
 #include <celutil/gettext.h>
@@ -173,6 +175,9 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
             std::copy(group->indices.begin(), group->indices.end(), std::back_inserter(indices));
         }
 
+        if (!model->lods.empty())
+            indices.insert(indices.end(), model->lods[i].indices.begin(), model->lods[i].indices.end());
+
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
         auto indexBuffer = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray, std::as_bytes(std::span{indices}));
         if (mesh->getGroupCount() == 1)
@@ -247,6 +252,8 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             return;
         }
 
+        const auto* lods = m_model->lods.empty() ? nullptr : &m_model->lods[meshIndex];
+        float unitsPerPixel = rc.meshUnitsPerPixel;
         Eigen::Affine3f transform;
         bool mirrored = false;
         if (animation)
@@ -257,6 +264,8 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             mirrored = m_winding[animation->meshNodes[meshIndex]] < 0;
             if (mirrored)
                 glFrontFace(GL_CW);
+            if (lods)
+                unitsPerPixel /= transform.linear().operatorNorm();
         }
         // Iterate over all primitive groups in the mesh
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
@@ -268,6 +277,8 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             rc.setMaterial(material, RenderContext::MaterialColorSpace::sRGB);
             if (animation)
                 rc.setNodeTransform(transform, mirrored);
+            if (const auto* lod = lods ? lods->select(groupIndex, unitsPerPixel) : nullptr; lod && !rc.hasAlphaTexture())
+                group = lod;
             rc.drawGroup(m_vaos[meshIndex], *group);
         }
         if (mirrored)

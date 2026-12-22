@@ -588,9 +588,11 @@ GeometryPaths::getInfo(GeometryHandle handle, GeometryInfo& info) const
 }
 
 GeometryTraits::GeometryTraits(std::shared_ptr<const GeometryPaths> geometryPaths,
-                               std::shared_ptr<TexturePaths> texturePaths) :
+                               std::shared_ptr<TexturePaths> texturePaths,
+                               bool meshLod) :
     m_geometryPaths(std::move(geometryPaths)),
-    m_texturePaths(std::move(texturePaths))
+    m_texturePaths(std::move(texturePaths)),
+    m_meshLod(meshLod)
 {
 }
 
@@ -654,6 +656,9 @@ GeometryTraits::decode(const Info& info) const
 
     model->determineOpacity();
 
+    if (m_meshLod)
+        model->lods = cmod::generateMeshLods(*model);
+
     GetLogger()->verbose(_("   Model statistics: {} vertices, {} primitives, {} materials ({} unique)\n"),
                          model->getVertexCount(),
                          model->getPrimitiveCount(),
@@ -682,11 +687,12 @@ GeometryTraits::placeholder() const noexcept
 
 GeometryManager::GeometryManager(std::shared_ptr<const GeometryPaths> geometryPaths,
                                  std::shared_ptr<TexturePaths> texturePaths,
-                                 ResourceSystem& system) :
+                                 ResourceSystem& system,
+                                 bool meshLod) :
     m_geometryPaths(geometryPaths),
     m_texturePaths(texturePaths),
     m_cache(std::make_unique<AsyncResourceCache<GeometryTraits>>(
-        system, GeometryTraits(geometryPaths, texturePaths)))
+        system, GeometryTraits(geometryPaths, texturePaths, meshLod)))
 {
 }
 

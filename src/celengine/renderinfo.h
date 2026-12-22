@@ -45,6 +45,7 @@ struct RenderInfo
     float lunarLambert{ 0.0f };
     float pixWidth{ 1.0f };
     float pointScale{ 1.0f };
+    float meshUnitsPerPixel{ -1.0f };
     float emissiveScale{ 1.0f };
     float textureCalibrationScale{ 1.0f };
     float nightEmissiveScale{ 1.0f };

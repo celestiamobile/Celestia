@@ -39,7 +39,8 @@ public:
     using GpuResource = Geometry;
 
     GeometryTraits(std::shared_ptr<const GeometryPaths> geometryPaths,
-                   std::shared_ptr<TexturePaths> texturePaths);
+                   std::shared_ptr<TexturePaths> texturePaths,
+                   bool meshLod = false);
 
     bool getInfo(Handle handle, Info& out) const;
     std::optional<CpuData> decode(const Info& info) const;
@@ -57,6 +58,7 @@ public:
 private:
     std::shared_ptr<const GeometryPaths> m_geometryPaths;
     std::shared_ptr<TexturePaths>        m_texturePaths;
+    bool                                 m_meshLod;
 };
 
 } // namespace celestia::engine
