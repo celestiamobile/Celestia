@@ -139,7 +139,8 @@ public:
     void setEmissiveScale(float scale) { emissiveScale = scale; }
     void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
     void setShadowMap(GLuint, GLuint, const Eigen::Matrix4f*, float biasScale = 1.0f,
-                      bool local = false);
+                      bool local = false,
+                      const Eigen::Vector3f &nearMap = Eigen::Vector3f::Zero());
 
 private:
     void initLightingEnvironment();
@@ -166,6 +167,7 @@ private:
     GLuint shadowMapWidth { 0 };
     float shadowBiasScale{ 1.0f };
     bool localShadowMap{ false };
+    Eigen::Vector3f localShadowNear{ Eigen::Vector3f::Zero() };
 };
 
 class GLSLUnlit_RenderContext : public RenderContext

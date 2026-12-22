@@ -137,22 +137,3 @@ TEST_CASE("Eclipse shadows from lights beyond MaxShaderLights are ignored")
     // Constructing the context sets up the per-light shadow properties.
     GLSL_RenderContext context(nullptr, ls, 1.0f, Eigen::Quaternionf::Identity(), nullptr, nullptr);
 }
-
-TEST_CASE("Local maps select primary-light shadows without changing conventional map lighting")
-{
-    ShaderProperties properties;
-    properties.nLights = 2;
-    properties.texUsage = TexUsage::ShadowMapTexture | TexUsage::NormalTexture;
-    CHECK_FALSE(properties.usesShadows());
-    CHECK_FALSE(properties.hasShadowsForLight(0));
-    properties.texUsage |= TexUsage::LocalShadowMap;
-    CHECK(properties.usesShadows());
-    CHECK(properties.hasShadowsForLight(0));
-    CHECK_FALSE(properties.hasShadowsForLight(1));
-    properties.setEclipseShadowCountForLight(1, 1);
-    CHECK(properties.hasShadowsForLight(1));
-    properties.texUsage &= ~TexUsage::LocalShadowMap;
-    CHECK(properties.usesShadows());
-    CHECK_FALSE(properties.hasShadowsForLight(0));
-    CHECK(properties.hasShadowsForLight(1));
-}

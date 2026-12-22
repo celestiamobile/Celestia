@@ -592,7 +592,10 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         prog->ShadowMatrix0 = shadowBias * (*lightMatrix);
         prog->floatParam("shadowMapSize") = static_cast<float>(shadowMapWidth);
         if (localShadowMap)
+        {
             prog->floatParam("shadowBiasScale") = shadowBiasScale;
+            prog->vec3Param("localShadowNear") = localShadowNear;
+        }
     }
 
     prog->materialEmissiveScale = emissiveScale;
@@ -744,13 +747,14 @@ GLSL_RenderContext::setLunarLambert(float l)
 
 void
 GLSL_RenderContext::setShadowMap(GLuint _shadowMap, GLuint _width, const Eigen::Matrix4f *_lightMatrix,
-                                 float biasScale, bool local)
+                                 float biasScale, bool local, const Eigen::Vector3f &nearMap)
 {
     shadowMap      = _shadowMap;
     shadowMapWidth = _width;
     lightMatrix    = _lightMatrix;
     shadowBiasScale = biasScale;
     localShadowMap = local;
+    localShadowNear = nearMap;
 }
 
 /***** GLSL-Unlit render context ******/

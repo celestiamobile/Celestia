@@ -860,6 +860,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
     return source;
 }
 
+
 constexpr std::string_view TerrainSelfShadow = R"glsl(
 {
     // Interpolate the two horizons independently, then fade their visibility.
@@ -1858,47 +1859,14 @@ CalculateShadow(const ShaderProperties& props)
     const bool local = props.hasLocalShadowMap();
     if (local)
         source += "uniform float shadowBiasScale;\n";
-    source += R"glsl(
-float calculateShadow(float normalLightCosine)
-{
-)glsl"sv;
-    if (local)
-    {
-        // Both displaced and smooth planets sample a mesh-only map. Extrapolating
-        // their surface across filter taps at grazing angles creates false bands.
-        const bool meshOnly = util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap);
-        if (!meshOnly)
-            source += R"glsl(
-    vec3 dx = dFdx(shadowTexCoord0.xyz);
-    vec3 dy = dFdy(shadowTexCoord0.xyz);
-    float determinant = dx.x * dy.y - dx.y * dy.x;
-    vec2 depthGradient = abs(determinant) > 1.0e-20 ?
-        vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / determinant :
-        vec2(0.0);
-)glsl"sv;
+    if (local && !util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap))
         source += R"glsl(
-    vec3 shadowPosition = shadowTexCoord0.xyz + vec3(0.5);
-    // A local shadow map has no authority outside its light-space volume.
-    if (any(lessThan(shadowPosition, vec3(0.0))) ||
-        any(greaterThan(shadowPosition, vec3(1.0))))
-        return 1.0;
-    // Keep the 2.5 cm minimum independent of distant casters, with four
-    // depth24 steps as a precision floor.
-    float biasKm = max(0.02 * (1.0 - normalLightCosine) / shadowMapSize, 0.000025);
-    float bias = max(shadowBiasScale * biasKm, 4.0 / 16777215.0);
-)glsl"sv;
-        if (meshOnly)
-            return source + R"glsl(
-    // Four linear comparisons integrate the same two-texel box at constant depth.
-    vec2 h = vec2(0.5, -0.5) / shadowMapSize;
-    float z = shadowPosition.z - bias;
-    return 0.25 * (texture(shadowMapTex0, vec3(shadowPosition.xy + h.xx, z)) +
-                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.xy, z)) +
-                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yx, z)) +
-                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yy, z)));
-}
-)glsl";
-        return source + R"glsl(
+uniform vec3 localShadowNear;
+uniform mat4 ShadowMatrix0;
+vec3 shadowDx;
+vec3 shadowDy;
+float sampleLocalShadow(vec3 shadowPosition, vec2 depthGradient, float bias, float normalLightCosine, int left)
+{
     // Allow for subpixel rasterization on steep slopes. Limit the allowance
     // to 2.5 cm along the normal, with a finite cap at grazing incidence.
     float slope = abs(depthGradient.x) + abs(depthGradient.y);
@@ -1928,7 +1896,8 @@ float calculateShadow(float normalLightCosine)
             vec2 uv = samplePosition / shadowMapSize;
             // Do not extrapolate behind the receiver across a crease.
             float offset = dot(depthGradient, uv - shadowPosition.xy);
-            float blocker = textureLod(shadowMapTex0, uv, 0.0).r;
+            ivec2 pixel = clamp(ivec2(samplePosition), ivec2(0), ivec2(int(shadowMapSize) - 1));
+            float blocker = texelFetch(shadowMapTex0, pixel + ivec2(left, 0), 0).r;
             float gap = shadowPosition.z - bias - blocker;
             float w = weights[x].x * weights[y].y / (total.x * total.y);
             visibility += w * (1.0 - smoothstep(0.0, transition, gap + min(0.0, offset)));
@@ -1936,6 +1905,86 @@ float calculateShadow(float normalLightCosine)
         }
     // A broad blocker covering the receiver plane is not a subpixel contact.
     return visibility * (1.0 - smoothstep(0.75, 1.0, coverage));
+}
+// A pixel can span more texels than the filter, so shadow edges would jump by whole
+// pixels. Spread four samples over both sides of the pixel. The map is only drawn
+// 11 texels beyond its receivers, so limit the span to 24 texels.
+float filterLocalShadow(vec3 position, vec3 dx, vec3 dy, vec2 depthGradient, float bias, float normalLightCosine, int left)
+{
+    float x = length(dx.xy);
+    float y = length(dy.xy);
+    float texels = (max(x, y) + min(x, y) / 3.0) * shadowMapSize;
+    if (texels <= 2.0)
+        return sampleLocalShadow(position, depthGradient, bias, normalLightCosine, left);
+    float scale = min(1.0, 24.0 / texels) / 8.0;
+    vec3 a = (3.0 * dx + dy) * scale;
+    vec3 b = (dx - 3.0 * dy) * scale;
+    return 0.25 * (sampleLocalShadow(position + a, depthGradient, bias, normalLightCosine, left) +
+                   sampleLocalShadow(position - a, depthGradient, bias, normalLightCosine, left) +
+                   sampleLocalShadow(position + b, depthGradient, bias, normalLightCosine, left) +
+                   sampleLocalShadow(position - b, depthGradient, bias, normalLightCosine, left));
+}
+)glsl"sv;
+    source += R"glsl(
+float calculateShadow(float normalLightCosine)
+{
+)glsl"sv;
+    if (local)
+    {
+        // Both displaced and smooth planets sample a mesh-only map. Extrapolating
+        // their surface across filter taps at grazing angles creates false bands.
+        const bool meshOnly = util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap);
+        if (!meshOnly)
+            source += R"glsl(
+    vec3 dx = mat3(ShadowMatrix0) * shadowDx;
+    vec3 dy = mat3(ShadowMatrix0) * shadowDy;
+    float determinant = dx.x * dy.y - dx.y * dy.x;
+    vec2 depthGradient = abs(determinant) > 1.0e-20 ?
+        vec2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / determinant :
+        vec2(0.0);
+    vec3 shadowPosition = (ShadowMatrix0 * shadowTexCoord0).xyz;
+)glsl"sv;
+        else
+            source += "    vec3 shadowPosition = shadowTexCoord0.xyz + vec3(0.5);\n";
+        source += R"glsl(
+    // A local shadow map has no authority outside its light-space volume.
+    if (any(lessThan(shadowPosition, vec3(0.0))) ||
+        any(greaterThan(shadowPosition, vec3(1.0))))
+        return 1.0;
+    // Keep the 2.5 cm minimum independent of distant casters, with four
+    // depth24 steps as a precision floor.
+    float biasKm = max(0.02 * (1.0 - normalLightCosine) / shadowMapSize, 0.000025);
+    float bias = max(shadowBiasScale * biasKm, 4.0 / 16777215.0);
+)glsl"sv;
+        if (meshOnly)
+            return source + R"glsl(
+    // Four linear comparisons integrate the same two-texel box at constant depth.
+    vec2 h = vec2(0.5, -0.5) / shadowMapSize;
+    float z = shadowPosition.z - bias;
+    return 0.25 * (texture(shadowMapTex0, vec3(shadowPosition.xy + h.xx, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.xy, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yx, z)) +
+                   texture(shadowMapTex0, vec3(shadowPosition.xy + h.yy, z)));
+}
+)glsl";
+        return source + R"glsl(
+    // Fade to the wide map at the border of the near map.
+    vec2 nearPosition = (shadowPosition.xy - localShadowNear.xy) * localShadowNear.z + 0.5;
+    vec2 border = min(nearPosition, 1.0 - nearPosition);
+    float nearWeight = localShadowNear.z > 0.0 ?
+        smoothstep(0.0, 0.05, min(border.x, border.y) - 11.0 / shadowMapSize) : 0.0;
+    vec2 shadow = vec2(0.0);
+    if (nearWeight < 1.0)
+        shadow.x = filterLocalShadow(shadowPosition, dx, dy, depthGradient, bias, normalLightCosine, 0);
+    if (nearWeight > 0.0)
+    {
+        dx.xy *= localShadowNear.z;
+        dy.xy *= localShadowNear.z;
+        shadow.y = filterLocalShadow(vec3(nearPosition, shadowPosition.z), dx, dy,
+                                     depthGradient / localShadowNear.z,
+                                     bias, normalLightCosine, int(shadowMapSize));
+    }
+    return mix(shadow.x, shadow.y, nearWeight);
 }
 )glsl";
     }
@@ -2181,7 +2230,8 @@ R"glsl(
         }
     }
 
-    if (props.hasShadowMap())
+    const bool localMesh = props.hasLocalShadowMap() && !util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap);
+    if (props.hasShadowMap() && !localMesh)
         source += DeclareUniform("ShadowMatrix0", Shader_Matrix4);
 
     if (util::is_set(props.texUsage, TexUsage::LineAsTriangles))
@@ -2246,11 +2296,20 @@ R"glsl(
     if (props.hasShadowMap())
     {
         source += "cosNormalLightDir = dot(in_Normal, " + LightProperty(0, "direction") + ");\n";
-        source += terrain && props.hasLocalShadowMap() ? "shadowTexCoord0 = ShadowMatrix0 * vec4(terrainOffset, 1.0);\n" :
-                            "shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);\n";
-        // Centered varyings preserve receiver-plane derivatives on small nearby meshes.
-        if (props.hasLocalShadowMap())
-            source += "shadowTexCoord0.xyz -= vec3(0.5);\n";
+        // Interpolate mesh receivers in object space. Interpolating the three
+        // light-space components independently can move thin triangles off
+        // their own shadow plane. Transform derivatives without translation.
+        if (localMesh)
+        {
+            source += "shadowTexCoord0 = vec4(in_Position.xyz, 1.0);\n";
+        }
+        else
+        {
+            source += terrain && props.hasLocalShadowMap() ? "shadowTexCoord0 = ShadowMatrix0 * vec4(terrainOffset, 1.0);\n" :
+                                "shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);\n";
+            if (props.hasLocalShadowMap())
+                source += "shadowTexCoord0.xyz -= vec3(0.5);\n";
+        }
     }
 
     unsigned int nTexCoords = 0;
@@ -2535,6 +2594,10 @@ buildFragmentShader(const ShaderProperties& props)
 
     source += "\nvoid main(void)\n{\n";
     source += "vec4 color;\n";
+
+    // Derivatives are undefined after an alpha-mask discard.
+    if (props.hasLocalShadowMap() && !util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap))
+        source += "shadowDx = dFdx(shadowTexCoord0.xyz);\nshadowDy = dFdy(shadowTexCoord0.xyz);\n";
 
     if (gltf && props.animatedMesh)
         source += "vec3 faceNormal = cross(dFdx(position), dFdy(position));\n"

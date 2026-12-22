@@ -31,6 +31,7 @@ struct RenderInfo
     unsigned int localShadowMap{ 0 };
     unsigned int localShadowSize{ 0 };
     float localShadowDepthPerKm{ 0.0f };
+    Eigen::Vector3f localShadowNear{ Eigen::Vector3f::Zero() };
     Eigen::Matrix4f localShadowMatrix{ Eigen::Matrix4f::Identity() };
     float planetRadius{ 1.0f };
     float terrainInnerRadius{ 1.0f };
