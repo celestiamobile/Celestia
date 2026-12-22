@@ -62,7 +62,6 @@ class Observer;
 struct Surface;
 struct RenderInfo;
 class Texture;
-class TextureFont;
 class FramebufferObject;
 namespace celestia::font { class Provider; }
 
@@ -80,6 +79,12 @@ namespace math
 {
 class Frustum;
 class InfiniteFrustum;
+}
+
+namespace ttf
+{
+class FontCache;
+class TextureFont;
 }
 }
 
@@ -512,8 +517,8 @@ class Renderer
         Count  = 2,
     };
 
-    void setFont(FontStyle, const std::shared_ptr<TextureFont>&);
-    std::shared_ptr<TextureFont> getFont(FontStyle) const;
+    void setFont(FontStyle, const std::shared_ptr<celestia::ttf::TextureFont>&);
+    std::shared_ptr<celestia::ttf::TextureFont> getFont(FontStyle) const;
     void updateFonts();
 
     bool settingsHaveChanged() const;
@@ -527,6 +532,8 @@ class Renderer
 
     celestia::engine::RenderGeometryManager* getGeometryManager() const noexcept { return m_geometryManager.get(); }
     celestia::engine::TextureManager* getTextureManager() const noexcept { return m_textureManager.get(); }
+
+    celestia::ttf::FontCache* getFontCache() const noexcept { return m_fontCache.get(); }
 
  public:
     struct RenderProperties
@@ -791,7 +798,11 @@ class Renderer
     void labelConstellations(const AsterismList& asterisms,
                              const Observer& observer);
 
-    void getLabelAlignmentInfo(const Annotation &annotation, const TextureFont *font, celestia::engine::TextLayout::HorizontalAlignment &halign, float &hOffset, float &vOffset) const;
+    void getLabelAlignmentInfo(const Annotation &annotation,
+                               const celestia::ttf::TextureFont *font,
+                               celestia::engine::TextLayout::HorizontalAlignment &halign,
+                               float &hOffset,
+                               float &vOffset) const;
 
     void addAnnotation(std::vector<Annotation>&,
                        const celestia::engine::MarkerRepresentation*,
@@ -867,7 +878,7 @@ class Renderer
     float corrFac{ 1.12f };
     float pixelSize{ 1.0f };
     float faintestAutoMag45deg{ 8.0f };
-    std::array<std::shared_ptr<TextureFont>, static_cast<std::size_t>(FontStyle::Count)> fonts;
+    std::array<std::shared_ptr<celestia::ttf::TextureFont>, static_cast<std::size_t>(FontStyle::Count)> fonts;
 
     std::shared_ptr<celestia::engine::ProjectionMode> projectionMode;
     int renderMode;
@@ -1110,6 +1121,8 @@ class Renderer
     std::unique_ptr<celestia::engine::TextureManager> m_textureManager;
     std::unique_ptr<celestia::engine::ScatteringCache> m_scatteringCache;
     celestia::engine::EclipseProfileCache m_eclipseProfiles;
+
+    std::shared_ptr<celestia::ttf::FontCache> m_fontCache;
 
     // Location markers
  public:

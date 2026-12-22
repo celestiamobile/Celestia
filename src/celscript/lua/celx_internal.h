@@ -51,11 +51,11 @@ enum
     Celx_Model    = 14
 };
 
-template<typename T> int celxClassId(T)
-{
-    assert(false);
-    return -1;
-}
+template<typename T>
+struct CelxClassId {};
+
+template<typename T>
+constexpr int CelxClassIdValue = CelxClassId<T>::value;
 
 // select which type of error will be fatal (call lua_error) and
 // which will return a default value instead
@@ -175,7 +175,7 @@ public:
     template <typename T> int pushClass(T a)
     {
         newUserData(a);
-        setClass(celxClassId(a));
+        setClass(CelxClassIdValue<T>);
         return 1;
     }
 
@@ -250,8 +250,7 @@ public:
     }
     template<typename T> T *getClass(int n = 0) const
     {
-        T dummy;
-        if (isType(n, celxClassId(dummy)))
+        if (isType(n, CelxClassIdValue<T>))
             return getUserData<T>(n);
         return nullptr;
     }
@@ -328,8 +327,7 @@ public:
                                          FatalErrors fatalErrors = AllErrors,
                                          const char *msg = "Celx class expected")
     {
-        T *a = safeGetUserData<T>(i, fatalErrors, msg);
-        if (a != nullptr && isType(i, celxClassId(*a)))
+        if (T *a = safeGetUserData<T>(i, fatalErrors, msg); a && isType(i, CelxClassIdValue<T>))
             return a;
 
         if (fatalErrors & WrongType)
