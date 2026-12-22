@@ -298,7 +298,7 @@ GalaxyRenderer::bindTextures()
     {
         m_galaxyTex = ImageTexture::createProcedural(kGalaxyTextureSize,
                                                      kGalaxyTextureSize,
-                                                     engine::PixelFormat::Luminance,
+                                                     engine::PixelFormat::R8,
                                                      &galaxyTextureEval);
     }
 

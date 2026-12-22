@@ -326,6 +326,15 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     assert(tile->state == TileState::NotLoaded);
     assert(m_system != nullptr);
 
+    // Reserve space before dispatch, then charge the actual decoded size.
+    const int side = getWidth() / getUTileCount(0);
+    const std::size_t estimate = static_cast<std::size_t>(side) * side * (tileExt == ".dds" ? 1 : 4);
+    {
+        std::scoped_lock lock(m_queue->mutex);
+        if (m_queue->bytes != 0 && m_queue->bytes + estimate > 32 * 1024 * 1024)
+            return;
+        m_queue->bytes += estimate;
+    }
     tile->state = TileState::Loading;
 
     auto path = tileFile(lod - baseSplit, u, v);
@@ -334,7 +343,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     // VirtualTexture; no raw VirtualTexture* is captured.
     auto queue = m_queue;
     Colorspace cs = colorspace;
-    m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side = getWidth() / getUTileCount(0),
+    m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side, estimate,
                       srgb = celestia::gl::sRGBRendering]()
     {
         ReadyTile ready;
@@ -343,11 +352,21 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
         ready.v = v;
         ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
                           : celestia::engine::Image::load(path);
-        ready.decoded = ready.image != nullptr;
-        if (!map && ready.decoded && cs == Texture::Colorspace::LinearColorspace)
-            ready.image->forceLinear();
+        if (ready.image && (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()) ||
+                            ready.image->getWidth() > celestia::gl::maxTextureSize ||
+                            ready.image->getHeight() > celestia::gl::maxTextureSize))
+            ready.image.reset();
+        if (ready.image)
+        {
+            if (!map && cs == Texture::Colorspace::LinearColorspace)
+                ready.image->forceLinear();
+            celestia::engine::PrepareTextureForUpload(*ready.image, DefaultMipMaps);
+        }
 
         std::scoped_lock lock(queue->mutex);
+        queue->bytes -= estimate;
+        if (ready.image)
+            queue->bytes += ready.image->getSize();
         queue->ready.push_back(std::move(ready));
     });
 }
@@ -386,6 +405,8 @@ VirtualTexture::drainReady(std::size_t byteBudget)
                 break;
             ready = std::move(m_queue->ready.front());
             m_queue->ready.pop_front();
+            if (ready.image)
+                m_queue->bytes -= ready.image->getSize();
         }
 
         Tile* tile = findTile(ready.lod, ready.u, ready.v);
@@ -393,13 +414,7 @@ VirtualTexture::drainReady(std::size_t byteBudget)
         if (tile == nullptr || tile->state != TileState::Loading)
             continue;
 
-        if (!ready.decoded || !ready.image)
-        {
-            tile->state = TileState::Failed;
-            continue;
-        }
-
-        if (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()))
+        if (!ready.image)
         {
             tile->state = TileState::Failed;
             continue;

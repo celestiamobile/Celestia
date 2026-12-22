@@ -116,6 +116,13 @@ private:
     unsigned int formatOptions{ 0 };
 };
 
+namespace celestia::engine
+{
+// Run after decoding and colorspace selection, before queuing the upload.
+std::size_t TextureExpansionBytes(const Image&, Texture::MipMapMode);
+void PrepareTextureForUpload(Image&, Texture::MipMapMode);
+}
+
 class ImageTexture : public Texture
 {
 public:

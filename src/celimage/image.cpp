@@ -49,6 +49,7 @@ formatComponents(PixelFormat fmt)
     case PixelFormat::RG8:
         return 2;
     case PixelFormat::Alpha:
+    case PixelFormat::R8:
     case PixelFormat::Luminance:
     case PixelFormat::sLuminance:
         return 1;
@@ -150,6 +151,11 @@ handleEdge(std::int32_t i, std::int32_t size, bool wrap)
 } // anonymous namespace
 
 Image::Image(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t mip) :
+    Image(fmt, w, h, mip, true)
+{
+}
+
+Image::Image(PixelFormat fmt, int w, int h, int mip, bool clear) :
     width(w),
     height(h),
     mipLevels(mip),
@@ -162,7 +168,7 @@ Image::Image(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t mip) 
     assert(height > 0 && height <= MAX_DIMENSION);
 
     pitch = pad(w * components);
-    pixels = std::make_unique<std::byte[]>(size);
+    pixels = clear ? std::make_unique<std::byte[]>(size) : std::make_unique_for_overwrite<std::byte[]>(size);
 }
 
 bool
@@ -390,34 +396,55 @@ void Image::forceSRGB()
 }
 
 template<int Components>
-static std::unique_ptr<std::byte[]>
-expandLuminanceRows(const std::byte* src, std::int32_t width, std::int32_t height)
+static void
+expandRows(const std::byte* src, std::byte* out, int width, int height, int pitch)
 {
-    auto dst = std::make_unique<std::byte[]>(width * height * 4);
-    const auto pitch = pad(width * Components);
-    auto* out = dst.get();
     for (std::int32_t y = 0; y < height; ++y)
     {
         auto* pixel = src + y * pitch;
         for (std::int32_t x = 0; x < width; ++x, pixel += Components, out += 4)
         {
-            out[0] = out[1] = out[2] = pixel[0];
+            out[0] = pixel[0];
+            out[1] = Components == 3 ? pixel[1] : pixel[0];
+            out[2] = Components == 3 ? pixel[2] : pixel[0];
             out[3] = Components == 2 ? pixel[1] : std::byte{255};
         }
     }
-    return dst;
 }
 
-std::unique_ptr<std::byte[]>
-expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t height)
+Image
+Image::expandedRGBA(int levels) const
 {
-    return expandLuminanceRows<1>(src, width, height);
+    return expandRegion(0, 0, width, height, levels);
 }
 
-std::unique_ptr<std::byte[]>
-expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_t height)
+Image
+Image::expandedTileRGBA(int x, int y, int w, int h) const
 {
-    return expandLuminanceRows<2>(src, width, height);
+    assert(x >= 0 && y >= 0 && w <= width - x && h <= height - y);
+    return expandRegion(x, y, w, h, 1);
+}
+
+Image
+Image::expandRegion(int x, int y, int w, int h, int levels) const
+{
+    assert(levels > 0 && levels <= mipLevels);
+    assert(format == PixelFormat::RGB || format == PixelFormat::sRGB ||
+           format == PixelFormat::Luminance || format == PixelFormat::sLuminance ||
+           format == PixelFormat::LumAlpha || format == PixelFormat::sLumAlpha);
+    const bool srgb = format == PixelFormat::sRGB || format == PixelFormat::sLuminance || format == PixelFormat::sLumAlpha;
+    Image result(srgb ? PixelFormat::sRGBA : PixelFormat::RGBA, w, h, levels, false);
+    // Material blending must not change just because the backend needs four channels.
+    result.alphaIsPadding = !hasAlpha();
+    const auto expand = components == 3 ? expandRows<3> : components == 2 ? expandRows<2> : expandRows<1>;
+    for (int mip = 0; mip < levels; ++mip)
+    {
+        const auto stride = pad(std::max(width >> mip, 1) * components);
+        const auto* src = getMipLevel(mip) + y * stride + x * components;
+        expand(src, result.getMipLevel(mip), std::max(w >> mip, 1), std::max(h >> mip, 1), stride);
+    }
+    result.pixels[result.size - 1] = std::byte{}; // Extra byte reserved by calcTotalMipSize.
+    return result;
 }
 
 void unpremultiplyRGBA(Image& image)

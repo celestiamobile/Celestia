@@ -564,7 +564,7 @@ TextureFontPrivate::buildAtlas()
     computeTextureSize();
 
     // Create an image that will be used to hold all glyphs
-    auto img = std::make_unique<Image>(PixelFormat::Luminance, m_texWidth, m_texHeight);
+    auto img = std::make_unique<Image>(PixelFormat::R8, m_texWidth, m_texHeight);
 
     // Paste all glyph bitmaps into the texture, remembering the offset
     int ox = 0;
@@ -767,7 +767,7 @@ TextureFontPrivate::resetPlatformAtlas()
     platform.cachedGlyphs.clear();
     platform.atlasX = platform.atlasY = 1;
     platform.atlasRowHeight = 0;
-    Image image(PixelFormat::Luminance, m_texWidth, m_texHeight);
+    Image image(PixelFormat::R8, m_texWidth, m_texHeight);
     for (int row = 0; row < m_texHeight; ++row)
         std::memset(image.getPixelRow(row), 0, m_texWidth);
     m_tex = std::make_unique<ImageTexture>(image, Texture::EdgeClamp, Texture::NoMipMaps);
@@ -861,13 +861,8 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                     GLint alignment;
                     glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-#ifdef GL_ES
-                    constexpr GLenum format = GL_LUMINANCE;
-#else
-                    constexpr GLenum format = GL_RED;
-#endif
                     glTexSubImage2D(GL_TEXTURE_2D, 0, platform.atlasX, platform.atlasY, bitmap.width, bitmap.height,
-                                    format, GL_UNSIGNED_BYTE, bitmap.alpha.data());
+                                    GL_RED, GL_UNSIGNED_BYTE, bitmap.alpha.data());
                     glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
                     platform.atlasX += bitmap.width + 2;
                     platform.atlasRowHeight = std::max(platform.atlasRowHeight, bitmap.height + 2);

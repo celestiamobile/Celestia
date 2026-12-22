@@ -304,14 +304,20 @@ TerrainData::load(const std::filesystem::path& path, std::shared_ptr<const Surfa
     return std::make_unique<TerrainData>(std::move(image), std::move(bounds), std::move(tiles), std::move(materials), levels);
 }
 
+bool
+TerrainData::fitsTextureLimit() const
+{
+    if (image->getWidth() <= gl::maxTextureSize && image->getHeight() <= gl::maxTextureSize)
+        return true;
+    util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gl::maxTextureSize);
+    return false;
+}
+
 std::unique_ptr<Texture>
 TerrainData::upload(ResourceSystem* system)
 {
-    if (image->getWidth() > gl::maxTextureSize || image->getHeight() > gl::maxTextureSize)
-    {
-        util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gl::maxTextureSize);
+    if (!fitsTextureLimit())
         return nullptr;
-    }
     if (tiles && (!system || !tiles->attach(*system)))
         tiles.reset();
     for (auto& map : materials)
@@ -326,7 +332,8 @@ TerrainData::upload(ResourceSystem* system)
 
 TerrainTexture::TerrainTexture(TerrainData&& data) :
     ImageTexture(*data.image, Texture::Wrap, Texture::NoMipMaps),
-    wide(data.image->getComponents() == 2),
+    wide(!data.bounds.wideLevels.empty()),
+    uploadComponents(TextureExpansionBytes(*data.image, Texture::NoMipMaps) ? 4 : data.image->getComponents()),
     levels(data.levels),
     bounds(std::move(data.bounds)),
     tiles(std::move(data.tiles)),

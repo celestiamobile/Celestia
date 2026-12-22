@@ -66,8 +66,10 @@ extern CELAPI GLint maxDepthTextureSamples; //NOSONAR
 extern CELAPI GLfloat maxLineWidth; //NOSONAR
 extern CELAPI GLint maxTextureAnisotropy; //NOSONAR
 extern CELAPI bool sRGBRendering; //NOSONAR
-// Expand RGB8 on the CPU before upload on backends without native RGB8 storage.
+// Set explicitly before starting resource workers on backends that emulate
+// RGB8 or legacy L8/L8A8 with RGBA8 (ANGLE Metal and D3D11).
 extern CELAPI bool expandRGB8ToRGBA8; //NOSONAR
+extern CELAPI bool expandLuminanceToRGBA8; //NOSONAR
 
 bool init(std::span<const std::string> = {}) noexcept;
 bool checkVersion(int) noexcept;

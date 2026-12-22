@@ -590,8 +590,9 @@ TEST_CASE("glTF luminance expansion skips padding between rows")
         auto* row = image.getPixelRow(1);
         row[0] = std::byte{123};
         row[1] = std::byte{45};
-        auto pixels = image.hasAlpha() ? expandLuminanceAlphaToRGBA(image.getPixels(), 3, 2)
-                                       : expandLuminanceToRGBA(image.getPixels(), 3, 2);
+        auto expanded = image.expandedRGBA(1);
+        CHECK(expanded.hasSourceAlpha() == image.hasAlpha());
+        auto* pixels = expanded.getPixels();
         CHECK(std::to_integer<int>(pixels[12]) == 123);
         CHECK(std::to_integer<int>(pixels[15]) == (image.hasAlpha() ? 45 : 255));
     }

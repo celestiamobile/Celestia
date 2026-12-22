@@ -100,7 +100,6 @@ private:
         unsigned int                                  u{ 0 };
         unsigned int                                  v{ 0 };
         std::unique_ptr<celestia::engine::Image>      image;
-        bool                                          decoded{ false };
     };
 
     // Shared cross-thread queue, captured by worker lambdas via shared_ptr so
@@ -109,6 +108,7 @@ private:
     {
         std::mutex             mutex;
         std::deque<ReadyTile>  ready;
+        std::size_t            bytes{ 0 };
     };
 
     void populateTileTree(TileLayout);

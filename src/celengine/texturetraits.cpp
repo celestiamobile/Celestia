@@ -9,6 +9,7 @@
 
 #include "texturetraits.h"
 
+#include <atomic>
 #include <utility>
 
 #include <celutil/filetype.h>
@@ -22,6 +23,8 @@ namespace celestia::engine
 
 namespace
 {
+
+std::atomic_size_t stagedBytes{ 0 };
 
 // Translate SSC TextureFlags into the lower-level ImageTexture/TiledTexture
 // enums. Mirrors the legacy LoadTexture() in texmanager.cpp.
@@ -49,6 +52,29 @@ translateFlags(TextureFlags flags,
 
 } // namespace
 
+DecodedTexture::Expansion::~Expansion()
+{
+    stagedBytes.fetch_sub(bytes, std::memory_order_relaxed);
+}
+
+void DecodedTexture::prepare(Image& pixels, Texture::MipMapMode mode)
+{
+    const auto bytes = TextureExpansionBytes(pixels, mode);
+    if (!bytes)
+        return;
+
+    // Allow one oversized image. Under pressure keep the compact source and
+    // let the direct upload worker expand it just in time instead of queueing it.
+    const auto previous = stagedBytes.fetch_add(bytes, std::memory_order_relaxed);
+    if (previous && previous + bytes > 32 * 1024 * 1024)
+    {
+        stagedBytes.fetch_sub(bytes, std::memory_order_relaxed);
+        return;
+    }
+    expansion = std::make_unique<Expansion>(bytes);
+    PrepareTextureForUpload(pixels, mode);
+}
+
 std::optional<DecodedTexture>
 TextureTraits::decode(const Info& info) const
 {
@@ -56,8 +82,9 @@ TextureTraits::decode(const Info& info) const
     {
         DecodedTexture out;
         out.terrain = TerrainData::load(info.path, info.regions);
-        if (!out.terrain)
+        if (!out.terrain || !out.terrain->fitsTextureLimit())
             return std::nullopt;
+        out.prepare(*out.terrain->image, Texture::NoMipMaps);
         return out;
     }
 
@@ -127,6 +154,7 @@ TextureTraits::decode(const Info& info) const
     }
 
     DecodedTexture out;
+    out.prepare(*img, mipMode);
     if (gltf)
         out.meshSampler = info.gltf.sampler;
     out.dxt5NormalMap = (contentType == ContentType::DXT5NormalMap &&

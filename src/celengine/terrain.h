@@ -58,6 +58,7 @@ struct TerrainData
 
     static std::unique_ptr<TerrainData> load(const std::filesystem::path&,
                                              std::shared_ptr<const SurfaceRegion> = {});
+    bool fitsTextureLimit() const;
     std::unique_ptr<Texture> upload(ResourceSystem*);
 };
 
@@ -67,6 +68,7 @@ public:
     explicit TerrainTexture(TerrainData&&);
     bool warnedMaterial{ false };
     bool wide;
+    int uploadComponents;
     float levels;
     TerrainBounds bounds;
     std::unique_ptr<TerrainTiles> tiles;

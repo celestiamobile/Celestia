@@ -53,8 +53,11 @@ public:
 
     bool isCompressed() const;
     bool hasAlpha() const;
+    bool hasSourceAlpha() const { return !alphaIsPadding && hasAlpha(); }
 
     std::unique_ptr<Image> computeNormalMap(float scale, bool wrap) const;
+    Image expandedRGBA(int levels) const;
+    Image expandedTileRGBA(int x, int y, int w, int h) const;
 
     void forceLinear();
     void forceSRGB();
@@ -65,6 +68,8 @@ public:
     static std::unique_ptr<Image> load(const std::filesystem::path& filename);
 
 private:
+    Image(PixelFormat, int w, int h, int mip, bool clear);
+    Image expandRegion(int x, int y, int w, int h, int levels) const;
     std::int32_t width;
     std::int32_t height;
     std::int32_t pitch;
@@ -72,14 +77,9 @@ private:
     std::int32_t components;
     PixelFormat format;
     std::int32_t size;
+    bool alphaIsPadding{ false };
     std::unique_ptr<std::byte[]> pixels;
 };
-
-std::unique_ptr<std::byte[]>
-expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t height);
-
-std::unique_ptr<std::byte[]>
-expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_t height);
 
 void unpremultiplyRGBA(Image& image);
 

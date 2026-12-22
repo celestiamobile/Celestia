@@ -510,7 +510,7 @@ GlobularRenderer::FormManager::getCenterTex(int form)
     if (centerTex[form] == nullptr)
     {
         centerTex[form] = ImageTexture::createProcedural(cntrTexWidth, cntrTexHeight,
-                                                         engine::PixelFormat::Luminance,
+                                                         engine::PixelFormat::R8,
                                                          &centerCloudTexEval);
     }
 
@@ -524,7 +524,7 @@ GlobularRenderer::FormManager::getGlobularTex()
     if (globularTex == nullptr)
     {
         globularTex = ImageTexture::createProcedural(starTexWidth, starTexHeight,
-                                                     engine::PixelFormat::Luminance,
+                                                     engine::PixelFormat::R8,
                                                      &globularTextureEval);
     }
     assert(globularTex != nullptr);

@@ -30,6 +30,15 @@ namespace celestia::engine
 // consumed on the render thread by upload(). Exactly one payload is set.
 struct DecodedTexture
 {
+    struct Expansion
+    {
+        explicit Expansion(std::size_t size) : bytes(size) {}
+        std::size_t bytes;
+        ~Expansion();
+    };
+    std::unique_ptr<Expansion> expansion;
+    void prepare(Image&, Texture::MipMapMode);
+
     std::unique_ptr<TerrainData> terrain;
     // Raster path: a CPU-side Image plus the params to build an
     // ImageTexture / TiledTexture from it on the render thread.
@@ -88,7 +97,7 @@ public:
         const std::size_t pixels = static_cast<std::size_t>(tex.getWidth()) *
                                    static_cast<std::size_t>(tex.getHeight());
         if (auto* terrain = dynamic_cast<const TerrainTexture*>(&tex))
-            return pixels * (terrain->wide ? 2u : 1u);
+            return pixels * terrain->uploadComponents;
         return (pixels * 4u * 4u) / 3u;
     }
 

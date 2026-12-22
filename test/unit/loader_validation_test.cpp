@@ -28,6 +28,7 @@
 #include <celengine/body.h>
 #include <celengine/eclipse.h>
 #include <celengine/galaxy.h>
+#include <celengine/glsupport.h>
 #include <celengine/selection.h>
 #include <celengine/simulation.h>
 #include <celengine/surface.h>
@@ -35,6 +36,7 @@
 #include <celengine/terrain.h>
 #include <celengine/surfaceregions.h>
 #include <celengine/texture.h>
+#include <celengine/texturetraits.h>
 #include <celengine/virtualtex.h>
 #include <celimage/image.h>
 #include <celimage/imageformats.h>
@@ -137,6 +139,159 @@ writeDDS(const std::filesystem::path& path,
 } // namespace
 
 TEST_SUITE_BEGIN("Loader validation");
+
+TEST_CASE("Texture decode prepares upload pixels without changing material alpha")
+{
+    using namespace celestia::engine;
+    namespace gl = celestia::gl;
+    struct RestoreOptions
+    {
+        bool rgb = gl::expandRGB8ToRGBA8;
+        bool luminance = gl::expandLuminanceToRGBA8;
+        bool srgb = gl::sRGBRendering;
+        bool sr8 = gl::EXT_texture_sRGB_R8;
+        int maxSize = gl::maxTextureSize;
+        ~RestoreOptions()
+        {
+            gl::expandRGB8ToRGBA8 = rgb;
+            gl::expandLuminanceToRGBA8 = luminance;
+            gl::sRGBRendering = srgb;
+            gl::EXT_texture_sRGB_R8 = sr8;
+            gl::maxTextureSize = maxSize;
+        }
+    } restore;
+    gl::sRGBRendering = true;
+    gl::expandRGB8ToRGBA8 = true;
+    gl::expandLuminanceToRGBA8 = false;
+
+    SUBCASE("Raster decode handles padded RGB rows before upload")
+    {
+        TemporaryDirectory directory;
+        TextureInfo info{};
+        info.path = directory.getPath("color.png");
+        info.flags = TextureFlags::LinearColorspace;
+        Image source(PixelFormat::RGB, 3, 2);
+        auto* row = source.getPixelRow(1);
+        row[0] = std::byte{23};
+        row[1] = std::byte{45};
+        row[2] = std::byte{67};
+        row[3] = std::byte{89};
+        REQUIRE(source.save(info.path, ContentType::PNG));
+        TextureTraits traits(nullptr, nullptr, TextureResolution::medres);
+        auto decoded = traits.decode(info);
+        REQUIRE(decoded);
+        REQUIRE(decoded->image);
+        REQUIRE(decoded->image->getFormat() == PixelFormat::RGBA);
+        CHECK_FALSE(decoded->image->hasSourceAlpha());
+        const auto* dst = decoded->image->getPixelRow(1);
+        CHECK(std::equal(row, row + 3, dst));
+        CHECK(dst[3] == std::byte{255});
+        auto tile = source.expandedTileRGBA(1, 0, 2, 2);
+        CHECK(std::equal(row + 3, row + 6, tile.getPixelRow(1)));
+        CHECK(tile.getPixelRow(1)[3] == std::byte{255});
+    }
+    SUBCASE("Precomputed surface mipmaps keep their colorspace and small padded levels")
+    {
+        Image image(PixelFormat::sRGB, 4, 4, 3);
+        image.getMipLevel(1)[8] = std::byte{71};
+        image.getMipLevel(2)[2] = std::byte{93};
+        gl::expandRGB8ToRGBA8 = false;
+        PrepareTextureForUpload(image, Texture::DefaultMipMaps);
+        CHECK(image.getFormat() == PixelFormat::sRGB);
+        gl::expandRGB8ToRGBA8 = true;
+        PrepareTextureForUpload(image, Texture::DefaultMipMaps);
+        REQUIRE(image.getFormat() == PixelFormat::sRGBA);
+        CHECK_FALSE(image.hasSourceAlpha());
+        REQUIRE(image.getMipLevelCount() == 3);
+        CHECK(image.getMipLevel(1)[8] == std::byte{71});
+        CHECK(image.getMipLevel(2)[2] == std::byte{93});
+        CHECK(image.getMipLevel(2)[3] == std::byte{255});
+    }
+    SUBCASE("Expansion skips mip levels that will not be uploaded")
+    {
+        Image incomplete(PixelFormat::RGB, 4, 4, 2);
+        PrepareTextureForUpload(incomplete, Texture::DefaultMipMaps);
+        CHECK(incomplete.getMipLevelCount() == 1);
+        Image disabled(PixelFormat::RGB, 4, 4, 3);
+        PrepareTextureForUpload(disabled, Texture::NoMipMaps);
+        CHECK(disabled.getMipLevelCount() == 1);
+        gl::maxTextureSize = 4;
+        Image tiled(PixelFormat::RGB, 8, 4, 4);
+        PrepareTextureForUpload(tiled, Texture::DefaultMipMaps);
+        CHECK(tiled.getFormat() == PixelFormat::RGB);
+    }
+    SUBCASE("Queued expansion releases its budget when a result is discarded")
+    {
+        Image small(PixelFormat::RGB, 4, 4);
+        DecodedTexture other;
+        {
+            gl::expandLuminanceToRGBA8 = true;
+            Image large(PixelFormat::Luminance, 4096, 2048);
+            DecodedTexture pending;
+            pending.prepare(large, Texture::NoMipMaps);
+            REQUIRE(large.getFormat() == PixelFormat::RGBA);
+            other.prepare(small, Texture::NoMipMaps);
+            CHECK(small.getFormat() == PixelFormat::RGB);
+        }
+        other.prepare(small, Texture::NoMipMaps);
+        CHECK(small.getFormat() == PixelFormat::RGBA);
+    }
+    SUBCASE("Height maps must fit before expansion")
+    {
+        celestia::util::CreateLogger();
+        TemporaryDirectory directory;
+        TextureInfo info{};
+        info.path = directory.getPath("height.png");
+        info.flags = TextureFlags::HeightMap;
+        Image source(PixelFormat::RGB, 128, 64);
+        REQUIRE(source.save(info.path, ContentType::PNG));
+        TextureTraits traits(nullptr, nullptr, TextureResolution::medres);
+        gl::expandLuminanceToRGBA8 = true;
+        gl::maxTextureSize = 64;
+        CHECK_FALSE(traits.decode(info));
+        gl::maxTextureSize = 128;
+        auto decoded = traits.decode(info);
+        REQUIRE(decoded);
+        REQUIRE(decoded->terrain);
+        CHECK(decoded->terrain->image->getFormat() == PixelFormat::RGBA);
+        CHECK(decoded->terrain->bounds.wideLevels.empty());
+    }
+    SUBCASE("Luminance alpha keeps the low height byte; RG8 does not expand")
+    {
+        Image image(PixelFormat::LumAlpha, 1, 1);
+        image.getPixels()[0] = std::byte{12};
+        image.getPixels()[1] = std::byte{34};
+        PrepareTextureForUpload(image, Texture::NoMipMaps);
+        CHECK(image.getFormat() == PixelFormat::LumAlpha);
+        gl::expandLuminanceToRGBA8 = true;
+        PrepareTextureForUpload(image, Texture::NoMipMaps);
+        REQUIRE(image.getFormat() == PixelFormat::RGBA);
+        CHECK(image.hasSourceAlpha());
+        CHECK(image.getPixels()[2] == std::byte{12});
+        CHECK(image.getPixels()[3] == std::byte{34});
+        Image normal(PixelFormat::RG8, 4, 4);
+        PrepareTextureForUpload(normal, Texture::DefaultMipMaps);
+        CHECK(normal.getFormat() == PixelFormat::RG8);
+        Image atlas(PixelFormat::R8, 3, 2);
+        PrepareTextureForUpload(atlas, Texture::NoMipMaps);
+        CHECK(atlas.getFormat() == PixelFormat::R8);
+        CHECK(atlas.getComponents() == 1);
+    }
+    SUBCASE("Single-channel sRGB uses native red uploads when supported")
+    {
+        gl::EXT_texture_sRGB_R8 = true;
+        Image image(PixelFormat::sLuminance, 4, 4);
+        PrepareTextureForUpload(image, Texture::NoMipMaps);
+        CHECK(image.getFormat() == PixelFormat::sLuminance);
+        PrepareTextureForUpload(image, Texture::DefaultMipMaps);
+#ifdef GL_ES
+        CHECK(image.getFormat() == PixelFormat::sRGBA);
+#else
+        CHECK(image.getFormat() == PixelFormat::sLuminance);
+#endif
+        CHECK_FALSE(image.hasSourceAlpha());
+    }
+}
 
 TEST_CASE("DDS loader rejects truncated pixel data")
 {
