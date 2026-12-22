@@ -2617,7 +2617,10 @@ float Renderer::renderObject(const Vector3f& pos,
     Matrix4f invMV;
     if (geometry == nullptr || geometry->isNormalized())
     {
-        scaleFactors = obj.radius * obj.semiAxes;
+        if (obj.terrainCamera)
+            scaleFactors = obj.terrainCamera->axes;
+        else
+            scaleFactors = obj.radius * obj.semiAxes;
         ri.planetRadius = scaleFactors.maxCoeff();
         ri.pointScale = 2.0f * obj.radius / pixelSize;
         // Compute the inverse model/view matrix
@@ -2712,11 +2715,11 @@ float Renderer::renderObject(const Vector3f& pos,
     const bool multipleScattering = usesMultipleScattering(obj.atmosphere, renderFlags);
     ri.hasAtmosphereShell = multipleScattering &&
                             hasVisibleAtmosphereShell(*obj.atmosphere, distance - obj.radius, pixelSize);
-    if (obj.terrainEye)
+    if (obj.terrainCamera)
     {
         // Keep the same view columns when subpixel relief falls back to a sphere.
         ri.terrainScattering = true;
-        const Vector3f eye = obj.terrainEye->cast<float>();
+        const Vector3f eye = obj.terrainCamera->eye.cast<float>();
         ri.terrain = engine::TerrainRenderer::prepare(m_terrain, *m_textureManager, *m_resourceSystem,
                                                       observer, *obj.surface, ri,
                                                       scaleFactors, pixelSize, eye, std::max(viewportWidth, viewportHeight));
@@ -2747,7 +2750,7 @@ float Renderer::renderObject(const Vector3f& pos,
         {
             // Terrain vertices already subtract the float eye. Restore the
             // remaining sub-meter camera motion in the model-view translation.
-            const Vector3f correction = (eye.cast<double>() - *obj.terrainEye).cast<float>();
+            const Vector3f correction = (eye.cast<double>() - obj.terrainCamera->eye).cast<float>();
             planetMV.topRightCorner<3, 1>() = planetMV.topLeftCorner<3, 3>() * correction;
         }
     }
@@ -3653,6 +3656,14 @@ void Renderer::setupRingShadows(LightingState& lights, const Quaternionf& orient
     }
 }
 
+Renderer::RenderProperties::TerrainCamera::TerrainCamera(const Body& body, const Quaterniond& bodyOrientation,
+                                                        const Vector3d& offset) :
+    axes(body.getSemiAxes())
+{
+    const Quaterniond orientation = body.getGeometryOrientation().cast<double>().normalized() * bodyOrientation;
+    eye = (orientation * offset).cwiseQuotient(axes.cast<double>());
+}
+
 void Renderer::renderPlanet(Body& body,
                             const Vector3f& pos,
                             double distance,
@@ -3733,11 +3744,8 @@ void Renderer::renderPlanet(Body& body,
         if (drawMesh && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
         {
-            // Rotate before narrowing to float. At ground level, rounding a
-            // planet-sized translation first moves the camera as the body spins.
-            Vector3d offset = observer.getPosition().offsetFromKm(body.getPosition(now));
-            Quaterniond orientation = body.getGeometryOrientation().cast<double>() * q;
-            rp.terrainEye = (orientation * offset).cwiseQuotient((rp.semiAxes * rp.radius).cast<double>());
+            // Reconstructing the axes from normalized floats can shift the ground by half a meter.
+            rp.terrainCamera.emplace(body, q, observer.getPosition().offsetFromKm(body.getPosition(now)));
         }
 
         if (lights.calibrated && starStyle == StarStyle::PointSpreadFunction && visibleAsPoint)

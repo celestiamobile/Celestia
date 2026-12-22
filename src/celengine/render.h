@@ -531,13 +531,21 @@ class Renderer
  public:
     struct RenderProperties
     {
+        struct TerrainCamera
+        {
+            TerrainCamera(const Body&, const Eigen::Quaterniond& bodyOrientation, const Eigen::Vector3d& offset);
+
+            Eigen::Vector3f axes;
+            Eigen::Vector3d eye;
+        };
+
         const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };
         LightingState::EclipseShadowVector* eclipseShadows{ nullptr };
 
         Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
-        std::optional<Eigen::Vector3d> terrainEye;
+        std::optional<TerrainCamera> terrainCamera;
         Eigen::Vector3f semiAxes{ Eigen::Vector3f::Ones() };
         float radius{ 1.0f };
         float geometryScale{ 1.0f };

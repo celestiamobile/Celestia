@@ -12,6 +12,7 @@
 #include <doctest.h>
 
 #include <celengine/observer.h>
+#include <celengine/render.h>
 #include <celengine/surface.h>
 #include <celengine/terrain.h>
 #include <celengine/terrainlod.h>
@@ -28,6 +29,27 @@ Image flatMap()
         std::fill_n(image.getPixelRow(y), 256, std::byte{128});
     return image;
 }
+}
+
+TEST_CASE("Terrain camera preserves ground clearance on a rotated ellipsoid")
+{
+    Body body(nullptr, "Terrain");
+    body.setSemiAxes({ 6378.1366f, 6356.7519f, 6378.1366f });
+    const double height = 0.00001;
+    const double polar = body.getSemiAxes().y();
+    const Eigen::Quaterniond spin(Eigen::AngleAxisd(0.7, Eigen::Vector3d::UnitY()));
+    auto checkEye = [&](const Eigen::Vector3d& offset)
+    {
+        const Renderer::RenderProperties::TerrainCamera camera(body, spin, offset);
+        CHECK(camera.axes == body.getSemiAxes());
+        CHECK(std::abs((camera.eye.y() - 1.0) * polar - height) < 1e-9);
+        CHECK(std::abs(camera.eye.x()) < 1e-12);
+        CHECK(std::abs(camera.eye.z()) < 1e-12);
+    };
+    checkEye({ 0, polar + height, 0 });
+    body.setGeometryOrientation(Eigen::Quaternionf(
+        Eigen::AngleAxisf(std::numbers::pi_v<float> / 2, Eigen::Vector3f::UnitZ())));
+    checkEye(spin.conjugate() * Eigen::Vector3d(polar + height, 0, 0));
 }
 
 TEST_CASE("Terrain windows reuse only overlapping pages of the same level")
