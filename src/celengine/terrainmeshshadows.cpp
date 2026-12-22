@@ -23,6 +23,7 @@
 #include "timelinephase.h"
 
 #include <algorithm>
+#include <array>
 #include <celastro/astro.h>
 #include <celastro/date.h>
 #include <celephem/orbit.h>
@@ -38,14 +39,97 @@ namespace celestia::engine
 constexpr double MaxMeshDistance = 64.0;
 constexpr float MaxCatalogRadius = 1.0f;
 constexpr float TerrainMargin = 1.25f;
+constexpr float MaxFocus = 16.0f;
+constexpr float FocusStep = 1.189207115f; // 2^(1/4)
+constexpr float MaxNearRatio = 8.0f;
+constexpr double MinNearDistance = 0.001;
+constexpr double NearReach = 1.5;
 
-Eigen::Vector3d
-terrainMeshPosition(const Eigen::Vector3d &direction, const Eigen::Vector3d &axes, double elevation)
+namespace
 {
-    const Eigen::Vector3d datum = direction.cwiseProduct(axes);
-    return datum * (1.0 + elevation / datum.norm());
+// Extend bounds by the light-space footprint of a box clipped to the view pyramid
+// up to a distance along the view axis. All positions are relative to the eye.
+void
+extendVisibleBounds(
+    Eigen::AlignedBox2f                  &bounds,
+    const std::array<Eigen::Vector3d, 8> &corners,
+    const std::array<Eigen::Vector3d, 4> &rays,
+    const Eigen::Vector3d                &forward,
+    double                                distance,
+    const Eigen::Matrix4f                &eyeToLight)
+{
+    auto extend = [&](const Eigen::Vector3d &point)
+    {
+        const Eigen::Vector4f clip = eyeToLight * point.cast<float>().homogeneous();
+        bounds.extend(clip.head<2>());
+    };
+    constexpr int faces[6][4]
+        = { { 0, 2, 6, 4 }, { 1, 5, 7, 3 }, { 0, 4, 5, 1 }, { 2, 3, 7, 6 }, { 0, 1, 3, 2 }, { 4, 6, 7, 5 } };
+    std::array<Eigen::Vector4d, 5> planes;
+    std::array<Eigen::Vector3d, 5> apexes;
+    for (int i = 0; i < 4; ++i)
+    {
+        planes[i] << rays[(i + 1) % 4].cross(rays[i]), 0.0;
+        apexes[i] = rays[i] * distance;
+    }
+    planes[4] << -forward, distance;
+    apexes[4].setZero();
+    // Most boxes lie wholly inside the pyramid or beyond one of its planes.
+    bool contained = true;
+    for (const auto &plane : planes)
+    {
+        const auto count = std::count_if(corners.begin(), corners.end(), [&](const Eigen::Vector3d &corner)
+        {
+            return plane.dot(corner.homogeneous()) >= 0.0;
+        });
+        if (count == 0)
+            return;
+        contained = contained && count == 8;
+    }
+    if (contained)
+    {
+        std::for_each(corners.begin(), corners.end(), extend);
+        return;
+    }
+    std::array<bool, 5> inside;
+    inside.fill(true);
+    const Eigen::Vector3d        middle = 0.5 * (corners[0] + corners[7]);
+    std::vector<Eigen::Vector3d> polygon, clipped;
+    for (const auto &face : faces)
+    {
+        polygon.clear();
+        for (int corner : face)
+            polygon.push_back(corners[corner]);
+        const Eigen::Vector3d normal = (polygon[1] - polygon[0]).cross(polygon[3] - polygon[0]);
+        for (std::size_t i = 0; i < apexes.size(); ++i)
+            inside[i] = inside[i] && normal.dot(polygon[0] - apexes[i]) * normal.dot(polygon[0] - middle) > 0.0;
+        for (const auto &plane : planes)
+        {
+            clipped.clear();
+            for (std::size_t i = 0; i < polygon.size(); ++i)
+            {
+                const auto  &a  = polygon[i];
+                const auto  &b  = polygon[(i + 1) % polygon.size()];
+                const double da = plane.dot(a.homogeneous());
+                const double db = plane.dot(b.homogeneous());
+                if (da >= 0.0)
+                    clipped.push_back(a);
+                if ((da >= 0.0) != (db >= 0.0))
+                    clipped.push_back(a + (b - a) * (da / (da - db)));
+            }
+            polygon.swap(clipped);
+        }
+        for (const auto &point : polygon)
+            extend(point);
+    }
+    for (std::size_t i = 0; i < apexes.size(); ++i)
+    {
+        if (inside[i])
+            extend(apexes[i]);
+    }
 }
 
+// Subtract planet-sized translations before narrowing to GPU precision.
 Eigen::Matrix4f
 localShadowTransform(
     const Eigen::Matrix4f &light,
@@ -57,6 +141,14 @@ localShadowTransform(
     transform.topLeftCorner<3, 3>()  = basis.cast<float>();
     transform.topRightCorner<3, 1>() = (origin - center).cast<float>();
     return light * transform;
+}
+} // namespace
+
+Eigen::Vector3d
+terrainMeshPosition(const Eigen::Vector3d &direction, const Eigen::Vector3d &axes, double elevation)
+{
+    const Eigen::Vector3d datum = direction.cwiseProduct(axes);
+    return datum * (1.0 + elevation / datum.norm());
 }
 
 TerrainMeshShadows::TerrainMeshShadows()  = default;
@@ -73,7 +165,7 @@ TerrainMeshShadows::prepare(
     const Eigen::Quaternionf &orientation,
     const Eigen::Vector3f    &scale,
     int                       viewportSpan,
-    const math::Frustum      *viewFrustum)
+    const math::Frustum      &viewFrustum)
 {
     const Body *planet
         = receiver.isTerrainMesh() ? receiver.getSystem()->getPrimaryBody() : &receiver;
@@ -103,7 +195,7 @@ TerrainMeshShadows::prepare(
                   .cast<float>()
                   .eval() :
               lights.lights[0].direction_eye;
-    if (parent != planet || observer != &view || frame != resources.firstViewFrame() || time != now
+    if (parent != planet || observer != &view || frame != resources.currentFrame() || time != now
         || eye != viewPosition || surface != displayedSurface || sunDirection != direction
         || mapSize != settings->width())
     {
@@ -151,7 +243,7 @@ TerrainMeshShadows::prepare(
         observer     = &view;
         surface      = displayedSurface;
         sunDirection = direction;
-        frame        = resources.firstViewFrame();
+        frame        = resources.currentFrame();
         mapSize      = settings->width();
         time         = now;
         eye          = viewPosition;
@@ -187,7 +279,7 @@ TerrainMeshShadows::prepare(
         if (eyeRadius == 0.0)
             return;
         center = localEye / eyeRadius;
-        gatherDistance = MaxMeshDistance;
+        double gatherDistance = MaxMeshDistance;
         for (int i = 0; i < satellites->getSystemSize(); ++i)
         {
             const auto *mesh = satellites->getBody(i);
@@ -233,7 +325,8 @@ TerrainMeshShadows::prepare(
         if (extent == 0.0f)
             return;
         extent = std::max(extent, std::clamp(static_cast<float>(gatherDistance) * 0.5f, 0.5f, 2.0f));
-        extent *= TerrainMargin;
+        // Step the size so that camera motion does not continuously rescale the grid.
+        extent = std::pow(FocusStep, std::ceil(std::log(extent * TerrainMargin) / std::log(FocusStep)));
         // Include fixed neighbors outside the gather radius: they cast onto terrain
         // and must not change the grid as the observer moves between buildings.
         Eigen::Vector3d origin = anchor ? anchor->origin : center.array().round().matrix().eval();
@@ -385,15 +478,15 @@ TerrainMeshShadows::prepare(
             // Transport only this view's moving grid; split views share the depth buffers.
             std::erase_if(movingAxes, [&](const GridAxis &entry)
             {
-                return entry.frame != frame && entry.frame != resources.previousViewFrame();
+                return entry.frame != resources.firstViewFrame() && entry.frame != resources.previousViewFrame();
             });
             auto it = std::find_if(movingAxes.begin(), movingAxes.end(), [&](const GridAxis &entry)
             {
                 return entry.observer == &view && entry.planet == planet;
             });
             if (it == movingAxes.end())
-                it = movingAxes.insert(it, GridAxis{ &view, planet, frame, Eigen::Vector3f::Zero() });
-            it->frame = frame;
+                it = movingAxes.insert(it, GridAxis{ &view, planet, 0, Eigen::Vector3f::Zero() });
+            it->frame = resources.firstViewFrame();
             it->axis -= sun * sun.dot(it->axis);
             if (it->axis.squaredNorm() < 1e-6f)
                 it->axis = sun.unitOrthogonal();
@@ -437,8 +530,8 @@ TerrainMeshShadows::prepare(
         }
         if (std::none_of(casters.begin(), casters.end(), [](const Caster &c) { return c.geometry; }))
             return;
-        if (info.terrain && viewFrustum)
-            info.terrain->requestDetail(*viewFrustum);
+        if (info.terrain)
+            info.terrain->requestDetail(viewFrustum);
         Eigen::Matrix4f projection = math::Ortho(-extent, extent, -extent, extent, -sunward, depth);
         light                      = projection;
         light.topLeftCorner<3, 3>() *= lightRotation;
@@ -446,10 +539,14 @@ TerrainMeshShadows::prepare(
         GLint oldFbo, oldReadFbo;
         glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo);
         glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFbo);
-        if (!buffer || buffer->width() != settings->width())
+        // Match Renderer::renderObject: fisheye views keep full detail.
+        const bool useLod = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom())(3, 3) == 0.0f;
+        // The right half of the mesh receiver map holds the near map.
+        const bool hasNear = useLod && 2 * size <= gl::maxTextureSize;
+        if (!buffer || buffer->height() != settings->width())
         {
             buffer = std::make_unique<FramebufferObject>(
-                settings->width(),
+                settings->width() * (hasNear ? 2 : 1),
                 settings->width(),
                 FramebufferObject::Attachment::Depth);
             meshBuffer = std::make_unique<FramebufferObject>(
@@ -480,12 +577,11 @@ TerrainMeshShadows::prepare(
             return;
 
         GLint     viewport[4], cullFace, depthFunc, frontFace;
-        GLboolean colorMask[4], depthMask;
+        GLboolean depthMask;
         glGetIntegerv(GL_VIEWPORT, viewport);
         glGetIntegerv(GL_CULL_FACE_MODE, &cullFace);
         glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
         glGetIntegerv(GL_FRONT_FACE, &frontFace);
-        glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
         glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
         const bool scissor   = glIsEnabled(GL_SCISSOR_TEST);
         const bool cull      = glIsEnabled(GL_CULL_FACE);
@@ -498,9 +594,8 @@ TerrainMeshShadows::prepare(
         glEnable(GL_DEPTH_TEST);
         glDepthFunc(GL_LESS);
         glDepthMask(GL_TRUE);
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         glDepthRange(0.0, 1.0);
-        glViewport(0, 0, buffer->width(), buffer->height());
+        glViewport(0, 0, size, size);
         const GLfloat clearDepth = 1.0f;
         glClearBufferfv(GL_DEPTH, 0, &clearDepth);
 
@@ -509,158 +604,345 @@ TerrainMeshShadows::prepare(
         glFrontFace(GL_CCW);
         depthProgram->use();
         const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
-        // Match Renderer::renderObject: fisheye views keep full detail.
-        const bool useLod = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom())(3, 3) == 0.0f;
-        Eigen::AlignedBox2f receivers;
-        for (const auto &caster : casters)
+        auto meshBasis = [&](const Caster &caster)
         {
-            if (!caster.geometry)
-                continue;
-            const auto *mesh = caster.body;
-            float meshUnitsPerPixel = -1.0f;
-            if (useLod)
-            {
-                const float unitScale = caster.meshScale();
-                const Eigen::Vector3d eyeOffset = renderer.getCameraOrientation()
-                    * (rotation.conjugate() * (caster.origin - localEye));
-                meshUnitsPerPixel = std::min(
-                    cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
-                                            static_cast<float>(-eyeOffset.z()) / unitScale,
-                                            caster.geometry->poseRadius(seconds), pixelSize),
-                    static_cast<float>(texel) / unitScale);
-            }
-            Eigen::Vector3d meshScale
+            const Eigen::Vector3d meshScale
                 = caster.geometry->isNormalized() ?
-                      mesh->getSemiAxes().cast<double>().eval() :
-                      Eigen::Vector3d::Constant(mesh->getGeometryScale()).eval();
-            Eigen::Quaterniond meshRotation
-                = mesh->getGeometryOrientationDouble() * mesh->getOrientation(now);
-            Eigen::Matrix3d basis
+                      caster.body->getSemiAxes().cast<double>().eval() :
+                      Eigen::Vector3d::Constant(caster.body->getGeometryScale()).eval();
+            const Eigen::Quaterniond meshRotation
+                = caster.body->getGeometryOrientationDouble() * caster.body->getOrientation(now);
+            const Eigen::Matrix3d basis
                 = (rotation * meshRotation.conjugate()).toRotationMatrix() * meshScale.asDiagonal();
-            Eigen::Matrix4f matrix
-                = localShadowTransform(light, center, caster.origin, basis);
-            if (caster.distance <= gatherDistance || (compactSite && caster.inSite))
+            return basis;
+        };
+        auto isLocal = [&](const Caster &caster)
+        {
+            return caster.distance <= gatherDistance || (compactSite && caster.inSite);
+        };
+
+        // Magnify the map read by meshes onto their visible part; terrain reads the full map.
+        float           focus       = 1.0f;
+        Eigen::Vector2f focusCenter = Eigen::Vector2f::Zero();
+        float           nearFocus   = 0.0f;
+        Eigen::Vector2f nearCenter  = Eigen::Vector2f::Zero();
+        bool            meshVisible = true;
+        if (useLod)
+        {
+            const Eigen::Matrix4f viewProjection
+                = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
+            const Eigen::Matrix3d toBody
+                = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
+            auto ray = [&](double x, double y)
             {
-                localMeshes.emplace_back(mesh, meshUnitsPerPixel);
-                if (const auto *bounds = caster.geometry->staticBounds())
+                const Eigen::Vector3d direction((x + viewProjection(0, 2)) / viewProjection(0, 0),
+                                                (y + viewProjection(1, 2)) / viewProjection(1, 1),
+                                                -1.0);
+                return Eigen::Vector3d(toBody * direction);
+            };
+            const std::array<Eigen::Vector3d, 4> rays{ ray(-1, -1), ray(1, -1), ray(1, 1), ray(-1, 1) };
+            const Eigen::Vector3d forward = toBody * -Eigen::Vector3d::UnitZ();
+            const Eigen::Matrix4f eyeToLight
+                = localShadowTransform(light, center, localEye, Eigen::Matrix3d::Identity());
+            std::vector<std::array<Eigen::Vector3d, 8>> boxes;
+            double farthest = 0.0;
+            for (const auto &caster : casters)
+            {
+                if (!caster.geometry || !isLocal(caster))
+                    continue;
+                const auto *bounds = caster.geometry->staticBounds();
+                const float radius = caster.geometry->poseRadius(seconds);
+                const Eigen::AlignedBox3f box
+                    = bounds ? *bounds :
+                               Eigen::AlignedBox3f(Eigen::Vector3f::Constant(-radius).eval(),
+                                                   Eigen::Vector3f::Constant(radius).eval());
+                const Eigen::Matrix3d basis = meshBasis(caster);
+                auto &corners = boxes.emplace_back();
+                for (int i = 0; i < 8; ++i)
                 {
-                    const auto box = bounds->transformed(Eigen::Affine3f(matrix));
-                    receivers.extend(box.min().head<2>());
-                    receivers.extend(box.max().head<2>());
-                }
-                else
-                {
-                    const float radius = caster.meshScale() * caster.geometry->poseRadius(seconds) / extent;
-                    receivers.extend((matrix.topRightCorner<2, 1>().array() - radius).matrix());
-                    receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
+                    const Eigen::Vector3f corner = box.corner(static_cast<Eigen::AlignedBox3f::CornerType>(i));
+                    corners[i] = caster.origin - localEye + basis * corner.cast<double>();
+                    farthest = std::max(farthest, forward.dot(corners[i]));
                 }
             }
-            Shadow_RenderContext context(&renderer, *depthProgram, matrix, GL_BACK);
-            depthProgram->MVPMatrix = matrix;
-            const auto *material    = view.getDisplayedSurface().empty() ?
-                                          nullptr :
-                                          GetBodyFeaturesManager()->getAlternateSurface(
-                                              caster.body,
-                                              view.getDisplayedSurface());
-            if (!material)
-                material = &caster.body->getSurface();
-            RenderInfo materialInfo;
-            materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
-            materialInfo.color         = material->color.linearize(gl::sRGBRendering);
-            materialInfo.specularColor = material->specularColor.linearize(gl::sRGBRendering);
-            materialInfo.specularPower = material->specularPower;
-            renderGeometryWithMaterialOverride(
-                caster.geometry,
-                materialInfo,
-                renderer.getTextureManager()->meshHandle(material->baseTexture),
-                seconds,
-                context);
+            auto visibleBounds = [&](double distance)
+            {
+                Eigen::AlignedBox2f bounds;
+                for (const auto &corners : boxes)
+                    extendVisibleBounds(bounds, corners, rays, forward, distance, eyeToLight);
+                // Points outside the full map stay lit.
+                return Eigen::AlignedBox2f(bounds.intersection(
+                    Eigen::AlignedBox2f(-Eigen::Vector2f::Ones().eval(), Eigen::Vector2f::Ones().eval())));
+            };
+            // Count texels from the anchor; the full map's center can move by fractions of a finer texel.
+            const Eigen::Array2f anchorPoint = (light * (origin - center).cast<float>().homogeneous()).head<2>();
+            auto snap = [&](const Eigen::Vector2f &point, float magnification)
+            {
+                const float step = 2.0f / (magnification * size);
+                return Eigen::Vector2f(
+                    anchorPoint + (((point.array() - anchorPoint) / step).floor() + static_cast<float>(phase)) * step);
+            };
+            // Leave the same margin, and a texel for snapping, on each side.
+            const float padding = 0.5f * size / std::max(size - 24.0f, 1.0f);
+            const auto  visible = visibleBounds(farthest);
+            meshVisible         = !visible.isEmpty();
+            if (meshVisible)
+            {
+                // Fixed magnifications and whole-texel steps keep the grid still as the camera moves.
+                // Small ratios between them keep changes in sharpness from showing.
+                const float half = padding * visible.sizes().maxCoeff();
+                while (focus * FocusStep < MaxFocus * 1.001f && focus * FocusStep * half <= 1.0f)
+                    focus *= FocusStep;
+                if (focus > 1.0f)
+                    focusCenter = snap(visible.center(), focus);
+                if (hasNear)
+                {
+                    // Find the greatest distance up to which a condition holds.
+                    auto search = [&](double low, auto &&holds)
+                    {
+                        double high = farthest;
+                        for (int i = 0; i < 16; ++i)
+                        {
+                            const double middle = std::sqrt(low * high);
+                            (holds(visibleBounds(middle)) ? low : high) = middle;
+                        }
+                        return low;
+                    };
+                    auto gain = [&](const Eigen::AlignedBox2f &bounds)
+                    {
+                        return 1.0f / (padding * bounds.sizes().maxCoeff() * focus);
+                    };
+                    // Start with the nearest meshes, then reach as far as the magnification allows.
+                    const double nearest = search(std::min(MinNearDistance, farthest),
+                                                  [](const auto &bounds) { return bounds.isEmpty(); });
+                    const double reach   = std::min(NearReach * nearest, farthest);
+                    const auto   first   = visibleBounds(reach);
+                    float        ratio   = 1.0f;
+                    while (ratio * FocusStep < MaxNearRatio * 1.001f && !first.isEmpty() && ratio * FocusStep <= gain(first))
+                        ratio *= FocusStep;
+                    if (ratio > 1.0f)
+                    {
+                        const double distance
+                            = search(reach, [&](const auto &bounds) { return ratio <= gain(bounds); });
+                        nearFocus  = focus * ratio;
+                        nearCenter = snap(visibleBounds(distance).center(), nearFocus);
+                    }
+                }
+            }
         }
-        glDisable(GL_CULL_FACE);
-
-        // Only local meshes sample the combined map. Pad their clip-space bounds for PCF.
-        Eigen::Vector2i first = Eigen::Vector2i::Zero();
-        Eigen::Vector2i last = Eigen::Vector2i::Constant(size);
-        if (!receivers.isEmpty())
+        auto magnified = [&](float magnification, const Eigen::Vector2f &middle)
         {
-            first = (((receivers.min().array() + 1.0f) * (0.5f * size)).floor() - 2).max(0).min(size - 1).cast<int>();
-            last = (((receivers.max().array() + 1.0f) * (0.5f * size)).ceil() + 2).max(1).min(size).cast<int>();
-        }
-
-        // Terrain already traces its own height field. Keep its receiver map
-        // mesh-only so independently morphed depth triangles cannot cause acne.
-        buffer->bind();
-        glClearBufferfv(GL_DEPTH, 0, &clearDepth);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, meshBuffer->id());
-        glBlitFramebuffer(
-            first.x(), first.y(), last.x(), last.y(),
-            first.x(), first.y(), last.x(), last.y(),
-            GL_DEPTH_BUFFER_BIT,
-            GL_NEAREST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, buffer->id());
-
-        const bool visiblePlanet = renderer.isVisibleBody(*planet);
-        RenderInfo terrainInfo;
-        if (&receiver == planet)
-            terrainInfo = info;
-        else if (visiblePlanet)
+            Eigen::Matrix4f magnify = Eigen::Matrix4f::Identity();
+            magnify.diagonal().head<2>().setConstant(magnification);
+            magnify.topRightCorner<2, 1>() = -magnification * middle;
+            return Eigen::Matrix4f(magnify * light);
+        };
+        meshLight = magnified(focus, focusCenter);
+        const Eigen::Matrix4f nearLight = magnified(nearFocus, nearCenter);
+        auto overlaps = [&](const Caster &caster, const Eigen::Matrix4f &target, float magnification)
         {
-            if (displayedSurface->baseTexture != util::TextureHandle::Invalid)
-                terrainInfo.baseTex
-                    = renderer.getTextureManager()->find(displayedSurface->baseTexture);
-            renderer.resolveSurfaceTextures(terrainInfo, *displayedSurface, false);
-        }
-        const float radius   = planet->getRadius();
-        const auto  axes     = planet->getSemiAxes();
-        terrainInfo.pixWidth = radius * buffer->width() / (2.0f * extent);
-        const Eigen::Vector3f terrainEye
-            = localEye.cwiseQuotient(axes.cast<double>()).cast<float>();
-        auto *terrainDraw = visiblePlanet ?
-                                TerrainRenderer::prepare(
-                                    terrain,
-                                    *renderer.getTextureManager(),
-                                    resources,
-                                    view,
-                                    *displayedSurface,
-                                    terrainInfo,
-                                    axes,
-                                    renderer.getProjectionMode()->getPixelSize(view.getZoom()),
-                                    terrainEye,
-                                    viewportSpan,
-                                    true) :
-                                nullptr;
-        if (terrainDraw)
+            const Eigen::Vector4f middle = target * (caster.origin - center).cast<float>().homogeneous();
+            return middle.head<2>().cwiseAbs().maxCoeff()
+                   <= 1.0f + magnification * caster.body->getBoundingRadius() / extent;
+        };
+        nearShadow.setZero();
+        if (nearFocus > 0.0f)
+            nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
+
+        Eigen::AlignedBox2f receivers;
+        auto drawMeshes = [&](const Eigen::Matrix4f &target, float magnification)
         {
-            terrainProgram->use();
-            Eigen::Matrix4f model = localShadowTransform(
-                light,
-                center,
-                axes.cast<double>().cwiseProduct(terrainEye.cast<double>()),
-                axes.cast<double>().asDiagonal());
-            terrainProgram->setMVPMatrices(Eigen::Matrix4f::Identity(), model);
-            Eigen::Matrix4f bodyToLight        = Eigen::Matrix4f::Identity();
-            bodyToLight.topLeftCorner<3, 3>()  = lightRotation * axes.asDiagonal();
-            bodyToLight.topRightCorner<3, 1>() = -lightRotation * center.cast<float>();
-            const auto crop = math::Ortho(
-                static_cast<float>(first.x() * texel - extent),
-                static_cast<float>(last.x() * texel - extent),
-                static_cast<float>(first.y() * texel - extent),
-                static_cast<float>(last.y() * texel - extent),
-                -sunward,
-                depth);
-            math::Frustum frustum((crop * bodyToLight).eval());
-            GLint box[4];
-            glGetIntegerv(GL_SCISSOR_BOX, box);
-            glScissor(first.x(), first.y(), last.x() - first.x(), last.y() - first.y());
-            glEnable(GL_SCISSOR_TEST);
-            terrainDraw->render(frustum, {}, *terrainProgram);
-            glDisable(GL_SCISSOR_TEST);
-            glScissor(box[0], box[1], box[2], box[3]);
+            glEnable(GL_CULL_FACE);
+            depthProgram->use();
+            for (const auto &caster : casters)
+            {
+                if (!caster.geometry)
+                    continue;
+                const auto *mesh = caster.body;
+                float meshUnitsPerPixel = -1.0f;
+                if (useLod)
+                {
+                    const float unitScale = caster.meshScale();
+                    const float finest
+                        = nearFocus > 0.0f && overlaps(caster, nearLight, nearFocus) ? nearFocus :
+                          overlaps(caster, meshLight, focus)                         ? focus :
+                                                                                       1.0f;
+                    meshUnitsPerPixel = static_cast<float>(texel) / (finest * unitScale);
+                    // The visible surface of a local mesh uses the same reduction.
+                    if (isLocal(caster))
+                    {
+                        const Eigen::Vector3d eyeOffset = renderer.getCameraOrientation()
+                            * (rotation.conjugate() * (caster.origin - localEye));
+                        meshUnitsPerPixel = std::min(
+                            meshUnitsPerPixel,
+                            cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
+                                                    static_cast<float>(-eyeOffset.z()) / unitScale,
+                                                    caster.geometry->poseRadius(seconds), pixelSize));
+                    }
+                }
+                const Eigen::Matrix4f matrix
+                    = localShadowTransform(target, center, caster.origin, meshBasis(caster));
+                if (magnification > 0.0f)
+                {
+                    if (!overlaps(caster, target, magnification))
+                        continue;
+                }
+                else if (isLocal(caster))
+                {
+                    localMeshes.emplace_back(mesh, meshUnitsPerPixel);
+                    if (const auto *bounds = caster.geometry->staticBounds())
+                    {
+                        const auto box = bounds->transformed(Eigen::Affine3f(matrix));
+                        receivers.extend(box.min().head<2>());
+                        receivers.extend(box.max().head<2>());
+                    }
+                    else
+                    {
+                        const float radius = caster.meshScale() * caster.geometry->poseRadius(seconds) / extent;
+                        receivers.extend((matrix.topRightCorner<2, 1>().array() - radius).matrix());
+                        receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
+                    }
+                }
+                Shadow_RenderContext context(&renderer, *depthProgram, matrix, GL_BACK);
+                depthProgram->MVPMatrix = matrix;
+                const auto *material    = view.getDisplayedSurface().empty() ?
+                                              nullptr :
+                                              GetBodyFeaturesManager()->getAlternateSurface(
+                                                  caster.body,
+                                                  view.getDisplayedSurface());
+                if (!material)
+                    material = &caster.body->getSurface();
+                RenderInfo materialInfo;
+                materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
+                materialInfo.color         = material->color.linearize(gl::sRGBRendering);
+                materialInfo.specularColor = material->specularColor.linearize(gl::sRGBRendering);
+                materialInfo.specularPower = material->specularPower;
+                renderGeometryWithMaterialOverride(
+                    caster.geometry,
+                    materialInfo,
+                    renderer.getTextureManager()->meshHandle(material->baseTexture),
+                    seconds,
+                    context);
+            }
+            glDisable(GL_CULL_FACE);
+        };
+        drawMeshes(light, 0.0f);
+
+        // Nothing samples the combined map unless a local mesh is in view.
+        if (meshVisible)
+        {
+            // Only local meshes sample the combined map. Pad their clip-space bounds for
+            // the filter: samples up to 9 texels away, each with a radius of 2.
+            auto receiverPixels = [&](float magnification, const Eigen::Vector2f &middle)
+            {
+                if (receivers.isEmpty())
+                    return std::pair<Eigen::Vector2i, Eigen::Vector2i>(Eigen::Vector2i::Zero(),
+                                                                       Eigen::Vector2i::Constant(size));
+                const Eigen::Array2f low  = (magnification * (receivers.min() - middle)).array();
+                const Eigen::Array2f high = (magnification * (receivers.max() - middle)).array();
+                return std::pair<Eigen::Vector2i, Eigen::Vector2i>(
+                    (((low + 1.0f) * (0.5f * size)).floor() - 11).max(0).min(size - 1).cast<int>(),
+                    (((high + 1.0f) * (0.5f * size)).ceil() + 11).max(1).min(size).cast<int>());
+            };
+
+            // Terrain already traces its own height field. Keep its receiver map
+            // mesh-only so independently morphed depth triangles cannot cause acne.
+            buffer->bind();
+            glClearBufferfv(GL_DEPTH, 0, &clearDepth);
+            if (focus > 1.0f)
+            {
+                drawMeshes(meshLight, focus);
+            }
+            else
+            {
+                const auto [first, last] = receiverPixels(focus, focusCenter);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, meshBuffer->id());
+                glBlitFramebuffer(
+                    first.x(), first.y(), last.x(), last.y(),
+                    first.x(), first.y(), last.x(), last.y(),
+                    GL_DEPTH_BUFFER_BIT,
+                    GL_NEAREST);
+            }
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, buffer->id());
+            if (nearFocus > 0.0f)
+            {
+                glViewport(size, 0, size, size);
+                drawMeshes(nearLight, nearFocus);
+            }
+
+            const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
+            RenderInfo terrainInfo;
+            if (&receiver == planet)
+                terrainInfo = info;
+            else if (visiblePlanet)
+            {
+                if (displayedSurface->baseTexture != util::TextureHandle::Invalid)
+                    terrainInfo.baseTex
+                        = renderer.getTextureManager()->find(displayedSurface->baseTexture);
+                renderer.resolveSurfaceTextures(terrainInfo, *displayedSurface, false);
+            }
+            const float radius   = planet->getRadius();
+            const auto  axes     = planet->getSemiAxes();
+            const Eigen::Vector3f terrainEye
+                = localEye.cwiseQuotient(axes.cast<double>()).cast<float>();
+            if (visiblePlanet)
+            {
+                terrainProgram->use();
+                Eigen::Matrix4f bodyToLight        = Eigen::Matrix4f::Identity();
+                bodyToLight.topLeftCorner<3, 3>()  = lightRotation * axes.asDiagonal();
+                bodyToLight.topRightCorner<3, 1>() = -lightRotation * center.cast<float>();
+                GLint box[4];
+                glGetIntegerv(GL_SCISSOR_BOX, box);
+                glEnable(GL_SCISSOR_TEST);
+                // Each map resolves different detail, so each keeps its own terrain LOD history.
+                auto drawTerrain = [&](std::unique_ptr<TerrainRenderer> &terrain,
+                                       const Eigen::Matrix4f            &target,
+                                       float                             magnification,
+                                       const Eigen::Vector2f            &middle,
+                                       int                               left)
+                {
+                    terrainInfo.pixWidth = radius * magnification * size / (2.0f * extent);
+                    auto *terrainDraw    = TerrainRenderer::prepare(
+                        terrain,
+                        *renderer.getTextureManager(),
+                        resources,
+                        view,
+                        *displayedSurface,
+                        terrainInfo,
+                        axes,
+                        pixelSize,
+                        terrainEye,
+                        viewportSpan,
+                        true);
+                    if (!terrainDraw)
+                        return;
+                    const Eigen::Matrix4f model = localShadowTransform(
+                        target,
+                        center,
+                        axes.cast<double>().cwiseProduct(terrainEye.cast<double>()),
+                        axes.cast<double>().asDiagonal());
+                    terrainProgram->setMVPMatrices(Eigen::Matrix4f::Identity(), model);
+                    const auto [first, last] = receiverPixels(magnification, middle);
+                    const Eigen::Array2f low
+                        = extent * (middle.array() + (first.cast<float>().array() * 2.0f / size - 1.0f) / magnification);
+                    const Eigen::Array2f high
+                        = extent * (middle.array() + (last.cast<float>().array() * 2.0f / size - 1.0f) / magnification);
+                    const auto crop = math::Ortho(low.x(), high.x(), low.y(), high.y(), -sunward, depth);
+                    math::Frustum frustum((crop * bodyToLight).eval());
+                    glViewport(left, 0, size, size);
+                    glScissor(left + first.x(), first.y(), last.x() - first.x(), last.y() - first.y());
+                    terrainDraw->render(frustum, {}, *terrainProgram);
+                };
+                drawTerrain(wideTerrain, meshLight, focus, focusCenter, 0);
+                if (nearFocus > 0.0f)
+                    drawTerrain(nearTerrain, nearLight, nearFocus, nearCenter, size);
+                glDisable(GL_SCISSOR_TEST);
+                glScissor(box[0], box[1], box[2], box[3]);
+            }
         }
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldFbo);
         glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFbo);
         glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
         glDepthMask(depthMask);
         glDepthFunc(depthFunc);
         glDepthRange(range[0], range[1]);
@@ -681,7 +963,7 @@ TerrainMeshShadows::prepare(
                                     [&](const auto &entry) { return entry.first == &receiver; });
     if (drawn != localMeshes.end())
         info.meshUnitsPerPixel = drawn->second;
-    else if (receiverDistance > gatherDistance)
+    else if (&receiver != planet)
         return;
 
     Eigen::Vector3d origin;
@@ -701,8 +983,9 @@ TerrainMeshShadows::prepare(
                  * scale.cast<double>().asDiagonal();
     }
     info.localShadowMap = &receiver == planet ? meshBuffer->depthTexture() : buffer->depthTexture();
-    info.localShadowSize   = buffer->width();
+    info.localShadowSize   = buffer->height();
+    info.localShadowNear   = nearShadow;
     info.localShadowDepthPerKm = 0.5f * light.row(2).head<3>().norm();
-    info.localShadowMatrix = localShadowTransform(light, center, origin, basis);
+    info.localShadowMatrix = localShadowTransform(&receiver == planet ? light : meshLight, center, origin, basis);
 }
 } // namespace celestia::engine

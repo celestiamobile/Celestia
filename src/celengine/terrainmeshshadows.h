@@ -28,13 +28,6 @@ namespace celestia::engine
 class ResourceSystem;
 class TerrainRenderer;
 
-// Subtract planet-sized translations before narrowing to GPU precision.
-Eigen::Matrix4f localShadowTransform(
-    const Eigen::Matrix4f &light,
-    const Eigen::Vector3d &center,
-    const Eigen::Vector3d &origin,
-    const Eigen::Matrix3d &basis);
-
 Eigen::Vector3d terrainMeshPosition(
     const Eigen::Vector3d &direction,
     const Eigen::Vector3d &axes,
@@ -55,7 +48,7 @@ public:
         const Eigen::Quaternionf &orientation,
         const Eigen::Vector3f    &scale,
         int                       viewportSpan,
-        const math::Frustum      *viewFrustum = nullptr);
+        const math::Frustum      &viewFrustum);
 
 private:
     struct GridAxis
@@ -75,15 +68,18 @@ private:
     std::uint64_t                      frame{};
     int                                mapSize{};
     double                             time{};
-    double                             gatherDistance{};
     Eigen::Vector3d                    eye{ Eigen::Vector3d::Zero() };
     Eigen::Vector3f                    sunDirection{ Eigen::Vector3f::Zero() };
     Eigen::Vector3d                    center{ Eigen::Vector3d::Zero() };
     Eigen::Matrix4f                    light{ Eigen::Matrix4f::Identity() };
+    Eigen::Matrix4f                    meshLight{ Eigen::Matrix4f::Identity() };
+    // Center and magnification of the near map in the wide mesh map's texture coordinates.
+    Eigen::Vector3f                    nearShadow{ Eigen::Vector3f::Zero() };
     Eigen::Quaterniond                 rotation{ Eigen::Quaterniond::Identity() };
     std::unique_ptr<FramebufferObject> buffer;
     std::unique_ptr<FramebufferObject> meshBuffer;
-    std::unique_ptr<TerrainRenderer>   terrain;
+    std::unique_ptr<TerrainRenderer>   wideTerrain;
+    std::unique_ptr<TerrainRenderer>   nearTerrain;
     bool                               ready{ false };
 };
 } // namespace celestia::engine

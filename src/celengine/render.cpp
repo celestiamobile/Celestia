@@ -2892,7 +2892,7 @@ Renderer::renderObject(const Vector3f& pos,
             obj.orientation,
             scaleFactors,
             std::max(viewportWidth, viewportHeight),
-            &viewFrustum);
+            viewFrustum);
     }
 
     // Get cloud layer parameters

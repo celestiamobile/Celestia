@@ -300,11 +300,21 @@ within twice the nearest eligible mesh's observer distance (minimum 500 m,
 maximum 64 km). More distant casters can still project into that volume
 without lowering its resolution. Fragments outside it remain lit by this map;
 distant terrain casters are not guaranteed. Hidden bodies do not cast.
+Children without a mesh neither cast nor receive these shadows.
+In perspective views, the map read by meshes is magnified up to 16 times onto
+the visible parts of nearby meshes. The gain is largest for close or downward
+views and small when meshes stretch toward the horizon. A second map beside it
+adds up to 8 times more detail to the closest visible meshes, fading into the
+first at its border. It doubles the width of the mesh receiver texture and is
+omitted when that exceeds the texture size limit. Terrain receivers keep the
+full map.
 Depth and visible terrain use the same height sampling but independent LOD
 histories. glTF alpha masks and single-sided sheets use the existing mesh
 depth path; alpha-blended glTF primitives do not cast opaque shadows.
 Visible camera height requests take precedence over shadow-frustum requests.
-Meshes beyond the local gathering distance retain conventional self-shadows.
+Fixed meshes in a compact site share the map even beyond the local gathering
+distance. Other meshes beyond it retain conventional self-shadows.
+Fisheye views use the shared map at full mesh detail, without magnification.
 When mesh LOD is enabled, each local mesh uses one reduction for both its shadow
 and its visible surface, with an error within one screen pixel and one shadow texel.
 Meshes do not replace the terrain below them or change collision/picking.

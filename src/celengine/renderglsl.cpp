@@ -619,7 +619,8 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
             ri.localShadowSize,
             &ri.localShadowMatrix,
             ri.localShadowDepthPerKm,
-            true);
+            true,
+            ri.localShadowNear);
     }
 
     rc.setPointScale(ri.pointScale);
