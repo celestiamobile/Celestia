@@ -1,6 +1,10 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <filesystem>
+#include <random>
+#include <string>
+#include <system_error>
 #include <thread>
 
 #include <doctest.h>
@@ -12,6 +16,9 @@
 #include <celengine/render.h>
 #include <celengine/renderglsl.h>
 #include <celengine/renderinfo.h>
+#include <celengine/virtualtex.h>
+#include <celimage/image.h>
+#include <celimage/imageformats.h>
 #include <celmodel/model.h>
 #include <celrender/gl/buffer.h>
 
@@ -109,6 +116,72 @@ TEST_CASE("Index uploads do not require or modify a vertex array")
     CHECK(glGetError() == GL_NO_ERROR);
     original->unbind();
     glDeleteVertexArrays(1, &vao);
+}
+
+struct TemporaryDirectory
+{
+    std::filesystem::path path = std::filesystem::temp_directory_path() /
+        ("celestia-virtual-texture-" + std::to_string(std::random_device{}()));
+
+    TemporaryDirectory() { REQUIRE(std::filesystem::create_directory(path)); }
+    ~TemporaryDirectory()
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+TEST_CASE("Refined virtual texture tiles are mipmapped")
+{
+    const TemporaryDirectory directory;
+    const auto& root = directory.path;
+    Context context;
+    REQUIRE(celestia::gl::init());
+    constexpr int size = 16;
+    Image stripes(PixelFormat::RGB, size, size);
+    for (int y = 0; y < size; ++y)
+        for (int x = 0; x < size; ++x)
+            for (int c = 0; c < 3; ++c)
+                stripes.getPixelRow(y)[x * 3 + c] = x % 2 == 0 ? std::byte{ 0 } : std::byte{ 255 };
+    for (auto level : { "level0", "level1" })
+    {
+        std::filesystem::create_directory(root / level);
+        REQUIRE(SavePNGImage(root / level / "tx_0_0.png", stripes, false));
+    }
+
+    ResourceSystem resources(1);
+    VirtualTexture texture(root, 0, size, "tx_", "png", Texture::LinearColorspace);
+    texture.attachToResourceSystem(resources);
+    for (int lod : { 0, 1 })
+    {
+        CAPTURE(lod);
+        texture.getTile(lod, 0, 0);
+        TextureTile tile(0);
+        for (int i = 0; i < 1000 && (tile.texID == 0 || tile.du != 1.0f); ++i)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            resources.drainCaches();
+            tile = texture.getTile(lod, 0, 0);
+        }
+        REQUIRE(tile.texID != 0);
+        REQUIRE(tile.du == 1.0f);
+        glBindTexture(GL_TEXTURE_2D, tile.texID);
+        GLint filter;
+        glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, &filter);
+        CHECK(filter == GL_LINEAR_MIPMAP_LINEAR);
+
+        GLuint framebuffer;
+        glGenFramebuffers(1, &framebuffer);
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile.texID, 4);
+        CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+        std::array<GLubyte, 4> pixel{};
+        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        CHECK(pixel[0] > 120);
+        CHECK(pixel[0] < 136);
+        glDeleteFramebuffers(1, &framebuffer);
+    }
+    CHECK(glGetError() == GL_NO_ERROR);
 }
 
 TEST_CASE("glTF GPU material and shadow passes")
