@@ -246,13 +246,28 @@ struct TerrainPoint
     float weight;
 };
 
+// Sine and cosine of a fraction of a turn. Built-in precision varies by GPU
+// and can displace planet-scale terrain by over 100 meters. The quadrant split
+// is exact, so the poles and the longitude seam are too.
+vec2 turnSinCos(float turn)
+{
+    float quadrant = round(turn * 4.0);
+    float x = (turn * 4.0 - quadrant) * (0.5 * terrainPi);
+    float x2 = x * x;
+    float s = x + x * x2 * (-1.6666654611e-1 + x2 * (8.3321608736e-3 - x2 * 1.9515295891e-4));
+    float c = 1.0 + x2 * (-0.5 + x2 * (4.166664568298827e-2 + x2 * (-1.388731625493765e-3 + x2 * 2.443315711809948e-5)));
+    int i = int(quadrant) & 3;
+    vec2 v = (i & 1) == 0 ? vec2(s, c) : vec2(c, -s);
+    return i < 2 ? v : -v;
+}
+
 TerrainPoint terrainPoint(vec2 uv)
 {
-    float lon = (2.0 * terrainPi) * fract(uv.x);
-    float lat = terrainPi * (0.5 - uv.y);
-    float c = (uv.y == 0.0 || uv.y == 1.0) ? 0.0 : cos(lat);
-    vec3 in_Normal = vec3(c * cos(lon), sin(lat), -c * sin(lon));
-    vec3 in_Tangent = vec3(-sin(lon), 0.0, -cos(lon));
+    vec2 lon = turnSinCos(uv.x);
+    vec2 lat = turnSinCos(0.25 - 0.5 * uv.y);
+    float c = lat.y;
+    vec3 in_Normal = vec3(c * lon.y, lat.x, -c * lon.x);
+    vec3 in_Tangent = vec3(-lon.x, 0.0, -lon.y);
     vec2 texel = 1.0 / vec2(textureSize(heightMap, 0));
     float h = elevation(uv, texel, vec2(0.0), false);
     float axisLength = length(terrainAxes * in_Normal);
