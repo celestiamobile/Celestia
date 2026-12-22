@@ -48,6 +48,7 @@ struct Surface
     celestia::util::TextureHandle specularTexture{ celestia::util::TextureHandle::Invalid };// specular mask
     celestia::util::TextureHandle overlayTexture{ celestia::util::TextureHandle::Invalid }; // overlay texture, applied last
     celestia::util::TextureHandle heightTexture{ celestia::util::TextureHandle::Invalid };
+    bool regionalMaterials{ false };
     float heightMinElevation{ 0.0f }; // km at black, relative to the reference ellipsoid
     float heightMaxElevation{ 0.0f }; // km at white
     celestia::util::TextureHandle groundAlbedoTexture{ celestia::util::TextureHandle::Invalid };

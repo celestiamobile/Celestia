@@ -46,6 +46,7 @@ formatComponents(PixelFormat fmt)
         return 3;
     case PixelFormat::LumAlpha:
     case PixelFormat::sLumAlpha:
+    case PixelFormat::RG8:
         return 2;
     case PixelFormat::Alpha:
     case PixelFormat::Luminance:

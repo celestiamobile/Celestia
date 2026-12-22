@@ -577,10 +577,12 @@ usesAtmosphericLighting(const ShaderProperties& props)
 }
 
 
+constexpr auto GroundMaps = TexUsage::GroundAlbedoTexture | TexUsage::RegionAlbedo;
+
 bool
 usesIndirectLight(const ShaderProperties& props)
 {
-    return props.multipleScattering || util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+    return props.multipleScattering || util::is_set(props.texUsage, GroundMaps);
 }
 
 
@@ -588,7 +590,7 @@ bool
 needsNormalizedPosition(const ShaderProperties& props)
 {
     return props.isViewDependent() || props.hasScattering() || props.hasEclipseShadows() ||
-           util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+           util::is_set(props.texUsage, GroundMaps | TexUsage::RegionNormal);
 }
 
 
@@ -677,7 +679,7 @@ AddDirectionalLightContrib(unsigned int i, const ShaderProperties& props)
 {
     std::string source;
 
-    const bool groundBounce = util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture);
+    const bool groundBounce = util::is_set(props.texUsage, GroundMaps);
     const bool reflected = i == 1 && usesPlanetshine(props);
     const bool atmospheric = (i == 0 && usesAtmosphericLighting(props)) || reflected;
     const bool indirect = usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting;
@@ -732,8 +734,19 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         {
             // Project isotropic sky and Lambertian ground onto the slope before local self-shadowing.
             source += "vec3 groundLight = skyLight + max(solarMu, 0.0) * " + SurfaceLight(i, "diffuse", props) + ";\n";
-            source += "vec4 groundAlbedo = texture(groundAlbedoTex, groundTexCoord.xy);\n"
-                      "float groundView = 0.5 * (1.0 - clamp(dot(N, nposition), -1.0, 1.0)) * groundTexCoord.z;\n"
+            if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
+                source += "vec4 groundAlbedo = texture(groundAlbedoTex, groundTexCoord.xy) * groundTexCoord.z;\n";
+            else
+                source += "vec4 groundAlbedo = vec4(0.0);\n";
+            if (util::is_set(props.texUsage, TexUsage::RegionAlbedo))
+                source += "if (regionLoaded.z > 0.0 && regionLoaded.y == 0.0) {\n"
+                          "    vec4 bounce = texture(regionTex2, regionUV2);\n"
+                          "    groundAlbedo = bounce + (1.0 - bounce.a) * groundAlbedo;\n"
+                          "}\n";
+            if (util::is_set(props.texUsage, TexUsage::RegionNormal))
+                source += "groundAlbedo *= slopeWeight;\n";
+            source += util::is_set(props.texUsage, TexUsage::RegionNormal) ? "vec3 ground = slope;\n" : "vec3 ground = N;\n";
+            source += "float groundView = 0.5 * (1.0 - clamp(dot(ground, nposition), -1.0, 1.0));\n"
                       "skyLight += groundView * (groundLight * groundAlbedo.rgb - skyLight * groundAlbedo.a);\n";
         }
     }
@@ -745,6 +758,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         source += "}\n";
     }
 
+    std::string lunarFacing;
     if (props.lightModel == LightingModel::ParticleDiffuseModel)
     {
         // The ParticleDiffuse model doesn't use a surface normal; vertices
@@ -766,6 +780,14 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
     else
     {
         source += "NL = max(0.0, dot(N, " + LightProperty(i, "direction") + "));\n";
+        if (util::is_set(props.texUsage, TexUsage::RegionNormal) && !props.usesTangentSpaceLighting())
+        {
+            auto facing = "mix(1.0, clamp(dot(nposition, " + LightProperty(i, "direction") + ") * 8.0, 0.0, 1.0), authored)";
+            if (util::is_set(props.lightModel, LightingModel::LunarLambertModel))
+                lunarFacing = " * " + facing;
+            else
+                source += "NL *= " + facing + ";\n";
+        }
     }
 
     if (props.usesTangentSpaceLighting())
@@ -778,7 +800,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
         {
             source += "cosPhaseAngle = dot(eyeDir, " + LightProperty(i, "direction") + ");\n";
             source += LunarLambert();
-            source += AssignDiffuse(i, props) + " mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight);\n";
+            source += AssignDiffuse(i, props) + " mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight)" + lunarFacing + ";\n";
         }
         else
         {
@@ -815,7 +837,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
     {
         source += "cosPhaseAngle = dot(eyeDir, " + LightProperty(i, "direction") + ");\n";
         source += LunarLambert();
-        source += AssignDiffuse(i, props) + " mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight);\n";
+        source += AssignDiffuse(i, props) + " mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight)" + lunarFacing + ";\n";
     }
     else if (props.usesShadows() || props.lightModel == LightingModel::GltfModel)
     {
@@ -833,7 +855,7 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
     }
 
     if (util::is_set(props.texUsage, TexUsage::NightTexture) && !props.usesTangentSpaceLighting())
-        source += "totalLight += NL * " + LightProperty(i, "brightness") + ";\n";
+        source += "totalLight += NL" + lunarFacing + " * " + LightProperty(i, "brightness") + ";\n";
 
     return source;
 }
@@ -1701,6 +1723,27 @@ TextureCoordDeclarations(const ShaderProperties& props, ShaderInOut inOut)
 
     auto declare = inOut == Shader_In ? DeclareInput : DeclareOutput;
 
+    // Nonzero where a map has a page.
+    if (util::is_set(props.texUsage, TexUsage::RegionSurface | TexUsage::RegionNormal | TexUsage::RegionAlbedo))
+        source += "uniform highp vec3 regionLoaded;\n";
+    if (props.regionalSlopes)
+    {
+        source += declare("slopeCoverage", Shader_Float);
+        if (inOut == Shader_Out)
+            source += celestia::engine::RegionCoverage;
+    }
+    if (inOut == Shader_In && util::is_set(props.texUsage, TexUsage::RegionSurface) &&
+        !util::is_set(props.texUsage, TexUsage::DiffuseTexture))
+        source += DeclareUniform("uncoveredColor", Shader_Vector3);
+    for (unsigned i = 0; i < RegionMaps.size(); ++i)
+    {
+        if (!util::is_set(props.texUsage, RegionMaps[i]))
+            continue;
+        source += declare(fmt::format("regionUV{}", i), Shader_Vector2);
+        source += inOut == Shader_In ? DeclareUniform(fmt::format("regionTex{}", i), Shader_Sampler2D)
+                                     : DeclareUniform(fmt::format("regionTransform{}", i), Shader_Vector4);
+    }
+
     if (props.hasTextureCoordTransform())
     {
         // Texture coordinate transforms may be different per texture, so
@@ -2048,7 +2091,12 @@ R"glsl(
         if (props.hasSelfShadows())
             source += "    clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
         if (props.derivesTerrainNormals())
+        {
+            // Authored normals replace the slope, except for shadow-map bias.
+            if (util::is_set(props.texUsage, TexUsage::RegionNormal) && !props.hasShadowMap())
+                source += "if (regionLoaded.y == 0.0)\n";
             source += celestia::engine::TerrainNormal;
+        }
         source += celestia::engine::TerrainVertex;
     }
 
@@ -2059,6 +2107,11 @@ R"glsl(
     if (terrain)
     {
         source += celestia::engine::TerrainInputs;
+        if (props.regionalSlopes)
+            source += celestia::engine::RegionSlopeWeight;
+        for (unsigned i = 0; i < RegionMaps.size(); ++i)
+            if (util::is_set(props.texUsage, RegionMaps[i]))
+                source += fmt::format("regionUV{0} = regionTransform{0}.xy + uv * regionTransform{0}.zw;\n", i);
         if (props.hasSelfShadows())
             source += R"glsl(
     // Only odd vertices can move relative to the parent triangle.
@@ -2391,6 +2444,24 @@ buildFragmentShader(const ShaderProperties& props)
     else if (needsNormalizedPosition(props))
         source += "vec3 nposition = normalize(position);\n";
 
+    if (util::is_set(props.texUsage, TexUsage::RegionNormal))
+    {
+        // Like body maps, only slopes derived from elevations receive ground bounce.
+        source += celestia::engine::RegionNormal;
+        if (props.regionalSlopes)
+            source += "float derived = slopeCoverage;\n";
+        if (!props.usesTangentSpaceLighting())
+        {
+            source += "vec3 slope = N;\n";
+            source += celestia::engine::RegionNormalBlend;
+            source += "float slopeWeight = 1.0 - authored;\n";
+        }
+        else if (props.derivesTerrainNormals())
+        {
+            source += "vec3 slope = N;\nN = nposition;\nfloat slopeWeight = derived;\n";
+        }
+    }
+
     if (props.lightModel != LightingModel::UnlitModel)
         source += "vec4 diff = vec4(ambientColor, opacity);\n";
     else if (!util::is_set(props.texUsage, TexUsage::VertexColors))
@@ -2480,29 +2551,29 @@ buildFragmentShader(const ShaderProperties& props)
     }
     else if (props.usesTangentSpaceLighting())
     {
-        // Get the normal in tangent space. Ordinarily it comes from the normal texture, but if one
-        // isn't provided, we'll simulate a smooth surface by using a constant (in tangent space)
-        // normal of [ 0 0 1 ]
-        if (util::is_set(props.texUsage, TexUsage::NormalTexture))
+        const bool regionNormal = util::is_set(props.texUsage, TexUsage::RegionNormal);
+        if (regionNormal)
+            source += "vec3 n = regional;\nif (authored == 0.0) {\n";
+        else
+            source += "vec3 n;\n";
+        if (util::is_set(props.texUsage, TexUsage::CompressedNormalTexture))
         {
-            if (util::is_set(props.texUsage, TexUsage::CompressedNormalTexture))
-            {
-                source += "vec3 n;\n";
-                source += "n.xy = texture(normTex, " + normTexCoord + ".st).ag * 2.0 - vec2(1.0);\n";
-                source += "n.z = sqrt(1.0 - n.x * n.x - n.y * n.y);\n";
-            }
-            else
-            {
-                // TODO: normalizing the filtered normal texture value noticeably improves the appearance; add
-                // an option for this.
-                //source += "vec3 n = normalize(texture(normTex, " + normTexCoord + ".st).xyz * 2.0 - vec3(1.0));\n";
-                source += "vec3 n = texture(normTex, " + normTexCoord + ".st).xyz * 2.0 - vec3(1.0);\n";
-            }
+            source += "n.xy = texture(normTex, " + normTexCoord + ".st).ag * 2.0 - vec2(1.0);\n";
+            source += regionNormal
+                ? "n.z = sqrt(max(0.0, 1.0 - n.x * n.x - n.y * n.y));\n"
+                : "n.z = sqrt(1.0 - n.x * n.x - n.y * n.y);\n";
         }
         else
         {
-            source += "vec3 n = vec3(0.0, 0.0, 1.0);\n";
+            source += "n = texture(normTex, " + normTexCoord + ".st).xyz * 2.0 - vec3(1.0);\n";
         }
+
+        // Match body maps outside the regions. Slopes derived from elevations are lit without a body map's terminator fade.
+        if (props.regionalSlopes)
+            source += "n = n * (1.0 - derived) + "
+                      "derived * vec3(dot(T, slope), dot(-bitangent, slope), dot(N, slope));\n";
+        if (regionNormal)
+            source += "}\n";
 
         source += "float l;\n";
 
@@ -2523,16 +2594,19 @@ buildFragmentShader(const ShaderProperties& props)
         {
             // Bump mapping with self shadowing
             source += "NL = dot(" + LightDir_tan(i) + ", n);\n";
+            std::string facing = "clamp(" + LightDir_tan(i) + ".z * 8.0, 0.0, 1.0)";
+            if (props.regionalSlopes)
+                facing = "mix(" + facing + ", 1.0, derived)";
             if (util::is_set(props.lightModel, LightingModel::LunarLambertModel))
             {
                 source += "NL = max(0.0, NL);\n";
                 source += "cosPhaseAngle = dot(eyeDir_tan, " + LightDir_tan(i) + ");\n";
                 source += LunarLambert();
-                source += "l = mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight) * clamp(" + LightDir_tan(i) + ".z * 8.0, 0.0, 1.0);\n";
+                source += "l = mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), lunarWeight) * " + facing + ";\n";
             }
             else
             {
-                source += "l = max(0.0, dot(" + LightDir_tan(i) + ", n)) * clamp(" + LightDir_tan(i) + ".z * 8.0, 0.0, 1.0);\n";
+                source += "l = max(0.0, dot(" + LightDir_tan(i) + ", n)) * " + facing + ";\n";
             }
             if (props.effects == LightingEffects::CloudLighting)
                 source += "l = max(l, " + IndexedParameter("cloudTwilight", i) + ");\n";
@@ -2599,6 +2673,7 @@ buildFragmentShader(const ShaderProperties& props)
         source += "diff.rgb += skyLight;\n";
     }
 
+    const bool regionSurface = util::is_set(props.texUsage, TexUsage::RegionSurface);
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
     {
         if (props.usePointSize())
@@ -2608,7 +2683,7 @@ buildFragmentShader(const ShaderProperties& props)
     }
     else
     {
-        source += "color = vec4(1.0);\n";
+        source += regionSurface ? "color = vec4(uncoveredColor, 1.0);\n" : "color = vec4(1.0);\n";
     }
 
 #if POINT_FADE
@@ -2618,10 +2693,15 @@ buildFragmentShader(const ShaderProperties& props)
     }
 #endif
 
+    if (regionSurface)
+        source += "if (regionLoaded.x > 0.0) color.rgb = texture(regionTex0, regionUV0).rgb;\n";
+
     // Mix in the overlay color with the base color
     if (util::is_set(props.texUsage, TexUsage::OverlayTexture))
     {
         source += "vec4 overlayColor = texture(overlayTex, " + overlayTexCoord + ".st);\n";
+        if (regionSurface && !util::is_set(props.texUsage, TexUsage::DiffuseTexture))
+            source += "overlayColor.rgb *= uncoveredColor;\n";
         source += "color.rgb = mix(color.rgb, overlayColor.rgb, overlayColor.a);\n";
     }
 
@@ -3612,6 +3692,12 @@ ShaderProperties::usesTangentSpaceLighting() const
     return util::is_set(texUsage, TexUsage::NormalTexture);
 }
 
+bool
+ShaderProperties::derivesTerrainNormals() const
+{
+    return nLights > 0 && (!usesTangentSpaceLighting() || regionalSlopes);
+}
+
 bool ShaderProperties::usePointSize() const
 {
     return util::is_set(texUsage, TexUsage::PointSprite | TexUsage::StaticPointSize);
@@ -3631,6 +3717,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
+    boost::hash_combine(seed, props.regionalSlopes);
     return seed;
 }
 
@@ -4060,6 +4147,19 @@ CelestiaGLProgram::initSamplers()
         terrainEye = vec3Param("terrainEye");
         samplerParam("heightDetail") = 9;
         samplerParam("heightFallback") = 11; // unit 10 is the multiple-scattering LUT
+        for (unsigned i = 0; i < RegionMaps.size(); ++i)
+        {
+            if (!util::is_set(props.texUsage, RegionMaps[i]))
+                continue;
+            samplerParam(fmt::format("regionTex{}", i).c_str()) = RegionMapUnits[i];
+            regionTransforms[i] = vec4Param(fmt::format("regionTransform{}", i).c_str());
+        }
+        regionLoaded = vec3Param("regionLoaded");
+        if (props.regionalSlopes)
+            regionalBaseLocation = glGetUniformLocation(program.getID(), "regionalBase[0]");
+        uncoveredColor = vec3Param("uncoveredColor");
+        wideHeights = intParam("wideHeights");
+        heightLevels = floatParam("heightLevels");
         heightTile = vec4Param("heightTile");
         heightWindowFade = floatParam("heightWindowFade");
         heightPages = intParam("heightPages");

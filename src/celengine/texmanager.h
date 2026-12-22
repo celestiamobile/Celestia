@@ -51,14 +51,16 @@ enum class TextureFlags : unsigned int
 ENUM_CLASS_BITWISE_OPS(TextureFlags)
 
 using EncodedImage = std::shared_ptr<const std::vector<unsigned char>>;
+struct SurfaceRegion;
 
 struct TextureInfo
 {
     std::filesystem::path path;
     TextureFlags flags;
-    float bumpHeight;
+    float bumpHeight{ 0.0f };
     EncodedImage encoded;
     GltfTextureOptions gltf;
+    std::shared_ptr<const SurfaceRegion> regions;
 };
 
 class TexturePaths : private util::NoCopy
@@ -72,6 +74,7 @@ public:
                                   TextureFlags flags = TextureFlags::None,
                                   float bumpHeight = 0.0f);
     bool getInfo(util::TextureHandle, TextureResolution, TextureInfo&) const;
+    util::TextureHandle registerRegions(std::shared_ptr<const SurfaceRegion>, util::TextureHandle base);
     util::TextureHandle meshHandle(util::TextureHandle) const;
     util::TextureHandle getModelTexture(const std::filesystem::path&, TextureFlags, GltfTextureOptions, EncodedImage&);
     bool samePath(util::TextureHandle, TextureResolution, TextureResolution) const;
@@ -115,6 +118,7 @@ private:
     std::unordered_map<PathSetIndex, GltfTextureOptions> m_gltfOptions;
     std::unordered_map<std::filesystem::path, std::weak_ptr<const std::vector<unsigned char>>, util::PathHasher> m_encoded;
     mutable std::vector<Info> m_info;
+    std::unordered_map<util::TextureHandle, std::shared_ptr<const SurfaceRegion>> m_regions;
 
     std::unordered_map<std::filesystem::path, DirectoryPaths, util::PathHasher> m_dirPaths;
     mutable std::unordered_map<Info, util::TextureHandle, InfoHash, InfoEqual> m_handles;

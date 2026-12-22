@@ -14,6 +14,7 @@
 #include <celutil/logger.h>
 #include "glsupport.h"
 #include "shadermanager.h"
+#include "surfaceregions.h"
 #include "terrain.h"
 
 namespace celestia::engine
@@ -31,34 +32,26 @@ bool canBlend(const TerrainWindow& a, const TerrainWindow& b)
 }
 }
 
-TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt) :
+TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt, std::shared_ptr<const SurfaceRegions> sources) :
     texture(std::move(vt)),
+    regions(std::move(sources)),
+    separate(regions ? regions->separatePages() : std::nullopt),
+    wide(regions && regions->wide() && !separate),
     coverage(texture->nResolutionLevels),
     size(texture->getWidth() / texture->getUTileCount(0))
 {
+    if (regions)
+    {
+        coverage = regions->coverage;
+        coverage.resize(texture->nResolutionLevels);
+        return;
+    }
     // A whole survey that fits the atlas needs no moving boundary. Unwrap
     // longitude around the occupied interval so a survey can cross the seam.
     auto visit = [&](auto& self, const VirtualTexture::TileQuadtreeNode& node, int depth, int x, int y, bool parent) -> void
     {
         if (node.tile && depth > static_cast<int>(texture->baseSplit))
-        {
-            auto& bounds = coverage[depth];
-            if (bounds.bottom < 0)
-                bounds = {x, x, y, y, 1};
-            else if (bounds.fits())
-            {
-                ++bounds.count;
-                int cols = 2 << depth;
-                int dx = (x - bounds.left + cols) % cols;
-                if (cols > 4 && dx > cols / 2)
-                    bounds.left -= cols - dx;
-                else
-                    bounds.right = std::max(bounds.right, bounds.left + dx);
-                bounds.top = std::min(bounds.top, y);
-                bounds.bottom = std::max(bounds.bottom, y);
-            }
-            bounds.missingParent |= !parent;
-        }
+            coverage[depth].add(x, y, 2 << depth, parent);
         for (int i = 0; i < 4; ++i)
             if (node.children[i])
                 self(self, *node.children[i], depth + 1, x * 2 + i % 2, y * 2 + i / 2, node.tile != nullptr);
@@ -77,12 +70,31 @@ TerrainTiles::TerrainTiles(std::unique_ptr<VirtualTexture> vt) :
         if (parent.fits() && !bounds.missingParent)
         {
             int steps = std::countr_zero(static_cast<unsigned>(size / TerrainLOD::Grid));
-            fallback.window = surveyWindow(depth - 1, depth - 1 + steps);
+            fallback.window = TileCoverage::window(coverage, depth - 1, depth - 1 + steps);
             fallbackColumns = std::bit_ceil(static_cast<unsigned>(parent.right - parent.left + 1));
             fallbackRows = std::bit_ceil(static_cast<unsigned>(parent.bottom - parent.top + 1));
         }
         break;
     }
+}
+
+bool
+TerrainTiles::hasPage(int depth, int x, int y, bool inherit) const
+{
+    return regions ? regions->hasPage(depth, x, y, inherit) : texture->findTile(depth, x, y) != nullptr;
+}
+
+const TerrainWindow&
+TerrainTiles::parentFor(const TerrainWindow& view)
+{
+    // The catalog is immutable. Sub-tile movement and uploads do not change the parent.
+    const std::array key{view.level, view.x, view.y, int(view.anchored)};
+    if (regions && key != parentKey)
+    {
+        cachedParent = regions->fixedParent(view);
+        parentKey = key;
+    }
+    return cachedParent;
 }
 
 TerrainTiles::~TerrainTiles()
@@ -107,7 +119,7 @@ TerrainTiles::discardAtlas(Atlas& atlas)
 }
 
 std::unique_ptr<Image>
-TerrainTiles::loadBase() const
+TerrainTiles::loadBase()
 {
     const int width = texture->getWidth();
     if (width > 4096 || size > 1024)
@@ -115,23 +127,48 @@ TerrainTiles::loadBase() const
         util::GetLogger()->error("Virtual HeightMap requires level0 width <= 4096 and tiles <= 1024.\n");
         return nullptr;
     }
-    auto image = std::make_unique<Image>(PixelFormat::Luminance, width, width / 2);
+    const bool wideBase = regions && regions->wide();
+    auto image = std::make_unique<Image>(wideBase ? PixelFormat::LumAlpha : PixelFormat::Luminance, width, width / 2);
+    const int bytes = size * image->getComponents();
+    SurfaceRegions::DecodeCache cache;
+    const int columns = texture->getUTileCount(0);
+    if (regionalHeights())
+        baseCoverage.assign((columns * columns / 2 + 31) / 32, 0);
     for (int v = 0; v < texture->getVTileCount(0); ++v)
     {
         for (int u = 0; u < texture->getUTileCount(0); ++u)
         {
-            auto path = texture->tileFile(0, u, v);
-            auto tile = loadHeightImage(path);
+            bool regional = false;
+            auto tile = regions ? regions->composePage(texture->baseSplit, u, v, false, &cache, &regional)
+                                : loadHeightImage(texture->tileFile(0, u, v));
+            const int cell = v * columns + u;
+            if (regional)
+                baseCoverage[cell / 32] |= 1u << (cell % 32);
             if (!tile || tile->getWidth() != size || tile->getHeight() != size)
             {
-                util::GetLogger()->error("Missing or invalid virtual HeightMap base tile {}\n", path);
+                util::GetLogger()->error("Missing or invalid virtual HeightMap base tile {}\n", texture->tileFile(0, u, v));
                 return nullptr;
             }
             for (int y = 0; y < size; ++y)
-                std::copy_n(tile->getPixelRow(y), size, image->getPixelRow(v * size + y) + u * size);
+                std::copy_n(tile->getPixelRow(y), bytes, image->getPixelRow(v * size + y) + u * bytes);
         }
     }
-    return image;
+    if (!wideBase)
+        return image;
+    // A base without its own relief usually holds a single value that fits in one byte.
+    auto narrow = std::make_unique<Image>(PixelFormat::Luminance, width, width / 2);
+    for (int y = 0; y < width / 2; ++y)
+    {
+        const auto* src = image->getPixelRow(y);
+        auto* dst = narrow->getPixelRow(y);
+        for (int x = 0; x < width; ++x)
+        {
+            if (src[2 * x] != src[2 * x + 1])
+                return image;
+            dst[x] = src[2 * x];
+        }
+    }
+    return narrow;
 }
 
 bool
@@ -140,15 +177,37 @@ TerrainTiles::attach(ResourceSystem& resources)
     if (4 * size > gl::maxTextureSize)
     {
         util::GetLogger()->warn("Height tile atlas exceeds GL texture limit; using base elevations only.\n");
-        return false;
+        allocationFailed = true;
+        return regionalHeights();
     }
     system = &resources;
     system->registerCache(this);
     return true;
 }
 
+void
+TileCoverage::add(int x, int y, int columns, bool parent)
+{
+    if (bottom < 0)
+        *this = {x, x, y, y, 1};
+    else if (fits())
+    {
+        int dx = (x - left + columns) % columns;
+        if (columns > 4 && dx > columns / 2)
+            left -= columns - dx;
+        else
+            right = std::max(right, left + dx);
+        top = std::min(top, y);
+        bottom = std::max(bottom, y);
+    }
+    // A compact rectangle covers at most one cell per modulo-4 pair.
+    occupied |= 1u << (4 * (y & 3) + (x & 3));
+    count = std::popcount(occupied);
+    missingParent |= !parent;
+}
+
 bool
-TerrainTiles::Coverage::covers(const Coverage& coarse, int scale, int columns) const
+TileCoverage::covers(const TileCoverage& coarse, int scale, int columns) const
 {
     // A complete finer rectangle already supplies all of these parent tiles.
     int offset = (coarse.left * scale - left + columns) % columns;
@@ -188,7 +247,7 @@ visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float
 }
 
 TerrainWindow
-TerrainTiles::surveyWindow(int depth, int maxLevel) const
+TileCoverage::window(const std::vector<TileCoverage>& coverage, int depth, int maxLevel)
 {
     const auto& bounds = coverage[depth];
     int columns = 2 << depth;
@@ -202,7 +261,7 @@ TerrainTiles::surveyWindow(int depth, int maxLevel) const
 }
 
 TerrainWindow
-TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
+TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
 {
     if (allocationFailed)
         return {};
@@ -229,6 +288,7 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
     int preferredDepth = preferred + static_cast<int>(texture->baseSplit);
     TerrainWindow nearby;
     TerrainWindow distant;
+    TileCoverage distantCoverage;
     // Sparse pyramids may skip whole levels or only cover selected areas.
     // Keep a common sampling scale across the window, including at the seam.
     for (; level > 0; --level)
@@ -249,17 +309,27 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
         float offsetY = v - y;
         bool local = false;
         bool visible = false;
+        bool rolling = false;
+        const bool preferDetail = distant.level && distant.level <= preferredDepth;
+        const auto* parent = regions && preferDetail ? &parentFor(distant) : nullptr;
+        // The fallback can inherit a coarser tile if all its children fit.
+        bool parentFits = parent && parent->level >= depth && parent->level <= depth + 2;
+        auto fitsParent = [&](int col, int row)
+        {
+            int scale = 1 << (parent->level - depth);
+            int first = parent->pageIndex(parent->level, col * scale, row * scale);
+            return first >= 0 && first % 4 + scale <= 4 && first / 4 + scale <= 4;
+        };
         for (std::size_t k = 0; k < TileOrder.size(); ++k)
         {
-            // Only search the outer ring if a local rolling tile exists
-            // but is offscreen. Empty slots cannot contribute to the view.
-            if (k == 4 && !local)
+            // Sparse regional windows can have only an outer page inside the fade.
+            if (k == 4 && !local && (!regions || bounds.fits()))
                 break;
             int dx = TileOrder[k] % 4;
             int dy = TileOrder[k] / 4;
             int i = (x + dx) % (2 * rows);
             int j = y + dy;
-            if (j < 0 || j >= rows || !texture->findTile(depth, i, j))
+            if (j < 0 || j >= rows || !hasPage(depth, i, j))
                 continue;
             local = true;
             if (bounds.fits())
@@ -274,31 +344,87 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan) const
                 visibleRegion(view, rows, size, x + left, y + top, x + right, y + bottom, fallback.window.level))
             {
                 visible = true;
-                break;
+                if (parentFits && !fitsParent(i, j))
+                    parentFits = false;
+                // Only a contributing page from a larger map requires a rolling fade.
+                rolling = rolling || !regions || regions->sources.size() == 1 ||
+                    std::any_of(regions->sources.begin(), regions->sources.end(), [&](const auto& source)
+                    {
+                        return depth < static_cast<int>(source.footprint.size()) && !source.footprint[depth].fits() &&
+                               source.texture->findTile(depth, i, j);
+                    });
+                if (rolling && !parentFits)
+                    break;
             }
         }
-        // A distant survey is only a fallback for missing local relief.
-        if (!local && (nearby.level || !bounds.fits() || (distant.level && distant.level <= preferredDepth)))
+        TileCoverage selected = bounds;
+        if (regions && !bounds.fits() && !rolling)
+        {
+            // Fit nearby surveys first so a distant one cannot evict a neighbor.
+            surveys.clear();
+            for (const auto& source : regions->sources)
+            {
+                if (depth >= static_cast<int>(source.footprint.size()))
+                    continue;
+                const auto& area = source.footprint[depth];
+                if (!area.fits() || !visibleRegion(view, rows, size, area.left, area.top, area.right + 1, area.bottom + 1))
+                    continue;
+                float dx = std::abs(std::remainder(u + 1.5f - (area.left + area.right + 1) * 0.5f, 2.0f * rows));
+                dx = std::max(0.0f, dx - (area.right - area.left + 1) * 0.5f);
+                float dy = std::max({0.0f, area.top - v - 1.5f, v + 0.5f - area.bottom});
+                surveys.emplace_back(dx * dx + dy * dy, &area);
+            }
+            std::sort(surveys.begin(), surveys.end(), [](auto a, auto b) { return a.first < b.first; });
+            TileCoverage combined;
+            for (const auto& survey : surveys)
+            {
+                const auto& area = *survey.second;
+                auto next = combined;
+                for (int j = area.top; j <= area.bottom; ++j)
+                    for (int i = area.left; i <= area.right; ++i)
+                        if (area.occupied & (1u << (4 * (j & 3) + (i & 3))))
+                            next.add((i + 2 * rows) % (2 * rows), j, 2 * rows, !area.missingParent);
+                if (next.fits())
+                    combined = next;
+            }
+            if (combined.fits())
+            {
+                selected = combined;
+                local = visible;
+                visible = true;
+            }
+        }
+        if (!local && (nearby.level || !selected.fits() || preferDetail))
             continue;
         // Even a neighboring survey can be entirely behind the camera.
         if (bounds.fits())
             visible = visibleRegion(view, rows, size, bounds.left, bounds.top, bounds.right + 1, bounds.bottom + 1);
         if (!visible)
             continue;
+        TerrainWindow window{depth, x, y, maxLevel, offsetX, offsetY};
+        if (bounds.fits())
+            window = TileCoverage::window(coverage, depth, maxLevel);
+        else if (selected.fits())
+        {
+            window = {depth, (selected.left + 2 * rows) % (2 * rows), selected.top, maxLevel};
+            window.anchored = true;
+        }
         if (!local)
         {
-            distant = surveyWindow(depth, maxLevel);
+            distant = window;
+            distantCoverage = selected;
             continue;
         }
         // Flying beyond a survey can leave only its parents in the local
         // search. Don't drop detail if they add no geographic coverage.
-        if (distant.level && distant.level <= preferredDepth &&
-            coverage[distant.level].covers(bounds, 1 << (distant.level - depth), 2 << distant.level))
-            return distant;
-        if (bounds.fits())
-            nearby = surveyWindow(depth, maxLevel);
-        else
-            nearby = {depth, x, y, maxLevel, offsetX, offsetY};
+        if (preferDetail)
+        {
+            if (parentFits && selected.fits())
+                parentFits = fitsParent(selected.left, selected.top) && fitsParent(selected.right, selected.bottom);
+            if (parentFits || distantCoverage.covers(selected, 1 << (distant.level - depth), 2 << distant.level))
+                return distant;
+        }
+        nearby = window;
         if (level <= preferred)
             return nearby;
     }
@@ -313,7 +439,7 @@ TerrainTiles::clearance(const TerrainBounds& base, const Eigen::Vector3f& direct
     // triangle (including a morph) cannot project beyond its highest vertex.
     const float minAxis = axes.minCoeff();
     float gap = target;
-    auto bound = [&](int x, int y, int rows, int peak, float padding)
+    auto bound = [&](int x, int y, int rows, float peak, float padding)
     {
         float height = low + (high - low) * (peak / 255.0f);
         float radius = 1.0f + height / (height < 0.0f ? axes.maxCoeff() : minAxis);
@@ -335,7 +461,7 @@ TerrainTiles::clearance(const TerrainBounds& base, const Eigen::Vector3f& direct
         float limit = bound(x, y, 1 << level, base.at(level, x, y).high, 0.0f);
         if (limit >= gap || gap <= 0.0f)
             return;
-        if (level + 1 == static_cast<int>(base.levels.size()))
+        if (level + 1 == base.levelCount())
         {
             gap = limit;
             return;
@@ -374,29 +500,48 @@ TerrainTiles::clearance(const TerrainBounds& base, const Eigen::Vector3f& direct
 }
 
 void
-TerrainTiles::request(int index, int level, int x, int y)
+TerrainTiles::request(int index, int level, int x, int y, const std::shared_ptr<SurfaceRegions::DecodeCache>& cache)
 {
-    auto path = texture->tileFile(level - texture->baseSplit, x, y);
+    auto path = regions ? std::filesystem::path{} : texture->tileFile(level - texture->baseSplit, x, y);
     auto result = std::make_shared<std::promise<Page>>();
     pages[index] = result->get_future();
-    system->submit([path = std::move(path), result, side = size]
+    system->submit([path = std::move(path), result, side = size, sources = regions, separate = separate, level, u = x, v = y, cache]
     {
-        auto image = loadHeightImage(path);
+        Page page;
+        auto image = sources ? sources->composePage(level, u, v, separate.has_value(), cache.get(), &page.regional)
+                             : loadHeightImage(path);
         if (!image || image->getWidth() != side || image->getHeight() != side)
         {
             util::GetLogger()->error("Expected a {}x{} height tile: {}\n", side, side, path);
             result->set_value({});
             return;
         }
-        Page page;
         const int block = side / Blocks;
         for (int y = 0; y < side; ++y)
         {
             const auto* row = image->getPixelRow(y);
             for (int x = 0; x < side; x += block)
             {
-                auto [lo, hi] = std::minmax_element(row + x, row + x + block);
-                TerrainRange range{std::to_integer<std::uint8_t>(*lo), std::to_integer<std::uint8_t>(*hi)};
+                TerrainRange range;
+                if (image->getComponents() == 2)
+                {
+                    for (int i = x; i < x + block; ++i)
+                    {
+                        float h = packedHeight(row + 2 * i) / 257.0f;
+                        range.include({h, h});
+                    }
+                }
+                else
+                {
+                    auto [lo, hi] = std::minmax_element(row + x, row + x + block);
+                    range.low = std::to_integer<unsigned>(*lo);
+                    range.high = std::to_integer<unsigned>(*hi);
+                }
+                if (separate)
+                {
+                    range.low = 255.0f * separate->offset + separate->scale * range.low;
+                    range.high = 255.0f * separate->offset + separate->scale * range.high;
+                }
                 page.range.include(range);
                 auto& peak = page.peaks[(y / block) * Blocks + x / block];
                 peak = std::max(peak, range.high);
@@ -410,17 +555,19 @@ TerrainTiles::request(int index, int level, int x, int y)
 void
 TerrainTiles::requestPages(TerrainWindow& view, std::bitset<16> overlap)
 {
+    const bool inherit = regions && &view == &fallback.window;
+    auto cache = regions && (inherit || !separate) ? std::make_shared<SurfaceRegions::DecodeCache>() : nullptr;
     int rows = 1 << view.level;
     for (int index : TileOrder)
     {
         // The previous batch finished, including any failed reads.
-        if (overlap[index])
+        if (overlap[index] || view.pages[index].valid())
             continue;
         int x = (view.x + index % 4) % (2 * rows);
         int y = view.y + index / 4;
-        if (y < 0 || y >= rows || !texture->findTile(view.level, x, y))
+        if (y < 0 || y >= rows || !hasPage(view.level, x, y, inherit))
             continue;
-        request(index, view.level, x, y);
+        request(index, view.level, x, y, cache);
         view.pendingPages.set(index);
         view.pending = true;
     }
@@ -439,7 +586,8 @@ TerrainTiles::createAtlas(int columns, int rows) const
     GLuint id = 0;
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, columns * size, rows * size, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, wide ? GL_RG8 : GL_R8, columns * size, rows * size, 0,
+                 wide ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     if (auto error = glGetError(); error != GL_NO_ERROR)
@@ -503,7 +651,9 @@ TerrainTiles::startBlend(const Atlas& source, bool reverse)
 {
     blendFrame = system->firstViewFrame();
     blendRemaining = reverse ? BlendFrames - blendRemaining : BlendFrames;
-    outgoing = &source;
+    outgoing = blendRemaining > 0 ? &source : nullptr;
+    if (!outgoing && &source == &replacement)
+        discardAtlas(replacement);
 }
 
 unsigned int
@@ -525,21 +675,76 @@ TerrainTiles::updateWindow(TerrainWindow& view)
         startBlend(replacement, true);
     }
     auto& parent = fallback.window;
+    auto survey = parentFor(view);
+    if (survey.address() == failedSurvey)
+        survey = {};
+    // Zooming out can promote the resident fallback without another upload.
+    if (!survey.level && fallback.id && view.anchored && view.address() == parent.address())
+    {
+        parent.parentLevels = view.parentLevels;
+        survey = parent;
+    }
     const bool busy = active.window.pending || replacement.window.pending;
+    if (regions && !busy && !parent.pending && !outgoing && survey.address() != parent.address())
+    {
+        if (!survey.level)
+        {
+            discardAtlas(fallback);
+        }
+        else if (active.window.address() == survey.address() && active.window.total.valid())
+        {
+            discardAtlas(fallback);
+            std::swap(active, fallback);
+            fallbackColumns = fallbackRows = 4;
+            parent.anchored = true;
+            parent.offsetX = parent.offsetY = 0;
+            requestPages(parent, {});
+            showingParent = true;
+        }
+        else
+        {
+            unsigned int columns = 1, rows = 1;
+            for (unsigned int i = 0; i < 16; ++i)
+            {
+                const int y = survey.y + i / 4;
+                if (y < 1 << survey.level && regions->hasPage(survey.level, (survey.x + i % 4) % (2 << survey.level), y, true))
+                {
+                    columns = std::max(columns, i % 4 + 1);
+                    rows = std::max(rows, i / 4 + 1);
+                }
+            }
+            if (fallback.id && survey.level == parent.level && columns <= fallbackColumns && rows <= fallbackRows)
+            {
+                auto overlap = survey.reusePages(parent);
+                parent = survey;
+                requestPages(parent, overlap);
+            }
+            else
+            {
+                discardAtlas(fallback);
+                parent = survey;
+                fallbackColumns = std::bit_ceil(columns);
+                fallbackRows = std::bit_ceil(rows);
+            }
+        }
+    }
     // Load the stationary layer first, sharing the decode queue and upload
-    // budget with detail. No extra texture is needed for compact surveys.
-    if (!busy && parent.level && !fallback.id && (view.level == parent.level || !view.anchored))
+    // budget with detail. Complete compact surveys need no extra texture.
+    if (!busy && parent.level && !fallback.id && (view.level == parent.level || !view.anchored || survey.level))
     {
         fallback.id = createAtlas(fallbackColumns, fallbackRows);
         if (fallback.id)
             requestPages(parent, {});
         else
+        {
+            failedSurvey = parent.address();
             parent = {};
+        }
     }
 
     // The same texture serves as the primary atlas when zooming out. Keep
     // the fine atlas intact so a reversal can reuse its resident pages.
-    if (parent.pending || (fallback.id && view.level == parent.level))
+    if (parent.pending || (fallback.id && view.anchored && view.address() == parent.address()))
     {
         obsolete = replacement.window.pending;
         const auto& atlas = parent.pending && active.window.total.valid() ? active : fallback;
@@ -551,6 +756,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     if (!active.id && fallback.id)
     {
         // Never sacrifice the primary detail window for optional coverage.
+        failedSurvey = parent.address();
         discardAtlas(fallback);
         active.id = createAtlas();
     }
@@ -566,6 +772,8 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     {
         active.window.offsetX = view.offsetX;
         active.window.offsetY = view.offsetY;
+        active.window.anchored = view.anchored;
+        active.window.parentLevels = view.parentLevels;
         view = active.window;
     }
     else
@@ -598,6 +806,15 @@ TerrainTiles::updateWindow(TerrainWindow& view)
 }
 
 void
+TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) const
+{
+    glUniform1iv(program.regionalBaseLocation, static_cast<GLsizei>(baseCoverage.size()), baseCoverage.data());
+    program.intParam("baseColumns") = texture->getUTileCount(0);
+    program.intParam("regionalPages") = static_cast<int>(view.detail.regionalPages.to_ulong());
+    program.intParam("regionalParent") = view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0;
+}
+
+void
 TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
@@ -610,7 +827,8 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     {
         const auto& source = wasParent ? fallback : active;
         const auto& destination = showingParent ? fallback : active;
-        if (needsBlend() && source.window.total.valid() && view.total.valid() && canBlend(source.window, view))
+        if (needsBlend() && source.window.total.valid() && view.total.valid() && canBlend(source.window, view) &&
+            !parentFor(view).level)
             startBlend(source, outgoing == &destination);
         else
             endBlend();
@@ -628,19 +846,23 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
     program.heightWindowFade = view.anchored ? 0.0f : 1.0f;
     program.heightPages = pageMask(view);
+    program.intParam("wideDetail") = wide ? 1 : 0;
+    const auto survey = separate.value_or(SurveyPages{});
+    program.vec2Param("surveyRange") = Eigen::Vector2f(survey.offset, survey.scale);
     // A stationary survey can reuse the fallback sampler for the outgoing
     // atlas. Only its normals are needed; it must not affect mesh selection.
     const Atlas* secondary = nullptr;
     float weight = 0.0f;
-    if (deriveNormals && outgoing && canBlend(outgoing->window, view))
-    {
-        secondary = outgoing;
-        weight = static_cast<float>(blendRemaining) / BlendFrames;
-    }
-    else if (!view.anchored && fallback.window.total.valid() && view.level > fallback.window.level)
+    if (fallback.window.total.valid() && view.level > fallback.window.level &&
+        (!view.anchored || parentFor(view).address() == fallback.window.address()))
     {
         secondary = &fallback;
         terrain.fallback = &fallback.window;
+    }
+    else if (deriveNormals && outgoing && canBlend(outgoing->window, view))
+    {
+        secondary = outgoing;
+        weight = static_cast<float>(blendRemaining) / BlendFrames;
     }
     if (secondary)
     {
@@ -688,12 +910,14 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     }
 
     // The upload loop allows the last page to cross the byte budget.
-    const std::size_t tileBytes = size * size;
+    const std::size_t tileBytes = size * size * (wide ? 2 : 1);
     const bool needsStaging = count > 1 + (byteBudget - 1) / tileBytes;
-    const bool blend = switching && needsBlend() && !showingParent && canBlend(active.window, view);
+    const bool blend = switching && needsBlend() && !showingParent && canBlend(active.window, view) &&
+                       !parentFor(view).level;
     if (switching && !target.id && (needsStaging || blend))
     {
-        target.id = createAtlas();
+        if (!regions || !fallback.id)
+            target.id = createAtlas();
         if (!target.id && needsStaging)
         {
             // With no room for staging, stream into the existing atlas
@@ -723,9 +947,10 @@ TerrainTiles::drainReady(std::size_t byteBudget)
             int column = loadingParent ? x % fallbackColumns : x;
             int row = loadingParent ? y % fallbackRows : y;
             glTexSubImage2D(GL_TEXTURE_2D, 0, column * size, row * size,
-                            size, size, GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
+                            size, size, wide ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
             bytes += tileBytes;
             view.pages[i] = page.range;
+            view.regionalPages[i] = page.regional;
             (target.id ? target : active).peaks[y * 4 + x] = page.peaks;
             view.total.include(page.range);
         }
@@ -733,7 +958,10 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     if (loadingParent && !view.pending && !view.total.valid())
     {
         // No parent page decoded. Skip this unusable level on later zooms.
-        coverage[view.level].bottom = -1;
+        if (regions)
+            failedSurvey = view.address();
+        else
+            coverage[view.level].bottom = -1;
         discardAtlas(fallback);
     }
     else if (switching && !view.pending)

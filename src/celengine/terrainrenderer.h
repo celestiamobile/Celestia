@@ -25,6 +25,10 @@ namespace celestia::engine
 class ResourceSystem;
 class TerrainTexture;
 class TextureManager;
+struct TerrainMaterialUsage
+{
+    bool surface, normal, albedo, regionalHeights;
+};
 inline constexpr float TerrainNearFraction = 0.001f;
 const Surface* terrainSurface(const Body&, std::string_view);
 float terrainInnerRadius(const Surface&, const Eigen::Vector3f& scale);
@@ -50,11 +54,13 @@ public:
     void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex = std::dynamic_extent);
     Texture* groundAlbedo(TextureManager&) const;
+    TerrainMaterialUsage materialUsage() const;
+    bool displaced() const { return high != low; }
 
 private:
     void init();
     struct Instance { float u, v, step, stitch; };
-    struct Tile { int level, x, y; auto operator<=>(const Tile&) const = default; };
+    struct Tile { int level, x, y; bool regional; auto operator<=>(const Tile&) const = default; };
     struct Draw { Tile tile; Instance instance; };
     TerrainLOD lod;
     std::vector<Draw> draws;

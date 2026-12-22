@@ -6,8 +6,10 @@
 #include <array>
 #include <future>
 #include <memory>
+#include <utility>
 #include <vector>
 
+#include "surfaceregions.h"
 #include "virtualtex.h"
 #include "terrainlod.h"
 
@@ -19,16 +21,23 @@ namespace celestia::engine
 {
 std::unique_ptr<Image> loadHeightImage(const std::filesystem::path&);
 
+inline unsigned packedHeight(const std::byte* pixel)
+{
+    return (std::to_integer<unsigned>(pixel[0]) << 8) | std::to_integer<unsigned>(pixel[1]);
+}
+
 // The level-zero image is always resident. Finer tiles form a rolling 4x4
 // texture, so all patches sample the same filtered height at a shared edge.
 class TerrainTiles final : public ResourceCacheBase
 {
 public:
-    explicit TerrainTiles(std::unique_ptr<VirtualTexture>);
+    explicit TerrainTiles(std::unique_ptr<VirtualTexture>, std::shared_ptr<const SurfaceRegions> = {});
     ~TerrainTiles() override;
-    std::unique_ptr<Image> loadBase() const;
+    std::unique_ptr<Image> loadBase();
+    bool regionalHeights() const { return regions && !regions->sources.empty(); }
+    void bindCoverage(CelestiaGLProgram&, const TerrainView&) const;
     bool attach(ResourceSystem&);
-    TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan) const;
+    TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan);
     float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
                     const Eigen::Vector3f& axes, float low, float high, float target) const;
     void bind(TerrainView&, CelestiaGLProgram&, const Observer*, const Surface*);
@@ -37,12 +46,15 @@ public:
 
 private:
     static constexpr int Blocks = 8;
-    using Peaks = std::array<std::uint8_t, Blocks * Blocks>;
+    bool hasPage(int depth, int x, int y, bool inherit = false) const;
+    const TerrainWindow& parentFor(const TerrainWindow&);
+    using Peaks = std::array<float, Blocks * Blocks>;
     struct Page
     {
         std::unique_ptr<Image> image;
         TerrainRange range;
         Peaks peaks{};
+        bool regional{};
     };
     struct Atlas
     {
@@ -50,7 +62,7 @@ private:
         TerrainWindow window;
         std::array<Peaks, 16> peaks{};
     };
-    void request(int index, int level, int x, int y);
+    void request(int index, int level, int x, int y, const std::shared_ptr<SurfaceRegions::DecodeCache>&);
     void requestPages(TerrainWindow&, std::bitset<16> overlap);
     unsigned int updateWindow(TerrainWindow&);
     void advanceBlend();
@@ -58,19 +70,14 @@ private:
     void startBlend(const Atlas&, bool reverse);
     void endBlend();
     void discardAtlas(Atlas&);
-    TerrainWindow surveyWindow(int depth, int maxLevel) const;
     unsigned int createAtlas(int columns = 4, int rows = 4) const;
 
     std::unique_ptr<VirtualTexture> texture;
-    struct Coverage
-    {
-        int left{}, right{}, top{}, bottom{ -1 };
-        int count{};
-        bool missingParent{};
-        bool fits() const { return bottom >= 0 && right - left < 4 && bottom - top < 4; }
-        bool covers(const Coverage& coarse, int scale, int columns) const;
-    };
-    std::vector<Coverage> coverage;
+    std::shared_ptr<const SurfaceRegions> regions;
+    std::vector<int> baseCoverage;
+    std::optional<SurveyPages> separate;
+    bool wide;
+    std::vector<TileCoverage> coverage;
     ResourceSystem* system{ nullptr };
     std::array<std::future<Page>, 16> pages;
     TerrainRequest requested;
@@ -79,11 +86,15 @@ private:
     bool allocationFailed{};
     bool showingParent{};
     Atlas active, replacement, fallback;
+    TerrainWindow cachedParent;
+    std::vector<std::pair<float, const TileCoverage*>> surveys;
+    std::array<int, 4> parentKey{};
     const Atlas* outgoing{};
     std::uint64_t normalFrame{};
     std::uint64_t blendFrame{};
     int blendRemaining{};
     int fallbackColumns{}, fallbackRows{};
+    std::array<int, 3> failedSurvey{};
     int size;
 };
 }

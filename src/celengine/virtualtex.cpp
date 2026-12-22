@@ -9,6 +9,8 @@
 
 
 #include "virtualtex.h"
+#include "glsupport.h"
+#include "surfaceregions.h"
 
 #include <cassert>
 #include <cmath>
@@ -45,10 +47,8 @@ isPow2(int x)
     return ((x & (x - 1)) == 0);
 }
 
-std::unique_ptr<VirtualTexture>
-CreateVirtualTexture(const util::AssociativeArray* texParams,
-                     const std::filesystem::path& path,
-                     Texture::Colorspace colorspace)
+std::unique_ptr<VirtualTextureInfo>
+ReadVirtualTextureInfo(const util::AssociativeArray* texParams, const std::filesystem::path& path)
 {
     const std::string* imageDirectory = texParams->getString("ImageDirectory");
     if (imageDirectory == nullptr)
@@ -103,17 +103,13 @@ CreateVirtualTexture(const util::AssociativeArray* texParams,
 
     if (directory.is_relative())
         directory = path / directory;
-    return std::make_unique<VirtualTexture>(directory,
-                                            baseSplitValue,
-                                            static_cast<unsigned int>(*tileSize),
-                                            tilePrefix,
-                                            tileType,
-                                            colorspace);
+    return std::make_unique<VirtualTextureInfo>(directory, baseSplitValue, static_cast<unsigned int>(*tileSize),
+                                                tilePrefix, tileType);
 }
 
 
-std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture::Colorspace colorspace)
+std::unique_ptr<VirtualTextureInfo>
+ReadVirtualTextureInfo(std::istream& in, const std::filesystem::path& path)
 {
     util::Tokenizer tokenizer(in);
     util::Parser parser(&tokenizer);
@@ -132,7 +128,7 @@ LoadVirtualTexture(std::istream& in, const std::filesystem::path& path, Texture:
         return nullptr;
     }
 
-    return CreateVirtualTexture(texParams, path, colorspace);
+    return ReadVirtualTextureInfo(texParams, path);
 }
 
 } // end unnamed namespace
@@ -154,7 +150,7 @@ VirtualTexture::VirtualTexture(const std::filesystem::path& _tilePath,
                                unsigned int _tileSize,
                                const std::string& _tilePrefix,
                                const std::string& _tileType,
-                               Colorspace _colorspace) :
+                               Colorspace _colorspace, TileLayout layout) :
     Texture(_tileSize << (_baseSplit + 1), _tileSize << _baseSplit),
     tilePath(_tilePath),
     tilePrefix(_tilePrefix),
@@ -163,7 +159,7 @@ VirtualTexture::VirtualTexture(const std::filesystem::path& _tilePath,
 {
     assert(_tileSize != 0 && isPow2(_tileSize));
     tileExt = fmt::format(".{:s}", _tileType);
-    populateTileTree();
+    populateTileTree(layout);
 
     if (DetermineFileType(tileExt, true) == ContentType::DXT5NormalMap)
         setFormatOptions(Texture::DXT5NormalMap);
@@ -182,6 +178,11 @@ void
 VirtualTexture::attachToResourceSystem(celestia::engine::ResourceSystem& system)
 {
     assert(m_system == nullptr);
+    if (regionalMaterial)
+    {
+        regionalMaterial->attach(system);
+        return;
+    }
     m_system = &system;
     m_system->registerCache(this);
 }
@@ -333,15 +334,17 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     // VirtualTexture; no raw VirtualTexture* is captured.
     auto queue = m_queue;
     Colorspace cs = colorspace;
-    m_system->submit([queue, path = std::move(path), lod, u, v, cs]()
+    m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side = getWidth() / getUTileCount(0),
+                      srgb = celestia::gl::sRGBRendering]()
     {
         ReadyTile ready;
         ready.lod = lod;
         ready.u = u;
         ready.v = v;
-        ready.image = celestia::engine::Image::load(path);
+        ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
+                          : celestia::engine::Image::load(path);
         ready.decoded = ready.image != nullptr;
-        if (ready.decoded && cs == Texture::Colorspace::LinearColorspace)
+        if (!map && ready.decoded && cs == Texture::Colorspace::LinearColorspace)
             ready.image->forceLinear();
 
         std::scoped_lock lock(queue->mutex);
@@ -353,6 +356,8 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
 VirtualTexture::Tile*
 VirtualTexture::findTile(unsigned int lod, unsigned int u, unsigned int v) const noexcept
 {
+    if (lod >= nResolutionLevels)
+        return nullptr;
     const TileQuadtreeNode* node = &tileTree[u >> lod];
     for (unsigned int i = 0; i < lod; i++)
     {
@@ -452,21 +457,47 @@ VirtualTexture::purgeStale(std::uint64_t graceFrames)
 }
 
 
-void VirtualTexture::populateTileTree()
+namespace
+{
+bool tileCoordinates(const std::filesystem::path& path, std::string_view prefix, unsigned depth, int& u, int& v)
+{
+    auto filename = util::PathToString(path.filename());
+    return filename.starts_with(prefix) &&
+           std::sscanf(filename.c_str() + prefix.size(), "%d_%d.", &u, &v) == 2 &&
+           u >= 0 && u < (2 << depth) && v >= 0 && v < (1 << depth);
+}
+}
+
+bool VirtualTextureInfo::hasRoot() const
+{
+    std::error_code ec;
+    for (const auto& d : std::filesystem::directory_iterator(directory / "level0", ec))
+    {
+        int u, v;
+        if (tileCoordinates(d.path(), tilePrefix, baseSplit, u, v) &&
+            d.path().filename() == util::U8Path(fmt::format("{}{}_{}.{}", tilePrefix, u, v, tileType)) &&
+            d.is_regular_file(ec))
+            return true;
+    }
+    return false;
+}
+
+void VirtualTexture::populateTileTree(TileLayout layout)
 {
     // Count the number of resolution levels present
-    unsigned int maxLevel = 0;
+    nResolutionLevels = 1;
 
-    for (int i = 0; i < MaxResolutionLevels; i++)
+    const int levels = layout == TileLayout::Ordinary ? MaxResolutionLevels
+                       : celestia::engine::TerrainLOD::MaxLevel + 1 - static_cast<int>(baseSplit);
+    for (int i = 0; i < levels; i++)
     {
         std::filesystem::path path = tilePath / fmt::format("level{:d}", i);
         std::error_code ec;
         if (!std::filesystem::is_directory(path, ec))
             continue;
 
-        maxLevel = i + baseSplit;
-        int uLimit = 2 << maxLevel;
-        int vLimit = 1 << maxLevel;
+        const unsigned int maxLevel = i + baseSplit;
+        nResolutionLevels = maxLevel + 1;
 
         for (const auto& d : std::filesystem::directory_iterator(path, ec))
         {
@@ -475,20 +506,20 @@ void VirtualTexture::populateTileTree()
 
             int u = -1;
             int v = -1;
-            if (auto filename = celestia::util::PathToString(d.path().filename());
-                filename.size() < tilePrefix.size()
-                || std::string_view{filename.data(), tilePrefix.size()} != tilePrefix
-                || std::sscanf(filename.c_str() + tilePrefix.size(), "%d_%d.", &u, &v) != 2
-                || u < 0 || u >= uLimit
-                || v < 0 || v >= vLimit)
+            if (!tileCoordinates(d.path(), tilePrefix, maxLevel, u, v))
                 continue;
+            if (layout != TileLayout::Ordinary && d.path().filename() != tileFile(i, u, v).filename())
+                continue;
+            if (layout == TileLayout::Survey && i && !findTile(maxLevel - 1, u / 2, v / 2))
+            {
+                GetLogger()->error("Ignoring regional height tile without a parent: {}\n", d.path());
+                continue;
+            }
 
             // Found a tile, so add it to the quadtree
             addTileToTree(std::make_unique<Tile>(), maxLevel, (unsigned int) u, (unsigned int) v);
         }
     }
-
-    nResolutionLevels = maxLevel + 1;
 }
 
 
@@ -512,8 +543,8 @@ VirtualTexture::addTileToTree(std::unique_ptr<Tile> tile, unsigned int lod, unsi
 }
 
 
-std::unique_ptr<VirtualTexture>
-LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace)
+std::unique_ptr<VirtualTextureInfo>
+LoadVirtualTextureInfo(const std::filesystem::path& filename)
 {
     std::ifstream in(filename, std::ios::in);
 
@@ -523,5 +554,15 @@ LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace co
         return nullptr;
     }
 
-    return LoadVirtualTexture(in, filename.parent_path(), colorspace);
+    return ReadVirtualTextureInfo(in, filename.parent_path());
+}
+
+std::unique_ptr<VirtualTexture>
+LoadVirtualTexture(const std::filesystem::path& filename, Texture::Colorspace colorspace, TileLayout layout)
+{
+    auto info = LoadVirtualTextureInfo(filename);
+    if (!info)
+        return nullptr;
+    return std::make_unique<VirtualTexture>(info->directory, info->baseSplit, info->tileSize,
+                                            info->tilePrefix, info->tileType, colorspace, layout);
 }

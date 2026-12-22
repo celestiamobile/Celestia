@@ -85,7 +85,7 @@ TEST_CASE("Rolling a terrain window preserves each tile's range across the seam 
 {
     TerrainWindow old{3, 14, 0, 7};
     for (std::uint8_t i = 0; i < 16; ++i)
-        old.pages[i] = {i, i};
+        old.pages[i] = {static_cast<float>(i), static_cast<float>(i)};
 
     for (int dx : {-3, -1, 1, 3})
     {
@@ -1701,6 +1701,20 @@ TEST_CASE("Terrain selection rejects a planet behind the camera")
     frustum.transform(transform);
     TerrainLOD lod;
     CHECK(lod.select({bounds, frustum, {0, 0, -4}, 0.001f, -0.01f, 0.01f, 0}).empty());
+}
+
+TEST_CASE("Overlapping surveys count each compact window cell once")
+{
+    TileCoverage area;
+    TileCoverage coarse;
+    coarse.add(0, 0, 8, false);
+    area.add(0, 0, 16, false);
+    area.add(1, 0, 16, false);
+    area.add(0, 1, 16, false);
+    area.add(0, 0, 16, false);
+    CHECK_FALSE(area.covers(coarse, 2, 16));
+    area.add(1, 1, 16, false);
+    CHECK(area.covers(coarse, 2, 16));
 }
 
 TEST_CASE("Flat terrain resolves nearby material tiles and coarsens with distance")

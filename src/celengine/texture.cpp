@@ -145,6 +145,7 @@ getInternalFormat(PixelFormat format, bool needsMipmap)
     switch (format)
     {
     case PixelFormat::RGBA:
+    case PixelFormat::RG8:
     case PixelFormat::RGB:
     case PixelFormat::LumAlpha:
     case PixelFormat::Alpha:
@@ -179,6 +180,7 @@ getInternalFormat(PixelFormat format, bool needsMipmap)
     switch (format)
     {
     case PixelFormat::RGBA:
+    case PixelFormat::RG8:
     case PixelFormat::BGRA:
     case PixelFormat::RGB:
     case PixelFormat::BGR:
@@ -220,6 +222,8 @@ getExternalFormat(PixelFormat format, bool needsMipmap)
     format = effectiveFormat(format);
     if (shouldExpandRGB8(format))
         return GL_RGBA;
+    if (format == PixelFormat::RG8)
+        return GL_RG;
 #ifdef GL_ES
     switch (format)
     {

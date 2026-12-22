@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -31,6 +33,7 @@
 #include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
+#include <celengine/surfaceregions.h>
 #include <celengine/texture.h>
 #include <celengine/virtualtex.h>
 #include <celimage/image.h>
@@ -228,9 +231,822 @@ TEST_CASE("Terrain updates preserve valid height and ground albedo settings")
     CHECK(surface.groundAlbedoTexture == util::TextureHandle::Invalid);
 }
 
+TEST_CASE("SSC surface regions compose independent pyramids by geography, datum and load order")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    auto extras = directory.getPath("extras");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"("Earth" "Sol" { Radius 6378 EllipticalOrbit { Period 1 SemiMajorAxis 1 } })";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string()
+                          << "\" ] ExtrasDirectories [ \"" << extras.generic_string() << "\" ] }";
+    auto survey = [&](const char* folder, const char* name, int size, const char* properties)
+    {
+        auto root = extras / folder;
+        auto textures = root / "textures/medres";
+        std::filesystem::create_directories(textures / "tiles/level0");
+        std::ofstream(textures / "dem.ctx") << "VirtualTexture { ImageDirectory \"tiles\" BaseSplit 0 TileSize "
+                                           << size << " TileType \"png\" }";
+        Image tile(PixelFormat::RGB, size, size);
+        std::fill_n(tile.getPixels(), tile.getSize(), std::byte{255});
+        if (std::string_view(name) != "A")
+            REQUIRE(tile.save(textures / "tiles/level0/tx_0_0.png", ContentType::PNG));
+        if (std::string_view(name) != "C")
+            REQUIRE(tile.save(textures / "tiles/level0/tx_1_0.png", ContentType::PNG));
+        std::ofstream(root / "region.ssc") << "SurfaceRegion \"" << name << "\" \"Sol/Earth\" { "
+                                          << "HeightMap \"dem.ctx\" HeightMapMinElevation 0 " << properties << " }";
+    };
+    survey("00", "Empty", 128, "HeightMapMaxElevation 100");
+    auto empty = extras / "00/textures/medres/tiles/level0";
+    std::filesystem::rename(empty / "tx_0_0.png", empty / "tx_0_0.png.bak");
+    std::filesystem::rename(empty / "tx_1_0.png", empty / "tx_1_0.jpg");
+    survey("01", "B", 64, "HeightMapMaxElevation 10");
+    survey("02", "A", 64, "HeightMapMaxElevation 0.04 ElevationOffset -0.015");
+    survey("03", "C", 64, "HeightMapMaxElevation 2");
+    survey("04", "Invalid", 64, "Bounds [ 0 0 90 45 ] HeightMapMaxElevation 100");
+    survey("04a", "Feather", 64, "BlendWidth 1 HeightMapMaxElevation 100");
+    survey("04b", "Mismatched", 128, "HeightMapMaxElevation 100");
+    bool withMaterials = false;
+    SUBCASE("Height maps alone") {}
+    SUBCASE("Material-only layers inherit elevations and override matching tiles independently")
+    {
+        withMaterials = true;
+        auto textures = extras / "05/textures/medres";
+        std::filesystem::create_directories(textures / "color/level0");
+        std::ofstream(textures / "material.ctx") << R"(VirtualTexture { ImageDirectory "color" BaseSplit 0 TileSize 64 TileType "png" })";
+        Image color(PixelFormat::RGB, 64, 64);
+        std::fill_n(color.getPixels(), color.getSize(), std::byte{128});
+        REQUIRE(color.save(textures / "color/level0/tx_1_0.png", ContentType::PNG));
+        std::filesystem::create_directories(textures / "inset/level1");
+        std::ofstream(textures / "inset.ctx") << R"(VirtualTexture { ImageDirectory "inset" BaseSplit 0 TileSize 64 TileType "png" })";
+        std::fill_n(color.getPixels(), color.getSize(), std::byte{71});
+        REQUIRE(color.save(textures / "inset/level1/tx_2_0.png", ContentType::PNG));
+        std::ofstream(extras / "01/region.ssc", std::ios::app)
+            << R"( SurfaceRegion "Photo" "Sol/Earth" { Texture "dem.ctx" })";
+        std::ofstream(extras / "05/region.ssc")
+            << R"( SurfaceRegion "Detail" "Sol/Earth" { Texture "material.ctx" NormalMap "material.ctx" GroundAlbedoMap "material.ctx" })"
+            << R"( SurfaceRegion "Inset" "Sol/Earth" { Texture "inset.ctx" })"
+            << R"( SurfaceRegion "Bad" "Sol/Earth" { Texture "missing.ctx" })";
+    }
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto* earth = core.getSimulation()->findObjectFromPath("Sol/Earth").body();
+    REQUIRE(earth);
+    const auto& surface = earth->getSurface();
+    CHECK(surface.heightMaxElevation == 10);
+    CHECK(surface.heightMinElevation == doctest::Approx(-0.015));
+    CHECK(earth->getCullingRadius() >= 6388);
+    TextureInfo info;
+    REQUIRE(core.getTexturePaths()->getInfo(surface.heightTexture, TextureResolution::medres, info));
+    REQUIRE(info.regions);
+    auto data = TerrainData::load(info.path, info.regions);
+    REQUIRE(data);
+    REQUIRE(surface.regionalMaterials == withMaterials);
+    if (withMaterials)
+    {
+        REQUIRE(info.regions->name == "Inset");
+        REQUIRE(data->materials[0]);
+        REQUIRE(data->materials[1]);
+        REQUIRE(data->materials[2]);
+        const auto* photos = data->materials[0]->regions();
+        REQUIRE(photos);
+        CHECK(photos->selectMaterial(1, 2, 0, 1).meshLevel == 1);
+        CHECK(photos->selectMaterial(1, 3, 0, 1).meshLevel == 0);
+        CHECK(photos->selectMaterial(1, 2, 0, 0).meshLevel == 0);
+        for (int channel : {1, 2})
+        {
+            const auto* other = data->materials[channel]->regions();
+            REQUIRE(other);
+            CHECK(other->selectMaterial(1, 2, 0, 1).meshLevel == 0);
+            CHECK(other->selectMaterial(1, 0, 0, 1).meshLevel == -1);
+        }
+    }
+    REQUIRE(data->image->getWidth() == 128);
+    auto height = [&](int x)
+    {
+        float sample = packedHeight(data->image->getPixelRow(32) + 2 * x) / 65535.0f;
+        return std::lerp(surface.heightMinElevation, surface.heightMaxElevation, sample);
+    };
+    CHECK(height(0) == doctest::Approx(2).epsilon(0.0001));
+    CHECK(height(63) == doctest::Approx(2).epsilon(0.0001));
+    CHECK(height(64) == doctest::Approx(0.025).epsilon(0.0001));
+    CHECK(height(127) == doctest::Approx(0.025).epsilon(0.0001));
+
+    // B supplies the only fine tile. A's later coarse tile cannot obscure it.
+    auto detail = extras / "01/textures/medres/tiles/level1";
+    std::filesystem::create_directory(detail);
+    Image tile(PixelFormat::RGB, 64, 64);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{51});
+    REQUIRE(tile.save(detail / "tx_3_1.png", ContentType::PNG));
+    SurfaceRegions regions(info.regions);
+    auto index = regions.index();
+    REQUIRE(index);
+    REQUIRE(index->getLODCount() == 2);
+    auto page = regions.compose(1, 3, 1);
+    REQUIRE(page);
+    auto sample = [&](int x)
+    {
+        auto value = packedHeight(page->getPixelRow(1) + 2 * x);
+        return std::lerp(surface.heightMinElevation, surface.heightMaxElevation, value / 65535.0f);
+    };
+    CHECK(sample(32) == doctest::Approx(2).epsilon(0.0001));
+    CHECK(sample(63) == doctest::Approx(2).epsilon(0.0001));
+}
+
+TEST_CASE("A lone regional map keeps the body smooth and leaves the other maps alone")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto textures = directory.getPath("textures/medres");
+    std::filesystem::create_directories(textures / "level0");
+    std::ofstream(textures / "map.ctx") << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 64 TileType "png" })";
+    Image tile(PixelFormat::RGB, 64, 64);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{128});
+    REQUIRE(tile.save(textures / "level0/tx_0_0.png", ContentType::PNG));
+    const char* key = nullptr;
+    unsigned int channel = 0;
+    SUBCASE("Surface") { key = "Texture"; }
+    SUBCASE("Normal") { key = "NormalMap"; channel = 1; }
+    celestia::util::AssociativeArray data;
+    data.addValue(key, celestia::util::Value(std::string("map.ctx")));
+    TexturePaths paths;
+    Surface surface;
+    REQUIRE(addSurfaceRegion(surface, "Patch", data, paths, directory.getPath("")));
+    CHECK(surface.regionalMaterials);
+    CHECK(surface.heightMinElevation == 0);
+    CHECK(surface.heightMaxElevation == 0);
+    TextureInfo info;
+    REQUIRE(paths.getInfo(surface.heightTexture, TextureResolution::medres, info));
+    auto terrain = TerrainData::load(info.path, info.regions);
+    REQUIRE(terrain);
+    for (unsigned int i = 0; i < terrain->materials.size(); ++i)
+        CHECK(static_cast<bool>(terrain->materials[i]) == (i == channel));
+    auto page = SurfaceRegions(info.regions, static_cast<RegionMap>(channel));
+    REQUIRE(page.index());
+    auto pixels = SurfaceRegions::loadMaterial(textures / "level0/tx_0_0.png", static_cast<RegionMap>(channel), 64, true);
+    REQUIRE(pixels);
+    REQUIRE(pixels->getComponents() == (channel == 0 ? 3 : 2));
+    CHECK(pixels->getPixelRow(0)[0] == std::byte{128});
+    CHECK(pixels->getPixelRow(63)[pixels->getComponents() * 63] == std::byte{128});
+    CHECK(page.selectMaterial(0, 1, 0, 0).meshLevel == -1);
+    CHECK(page.selectMaterial(0, 0, 0, 0).meshLevel == 0);
+}
+
+TEST_CASE("Regional heights track the winning source and share height steps across draws")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->name = "Survey";
+    region->path = directory.getPath("dem.ctx");
+    region->high = 1;
+    region->maximum = 4;
+    std::ofstream(region->path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 256 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level0"));
+    Image tile(PixelFormat::RGB, 256, 256);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{128});
+    REQUIRE(tile.save(directory.getPath("level0/tx_0_0.png"), ContentType::PNG));
+    SUBCASE("Height only") {}
+    SUBCASE("Authored normals need no mask")
+    {
+        Image rgba(PixelFormat::RGBA, 256, 256);
+        std::fill_n(rgba.getPixels(), rgba.getSize(), std::byte{128});
+        REQUIRE(rgba.save(directory.getPath("level0/tx_0_0.png"), ContentType::PNG));
+        region->materials[0] = region->materials[1] = region->path;
+        SurfaceRegions colors(region, RegionMap::Surface);
+        REQUIRE(colors.index());
+        auto color = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_0_0.png"), RegionMap::Surface, 256, true);
+        REQUIRE(color);
+        CHECK(color->getFormat() == PixelFormat::sRGB);
+        CHECK(color->getPixelRow(128)[3 * 128] == std::byte{128});
+    }
+    SurfaceRegions heights(region);
+    REQUIRE(heights.index());
+    CHECK(heights.levels() == doctest::Approx(4 * 255));
+    SUBCASE("A distant fine survey does not lower the quantization step of the body")
+    {
+        auto body = std::make_shared<SurfaceRegion>(*region);
+        body->name.clear();
+        body->high = 4;
+        region->previous = body;
+        REQUIRE(tile.save(directory.getPath("level0/tx_1_0.png"), ContentType::PNG));
+        SurfaceRegions composite(region);
+        REQUIRE(composite.index());
+        CHECK(composite.levels() == 255);
+        region->high = 0.0001f;
+        CHECK(composite.levels() == 255);
+        return;
+    }
+    bool regional = false;
+    REQUIRE(heights.compose(0, 0, 0, &regional));
+    CHECK(regional);
+    REQUIRE(heights.compose(0, 1, 0, &regional));
+    CHECK_FALSE(regional);
+}
+
+TEST_CASE("Regional photos accept the widest base grid with small coarse tiles")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->materials[0] = directory.getPath("rgb.ctx");
+    std::ofstream(region->materials[0]) << R"(VirtualTexture { ImageDirectory "." BaseSplit 4 TileSize 2048 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level0"));
+    Image tile(PixelFormat::RGB, 2, 2);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{});
+    std::fill_n(tile.getPixelRow(1) + 3, 3, std::byte{255});
+    REQUIRE(tile.save(directory.getPath("level0/tx_3_5.png"), ContentType::PNG));
+    SurfaceRegions photos(region, RegionMap::Surface);
+    REQUIRE(photos.index());
+    auto page = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_3_5.png"), RegionMap::Surface, 2048, true);
+    REQUIRE(page);
+    REQUIRE(page->getFormat() == PixelFormat::sRGB);
+    REQUIRE(page->getWidth() == 2);
+    REQUIRE(page->getMipLevelCount() == 2);
+    CHECK(std::to_integer<int>(page->getMipLevel(1)[0]) == doctest::Approx(137).epsilon(0.01));
+}
+
+TEST_CASE("Regional photos without coarse levels appear from the first page level")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->materials[0] = directory.getPath("rgb.ctx");
+    std::ofstream(region->materials[0]) << R"(VirtualTexture { ImageDirectory "." BaseSplit 2 TileSize 64 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level0"));
+    Image tile(PixelFormat::RGB, 64, 64);
+    REQUIRE(tile.save(directory.getPath("level0/tx_3_1.png"), ContentType::PNG));
+    auto index = SurfaceRegions(region, RegionMap::Surface).index();
+    REQUIRE(index);
+    CHECK(index->getLODCount() == 1);
+    CHECK(index->getUTileCount(0) == 8);
+
+    // Reflectance is already linear, whatever color space the file claims.
+    region->materials[2] = region->materials[0];
+    SurfaceRegions ground(region, RegionMap::Albedo);
+    REQUIRE(ground.index());
+    auto file = directory.getPath("level0/tx_3_1.png");
+    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Albedo, 64, true)->getMipLevelCount() == 1);
+    // Nor are photos filtered in linear light when sRGB rendering is off.
+    SurfaceRegions photo(region, RegionMap::Surface);
+    REQUIRE(photo.index());
+    CHECK(photo.selectMaterial(2, 3, 1, 2).meshLevel == 2);
+    CHECK(photo.selectMaterial(2, 4, 1, 2).meshLevel == -1);
+    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Surface, 64, true)->getMipLevelCount() == 7);
+    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Surface, 64, false)->getMipLevelCount() == 1);
+    std::filesystem::create_directory(directory.getPath("level5"));
+    REQUIRE(tile.save(directory.getPath("level5/tx_128_64.png"), ContentType::PNG));
+    REQUIRE(photo.index());
+    CHECK(photo.selectMaterial(2, 4, 2, 6).meshLevel == -1);
+    CHECK(photo.selectMaterial(2, 4, 2, 7).meshLevel == 7);
+    REQUIRE(ground.index());
+    TerrainBounds bounds(Image(PixelFormat::Luminance, 64, 32));
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.00001f, 10.0f);
+    TerrainView view{bounds, frustum, Eigen::Vector3f::UnitX(), 0.001f, 0, 0.001f, 0};
+    view.materials[2] = &ground;
+    view.regionalLevels[2] = 7;
+    CHECK(view.regionalLevel(2, 4, 2) == 7);
+    std::filesystem::create_directory(directory.getPath("level15"));
+    REQUIRE(tile.save(directory.getPath("level15/tx_131072_65536.png"), ContentType::PNG));
+    REQUIRE(photo.index());
+    CHECK(photo.selectMaterial(17, 131072, 65536, 17).meshLevel == 17);
+    CHECK(photo.selectMaterial(17, 131072, 65536, 16).meshLevel == 7);
+}
+
+TEST_CASE("A mismatched regional photo is ignored without resizing earlier maps")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    std::shared_ptr<SurfaceRegion> region;
+    for (int size : {2048, 64})
+    {
+        auto name = std::to_string(size);
+        auto next = std::make_shared<SurfaceRegion>();
+        next->materials[0] = directory.getPath(name + ".ctx");
+        next->previous = region;
+        region = next;
+        std::ofstream(region->materials[0])
+            << "VirtualTexture { ImageDirectory \"" << name << "\" BaseSplit 0 TileSize " << size << " TileType \"png\" }";
+        std::filesystem::create_directories(directory.getPath(name + "/level0"));
+        Image tile(PixelFormat::RGB, size, size);
+        std::fill_n(tile.getPixels() + tile.getSize() / 2, tile.getSize() / 2, std::byte{255});
+        REQUIRE(tile.save(directory.getPath(name + (size == 64 ? "/level0/tx_1_0.png" : "/level0/tx_0_0.png")), ContentType::PNG));
+    }
+    SurfaceRegions photos(region, RegionMap::Surface);
+    auto index = photos.index();
+    REQUIRE(index);
+    CHECK(index->getWidth() == 4096);
+    CHECK(photos.selectMaterial(0, 0, 0, 0).texture != nullptr);
+    CHECK(photos.selectMaterial(0, 1, 0, 0).texture == nullptr);
+}
+
+TEST_CASE("Uncovered ground stays at elevation zero beside a survey that spans it")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->name = "Survey";
+    region->path = directory.getPath("dem.ctx");
+    region->low = region->minimum = -1;
+    region->high = region->maximum = 1;
+    std::ofstream(region->path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 64 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level0"));
+    Image tile(PixelFormat::RGB, 64, 64);
+    REQUIRE(tile.save(directory.getPath("level0/tx_1_0.png"), ContentType::PNG));
+    SurfaceRegions regions(region);
+    REQUIRE(regions.index());
+    auto page = regions.compose(0, 0, 0);
+    REQUIRE(page->getFormat() == PixelFormat::LumAlpha);
+    CHECK(std::abs(packedHeight(page->getPixelRow(32) + 64) / 65535.0f * 2 - 1) < 2.0e-5f);
+}
+
+TEST_CASE("Sparse terrain keeps a stationary parent under rolling detail")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->path = directory.getPath("dem.ctx");
+    region->high = region->maximum = 1;
+    std::ofstream(region->path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 64 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level4"));
+    Image tile(PixelFormat::RGB, 64, 64);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{99});
+    for (const char* name : {"level4/tx_17_1.png", "level4/tx_23_7.png"})
+        REQUIRE(tile.save(directory.getPath(name), ContentType::PNG));
+    SUBCASE("Detail does not create a missing parent")
+    {
+        SurfaceRegions sparse(region);
+        REQUIRE(sparse.index());
+        CHECK(sparse.fixedParent(TerrainWindow{4, 16, 0, 6}).level == 0);
+        CHECK(sparse.compose(3, 8, 0)->getPixelRow(48)[48] == std::byte{0});
+        return;
+    }
+    SUBCASE("Authored parent") {}
+    SUBCASE("A much larger range needs two bytes per sample") { region->maximum = 4; }
+    std::filesystem::create_directory(directory.getPath("level3"));
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{42});
+    REQUIRE(tile.save(directory.getPath("level3/tx_8_0.png"), ContentType::PNG));
+    SurfaceRegions regions(region);
+    REQUIRE(regions.index());
+    TerrainWindow fine{4, 16, 0, 6};
+    auto parent = regions.fixedParent(fine);
+    REQUIRE(parent.anchored);
+    REQUIRE(parent.level == 3);
+    auto page = regions.compose(parent.level, parent.x, parent.y);
+    REQUIRE(regions.wide() == (region->maximum > 1));
+    REQUIRE(page->getComponents() == (regions.wide() ? 2 : 1));
+    auto height = [&](int x, int y)
+    {
+        return regions.wide() ? packedHeight(page->getPixelRow(y) + 2 * x) * region->maximum / 65535.0f
+                              : std::to_integer<unsigned>(page->getPixelRow(y)[x]) / 255.0f;
+    };
+    CHECK(height(48, 48) == doctest::Approx(42 / 255.0f).epsilon(0.0001));
+    CHECK(height(16, 16) == doctest::Approx(42 / 255.0f).epsilon(0.0001));
+}
+
+TEST_CASE("A sparse survey inherits missing tiles from a coarser whole-body map")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto map = [&](const char* name)
+    {
+        auto path = directory.getPath(std::string(name) + ".ctx");
+        std::ofstream(path) << "VirtualTexture { ImageDirectory \"" << name << "\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+        return path;
+    };
+    auto save = [&](const char* level, const char* name, auto value)
+    {
+        std::filesystem::create_directories(directory.getPath(level));
+        Image tile(PixelFormat::RGB, 64, 64);
+        for (int i = 0; i < tile.getSize(); ++i)
+            tile.getPixels()[i] = static_cast<std::byte>(value(i / 3 % 64));
+        REQUIRE(tile.save(directory.getPath(std::string(level) + "/" + name), ContentType::PNG));
+    };
+    auto body = std::make_shared<SurfaceRegion>();
+    body->path = map("body");
+    body->high = body->maximum = 1;
+    save("body/level3", "tx_8_0.png", [](int x) { return 2 * x; });
+    save("body/level3", "tx_9_0.png", [](int x) { return 128 + x; });
+    auto survey = std::make_shared<SurfaceRegion>();
+    survey->name = "Survey";
+    survey->path = map("survey");
+    std::ofstream(survey->path) << R"(VirtualTexture { ImageDirectory "survey" BaseSplit 4 TileSize 64 TileType "png" })";
+    survey->high = survey->maximum = 1;
+    survey->previous = body;
+    save("survey/level0", "tx_17_1.png", [](int) { return 200; });
+    SurfaceRegions regions(survey);
+    REQUIRE(regions.index());
+    REQUIRE(regions.wide());
+    auto height = [](Image& page, int x) { return packedHeight(page.getPixelRow(48) + 2 * x) / 257.0f; };
+
+    // At the coarser level only the body has data.
+    auto parent = regions.compose(3, 8, 0);
+    CHECK(height(*parent, 48) == doctest::Approx(96).epsilon(0.001));
+    CHECK(height(*parent, 16) == doctest::Approx(32).epsilon(0.01));
+
+    SUBCASE("Inherited heights filter the winning neighbor in its own elevation range")
+    {
+        auto replacement = std::make_shared<SurfaceRegion>();
+        replacement->name = "Border";
+        replacement->previous = survey;
+        replacement->path = directory.getPath("border.ctx");
+        std::ofstream(replacement->path) << R"(VirtualTexture { ImageDirectory "border" BaseSplit 3 TileSize 64 TileType "png" })";
+        replacement->high = 0.5f;
+        replacement->maximum = 1;
+        save("border/level0", "tx_9_0.png", [](int) { return 80; });
+        SurfaceRegions border(replacement);
+        REQUIRE(border.index());
+        auto left = border.compose(4, 17, 0);
+        auto right = border.compose(4, 18, 0);
+        CHECK(height(*left, 63) == doctest::Approx(104.5).epsilon(0.0001));
+        CHECK(height(*right, 0) == doctest::Approx(61.5).epsilon(0.0001));
+    }
+    SUBCASE("Deep inheritance still samples across the neighboring parent border")
+    {
+        auto left = regions.compose(11, 9 * 256, 0);
+        auto right = regions.compose(11, 9 * 256 + 1, 0);
+        REQUIRE(left);
+        REQUIRE(right);
+        CHECK(height(*right, 0) - height(*left, 63) == doctest::Approx(2.0 / 256).epsilon(0.005));
+    }
+    SUBCASE("Compact detail retains the broader map outside the fine page")
+    {
+        SurfaceRegions compact(survey);
+        REQUIRE(compact.index());
+        TerrainWindow fine{4, 17, 1, 6};
+        fine.anchored = true;
+        CHECK(compact.fixedParent(fine).address() == std::array{3, 8, 0});
+    }
+    SUBCASE("A fully replaced parent does not hide the far end of a compact map")
+    {
+        std::filesystem::remove(directory.getPath("body/level3/tx_9_0.png"));
+        save("body/level3", "tx_11_0.png", [](int) { return 90; });
+        SUBCASE("An inherited page fills the gap")
+        {
+            save("body/level2", "tx_4_0.png", [](int) { return 45; });
+        }
+        SUBCASE("A distant survey makes global coverage noncompact")
+        {
+            save("body/level3", "tx_0_0.png", [](int) { return 45; });
+        }
+        SUBCASE("Only the two authored pages are present") {}
+        for (auto name : {"tx_16_0.png", "tx_17_0.png", "tx_16_1.png"})
+            save("survey/level0", name, [](int) { return 200; });
+        SurfaceRegions compact(survey);
+        REQUIRE(compact.index());
+        TerrainWindow fine{4, 16, 0, 6};
+        fine.anchored = true;
+        auto parentWindow = compact.fixedParent(fine);
+        REQUIRE(parentWindow.level == 3);
+        CHECK(parentWindow.pageIndex(3, 11, 0) >= 0);
+    }
+    SUBCASE("An adjacent coarse tile survives without a tile under the survey")
+    {
+        std::filesystem::remove(directory.getPath("body/level3/tx_8_0.png"));
+        SurfaceRegions compact(survey);
+        REQUIRE(compact.index());
+        TerrainWindow fine{4, 17, 1, 6};
+        fine.anchored = true;
+        CHECK(compact.fixedParent(fine).address() == std::array{3, 9, 0});
+    }
+    SUBCASE("A sparse parent window covers inherited terrain next to a nested survey")
+    {
+        std::filesystem::remove(directory.getPath("body/level3/tx_8_0.png"));
+        save("body/level2", "tx_4_0.png", [](int) { return 45; });
+        SurfaceRegions nested(survey);
+        REQUIRE(nested.index());
+        TerrainWindow fine{4, 17, 1, 6};
+        fine.anchored = true;
+        auto fallback = nested.fixedParent(fine);
+        REQUIRE(fallback.level == 3);
+        CHECK(fallback.pageIndex(3, 8, 0) >= 0);
+        CHECK(fallback.pageIndex(3, 9, 0) >= 0);
+        bool regional = true;
+        auto inherited = nested.compose(3, 8, 0, &regional);
+        REQUIRE(inherited);
+        CHECK_FALSE(regional);
+        CHECK(height(*inherited, 32) == doctest::Approx(45));
+    }
+    SUBCASE("A planet-wide parent keeps a local window under the survey")
+    {
+        for (int x = 0; x < 16; ++x)
+        {
+            auto file = "tx_" + std::to_string(x) + "_0.png";
+            save("body/level3", file.c_str(), [](int) { return 80; });
+        }
+        SurfaceRegions compact(survey);
+        REQUIRE(compact.index());
+        TerrainWindow fine{4, 17, 1, 6};
+        fine.anchored = true;
+        auto local = compact.fixedParent(fine);
+        REQUIRE(local.level == 3);
+        CHECK(local.pageIndex(3, 8, 0) >= 0);
+        CHECK(local.pageIndex(3, 7, 0) >= 0);
+        save("survey/level0", "tx_22_1.png", [](int) { return 200; });
+        SurfaceRegions rolling(survey);
+        REQUIRE(rolling.index());
+        fine.anchored = false;
+        auto fallback = rolling.fixedParent(fine);
+        REQUIRE(fallback.level == 3);
+        CHECK(fallback.pageIndex(3, 8, 0) >= 0);
+    }
+    SUBCASE("An invalid detail tile does not hide a readable ancestor")
+    {
+        std::ofstream(survey->path) << R"(VirtualTexture { ImageDirectory "survey" BaseSplit 3 TileSize 64 TileType "png" })";
+        save("survey/level0", "tx_8_0.png", [](int) { return 99; });
+        std::filesystem::create_directory(directory.getPath("survey/level1"));
+        Image bad(PixelFormat::RGB, 32, 32);
+        REQUIRE(bad.save(directory.getPath("survey/level1/tx_17_1.png"), ContentType::PNG));
+        SurfaceRegions fallback(survey);
+        REQUIRE(fallback.index());
+        auto page = fallback.compose(4, 17, 1);
+        CHECK(packedHeight(page->getPixelRow(32) + 64) == 99 * 257);
+    }
+    SUBCASE("An unreadable survey without a parent leaves the body's normals alone")
+    {
+        Image bad(PixelFormat::RGB, 32, 32);
+        REQUIRE(bad.save(directory.getPath("survey/level0/tx_17_1.png"), ContentType::PNG));
+        bool regional = true;
+        REQUIRE(regions.compose(4, 17, 1, &regional));
+        CHECK_FALSE(regional);
+    }
+    SUBCASE("Outside the survey the body keeps its gradient across tiles")
+    {
+        bool regional = false;
+        REQUIRE(regions.compose(4, 17, 1, &regional));
+        CHECK(regional);
+        REQUIRE(regions.compose(5, 34, 2, &regional));
+        CHECK(regional);
+        auto page = regions.compose(5, 33, 1, &regional);
+        REQUIRE(page);
+        CHECK_FALSE(regional);
+        for (int x = 0; x < 63; ++x)
+            CHECK(height(*page, x + 1) - height(*page, x) == doctest::Approx(0.5).epsilon(0.02));
+        auto left = regions.compose(5, 35, 1);
+        auto right = regions.compose(5, 36, 1);
+        CHECK(height(*left, 63) == doctest::Approx(126.75).epsilon(0.001));
+        CHECK(height(*right, 0) == doctest::Approx(127.25).epsilon(0.001));
+    }
+}
+
+TEST_CASE("A fine regional height root needs only its own unbroken parent chain")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto survey = std::make_shared<SurfaceRegion>();
+    survey->name = "Local";
+    survey->path = directory.getPath("local.ctx");
+    survey->high = survey->maximum = 1;
+    std::ofstream(survey->path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 13 TileSize 64 TileType "png" })";
+    Image tile(PixelFormat::RGB, 64, 64);
+    for (int i : {0, 1, 2})
+        std::filesystem::create_directory(directory.getPath("level" + std::to_string(i)));
+    REQUIRE(tile.save(directory.getPath("level0/tx_10027_2326.png"), ContentType::PNG));
+    REQUIRE(tile.save(directory.getPath("level2/tx_40108_9304.png"), ContentType::PNG));
+    std::ofstream(directory.getPath("level1/tx_20054_4652.png.bak"));
+    std::ofstream(directory.getPath("level1/tx_20054_4652.jpg"));
+    SurfaceRegions heights(survey);
+    auto index = heights.index();
+    REQUIRE(index);
+    CHECK(index->getWidth() == 128);
+    CHECK(index->getLODCount() == 14);
+    REQUIRE(tile.save(directory.getPath("level1/tx_20054_4652.png"), ContentType::PNG));
+    index = heights.index();
+    REQUIRE(index);
+    CHECK(index->getLODCount() == 16);
+    std::ofstream(survey->path) << R"(VirtualTexture { ImageDirectory "deep" BaseSplit 0 TileSize 64 TileType "png" })";
+    for (int i = 0; i <= 17; ++i)
+    {
+        auto folder = directory.getPath("deep/level" + std::to_string(i));
+        std::filesystem::create_directories(folder);
+        REQUIRE(tile.save(folder / "tx_0_0.png", ContentType::PNG));
+    }
+    index = heights.index();
+    REQUIRE(index);
+    CHECK(index->getLODCount() == 18);
+}
+
+TEST_CASE("Regional photos with different base grids and depths share one page tree")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    std::shared_ptr<SurfaceRegion> region;
+    auto add = [&](const char* name, int size, int split, int level, int x, int y)
+    {
+        auto next = std::make_shared<SurfaceRegion>();
+        next->name = name;
+        next->materials[0] = directory.getPath(std::string(name) + ".ctx");
+        next->previous = region;
+        region = next;
+        std::ofstream(next->materials[0]) << "VirtualTexture { ImageDirectory \"" << name << "\" BaseSplit " << split
+                                          << " TileSize " << size << " TileType \"png\" }";
+        auto folder = directory.getPath(name) / ("level" + std::to_string(level));
+        std::filesystem::create_directories(folder);
+        Image tile(PixelFormat::RGB, size, size);
+        std::fill_n(tile.getPixels(), tile.getSize(), std::byte{255});
+        REQUIRE(tile.save(folder / ("tx_" + std::to_string(x) + "_" + std::to_string(y) + ".png"), ContentType::PNG));
+    };
+    SUBCASE("A fine base does not promote another map's unrequested detail")
+    {
+        add("fine", 64, 2, 0, 4, 1);
+        add("coarse", 64, 0, 2, 4, 1);
+        region->materials[2] = region->materials[0];
+        auto earlier = std::make_shared<SurfaceRegion>(*region->previous);
+        earlier->materials[2] = earlier->materials[0];
+        region->previous = earlier;
+        SurfaceRegions photos(region, RegionMap::Surface);
+        REQUIRE(photos.index());
+        auto base = photos.selectMaterial(2, 4, 1, 0);
+        REQUIRE(base.texture);
+        CHECK(base.texture->getUTileCount(0) == 8);
+        CHECK(base.lod == 0);
+        CHECK(photos.selectMaterial(2, 4, 1, 1).texture == base.texture);
+        auto later = photos.selectMaterial(2, 4, 1, 2);
+        REQUIRE(later.texture);
+        CHECK(later.texture->getUTileCount(0) == 2);
+        CHECK(later.lod == 2);
+        SurfaceRegions albedo(region, RegionMap::Albedo);
+        REQUIRE(albedo.index());
+        REQUIRE(albedo.selectMaterial(2, 4, 1, 2).texture);
+        CHECK(albedo.selectMaterial(2, 4, 1, 2).texture->getUTileCount(0) == 2);
+        CHECK(albedo.selectMaterial(2, 5, 1, 2).texture == nullptr);
+    }
+    SUBCASE("A failed winner exposes an earlier tile and then a coarser region")
+    {
+        add("base", 64, 0, 0, 1, 0);
+        add("first", 64, 2, 0, 4, 1);
+        add("last", 64, 0, 2, 4, 1);
+        std::ofstream(directory.getPath("last/level2/tx_4_1.png"));
+        std::ofstream(directory.getPath("first/level0/tx_4_1.png"));
+        ResourceSystem system(1);
+        SurfaceRegions photos(region, RegionMap::Surface);
+        REQUIRE(photos.index());
+        photos.attach(system);
+        auto first = photos.selectMaterial(2, 4, 1, 0);
+        auto last = photos.selectMaterial(2, 4, 1, 2);
+        REQUIRE(first.texture);
+        REQUIRE(last.texture);
+        last.texture->getTile(last.lod, 4, 1);
+        first.texture->getTile(first.lod, 4, 1);
+        system.shutdown();
+        last.texture->drainReady(1);
+        CHECK(photos.selectMaterial(2, 4, 1, 2).texture == first.texture);
+        first.texture->drainReady(1);
+        CHECK(photos.selectMaterial(2, 4, 1, 2).meshLevel == 0);
+    }
+    SUBCASE("A gap in the finer grid falls back to a page above it")
+    {
+        add("coarse", 64, 0, 0, 1, 0);
+        add("fine", 64, 2, 0, 4, 1);
+        SurfaceRegions photos(region, RegionMap::Surface);
+        REQUIRE(photos.index());
+        CHECK(photos.requiredSplits().required(1, 2, 0));
+        CHECK_FALSE(photos.requiredSplits().required(1, 3, 0));
+        CHECK(photos.selectMaterial(2, 4, 1, 0).meshLevel == 2);
+        CHECK(photos.selectMaterial(2, 6, 1, 0).meshLevel == 0);
+        CHECK_FALSE(photos.requiredSplits().required(1, 0, 0));
+        auto parent = photos.selectMaterial(0, 1, 0, 2);
+        REQUIRE(parent.texture);
+        CHECK(parent.meshLevel == 2);
+        CHECK(parent.lod == 0);
+        CHECK(photos.selectMaterial(2, 6, 1, 0).texture == parent.texture);
+    }
+}
+
+TEST_CASE("A regional photo leaves the body's own elevations alone")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    TexturePaths paths;
+    std::filesystem::create_directories(directory.getPath("textures/medres"));
+    for (const char* name : {"dem", "photo"})
+        std::ofstream(directory.getPath("textures/medres") / (std::string(name) + ".ctx"))
+            << "VirtualTexture { ImageDirectory \"" << name << "\" BaseSplit 0 TileSize 64 TileType \"png\" }";
+    Surface surface;
+    surface.heightTexture = paths.getHandle("dem.ctx", directory.getPath(""), TextureFlags::HeightMap);
+    surface.heightMinElevation = 1;
+    surface.heightMaxElevation = 2;
+    celestia::util::AssociativeArray data;
+    data.addValue("Texture", celestia::util::Value(std::string("photo.ctx")));
+    SUBCASE("A missing local photo does not resolve to another texture tier")
+    {
+        std::filesystem::create_directories(directory.getPath("textures/hires"));
+        std::filesystem::rename(directory.getPath("textures/medres/photo.ctx"), directory.getPath("textures/hires/photo.ctx"));
+        CHECK_FALSE(addSurfaceRegion(surface, "Photo", data, paths, directory.getPath("")));
+        return;
+    }
+    SUBCASE("A local photo preserves the elevation range")
+    {
+        REQUIRE(addSurfaceRegion(surface, "Photo", data, paths, directory.getPath("")));
+        CHECK(surface.heightMinElevation == 1.0f);
+        CHECK(surface.heightMaxElevation == 2.0f);
+    }
+}
+
+TEST_CASE("A regional composite follows the texture resolution of the body's height map")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    for (auto [folder, size] : {std::pair{"medres", 64}, std::pair{"hires", 128}})
+    {
+        auto textures = directory.getPath("textures") / folder;
+        std::filesystem::create_directories(textures);
+        std::ofstream(textures / "map.ctx") << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize " << size << " TileType \"png\" }";
+    }
+    TexturePaths paths;
+    Surface surface;
+    surface.heightTexture = paths.getHandle("map.ctx", directory.getPath(""), TextureFlags::HeightMap);
+    surface.heightMaxElevation = 1;
+    celestia::util::AssociativeArray data;
+    data.addValue("Texture", celestia::util::Value(std::string("map.ctx")));
+    for (const char* name : {"First", "Second"})
+        REQUIRE(addSurfaceRegion(surface, name, data, paths, directory.getPath("")));
+    CHECK_FALSE(paths.samePath(surface.heightTexture, TextureResolution::medres, TextureResolution::hires));
+    for (auto [resolution, width] : {std::pair{TextureResolution::medres, 128}, std::pair{TextureResolution::hires, 256}})
+    {
+        TextureInfo info;
+        REQUIRE(paths.getInfo(surface.heightTexture, resolution, info));
+        REQUIRE(info.regions);
+        auto index = SurfaceRegions(info.regions, RegionMap::Height, info.path).index();
+        REQUIRE(index);
+        CHECK(index->getWidth() == width);
+    }
+}
+
+TEST_CASE("A lone survey keeps its own height bytes within a wider elevation range")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->path = directory.getPath("dem.ctx");
+    region->low = 2;
+    region->high = region->maximum = 3;
+    std::ofstream(region->path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 128 TileType "png" })";
+    std::filesystem::create_directory(directory.getPath("level3"));
+    Image tile(PixelFormat::RGB, 128, 128);
+    for (int i = 0; i < tile.getSize(); ++i)
+        tile.getPixels()[i] = static_cast<std::byte>(i / 3 % 128 + i / 384);
+    for (const char* name : {"level3/tx_0_1.png", "level3/tx_15_1.png", "level3/tx_0_2.png", "level3/tx_15_2.png"})
+        REQUIRE(tile.save(directory.getPath(name), ContentType::PNG));
+
+    auto regions = std::make_shared<SurfaceRegions>(region);
+    auto index = regions->index();
+    REQUIRE(index);
+    REQUIRE(regions->wide());
+    auto pages = regions->separatePages();
+    REQUIRE(pages);
+    CHECK(pages->offset == doctest::Approx(2.0f / 3.0f));
+    CHECK(pages->scale == doctest::Approx(1.0f / 3.0f));
+    auto page = regions->separatePage(3, 0, 1);
+    REQUIRE(page);
+    CHECK(page->getFormat() == PixelFormat::Luminance);
+    CHECK(page->getPixelRow(9)[40] == std::byte{49});
+    CHECK(regions->separatePage(3, 1, 1) == nullptr);
+    std::filesystem::create_directory(directory.getPath("level4"));
+    Image invalid(PixelFormat::RGB, 32, 32);
+    REQUIRE(invalid.save(directory.getPath("level4/tx_0_2.png"), ContentType::PNG));
+    SurfaceRegions damaged(region);
+    REQUIRE(damaged.index());
+    REQUIRE(damaged.separatePages());
+    auto recovered = damaged.separatePage(4, 0, 2);
+    REQUIRE(recovered);
+    CHECK(recovered->getPixelRow(64)[64] == std::byte{64});
+
+    // Sea level is exact in one byte, so the empty base does not need two.
+    TerrainTiles tiles(std::move(index), regions);
+    auto base = tiles.loadBase();
+    REQUIRE(base);
+    CHECK(base->getFormat() == PixelFormat::Luminance);
+
+    // Two overlapping surveys must share one encoding.
+    auto second = std::make_shared<SurfaceRegion>(*region);
+    second->previous = region;
+    SurfaceRegions pair(second);
+    REQUIRE(pair.index());
+    CHECK_FALSE(pair.separatePages());
+}
+
 TEST_CASE("Virtual terrain requires complete base coverage and shares each pole")
 {
     using namespace celestia::engine;
+    celestia::util::CreateLogger();
     TemporaryDirectory directory;
     auto path = directory.getPath("height.ctx");
     std::ofstream(path) << "VirtualTexture { ImageDirectory \".\" BaseSplit 0 TileSize 64 TileType \"png\" }";
@@ -345,6 +1161,140 @@ TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
         CHECK(selected(12000) == 4);
         std::ofstream(directory.getPath("level8/tx_0_128.png"));
         CHECK(selected(12000) == 8);
+    }
+    SUBCASE("An unrelated survey does not remove a visible compact window")
+    {
+        std::ofstream(directory.getPath("level8/tx_2_128.png"));
+        SUBCASE("A local and a distant tile") { std::ofstream(directory.getPath("level8/tx_0_128.png")); }
+        SUBCASE("Adjacent compact surveys outside the rolling window") {}
+        std::filesystem::create_directories(directory.getPath("east/level8"));
+        int farColumn = 100;
+        SUBCASE("A third visible survey exceeds the atlas")
+        {
+            view.eye.z() = -0.025f;
+            frustum = surveyFrustum(view.eye.z());
+            farColumn = 7;
+        }
+        std::ofstream(directory.getPath("east/level8/tx_" + std::to_string(farColumn) + "_128.png"));
+        auto west = std::make_shared<SurfaceRegion>();
+        west->path = path;
+        west->high = west->maximum = 1;
+        auto east = std::make_shared<SurfaceRegion>(*west);
+        east->path = directory.getPath("east.ctx");
+        std::ofstream(east->path) << R"(VirtualTexture { ImageDirectory "east" BaseSplit 0 TileSize 64 TileType "png" })";
+        auto middle = std::make_shared<SurfaceRegion>(*west);
+        middle->path = directory.getPath("middle.ctx");
+        std::ofstream(middle->path) << R"(VirtualTexture { ImageDirectory "middle" BaseSplit 0 TileSize 64 TileType "png" })";
+        std::filesystem::create_directories(directory.getPath("middle/level8"));
+        std::ofstream(directory.getPath("middle/level8/tx_1_128.png"));
+        middle->previous = west;
+        east->previous = middle;
+        auto regions = std::make_shared<SurfaceRegions>(east);
+        TerrainTiles tiles(regions->index(), regions);
+        auto window = tiles.window(200000, view, 1920);
+        CHECK(window.level == 8);
+        CHECK(window.anchored);
+        CHECK(window.pageIndex(8, 1, 128) >= 0);
+        CHECK(window.pageIndex(8, 2, 128) >= 0);
+    }
+    auto withInset = [&](int x)
+    {
+        auto body = std::make_shared<SurfaceRegion>();
+        body->path = path;
+        auto inset = std::make_shared<SurfaceRegion>();
+        inset->name = "Inset";
+        inset->previous = body;
+        inset->path = directory.getPath("inset.ctx");
+        std::ofstream(inset->path) << R"(VirtualTexture { ImageDirectory "inset" BaseSplit 8 TileSize 64 TileType "png" })";
+        std::filesystem::create_directories(directory.getPath("inset/level0"));
+        std::ofstream(directory.getPath("inset/level0/tx_" + std::to_string(x) + "_128.png"));
+        return std::make_shared<SurfaceRegions>(inset);
+    };
+    SUBCASE("A visible inset retains its local grandparent through the fallback")
+    {
+        auto inset = std::make_shared<SurfaceRegion>();
+        inset->name = "Inset";
+        inset->path = path;
+        std::ofstream(path) << R"(VirtualTexture { ImageDirectory "." BaseSplit 6 TileSize 64 TileType "png" })";
+        for (int i = 0; i < 3; ++i)
+        {
+            auto level = "level" + std::to_string(i);
+            std::filesystem::create_directory(directory.getPath(level));
+            std::ofstream(directory.getPath(level + "/tx_" + std::to_string(i) + "_" + std::to_string(32 << i) + ".png"));
+        }
+        auto regions = std::make_shared<SurfaceRegions>(inset);
+        TerrainTiles tiles(regions->index(), regions);
+        auto window = tiles.window(200000, view, 1920);
+        REQUIRE(window.level == 8);
+        CHECK(regions->fixedParent(window).level == 7);
+    }
+    SUBCASE("A visible inset can share its local parent before the eye enters it")
+    {
+        std::filesystem::create_directory(directory.getPath("level7"));
+        std::ofstream(directory.getPath("level7/tx_0_64.png"));
+        SUBCASE("A distant parent tile lies outside the local window")
+        {
+            std::ofstream(directory.getPath("level7/tx_100_64.png"));
+        }
+        SUBCASE("The parent is compact") {}
+        auto regions = withInset(1);
+        TerrainTiles tiles(regions->index(), regions);
+        auto window = tiles.window(200000, view, 1920);
+        REQUIRE(window.level == 8);
+        CHECK(regions->fixedParent(window).level == 7);
+    }
+    SUBCASE("Separated visible surveys retain the closer compact window")
+    {
+        view.eye.x() = 1.02f;
+        frustum = surveyFrustum(0, view.eye.x());
+        std::ofstream(directory.getPath("level8/tx_2_128.png"));
+        auto regions = withInset(7);
+        TerrainTiles tiles(regions->index(), regions);
+        auto window = tiles.window(200000, view, 1920);
+        REQUIRE(window.level == 8);
+        CHECK(window.pageIndex(8, 2, 128) >= 0);
+    }
+    SUBCASE("Sparse regional relief remains visible in the outer ring until it fades")
+    {
+        auto regions = withInset(1);
+        std::ofstream(directory.getPath("inset/level0/tx_100_128.png"));
+        TerrainTiles tiles(regions->index(), regions);
+        CHECK(tiles.window(200000, view, 1920).level == 0);
+        view.eye.z() = -0.005f;
+        frustum = surveyFrustum(view.eye.z());
+        auto window = tiles.window(200000, view, 1920);
+        REQUIRE(window.level == 8);
+        CHECK_FALSE(window.anchored);
+        CHECK(window.pageIndex(8, 1, 128) >= 0);
+    }
+    SUBCASE("A rolling page outside the fade radius cannot hide a compact survey")
+    {
+        std::ofstream(directory.getPath("level8/tx_510_128.png"));
+        std::ofstream(directory.getPath("level8/tx_100_128.png"));
+        auto regions = withInset(2);
+        TerrainTiles tiles(regions->index(), regions);
+        auto window = tiles.window(200000, view, 1920);
+        REQUIRE(window.level == 8);
+        CHECK(window.anchored);
+        CHECK(window.pageIndex(8, 2, 128) >= 0);
+    }
+    SUBCASE("A compact override does not anchor a rolling body map")
+    {
+        for (int x = -4; x <= 4; ++x)
+            for (int y = 125; y <= 130; ++y)
+                std::ofstream(directory.getPath("level8/tx_" + std::to_string((512 + x) % 512) + "_" + std::to_string(y) + ".png"));
+        auto regions = withInset(0);
+        TerrainTiles tiles(regions->index(), regions);
+        for (float z : {0.0f, -0.012f})
+        {
+            view.eye.z() = z;
+            frustum = surveyFrustum(z);
+            auto window = tiles.window(200000, view, 1920);
+            REQUIRE(window.level == 8);
+            CHECK_FALSE(window.anchored);
+            CHECK(window.offsetX > 0.0f);
+            CHECK(window.pageIndex(8, 0, 128) >= 0);
+        }
     }
     SUBCASE("An offscreen local survey cannot displace a visible distant one")
     {

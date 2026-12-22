@@ -16,6 +16,7 @@
 #include "resourcesystem.h"
 #include "shadermanager.h"
 #include "surface.h"
+#include "surfaceregions.h"
 #include "terrain.h"
 #include "texmanager.h"
 
@@ -94,11 +95,11 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     float low = surface.heightMinElevation / radius;
     float high = surface.heightMaxElevation / radius;
     float projected = std::max(std::abs(low), std::abs(high)) * ri.pixWidth;
-    if (projected < 0.125f)
+    if (!surface.regionalMaterials && projected < 0.125f)
         return nullptr;
 
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
-    if (!map || projected < 0.25f)
+    if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
@@ -174,6 +175,14 @@ TerrainRenderer::init()
     glVertexAttribDivisor(0, 1);
 }
 
+TerrainMaterialUsage
+TerrainRenderer::materialUsage() const
+{
+    const auto& maps = heightMap->materials;
+    return {maps[0] != nullptr, maps[1] != nullptr, maps[2] != nullptr,
+            heightMap->tiles && heightMap->tiles->regionalHeights()};
+}
+
 Texture*
 TerrainRenderer::groundAlbedo(TextureManager& manager) const
 {
@@ -198,15 +207,23 @@ void
 TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> textures,
                         CelestiaGLProgram& program, std::size_t groundIndex)
 {
-    std::array<int, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> levels{};
-    std::array<bool, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> nearTransition{};
+    constexpr auto capacity = LODSphereMesh::MAX_SPHERE_MESH_TEXTURES + 3;
+    std::array<int, capacity> levels{};
+    std::array<bool, capacity> nearTransition{};
+    std::array<Texture*, capacity> maps{};
+    std::copy(textures.begin(), textures.end(), maps.begin());
+    for (std::size_t i = 0; i < heightMap->materials.size(); ++i)
+        if (program.hasRegionMap(i))
+            maps[textures.size() + i] = heightMap->materials[i].get();
     int minLevel = 0;
     int maxLevel = 0;
     int albedoLevel = 0;
     bool tiled = false;
-    for (std::size_t i = 0; i < textures.size(); ++i)
+    for (std::size_t i = 0; i < maps.size(); ++i)
     {
-        auto& texture = *textures[i];
+        if (!maps[i])
+            continue;
+        auto& texture = *maps[i];
         texture.beginUsage();
         if (texture.getLODCount() > 1)
         {
@@ -214,14 +231,11 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
             levels[i] = std::clamp(static_cast<int>(lod), 0, texture.getLODCount() - 1);
             nearTransition[i] = lod < levels[i] + 0.5f;
         }
-        if (i == groundIndex)
-        {
-            albedoLevel = tileLevel(texture, levels[i]);
-        }
-        else
+        if (i < textures.size())
         {
             minLevel = std::max(minLevel, tileLevel(texture, 0));
-            maxLevel = std::max(maxLevel, tileLevel(texture, levels[i]));
+            auto& level = i == groundIndex ? albedoLevel : maxLevel;
+            level = std::max(level, tileLevel(texture, levels[i]));
         }
         tiled |= texture.getUTileCount(levels[i]) > 1 || texture.getVTileCount(levels[i]) > 1;
     }
@@ -247,8 +261,19 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         heightMap->bind();
         program.heightTile = Eigen::Vector4f::Zero();
     }
+    if (program.regionalBaseLocation != -1 && heightMap->tiles)
+        heightMap->tiles->bindCoverage(program, view);
+    bool hasRegions = false;
+    for (std::size_t i = 0; i < heightMap->materials.size(); ++i)
+        if (auto* texture = maps[textures.size() + i])
+        {
+            hasRegions = true;
+            view.materials[i] = heightMap->materials[i]->regions();
+            view.regional.nodes |= view.materials[i]->requiredSplits().nodes;
+            view.regionalLevels[i] = tileLevel(*texture, levels[textures.size() + i]);
+        }
     const auto& patches = lod.select(view, historyObserver, historySurface);
-    // Bounce affects draw grouping, never the geometry refinement budget.
+    // The whole-body bounce map only affects draw grouping.
     maxLevel = std::max(maxLevel, albedoLevel);
     instances.clear();
     draws.clear();
@@ -263,9 +288,10 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
             instances.push_back(instance);
             continue;
         }
-        int level = std::min(patch.level, maxLevel);
+        int regional = hasRegions ? view.regionalLevel(patch.level, patch.x, patch.y) : -1;
+        int level = std::min(patch.level, std::max(maxLevel, regional));
         int shift = patch.level - level;
-        draws.push_back({{level, patch.x >> shift, patch.y >> shift}, instance});
+        draws.push_back({{level, patch.x >> shift, patch.y >> shift, regional >= 0}, instance});
     }
     if (tiled)
     {
@@ -284,6 +310,8 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         glActiveTexture(GL_TEXTURE8);
         heightMap->bind();
         program.heightRange = Eigen::Vector2f(low, high - low);
+        program.wideHeights = heightMap->wide ? 1 : 0;
+        program.heightLevels = heightMap->levels;
         program.terrainAxes = axes;
         program.terrainEye = eye;
 
@@ -293,31 +321,58 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
             std::size_t end = tiled ? start + 1 : instances.size();
             while (end < draws.size() && draws[end].tile == tile)
                 ++end;
-            for (std::size_t i = 0; i < textures.size(); ++i)
+            Eigen::Vector3f loaded = Eigen::Vector3f::Zero();
+            for (std::size_t i = 0; i < maps.size(); ++i)
             {
-                auto& texture = *textures[i];
+                if (!maps[i])
+                    continue;
+                bool regional = i >= textures.size();
                 int level = levels[i];
-                while (level > 0 && tileLevel(texture, level) > tile.level)
-                    --level;
-                int cols = texture.getUTileCount(level);
-                int rows = texture.getVTileCount(level);
+                Texture* selected = maps[i];
+                if (regional)
+                {
+                    if (!tile.regional)
+                        continue;
+                    const auto channel = i - textures.size();
+                    auto source = view.materials[channel]->selectMaterial(tile.level, tile.x, tile.y, view.regionalLevels[channel]);
+                    if (!source.texture)
+                        continue;
+                    selected = source.texture;
+                    level = source.lod;
+                    if (source.resident && source.resident != selected)
+                    {
+                        int shift = tile.level - tileLevel(*selected, level);
+                        selected->getTile(level, tile.x >> shift, tile.y >> shift);
+                        selected = source.resident;
+                        level = source.residentLod;
+                    }
+                }
+                else
+                {
+                    while (level > 0 && tileLevel(*selected, level) > tile.level)
+                        --level;
+                }
+                int cols = selected->getUTileCount(level);
+                int rows = selected->getVTileCount(level);
                 int x = tile.x / ((2 << tile.level) / cols);
                 int y = tile.y / ((1 << tile.level) / rows);
-                glActiveTexture(GL_TEXTURE0 + i);
-                auto t = texture.getTile(level, x, y);
-                // Starting close to the surface can skip every ancestor. Keep
-                // a base fallback and warm the parent before zooming out.
+                glActiveTexture(GL_TEXTURE0 + (regional ? RegionMapUnits[i - textures.size()] : i));
+                auto t = selected->getTile(level, x, y);
                 if (level > 0 && t.texID == 0)
-                    texture.getTile(0, x >> level, y >> level);
-                else if (level > 0 && level == levels[i] && nearTransition[i])
-                    texture.getTile(level - 1, x >> 1, y >> 1);
+                    selected->getTile(0, x >> level, y >> level);
+                else if (level > 0 && nearTransition[i] &&
+                         (regional ? tileLevel(*selected, level) == view.regionalLevels[i - textures.size()] : level == levels[i]))
+                    selected->getTile(level - 1, x >> 1, y >> 1);
                 glBindTexture(GL_TEXTURE_2D, t.texID);
                 // Zero scale signals missing coverage while a virtual albedo tile loads.
                 if (!t.texID && i == groundIndex)
                     t.du = t.dv = 0.0f;
-                program.texCoordTransforms[i] = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv,
-                                                               cols * t.du, rows * t.dv);
+                if (t.texID && regional)
+                    loaded[i - textures.size()] = 1.0f;
+                auto& transform = regional ? program.regionTransforms[i - textures.size()] : program.texCoordTransforms[i];
+                transform = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv, cols * t.du, rows * t.dv);
             }
+            program.regionLoaded = loaded;
             glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
                                   reinterpret_cast<const void*>(start * sizeof(Instance)));
             glDrawElementsInstanced(GL_TRIANGLES, IndexCount, GL_UNSIGNED_SHORT, nullptr,
@@ -327,8 +382,9 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         glBindVertexArray(0);
         glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
-    for (auto* texture : textures)
-        texture->endUsage();
+    for (auto* texture : maps)
+        if (texture)
+            texture->endUsage();
     glActiveTexture(GL_TEXTURE0);
 }
 }

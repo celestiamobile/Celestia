@@ -110,6 +110,7 @@ enum class TexUsage : std::uint32_t
     VertexColors            =  0x1000,
     Scattering              =  0x2000,
     PointSprite             =  0x4000,
+    RegionAlbedo            =  0x8000,
     StaticPointSize         = 0x10000,
     LineAsTriangles         = 0x20000,
     TextureCoordTransform   = 0x40000,
@@ -122,9 +123,15 @@ enum class TexUsage : std::uint32_t
     GroundAlbedoTexture     = 0x2000000,
     TerrainScattering       = 0x4000000,
     PlanetshineScattering   = 0x8000000,
+    RegionSurface           = 0x40000000,
+    RegionNormal            = 0x80000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
+
+inline constexpr std::array RegionMaps{TexUsage::RegionSurface, TexUsage::RegionNormal, TexUsage::RegionAlbedo};
+// Unit 7 is otherwise used only by a ring shadow after seven surface maps. Leave unit 13 for a shadow map.
+inline constexpr std::array RegionMapUnits{12u, 14u, 7u};
 
 enum class LightingModel : std::uint16_t
 {
@@ -186,7 +193,7 @@ struct ShaderProperties
     ShaderProperties() = default;
     bool usesShadows() const;
     bool usesTangentSpaceLighting() const;
-    bool derivesTerrainNormals() const { return nLights > 0 && !usesTangentSpaceLighting(); }
+    bool derivesTerrainNormals() const;
     bool usePointSize() const;
 
     unsigned int getEclipseShadowCountForLight(unsigned int lightIndex) const;
@@ -231,6 +238,8 @@ struct ShaderProperties
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
+    // The body and every region supply normal maps, so slopes would be hidden.
+    bool regionalSlopes{ false };
 };
 
 template<>
@@ -271,6 +280,7 @@ public:
     void use() const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
+    bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
 
@@ -358,6 +368,12 @@ public:
     FloatShaderParameter cloudHorizon;
 
     std::array<Vec4ShaderParameter, 7> texCoordTransforms;
+    std::array<Vec4ShaderParameter, 3> regionTransforms;
+    Vec3ShaderParameter regionLoaded;
+    GLint regionalBaseLocation{ -1 };
+    Vec3ShaderParameter uncoveredColor;
+    IntegerShaderParameter wideHeights;
+    FloatShaderParameter heightLevels;
     Vec2ShaderParameter heightRange;
     Vec3ShaderParameter terrainAxes;
     Vec3ShaderParameter terrainEye;

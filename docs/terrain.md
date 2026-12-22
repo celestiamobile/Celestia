@@ -130,6 +130,125 @@ Displacement is visual only. It does not change picking, navigation,
 altitude readouts or collisions. Use power-of-two material tile counts up to
 32 by 16 at level zero; unsupported material layouts use the smooth ellipsoid.
 
+## Regional surface add-ons
+
+Use a `SurfaceRegion` item to supply any mix of surface, normal, ground
+albedo and height maps for part of a body, instead of replacing its whole
+maps with `Modify`. Each add-on can put its own `.ctx` files in
+`textures/medres` next to its SSC file. For example, these items can live in separate directories:
+
+```text
+SurfaceRegion "Fogo" "Sol/Earth"
+{
+    HeightMap "fogo-dem.ctx"
+    HeightMapMinElevation 0
+    HeightMapMaxElevation 0.64
+    Texture "fogo-color.ctx"
+    NormalMap "fogo-normal.ctx"
+    GroundAlbedoMap "fogo-ground.ctx"
+}
+
+SurfaceRegion "Borebreen" "Sol/Earth"
+{
+    HeightMap "dem.ctx"
+    HeightMapMinElevation 0
+    HeightMapMaxElevation 0.040
+}
+
+SurfaceRegion "City photo" "Sol/Earth"
+{
+    Texture "photo.ctx"
+}
+```
+
+Each file covers one whole tile on the global equirectangular grid. For
+example, with `BaseSplit 1`, `level0/tx_2_0.png` covers 0 to 90 degrees
+east and 0 to 90 degrees north. Leave out tiles you do not supply, including
+coarse placeholders: even a solid black tile replaces the underlying map.
+Prepare borders to match the surrounding map before downsampling. The
+renderer does not crop or feather regions. `Bounds` and `BlendWidth` are
+not supported and cause the entry to be rejected.
+
+Supply the decoded black and white elevations for each survey. Optional
+`ElevationOffset` adds a constant to both (default zero, in kilometers like
+the elevation limits). Make sure the resulting heights use the same datum.
+
+Each regional `HeightMap` needs a continuous chain to its own `level0`.
+For example, `level2/tx_10_4.png` needs `level1/tx_5_2.png` and
+`level0/tx_2_1.png` in the same map. Siblings are optional. A missing
+parent excludes its descendants. This check uses filenames; images are
+decoded on demand. An unreadable tile falls back to lower layers without
+invalidating readable descendants. For a small survey, increase `BaseSplit`
+instead of adding coarse placeholder tiles. Regions may use different
+`BaseSplit` values; `BaseSplit` plus the directory level cannot exceed 17.
+The body's original height map and material maps may still skip levels.
+
+The finest available tile at or below the requested level wins. If two
+regions supply the same tile, the later one wins. The winning ground albedo
+tile blends with the body's albedo, not with other regions. Celestia processes extras directories in configuration
+order and sorts catalog files by path within each directory. Region names
+must be unique on each body but do not affect ordering. Outside all surveys
+the surface follows the ellipsoid or an existing virtual `HeightMap` loaded
+before the regions. A later `Modify` that sets or clears `HeightMap`
+replaces the entire composite.
+
+Each region needs at least one of `HeightMap`, `Texture`, `NormalMap` or
+`GroundAlbedoMap`. All use `.ctx` virtual textures from `textures/medres`,
+and different map kinds can use different tile sizes and levels. If the
+body already has a `HeightMap`, it must be virtual at every selectable
+resolution, even for a material-only region. Supply elevation limits and
+`ElevationOffset` only with a height map. A material-only region preserves
+the underlying elevations, or follows the ellipsoid if there are none.
+
+Coverage and load order apply independently to each map. Omitted
+maps inherit lower layers. An authored regional normal takes precedence
+even if a different region supplies the elevation. Otherwise, regional
+heights use derived slopes and the body's normal map lights the surrounding surface. Regional maps
+are visible only when terrain rendering is enabled.
+
+Use RGB or RGBA image tiles (PNG or JPEG, up to 2048 pixels per side, base
+grid up to 32 by 16, base width up to 65536) for materials. As with ordinary
+virtual textures, all visible root tiles can be resident at once, even
+from orbit. Use smaller power-of-two images for coarse levels, especially
+on large grids: 64 full 2048-pixel RGB roots with mipmaps alone take
+about 1 GiB. Missing coarse levels are not generated,
+so include them for anything that should be visible from afar. On each body,
+use the same declared `TileSize` for all regional maps of a given kind.
+For heights, match every resolution of the body's virtual height map if present. Otherwise the
+first map of each kind sets the size. The loader logs and skips later maps
+of that kind with a different size. `Texture`
+supplies sRGB color, leaving the body's specular mask unchanged. A body
+without its own texture shows its `Color` around the region, not over it,
+unless `BlendTexture` is on. Alpha in `Texture` and `NormalMap` is ignored;
+tile presence alone sets their coverage. `NormalMap` supplies tangent space
+normals with positive Z. `GroundAlbedoMap` uses linear, premultiplied
+reflectance as described above and, as for whole-body maps, only affects
+slopes derived from elevations, not authored normals. Material pages stream
+directly from the selected virtual texture without a separate draw pass per
+region.
+
+When all seven ordinary surface texture slots are needed, cloud shadows
+take priority over the body's ground albedo. If a ring shadow also uses
+the last regional slot, regional ground albedo is omitted for that draw.
+
+All regions share the terrain mesh and streaming windows. The loader
+combines elevations before filtering, over a range spanning zero and all
+accepted elevations. Keep ranges tight. Slope filtering and shadow bias use
+the coarsest height step across the body to avoid seams between patches.
+Surveys with very different elevation ranges can therefore lose fine
+lighting detail. Samples take one byte for a single
+height map and two bytes when several are combined. The shared base
+needs two bytes when it contains relief from a survey whose range does not
+start or end at zero, or when one byte cannot represent zero exactly. Pages
+have at most 1024 samples per side (16 or 32 MiB per full atlas). The shared
+base is at most 4096 by 2048 (8 or 16 MiB). Adding distant surveys does not
+allocate additional GPU atlases. A compact detail window can keep one
+coarser level underneath it. The renderer does not
+generate missing parents from finer tiles.
+When the fallback atlas is needed for those underlying heights, normals
+switch with the geometry instead of crossfading. A compact parent smaller
+than the rolling atlas may need reloading when it becomes the detail level.
+
 ## Design references
 
 - [Lindstrom et al., 1996](https://doi.org/10.1145/237170.237217):

@@ -166,6 +166,8 @@ set(CELENGINE_SOURCES
   stellarclass.cpp
   stellarclass.h
   surface.h
+  surfaceregions.cpp
+  surfaceregions.h
   surfacepsf.cpp
   surfacepsf.h
   terrain.cpp

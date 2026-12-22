@@ -212,6 +212,18 @@ TexturePaths::checkPath(const std::filesystem::path& filename,
     return true;
 }
 
+util::TextureHandle
+TexturePaths::registerRegions(std::shared_ptr<const SurfaceRegion> regions, util::TextureHandle base)
+{
+    std::scoped_lock lock(m_mutex);
+    auto pathSet = base == util::TextureHandle::Invalid ? PathSetIndex::Invalid
+                                                        : m_info[static_cast<std::size_t>(base)].pathSet;
+    auto handle = static_cast<util::TextureHandle>(m_info.size());
+    m_info.emplace_back(pathSet, TextureFlags::HeightMap, 0.0f);
+    m_regions.emplace(handle, std::move(regions));
+    return handle;
+}
+
 bool
 TexturePaths::getInfo(util::TextureHandle handle,
                       TextureResolution resolution,
@@ -224,8 +236,14 @@ TexturePaths::getInfo(util::TextureHandle handle,
         return false;
 
     const auto& item = m_info[handleIdx];
+    auto regions = m_regions.find(handle);
+    info.regions = regions == m_regions.end() ? nullptr : regions->second;
     if (item.pathSet == PathSetIndex::Invalid)
-        return false;
+    {
+        info.path.clear();
+        info.flags = item.flags;
+        return info.regions != nullptr;
+    }
 
     const auto& pathSet = m_pathSets[static_cast<std::size_t>(item.pathSet)];
     PathIndex pathIndex = pathSet[static_cast<std::size_t>(resolution)];

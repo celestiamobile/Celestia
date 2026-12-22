@@ -34,6 +34,7 @@ struct RenderInfo
     bool hasAtmosphereShell{ false };
     bool isMesh{ false };
     Color color{ 1.0f, 1.0f, 1.0f };
+    Color uncoveredColor{ 1.0f, 1.0f, 1.0f }; // around regional photos on an untextured body
     Color specularColor{ 0.0f, 0.0f, 0.0f };
     float specularPower{ 0.0f };
     Eigen::Vector3f sunDir_eye{ Eigen::Vector3f::UnitZ() };

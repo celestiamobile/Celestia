@@ -19,10 +19,12 @@ namespace celestia::math { class Frustum; }
 namespace celestia::engine
 {
 struct TerrainBounds;
+class SurfaceRegions;
 
 struct TerrainRange
 {
-    std::uint8_t low{ 255 }, high{ 0 };
+    // In 8-bit sample units; regional composites retain fractional steps.
+    float low{ 255 }, high{ 0 };
     bool valid() const { return low <= high; }
     void include(TerrainRange other)
     {
@@ -45,6 +47,7 @@ struct TerrainWindow
     bool anchored{ false };
     int parentLevels{};
     std::bitset<16> pendingPages{};
+    std::bitset<16> regionalPages{};
 
     int handoffLevel() const { return level - parentLevels; }
     auto address() const { return std::array{level, x, y}; }
@@ -52,6 +55,20 @@ struct TerrainWindow
     bool needsReplacement(const TerrainWindow&) const;
     std::bitset<16> reusePages(const TerrainWindow&);
     TerrainRange range(int depth, int u, int v) const;
+};
+
+// Tiles that one level of a map occupies, with longitude unwrapped across the seam.
+struct TileCoverage
+{
+    int left{}, right{}, top{}, bottom{ -1 };
+    int count{};
+    bool missingParent{};
+    std::uint16_t occupied{};
+    void add(int x, int y, int columns, bool parent);
+    bool fits() const { return bottom >= 0 && right - left < 4 && bottom - top < 4; }
+    bool covers(const TileCoverage& coarse, int scale, int columns) const;
+    // The window that holds all of a level.
+    static TerrainWindow window(const std::vector<TileCoverage>&, int depth, int maxLevel);
 };
 
 struct TerrainRequest
@@ -69,6 +86,20 @@ struct TerrainRequest
                 std::uint64_t previousFrame);
 };
 
+// Ancestors of occupied regional base pages (base split is at most four).
+struct RegionalSplits
+{
+    std::bitset<170> nodes;
+    static int index(int level, int x, int y)
+    {
+        return 2 * ((1 << (2 * level)) - 1) / 3 + (y << (level + 1)) + x;
+    }
+    bool required(int level, int x, int y) const
+    {
+        return level < 4 && nodes[index(level, x, y)];
+    }
+};
+
 struct TerrainView
 {
     const TerrainBounds& bounds;
@@ -84,6 +115,10 @@ struct TerrainView
     bool shadows{ false };
     float preferredDepth{};
     const TerrainWindow* fallback{};
+    RegionalSplits regional{};
+    std::array<const SurfaceRegions*, 3> materials{};
+    std::array<int, 3> regionalLevels{};
+    int regionalLevel(int depth, int x, int y) const;
     std::uint64_t displayFrame{};
     std::uint64_t previousFrame{};
 

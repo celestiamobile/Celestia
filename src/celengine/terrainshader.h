@@ -20,6 +20,10 @@ uniform vec4 heightTile;
 uniform float heightWindowFade;
 uniform highp int heightPages;
 uniform vec2 heightRange;
+uniform bool wideHeights;
+uniform bool wideDetail;
+uniform vec2 surveyRange;
+uniform float heightLevels;
 uniform vec3 terrainAxes;
 uniform vec3 terrainEye;
 const float terrainPi = 3.141592653589793;
@@ -41,6 +45,12 @@ float detailWeight(vec2 p, int mask)
     return smoothstep(0.75 + 2.0 / heightTile.w, 1.0, mix(top, bottom, f.y));
 }
 
+float heightTap(vec4 value, bool atlas)
+{
+    // The base image uses luminance-alpha; streamed pages use RG8.
+    return (atlas ? wideDetail : wideHeights) ? (256.0 * value.r + (atlas ? value.g : value.a)) / 257.0 : value.r;
+}
+
 // Filtering R8 directly can round the interpolated height to a whole
 // elevation step. A moving shadow ray needs the fractional height.
 float filteredHeight(highp sampler2D heights, vec2 cell, bool atlas)
@@ -49,9 +59,15 @@ float filteredHeight(highp sampler2D heights, vec2 cell, bool atlas)
     ivec2 size = textureSize(heights, 0);
 #if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 310)
     // Gather at the cell center so rounding cannot select a different footprint.
-    vec4 taps = textureGather(heights, (floor(cell) + 1.0) / vec2(size));
-    return mix(mix(taps.w, taps.z, f.x), mix(taps.x, taps.y, f.x), f.y);
-#else
+    if (atlas || !wideHeights)
+    {
+        vec2 center = (floor(cell) + 1.0) / vec2(size);
+        vec4 taps = textureGather(heights, center);
+        if (atlas && wideDetail)
+            taps = (256.0 * taps + textureGather(heights, center, 1)) / 257.0;
+        return mix(mix(taps.w, taps.z, f.x), mix(taps.x, taps.y, f.x), f.y);
+    }
+#endif
     ivec2 i = ivec2(floor(cell));
     // Only the repeating detail atlas is guaranteed to be power-of-two.
     ivec2 j;
@@ -66,22 +82,21 @@ float filteredHeight(highp sampler2D heights, vec2 cell, bool atlas)
             i.x += size.x;
         j = ivec2(i.x + 1 == size.x ? 0 : i.x + 1, min(i.y + 1, size.y - 1));
     }
-    float a = texelFetch(heights, i, 0).r;
-    float b = texelFetch(heights, ivec2(j.x, i.y), 0).r;
-    float c = texelFetch(heights, ivec2(i.x, j.y), 0).r;
-    float d = texelFetch(heights, j, 0).r;
+    float a = heightTap(texelFetch(heights, i, 0), atlas);
+    float b = heightTap(texelFetch(heights, ivec2(j.x, i.y), 0), atlas);
+    float c = heightTap(texelFetch(heights, ivec2(i.x, j.y), 0), atlas);
+    float d = heightTap(texelFetch(heights, j, 0), atlas);
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-#endif
 }
 
 float shadowHeight(vec2 tile)
 {
-    return filteredHeight(heightDetail, tile * heightTile.w - 0.5, true);
+    return surveyRange.x + surveyRange.y * filteredHeight(heightDetail, tile * heightTile.w - 0.5, true);
 }
 
 float baseHeight(vec2 uv, vec2 texel, bool shadowRay)
 {
-    if (shadowRay)
+    if (shadowRay || wideHeights)
     {
         vec2 size = vec2(textureSize(heightMap, 0));
         vec2 cell = vec2(fract(uv.x), uv.y) * size - 0.5;
@@ -110,17 +125,20 @@ float atlasHeight(highp sampler2D atlas, float rows, vec2 uv, vec2 offsetUV, boo
 {
     vec2 scale = vec2(2.0, 1.0) * rows;
     // Apply the ray offset within the repeating atlas, not at planet scale.
-    if (shadowRay)
+    float value;
+    if (shadowRay || wideDetail)
     {
         vec2 cell = (mod(uv * scale, 4.0) + offsetUV * scale) * heightTile.w;
-        return filteredHeight(atlas, cell - 0.5, true);
+        value = filteredHeight(atlas, cell - 0.5, true);
     }
-    return textureLod(atlas, uv * scale * (heightTile.w / vec2(textureSize(atlas, 0))), 0.0).r;
+    else
+        value = textureLod(atlas, uv * scale * (heightTile.w / vec2(textureSize(atlas, 0))), 0.0).r;
+    return surveyRange.x + surveyRange.y * value;
 }
 
 bool hasTerrainParent()
 {
-    return heightTile.z > 0.0 && heightWindowFade != 0.0 && heightParent.z > 0.0;
+    return heightTile.z > 0.0 && heightParent.z > 0.0 && heightParent.w == 0.0;
 }
 
 float outsideWindow(vec2 uv)
@@ -203,16 +221,20 @@ vec2 terrainGradient(vec2 uv, vec2 texel, vec2 delta, float radius, float c, boo
 {
     // Aim for four height increments between samples to limit
     // quantization noise. Cap the longitude step near the poles.
-    float spacing = 2.0 * heightRange.y / (255.0 * terrainPi * radius);
+    float spacing = 2.0 * heightRange.y / (heightLevels * terrainPi * radius);
     delta = max(delta, min(vec2(0.25), spacing * vec2(0.5 / c, 1.0)));
     bool local = !outgoing && insideDetail(uv - delta, 2.0 * delta);
+    // Beyond 2^24 columns a texel offset can disappear in global float UVs.
+    bool deep = (outgoing ? heightParent.z : heightTile.z) * heightTile.w > 8388608.0;
     vec4 heights;
     for (int i = 0; i < 4; ++i)
     {
         vec2 d = i < 2 ? vec2(delta.x, 0.0) : vec2(0.0, delta.y);
-        vec2 tap = uv + ((i & 1) == 0 ? d : -d);
-        heights[i] = local ? heightRange.x + heightRange.y * atlasHeight(heightDetail, heightTile.z, tap, vec2(0.0), false)
-                           : elevation(tap, texel, vec2(0.0), false, outgoing);
+        vec2 stepUV = (i & 1) == 0 ? d : -d;
+        vec2 tap = deep ? uv : uv + stepUV;
+        vec2 offsetUV = deep ? stepUV : vec2(0.0);
+        heights[i] = local ? heightRange.x + heightRange.y * atlasHeight(heightDetail, heightTile.z, tap, offsetUV, deep)
+                           : elevation(tap, texel, offsetUV, deep, outgoing);
     }
     return (heights.xz - heights.yw) / (delta * radius);
 }
@@ -370,7 +392,7 @@ float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
     // fallback on the same scale as a neighboring one-texel sample.
     float untraced = filteredGap(0.4, 1.0, filterTexels);
     float clearance = maxClearance;
-    float bias = heightRange.y / 510.0;
+    float bias = heightRange.y / (2.0 * heightLevels);
     float d = spacing;
     float best = 0.0;
     float bestGap = 0.0;
@@ -456,10 +478,60 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
 }
 )glsl";
 
+// Authored normals use the datum tangent frame (east, north, up), not the displaced slope.
+inline constexpr std::string_view RegionCoverage = R"glsl(
+uniform highp int regionalBase[64];
+uniform highp int baseColumns, regionalPages, regionalParent;
+
+// Residency controls the fade. Adjacent resident pages can have different owners.
+float regionOwner(vec2 uv, vec3 tile, highp int owners)
+{
+    ivec2 page = ivec2(floor(uv * vec2(2.0, 1.0) * tile.z) - floor(tile.xy)) & 3;
+    return float((owners >> (4 * page.y + page.x)) & 1);
+}
+)glsl";
+
+inline constexpr std::string_view RegionSlopeWeight = R"glsl(
+    slopeCoverage = 0.0;
+    if (regionLoaded.y == 0.0)
+    {
+        int row = min(int(uv.y * float(baseColumns / 2)), baseColumns / 2 - 1);
+        int cell = row * baseColumns + int(fract(uv.x) * float(baseColumns));
+        slopeCoverage = float((regionalBase[cell / 32] >> (cell % 32)) & 1);
+        if (heightTile.z > 0.0)
+        {
+            float coverage = slopeCoverage;
+            if (hasTerrainParent())
+                coverage = mix(coverage, regionOwner(uv, heightParent.xyz, regionalParent),
+                               windowWeight(uv, vec2(0.0), heightParent.xyz, heightParentPages, 0.0));
+            coverage = mix(coverage, regionOwner(uv, heightTile.xyz, regionalPages),
+                           windowWeight(uv, vec2(0.0), heightTile.xyz, heightPages, heightWindowFade));
+            float width = sin(terrainPi * clamp(uv.y, 0.0, 1.0)) * heightTile.w;
+            slopeCoverage = mix(slopeCoverage, coverage, smoothstep(1.0, 16.0, width));
+        }
+    }
+)glsl";
+
+inline constexpr std::string_view RegionNormal = R"glsl(
+    float authored = regionLoaded.y;
+    vec3 regional = vec3(0.0);
+    if (authored > 0.0)
+    {
+        regional.xy = 2.0 * texture(regionTex1, regionUV1).rg - 1.0;
+        regional.z = sqrt(max(0.0, 1.0 - dot(regional.xy, regional.xy)));
+    }
+)glsl";
+
+inline constexpr std::string_view RegionNormalBlend = R"glsl(
+    vec3 east = vec3(nposition.z, 0.0, -nposition.x);
+    east = dot(east, east) > 0.0 ? normalize(east) : vec3(0.0, 0.0, -1.0);
+    N = N * (1.0 - authored) + mat3(east, cross(east, nposition), nposition) * regional;
+)glsl";
+
 // An authored normal map already represents relief in the ellipsoid frame.
 // Only derive slopes from elevation if no such map is present.
 inline constexpr std::string_view TerrainNormal = R"glsl(
-    if (c > 0.00001)
+    if (c > 0.00001 && heightRange.y > 0.0)
     {
         vec2 delta = terrainStep(uv, texel);
         if (hasTerrainParent())

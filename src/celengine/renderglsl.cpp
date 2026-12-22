@@ -248,7 +248,18 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (ri.terrain)
     {
         shadprop.texUsage |= TexUsage::Terrain;
-        if (util::is_set(renderer->getAdditionalRenderFlags(), AdditionalRenderFlags::ShowTerrainShadows) &&
+        auto regional = ri.terrain->materialUsage();
+        if (regional.surface)
+            shadprop.texUsage |= TexUsage::RegionSurface;
+        // Without authored normals on either side there is nothing to mask.
+        if (shadprop.nLights > 0 && (regional.normal || (ri.bumpTex && regional.regionalHeights)))
+        {
+            shadprop.texUsage |= TexUsage::RegionNormal;
+            shadprop.regionalSlopes = ri.bumpTex && regional.regionalHeights;
+        }
+        if (regional.albedo && ri.terrain->displaced() && shadprop.nLights > 0 && shadprop.lightModel != LightingModel::UnlitModel)
+            shadprop.texUsage |= TexUsage::RegionAlbedo;
+        if (ri.terrain->displaced() && util::is_set(renderer->getAdditionalRenderFlags(), AdditionalRenderFlags::ShowTerrainShadows) &&
             shadprop.nLights > 0 && ls.lights[0].castsShadows)
             shadprop.setSelfShadowForLight(0, true);
     }
@@ -305,16 +316,10 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         textures.push_back(ri.overlayTex);
     }
 
+    if (!shadprop.derivesTerrainNormals())
+        shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     auto groundIndex = std::dynamic_extent;
-    if (ri.terrain && shadprop.derivesTerrainNormals() && shadprop.lightModel != LightingModel::UnlitModel)
-    {
-        if (auto* ground = ri.terrain->groundAlbedo(*renderer->getTextureManager()))
-        {
-            shadprop.texUsage |= TexUsage::GroundAlbedoTexture;
-            groundIndex = textures.size();
-            textures.push_back(ground);
-        }
-    }
+    Texture* cloudShadow = nullptr;
 
     GLuint scatteringTexture = 0;
     const float planetRadius = atmosphere != nullptr && atmosphere->multipleScattering ? ri.planetRadius : radius;
@@ -349,7 +354,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                 cloudTex->getUTileCount(0) == 1 && cloudTex->getVTileCount(0) == 1)
             {
                 shadprop.texUsage |= TexUsage::CloudShadowTexture;
-                textures.push_back(cloudTex);
+                cloudShadow = cloudTex;
 
                 for (unsigned int lightIndex = 0; lightIndex < shadprop.nLights; lightIndex++)
                 {
@@ -362,6 +367,19 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         }
     }
 
+    if (ri.terrain && textures.size() + (cloudShadow ? 1 : 0) < textures.capacity() &&
+        shadprop.derivesTerrainNormals() && shadprop.lightModel != LightingModel::UnlitModel)
+    {
+        if (auto* ground = ri.terrain->groundAlbedo(*renderer->getTextureManager()))
+        {
+            shadprop.texUsage |= TexUsage::GroundAlbedoTexture;
+            groundIndex = textures.size();
+            textures.push_back(ground);
+        }
+    }
+    if (cloudShadow)
+        textures.push_back(cloudShadow);
+
     setEclipseShadowProperties(ls, shadprop);
 
     if (Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
@@ -370,6 +388,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         glActiveTexture(GL_TEXTURE0 + textures.size());
         ringsTex->bind();
         glActiveTexture(GL_TEXTURE0);
+        if (textures.size() == RegionMapUnits[2])
+            shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
 
 
@@ -387,6 +407,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         prog->vec2Param("meshWeights") = ls.meshWeights;
     prog->nightEmissiveScale = ri.nightEmissiveScale;
     prog->materialEmissiveScale = ri.materialEmissiveScale;
+    prog->uncoveredColor = ri.uncoveredColor.toVector3();
 
     prog->eyePosition = ri.eyePos_obj;
     prog->shininess = ri.specularPower;

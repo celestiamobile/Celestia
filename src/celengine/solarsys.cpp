@@ -51,6 +51,7 @@
 #include "selection.h"
 #include "solarsys.h"
 #include "surface.h"
+#include "surfaceregions.h"
 #include "terrain.h"
 #include "texmanager.h"
 #include "timeline.h"
@@ -1073,6 +1074,15 @@ SolarSystemsBuilder::parseSsc(std::istream& in, //NOSONAR
                     m_frameCache.rollback();
                 }
             }
+        }
+        else if (itemType == "SurfaceRegion")
+        {
+            auto* body = parent.body();
+            if (!body || disposition != DataDisposition::Add ||
+                !engine::addSurfaceRegion(body->getSurface(), primaryName, *objectData, *m_texturePaths, directory))
+                sscError(tokenizer, fmt::sprintf("Invalid SurfaceRegion '%s' for '%s'\n", primaryName, parentName));
+            else
+                body->recomputeCullingRadius();
         }
         else if (itemType == "AltSurface")
         {

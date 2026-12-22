@@ -66,6 +66,7 @@ TerrainWindow::reusePages(const TerrainWindow& old)
         {
             overlap.set(i);
             pages[i] = old.pages[dy * 4 + dx];
+            regionalPages[i] = old.regionalPages[dy * 4 + dx];
             total.include(pages[i]);
         }
     }
@@ -176,7 +177,7 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
         node.startMorph = false;
     range.include(detail);
     const auto localRange = range;
-    int maxLevel = detail.valid() ? view.detail.maxLevel : static_cast<int>(view.bounds.levels.size());
+    int maxLevel = detail.valid() ? view.detail.maxLevel : view.bounds.levelCount();
     // Finish in-flight splits on their existing schedule, not out of the merge budget.
     if (detail.valid() && node.level + 1 == maxLevel && surveys.front().resumeDepth > 0.0f && !finishingSplit(node))
         --maxLevel;
@@ -243,9 +244,17 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
     float error = std::max(curvature, relief) / (distance * view.pixelSize);
     // Flat patches still need to resolve material tiles, but wait for the
     // first height page before requesting imagery that may be occluded.
-    if (node.level < view.materialLevel && (!view.detail.pending || view.detail.total.valid()))
-        error = std::max(error, span / (256.0f * distance * view.pixelSize));
-    if (node.level < view.minLevel)
+    if (!view.detail.pending || view.detail.total.valid())
+    {
+        // Only walk the regional tile trees when imagery can affect the split queue.
+        float materialError = span / (256.0f * distance * view.pixelSize);
+        if (materialError > error && materialError > 0.75f &&
+            (node.level < view.materialLevel ||
+             (node.level < std::max({view.regionalLevels[0], view.regionalLevels[1], view.regionalLevels[2]}) &&
+              node.level < view.regionalLevel(node.level, node.x, node.y))))
+            error = materialError;
+    }
+    if (node.level < view.minLevel || view.regional.required(node.level, node.x, node.y))
         error = 1.0e20f / (node.level + 1);
     if (error > 0.75f)
     {
@@ -682,7 +691,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     {
         // Base images have no survey depth. Test motion against the gap
         // to the local height envelope, not the planet-wide relief range.
-        const int level = static_cast<int>(view.bounds.levels.size()) - 1;
+        const int level = view.bounds.levelCount() - 1;
         const int cells = 1 << level;
         const float scale = cells / std::numbers::pi_v<float>;
         int x = static_cast<int>(std::floor(std::atan2(-view.eye.z(), view.eye.x()) * scale));

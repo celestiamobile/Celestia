@@ -2139,7 +2139,11 @@ static void renderSphereUnlit(const RenderInfo& ri,
     if (ri.isStar)
         shadprop.lightModel = LightingModel::StarModel;
     if (ri.terrain)
+    {
         shadprop.texUsage |= TexUsage::Terrain;
+        if (ri.terrain->materialUsage().surface)
+            shadprop.texUsage |= TexUsage::RegionSurface;
+    }
 
     // Get a shader for the current rendering configuration
     auto* prog = r->getShaderManager().getShader(shadprop);
@@ -2149,6 +2153,7 @@ static void renderSphereUnlit(const RenderInfo& ri,
 
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->textureOffset = 0.0f;
+    prog->uncoveredColor = ri.uncoveredColor.toVector3();
     Eigen::Vector3f emission = ri.color.toVector3() * ri.emissiveScale;
     if (ri.isStar && r->usesCalibratedLighting())
     {
@@ -2817,6 +2822,11 @@ float Renderer::renderObject(const Vector3f& pos,
 
     if (obj.geometry == engine::GeometryHandle::Invalid)
     {
+        // The body's color fills in around regional photos, but doesn't tint them.
+        const bool regional = ri.terrain && ri.terrain->materialUsage().surface && ri.baseTex == nullptr &&
+                              !util::is_set(obj.surface->appearanceFlags, Surface::Flags::BlendTexture);
+        if (regional)
+            std::swap(ri.color, ri.uncoveredColor);
         // A null model indicates that this body is a sphere
         if (lit)
         {
@@ -2835,6 +2845,8 @@ float Renderer::renderObject(const Vector3f& pos,
         {
             renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get());
         }
+        if (regional)
+            std::swap(ri.color, ri.uncoveredColor);
     }
     else if (geometry != nullptr)
     {

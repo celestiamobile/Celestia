@@ -15,6 +15,7 @@
 #include "body.h"
 #include "glsupport.h"
 #include "surface.h"
+#include "surfaceregions.h"
 #include "texmanager.h"
 
 float
@@ -41,9 +42,19 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
     if (map && map->empty())
     {
         surface.heightTexture = util::TextureHandle::Invalid;
+        surface.regionalMaterials = false;
         surface.heightMinElevation = surface.heightMaxElevation = 0.0f;
         surface.groundAlbedoTexture = util::TextureHandle::Invalid;
         return;
+    }
+    if (!map && (data.getValue("HeightMapMinElevation") || data.getValue("HeightMapMaxElevation")))
+    {
+        TextureInfo info;
+        if (paths.getInfo(surface.heightTexture, TextureResolution::medres, info) && info.regions)
+        {
+            util::GetLogger()->error("Set elevation limits on each SurfaceRegion, not the composite.\n");
+            return;
+        }
     }
 
     auto elevation = [&](std::string_view key, float current)
@@ -64,6 +75,8 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
         return;
     }
     surface.heightTexture = handle;
+    if (map)
+        surface.regionalMaterials = false;
     surface.heightMinElevation = *low;
     surface.heightMaxElevation = *high;
     if (map || (groundMap && groundMap->empty()))
@@ -78,10 +91,13 @@ readTerrain(Surface& surface, const util::AssociativeArray& data, TexturePaths& 
     }
 }
 
-TerrainBounds::TerrainBounds(const Image& image)
+template<typename R>
+static void buildBounds(const Image& image, std::vector<std::vector<R>>& levels)
 {
+    using Range = TerrainRange;
     const int w = image.getWidth();
     const int h = image.getHeight();
+    const bool wide = image.getComponents() == 2;
     int rows = 1;
     levels.emplace_back(2);
     while (rows * 32 <= h && rows * 64 <= w && rows < 512)
@@ -105,7 +121,9 @@ TerrainBounds::TerrainBounds(const Image& image)
                 const auto* row = image.getPixels() + j * image.getPitch();
                 for (int i = x0; i <= x1; ++i)
                 {
-                    auto v = std::to_integer<std::uint8_t>(row[i < 0 ? w - 1 : i == w ? 0 : i]);
+                    int column = i < 0 ? w - 1 : i == w ? 0 : i;
+                    float v = wide ? packedHeight(row + 2 * column) / 257.0f
+                                   : std::to_integer<unsigned>(row[column]);
                     range.low = std::min(range.low, v);
                     range.high = std::max(range.high, v);
                 }
@@ -127,12 +145,23 @@ TerrainBounds::TerrainBounds(const Image& image)
     }
 }
 
+TerrainBounds::TerrainBounds(const Image& image)
+{
+    if (image.getComponents() == 2)
+        buildBounds(image, wideLevels);
+    else
+        buildBounds(image, levels);
+}
+
 TerrainBounds::Range
 TerrainBounds::at(int level, int x, int y) const
 {
-    int depth = std::min(level, static_cast<int>(levels.size()) - 1);
+    int depth = std::min(level, levelCount() - 1);
     int shift = level - depth;
-    return levels[depth][(y >> shift) * (2 << depth) + (x >> shift)];
+    int index = (y >> shift) * (2 << depth) + (x >> shift);
+    if (levels.empty())
+        return wideLevels[depth][index];
+    return levels[depth][index];
 }
 
 float
@@ -165,7 +194,7 @@ TerrainBounds::clearance(const Eigen::Vector3f& direction, float distance, const
         float lateral = 0.5f * distance * minAxis * chord;
         if (lateral >= gap)
             return;
-        if (level + 1 == static_cast<int>(levels.size()) || level == ClearanceLevel)
+        if (level + 1 == levelCount() || level == ClearanceLevel)
         {
             // Neighboring bounding cones overlap. A high ridge in the next
             // cell must not collapse the near plane when the eye is outside
@@ -206,13 +235,35 @@ loadHeightImage(const std::filesystem::path& path)
 }
 
 std::unique_ptr<TerrainData>
-TerrainData::load(const std::filesystem::path& path)
+TerrainData::load(const std::filesystem::path& path, std::shared_ptr<const SurfaceRegion> regions)
 {
     std::unique_ptr<TerrainTiles> tiles;
+    TerrainMaterials materials;
     std::unique_ptr<Image> image;
-    if (DetermineFileType(path) == ContentType::CelestiaTexture)
+    float levels = 255.0f;
+    // Keep streaming the body's own height map unless a region adds elevations.
+    bool composite = DetermineFileType(path) != ContentType::CelestiaTexture;
+    for (auto* r = regions.get(); r && !composite; r = r->previous.get())
+        composite = !r->name.empty() && !r->path.empty();
+    std::shared_ptr<SurfaceRegions> sources;
+    std::unique_ptr<VirtualTexture> vt;
+    if (regions)
     {
-        auto vt = LoadVirtualTexture(path, Texture::LinearColorspace);
+        sources = std::make_shared<SurfaceRegions>(std::move(regions), RegionMap::Height, path);
+        if (composite && !(vt = sources->index()))
+            return nullptr;
+        for (unsigned i = 0; i < materials.size(); ++i)
+            materials[i] = sources->material(static_cast<RegionMap>(i));
+    }
+    if (vt)
+    {
+        levels = sources->levels();
+        tiles = std::make_unique<TerrainTiles>(std::move(vt), std::move(sources));
+        image = tiles->loadBase();
+    }
+    else if (DetermineFileType(path) == ContentType::CelestiaTexture)
+    {
+        vt = LoadVirtualTexture(path, Texture::LinearColorspace);
         if (!vt)
             return nullptr;
         tiles = std::make_unique<TerrainTiles>(std::move(vt));
@@ -233,12 +284,24 @@ TerrainData::load(const std::filesystem::path& path)
     {
         auto* dst = image->getPixelRow(y);
         unsigned int sum = 0;
+        if (image->getComponents() == 2)
+        {
+            for (int x = 0; x < w; ++x)
+                sum += packedHeight(dst + 2 * x);
+            unsigned int value = (sum + w / 2) / w;
+            for (int x = 0; x < w; ++x)
+            {
+                dst[2 * x] = static_cast<std::byte>(value >> 8);
+                dst[2 * x + 1] = static_cast<std::byte>(value & 255);
+            }
+            continue;
+        }
         for (int x = 0; x < w; ++x)
             sum += std::to_integer<unsigned int>(dst[x]);
         std::fill_n(dst, w, static_cast<std::byte>((sum + w / 2) / w));
     }
     TerrainBounds bounds(*image);
-    return std::make_unique<TerrainData>(std::move(image), std::move(bounds), std::move(tiles));
+    return std::make_unique<TerrainData>(std::move(image), std::move(bounds), std::move(tiles), std::move(materials), levels);
 }
 
 std::unique_ptr<Texture>
@@ -251,13 +314,23 @@ TerrainData::upload(ResourceSystem* system)
     }
     if (tiles && (!system || !tiles->attach(*system)))
         tiles.reset();
+    for (auto& map : materials)
+    {
+        if (!system)
+            map.reset();
+        else if (map)
+            map->attachToResourceSystem(*system);
+    }
     return std::make_unique<TerrainTexture>(std::move(*this));
 }
 
 TerrainTexture::TerrainTexture(TerrainData&& data) :
     ImageTexture(*data.image, Texture::Wrap, Texture::NoMipMaps),
+    wide(data.image->getComponents() == 2),
+    levels(data.levels),
     bounds(std::move(data.bounds)),
-    tiles(std::move(data.tiles))
+    tiles(std::move(data.tiles)),
+    materials(std::move(data.materials))
 {
 }
 }

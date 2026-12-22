@@ -87,8 +87,8 @@ public:
         // so a rough number is fine.
         const std::size_t pixels = static_cast<std::size_t>(tex.getWidth()) *
                                    static_cast<std::size_t>(tex.getHeight());
-        if (dynamic_cast<const TerrainTexture*>(&tex))
-            return pixels;
+        if (auto* terrain = dynamic_cast<const TerrainTexture*>(&tex))
+            return pixels * (terrain->wide ? 2u : 1u);
         return (pixels * 4u * 4u) / 3u;
     }
 

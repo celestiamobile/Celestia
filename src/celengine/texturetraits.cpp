@@ -55,7 +55,7 @@ TextureTraits::decode(const Info& info) const
     if (util::is_set(info.flags, TextureFlags::HeightMap))
     {
         DecodedTexture out;
-        out.terrain = TerrainData::load(info.path);
+        out.terrain = TerrainData::load(info.path, info.regions);
         if (!out.terrain)
             return std::nullopt;
         return out;
