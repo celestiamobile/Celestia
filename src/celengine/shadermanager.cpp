@@ -1728,12 +1728,7 @@ TextureSamplerDeclarations(const ShaderProperties& props)
         source += DeclareUniform("groundAlbedoTex", Shader_Sampler2D);
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
-    {
-        if (props.hasLocalShadowMap() && !util::is_set(props.texUsage, TexUsage::MeshOnlyShadowMap))
-            source += "uniform highp sampler2D shadowMapTex0;\n";
-        else
-            source += DeclareUniform("shadowMapTex0", Shader_Sampler2DShadow);
-    }
+        source += DeclareUniform("shadowMapTex0", Shader_Sampler2DShadow);
 
     return source;
 }
@@ -1872,38 +1867,53 @@ float sampleLocalShadow(vec3 shadowPosition, vec2 depthGradient, float bias, flo
     float slope = abs(depthGradient.x) + abs(depthGradient.y);
     float slopeBias = slope / (256.0 * shadowMapSize);
     bias = max(bias, min(slopeBias, shadowBiasScale * 0.000025 / max(abs(normalLightCosine), 0.1)));
-    // Smooth oblique silhouettes across texel rows.
+    // Anchor 2x2 comparison groups to the map. Regrouping a texel as the
+    // receiver moves would abruptly change its reference depth on slopes.
     vec2 position = shadowPosition.xy * shadowMapSize;
     vec2 center = floor(position - 0.5) + 0.5;
-    vec2 weights[4];
+    vec2 first = 2.0 * floor((center - 1.0) * 0.5) + 0.5;
+    vec2 weights[3];
+    vec2 taps[3];
     vec2 total = vec2(0.0);
-    for (int i = 0; i < 4; ++i)
+    vec2 last = vec2(shadowMapSize - 0.5);
+    // The separable 4x4 kernel overlaps at most three pairs per axis.
+    for (int i = 0; i < 3; ++i)
     {
-        vec2 d = (center - position + float(i - 1)) * 0.5;
-        vec2 w = 1.0 - d * d;
-        weights[i] = w * w;
+        vec2 lower = first + float(2 * i);
+        vec2 d = (lower - position) * 0.5;
+        vec2 a = max(vec2(0.0), 1.0 - d * d);
+        vec2 b = max(vec2(0.0), 1.0 - (d + 0.5) * (d + 0.5));
+        weights[i] = a * a + b * b;
+        taps[i] = clamp(lower + b * b / max(weights[i], vec2(1.0e-12)), vec2(0.5), last);
         total += weights[i];
     }
-    // Fade contacts unresolved within the depth span of the filter instead of
-    // switching a whole tap on and off as a narrow overhang crosses the grid.
-    float transition = max(bias, 2.0 * min(slope, 10.0) / shadowMapSize);
+    vec2 dimensions = vec2(textureSize(shadowMapTex0, 0));
     float visibility = 0.0;
-    float coverage = 0.0;
-    for (int y = 0; y < 4; ++y)
-        for (int x = 0; x < 4; ++x)
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 3; ++x)
         {
-            vec2 samplePosition = center + vec2(x - 1, y - 1);
-            vec2 uv = samplePosition / shadowMapSize;
-            // Do not extrapolate behind the receiver across a crease.
-            float offset = dot(depthGradient, uv - shadowPosition.xy);
-            ivec2 pixel = clamp(ivec2(samplePosition), ivec2(0), ivec2(int(shadowMapSize) - 1));
-            float blocker = texelFetch(shadowMapTex0, pixel + ivec2(left, 0), 0).r;
-            float gap = shadowPosition.z - bias - blocker;
-            float w = weights[x].x * weights[y].y / (total.x * total.y);
-            visibility += w * (1.0 - smoothstep(0.0, transition, gap + min(0.0, offset)));
-            coverage += w * smoothstep(0.0, bias, gap + offset);
+            vec2 lower = first + vec2(2 * x, 2 * y);
+            vec2 uv = vec2(taps[x].x + float(left), taps[y].y) / dimensions;
+            // All four comparisons share one reference. Use the shallowest
+            // receiver depth in the footprint, never behind the receiver.
+            vec2 nearest = clamp(lower + step(depthGradient, vec2(0.0)), vec2(0.5), last);
+            float offset = min(0.0, dot(nearest - position, depthGradient)) / shadowMapSize;
+            float weight = weights[x].x * weights[y].y / (total.x * total.y);
+            visibility += weight * textureLod(shadowMapTex0, vec3(uv, shadowPosition.z - bias + offset), 0.0);
         }
-    // A broad blocker covering the receiver plane is not a subpixel contact.
+    // The shared reference can miss a close parallel blocker on a
+    // slope. Check the central four texels at their own plane depths.
+    float coverage = 0.0;
+    for (int y = 0; y < 2; ++y)
+        for (int x = 0; x < 2; ++x)
+        {
+            vec2 inner = center + vec2(x, y);
+            vec2 blend = 1.0 - abs(inner - position);
+            inner = clamp(inner, vec2(0.5), last);
+            vec2 innerUV = (inner + vec2(float(left), 0.0)) / dimensions;
+            float depth = shadowPosition.z + dot(inner - position, depthGradient) / shadowMapSize;
+            coverage += blend.x * blend.y * (1.0 - textureLod(shadowMapTex0, vec3(innerUV, depth - bias), 0.0));
+        }
     return visibility * (1.0 - smoothstep(0.75, 1.0, coverage));
 }
 // A pixel can span more texels than the filter, so shadow edges would jump by whole
@@ -1914,7 +1924,7 @@ float filterLocalShadow(vec3 position, vec3 dx, vec3 dy, vec2 depthGradient, flo
     float x = length(dx.xy);
     float y = length(dy.xy);
     float texels = (max(x, y) + min(x, y) / 3.0) * shadowMapSize;
-    // Keep one copy of the 16-tap kernel in the loop on mobile GPUs.
+    // Keep one copy of the filter kernel in the loop on mobile GPUs.
     int count = texels <= 2.0 ? 1 : 4;
     float scale = 3.0 / max(24.0, texels);
     vec3 a = (3.0 * dx + dy) * scale;
