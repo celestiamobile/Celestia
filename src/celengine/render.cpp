@@ -2895,6 +2895,9 @@ Renderer::renderObject(const Vector3f& pos,
             viewFrustum);
     }
 
+    if (shadowsOnly)
+        return ri.terrainInnerRadius;
+
     // Get cloud layer parameters
     float cloudTexOffset    = 0.0f;
     const Atmosphere* atmosphere = obj.atmosphere;

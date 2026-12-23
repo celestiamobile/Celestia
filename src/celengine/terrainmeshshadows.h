@@ -36,6 +36,8 @@ Eigen::Vector3d terrainMeshPosition(
 class TerrainMeshShadows
 {
 public:
+    static constexpr double MaxMeshDistance = 64.0;
+
     TerrainMeshShadows();
     ~TerrainMeshShadows();
     void prepare(
