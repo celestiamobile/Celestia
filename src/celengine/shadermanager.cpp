@@ -1914,15 +1914,20 @@ float filterLocalShadow(vec3 position, vec3 dx, vec3 dy, vec2 depthGradient, flo
     float x = length(dx.xy);
     float y = length(dy.xy);
     float texels = (max(x, y) + min(x, y) / 3.0) * shadowMapSize;
-    if (texels <= 2.0)
-        return sampleLocalShadow(position, depthGradient, bias, normalLightCosine, left);
-    float scale = min(1.0, 24.0 / texels) / 8.0;
+    // Keep one copy of the 16-tap kernel in the loop on mobile GPUs.
+    int count = texels <= 2.0 ? 1 : 4;
+    float scale = 3.0 / max(24.0, texels);
     vec3 a = (3.0 * dx + dy) * scale;
     vec3 b = (dx - 3.0 * dy) * scale;
-    return 0.25 * (sampleLocalShadow(position + a, depthGradient, bias, normalLightCosine, left) +
-                   sampleLocalShadow(position - a, depthGradient, bias, normalLightCosine, left) +
-                   sampleLocalShadow(position + b, depthGradient, bias, normalLightCosine, left) +
-                   sampleLocalShadow(position - b, depthGradient, bias, normalLightCosine, left));
+    float visibility = 0.0;
+    for (int i = 0; i < count; ++i)
+    {
+        vec3 p = count == 1 ? position :
+                 i == 0 ? position + a : i == 1 ? position - a :
+                 i == 2 ? position + b : position - b;
+        visibility += sampleLocalShadow(p, depthGradient, bias, normalLightCosine, left);
+    }
+    return visibility / float(count);
 }
 )glsl"sv;
     source += R"glsl(
