@@ -429,7 +429,7 @@ TerrainMeshShadows::prepare(
                 const auto &previousCenter = fixedExtent > 0.0f ? anchor->origin : center;
                 const float previousExtent = fixedExtent > 0.0f ? fixedExtent : extent;
                 const float previousDepth = depth - sun.dot((center - previousCenter).cast<float>());
-                const float snapMargin = previousExtent / settings->width();
+                const float snapMargin = 2.0f * previousExtent / settings->width();
                 for (const auto &caster : casters)
                 {
                     if (caster.inSite || caster.distance <= gatherDistance)
@@ -507,14 +507,15 @@ TerrainMeshShadows::prepare(
             sunward = std::max(fixedExtent, sunward + static_cast<float>(lightCenter.z()));
             depth = std::max(fixedExtent, depth - static_cast<float>(lightCenter.z()));
         }
-        // Put a depth sample through the anchor, not between sample columns.
+        // Put a depth sample through the anchor. Move by pairs of texels
+        // so the same neighbors share a comparison depth as the view moves.
         const double texel = 2.0 * extent / size;
         const double phase = size % 2 == 0 ? 0.5 : 0.0;
         Eigen::Vector3d shift(-phase * texel, -phase * texel, 0.0);
         if (fixedExtent == 0.0f)
         {
             const Eigen::Array2d grid = lightCenter.head<2>().array() / texel - phase;
-            shift.head<2>() = (grid.round() - grid) * texel;
+            shift.head<2>() = ((grid * 0.5).round() * 2.0 - grid) * texel;
         }
         center += lightRotation.cast<double>().transpose() * shift;
         for (auto &caster : casters)
@@ -557,10 +558,8 @@ TerrainMeshShadows::prepare(
                 FramebufferObject::Attachment::Depth);
             if (buffer->isValid())
             {
-                // Mesh receivers read raw blocker depths, which require nearest filtering on GLES.
                 glBindTexture(GL_TEXTURE_2D, buffer->depthTexture());
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
                 glBindTexture(GL_TEXTURE_2D, 0);
             }
             glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFbo);
@@ -680,9 +679,9 @@ TerrainMeshShadows::prepare(
             const Eigen::Array2f anchorPoint = (light * (origin - center).cast<float>().homogeneous()).head<2>();
             auto snap = [&](const Eigen::Vector2f &point, float magnification)
             {
-                const float step = 2.0f / (magnification * size);
-                return Eigen::Vector2f(
-                    anchorPoint + (((point.array() - anchorPoint) / step).floor() + static_cast<float>(phase)) * step);
+                const float step = 4.0f / (magnification * size);
+                const float offset = static_cast<float>(phase) * 0.5f;
+                return Eigen::Vector2f(anchorPoint + (((point.array() - anchorPoint) / step - offset).round() + offset) * step);
             };
             // Leave the same margin, and a texel for snapping, on each side.
             const float padding = 0.5f * size / std::max(size - 24.0f, 1.0f);
@@ -690,7 +689,7 @@ TerrainMeshShadows::prepare(
             meshVisible         = !visible.isEmpty();
             if (meshVisible)
             {
-                // Fixed magnifications and whole-texel steps keep the grid still as the camera moves.
+                // Fixed magnifications and two-texel steps keep the comparison groups still.
                 // Small ratios between them keep changes in sharpness from showing.
                 const float half = padding * visible.sizes().maxCoeff();
                 while (focus * FocusStep < MaxFocus * 1.001f && focus * FocusStep * half <= 1.0f)
