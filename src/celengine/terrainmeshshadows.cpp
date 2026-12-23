@@ -36,7 +36,6 @@
 
 namespace celestia::engine
 {
-constexpr double MaxMeshDistance = 64.0;
 constexpr float MaxCatalogRadius = 1.0f;
 constexpr float TerrainMargin = 1.25f;
 constexpr float MaxFocus = 16.0f;
@@ -237,18 +236,8 @@ TerrainMeshShadows::prepare(
                 glActiveTexture(active);
             }
         };
-        ready        = false;
-        localMeshes.clear();
-        parent       = planet;
-        observer     = &view;
-        surface      = displayedSurface;
-        sunDirection = direction;
-        frame        = resources.currentFrame();
-        mapSize      = settings->width();
-        time         = now;
-        eye          = viewPosition;
-        rotation = planet->getGeometryOrientationDouble() * planet->getOrientation(now);
-        const Eigen::Vector3d localEye = rotation * viewPosition;
+        const Eigen::Quaterniond bodyRotation = planet->getGeometryOrientationDouble() * planet->getOrientation(now);
+        const Eigen::Vector3d localEye = bodyRotation * viewPosition;
         struct Caster
         {
             const Body     *body;
@@ -278,7 +267,6 @@ TerrainMeshShadows::prepare(
             = localEye.cwiseQuotient(planet->getSemiAxes().cast<double>()).norm();
         if (eyeRadius == 0.0)
             return;
-        center = localEye / eyeRadius;
         double gatherDistance = MaxMeshDistance;
         for (int i = 0; i < satellites->getSystemSize(); ++i)
         {
@@ -287,7 +275,7 @@ TerrainMeshShadows::prepare(
                 || mesh->getGeometry() == GeometryHandle::Empty || !mesh->extant(now)
                 || !renderer.isVisibleBody(*mesh))
                 continue;
-            Eigen::Vector3d origin = rotation * mesh->getPosition(now).offsetFromKm(planetPosition);
+            Eigen::Vector3d origin = bodyRotation * mesh->getPosition(now).offsetFromKm(planetPosition);
             double          distance = (origin - localEye).norm();
             if (distance > MaxMeshDistance)
                 continue;
@@ -295,6 +283,20 @@ TerrainMeshShadows::prepare(
         }
         if (casters.empty())
             return;
+
+        // A distant terrain body drawn first must not evict the local prepass.
+        ready        = false;
+        localMeshes.clear();
+        parent       = planet;
+        observer     = &view;
+        surface      = displayedSurface;
+        sunDirection = direction;
+        frame        = resources.currentFrame();
+        mapSize      = settings->width();
+        time         = now;
+        eye          = viewPosition;
+        rotation     = bodyRotation;
+        center       = localEye / eyeRadius;
 
         // Reserve coverage for pending models, but not failed decodes.
         std::sort(casters.begin(), casters.end(), [](const Caster &a, const Caster &b)

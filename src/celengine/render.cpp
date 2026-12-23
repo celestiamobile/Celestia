@@ -1605,6 +1605,14 @@ void Renderer::renderScene(const Observer& observer,
 
     ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gl::sRGBRendering);
 
+#ifdef GL_ES
+    // Avoid spilling a partially drawn multisample scene on tile GPUs.
+    if (m_shadowFBO && lightSourceList.size() == 1 &&
+        util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+        util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows))
+        prepareTerrainShadows(observer, xfrustum);
+#endif
+
     PipelineState clearPs;
     clearPs.depthMask = true;
     setPipelineState(clearPs);
@@ -2565,6 +2573,53 @@ setupObjectLighting(const vector<LightSource>& suns,
 }
 
 
+void Renderer::prepareTerrainShadows(const Observer& observer, const math::InfiniteFrustum& frustum)
+{
+    // The shadow cache holds one site. Other receivers still prepare on demand.
+    auto mesh = std::ranges::find_if(renderList, [&](const RenderListEntry& entry)
+    {
+        return entry.renderableType == RenderListEntry::RenderableBody &&
+               entry.distance <= engine::TerrainMeshShadows::MaxMeshDistance &&
+               entry.discSizeInPixels > 1.0f && entry.body->isTerrainMesh() &&
+               frustum.testSphere(entry.position, entry.radius) != math::FrustumAspect::Outside;
+    });
+    if (mesh == renderList.end())
+        return;
+
+    GLint samples = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    if (samples <= 1)
+        return;
+
+    Body* planet = mesh->body->getSystem()->getPrimaryBody();
+    if (!planet || !planet->isEllipsoid() || !planet->hasVisibleGeometry())
+        return;
+    auto entry = std::ranges::find_if(renderList, [planet](const RenderListEntry& item)
+    {
+        return item.renderableType == RenderListEntry::RenderableBody && item.body == planet;
+    });
+    if (entry == renderList.end() || entry->discSizeInPixels <= 1.0f)
+        return;
+
+    RenderProperties rp;
+    rp.surface = displayedBodySurface(*planet);
+    if (rp.surface->heightTexture == util::TextureHandle::Invalid)
+        return;
+
+    // Depth partitions aren't built yet. Use a conservative camera frustum
+    // for the height tile request, not the shadow map's orthographic view.
+    const double now = observer.getTime();
+    LightingState lights;
+    Quaterniond q;
+    setupPlanetLighting(*planet, entry->position, now, MinNearPlaneDistance,
+                        static_cast<float>(entry->distance - planet->getRadius()),
+                        rp, lights, q, std::nullopt, true);
+    rp.terrainCamera.emplace(*planet, q, observer.getPosition().offsetFromKm(planet->getPosition(now)));
+    renderObject(entry->position, entry->distance, observer, MinNearPlaneDistance,
+                 static_cast<float>(entry->distance) + 2.0f * rp.radius, rp, lights,
+                 { &m_projMatrix, &m_modelMatrix }, true);
+}
+
 float Renderer::renderObject(const Vector3f& pos,
                              double distance,
                              const Observer& observer,
@@ -2572,7 +2627,8 @@ float Renderer::renderObject(const Vector3f& pos,
                              float farPlaneDistance,
                              const RenderProperties& obj,
                              const LightingState& ls,
-                             const Matrices &m)
+                             const Matrices &m,
+                             bool shadowsOnly)
 {
     RenderInfo ri;
     double now = observer.getTime();
@@ -2816,6 +2872,9 @@ float Renderer::renderObject(const Vector3f& pos,
             std::max(viewportWidth, viewportHeight),
             viewFrustum);
     }
+
+    if (shadowsOnly)
+        return ri.terrainInnerRadius;
 
     // Get cloud layer parameters
     float cloudTexOffset    = 0.0f;
