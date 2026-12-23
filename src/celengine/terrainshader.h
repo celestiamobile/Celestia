@@ -109,7 +109,7 @@ float baseHeight(vec2 uv, vec2 texel, bool shadowRay)
 
 const float windowFadeStart = 0.65;
 
-float windowWeight(vec2 uv, vec2 offsetUV, vec3 tile, int pages, float fade)
+float windowWeight(vec2 uv, vec2 offsetUV, vec3 tile, int pages, float fade, bool resident)
 {
     vec2 scale = vec2(2.0, 1.0) * tile.z;
     vec2 p = (uv * scale - floor(tile.xy)) + offsetUV * scale;
@@ -118,7 +118,13 @@ float windowWeight(vec2 uv, vec2 offsetUV, vec3 tile, int pages, float fade)
     // survey already fades at missing pages through detailWeight.
     vec2 offset = abs(p - fract(tile.xy) - 1.5);
     float edge = tile.z == 2.0 ? offset.y : max(offset.x, offset.y);
-    return detailWeight(p, pages) * (1.0 - fade * smoothstep(windowFadeStart, 1.0, edge));
+    float coverage = resident ? 1.0 : detailWeight(p, pages);
+    return coverage * (1.0 - fade * smoothstep(windowFadeStart, 1.0, edge));
+}
+
+float windowWeight(vec2 uv, vec2 offsetUV, vec3 tile, int pages, float fade)
+{
+    return windowWeight(uv, offsetUV, tile, pages, fade, false);
 }
 
 float atlasHeight(highp sampler2D atlas, float rows, vec2 uv, vec2 offsetUV, bool shadowRay)
@@ -194,27 +200,32 @@ float elevation(vec2 uv, vec2 texel, vec2 offsetUV, bool shadowRay)
 }
 
 // A footprint inside four resident pages needs no per-sample coverage checks.
-bool insideDetail(vec2 uv, vec2 delta)
+bool insideWindow(vec2 uv, vec2 delta, vec3 window, int mask, float fade)
 {
-    if (heightTile.z == 0.0)
+    if (window.z == 0.0)
         return false;
-    vec2 scale = vec2(2.0, 1.0) * heightTile.z;
-    vec2 p = uv * scale - floor(heightTile.xy);
+    vec2 scale = vec2(2.0, 1.0) * window.z;
+    vec2 p = uv * scale - floor(window.xy);
     p.x = mod(p.x, scale.x);
     vec2 q = p + delta * scale;
-    if (heightWindowFade != 0.0)
+    if (fade != 0.0)
     {
-        vec2 center = fract(heightTile.xy) + 1.5;
+        vec2 center = fract(window.xy) + 1.5;
         vec2 extent = max(abs(p - center), abs(q - center));
         if (max(extent.x, extent.y) >= windowFadeStart)
             return false;
     }
     ivec2 i = ivec2(clamp(floor((p + q) * 0.5 - 0.5), 0.0, 2.0));
-    int pages = heightPages >> ((i.y + 1) * 6 + i.x + 1);
+    int pages = mask >> ((i.y + 1) * 6 + i.x + 1);
     vec2 edge = max(abs(p - vec2(i) - 1.0), abs(q - vec2(i) - 1.0));
     float pole = min(uv.y, 1.0 - uv.y) - abs(delta.y);
     // Leave the 1/8-page blend margin and the polar fade to elevation().
     return (pages & 0xc3) == 0xc3 && max(edge.x, edge.y) < 0.875 && pole * heightTile.w > 8.0;
+}
+
+bool insideDetail(vec2 uv, vec2 delta)
+{
+    return insideWindow(uv, delta, heightTile.xyz, heightPages, heightWindowFade);
 }
 
 vec2 terrainGradient(vec2 uv, vec2 texel, vec2 delta, float radius, float c, bool outgoing)
@@ -382,6 +393,9 @@ float filteredGap(float gap, float d, float width)
     return mix(clamp(gap, -terrainPenumbra, terrainPenumbra), gap, d / (d + width));
 }
 
+const float horizonTexels = 213.97;
+const float maxHorizon = 0.04;
+
 float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
                    float spacing, float reachStep, float limit, bool local)
 {
@@ -400,15 +414,19 @@ float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
     // Spend more samples where a texel spans several height increments.
     // Keep the pattern independent of the Sun's motion.
     float stepGrowth = mix(0.034, 0.16, smoothstep(0.25, 1.0, bias * 2.0 / spacing));
-    // Cover the parent horizon in 64 steps even when starting at fine spacing.
+    // Sparse surveys can skip enough levels to need growth above 0.16 in 64 steps.
     if (reachStep > spacing)
-        stepGrowth = max(stepGrowth, min(0.16, 0.034 + 0.017 * log2(reachStep / spacing)));
+        stepGrowth = max(stepGrowth, 0.034 + 0.017 * log2(reachStep / spacing));
     // Keep the original 24-step endpoint even when the next step overshoots.
     // Only refinement reaches farther; the Sun-dependent limit can stop us early.
-    float horizon = min(0.04, 213.97 * reachStep);
+    float horizon = min(maxHorizon, horizonTexels * reachStep);
     vec2 scale = vec2(2.0, 1.0) * heightTile.z;
     vec2 tile = mod(uv * scale, 4.0);
     vec2 tileRate = rate * scale;
+    // If the parent covers the whole ray, only the fine blend varies per tap.
+    bool covered = !local && hasTerrainParent() &&
+                   insideWindow(uv, limit * rate, heightParent.xyz, heightParentPages, 0.0);
+    bool resident = covered && insideWindow(uv, limit * rate, heightTile.xyz, heightPages, 0.0);
     // After the march, sample three positions on either side of the best crest.
     int marchSteps = 64;
     for (int i = 0; i < marchSteps + 7; ++i)
@@ -417,7 +435,7 @@ float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
         if (refining)
         {
             int tap = i - marchSteps - 3;
-            float stepSize = (best * stepGrowth + spacing) * 0.25;
+            float stepSize = (best * min(stepGrowth, 0.16) + spacing) * 0.25;
             d = best + float(tap) * stepSize;
             if (tap == 0 || d < spacing)
                 continue;
@@ -431,8 +449,23 @@ float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
                 marchSteps = i + 1;
             continue;
         }
-        float e = local ? heightRange.x + heightRange.y * shadowHeight(tile + d * tileRate)
-                        : elevation(uv, texel, d * rate, true);
+        float e;
+        if (local)
+        {
+            e = heightRange.x + heightRange.y * shadowHeight(tile + d * tileRate);
+        }
+        else if (covered)
+        {
+            float fine = windowWeight(uv, d * rate, heightTile.xyz, heightPages, heightWindowFade, resident);
+            float value = fine > 0.0 ? fine * shadowHeight(tile + d * tileRate) : 0.0;
+            if (fine < 1.0)
+                value += (1.0 - fine) * atlasHeight(heightFallback, heightParent.z, uv, d * rate, true);
+            e = heightRange.x + heightRange.y * value;
+        }
+        else
+        {
+            e = elevation(uv, texel, d * rate, true);
+        }
         float gap = slope + 0.5 * d + (h + bias - e) / d;
         clearance = min(clearance, filteredGap(gap, d, filterWidth));
         if (clearance <= -maxClearance)
@@ -468,10 +501,13 @@ float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, ve
         // A coarse first step must not jump over fine relief in the fade.
         float tileSpan = terrainPi / heightTile.z;
         spacing = min(reachStep, tileSpan * max(1.0 / heightTile.w, c * outsideWindow(uv)));
+        // Retain the parent's horizon without widening steps past the distance cap.
+        float parentStep = terrainPi / (heightParent.z * heightTile.w);
+        reachStep = max(reachStep, min(parentStep, maxHorizon / horizonTexels));
     }
     // Keep the first sample as the light rises above the highest terrain.
     // Include the three outward refinement taps (up to 240.4 texels).
-    float limit = min(min(0.04, 241.0 * reachStep), max(spacing, (heightRange.x + heightRange.y - h) / slope));
+    float limit = min(min(maxHorizon, 241.0 * reachStep), max(spacing, (heightRange.x + heightRange.y - h) / slope));
     if (insideDetail(uv, limit * rate))
         return traceHorizon(uv, texel, rate, slope, h, spacing, reachStep, limit, true);
     return traceHorizon(uv, texel, rate, slope, h, spacing, reachStep, limit, false);
