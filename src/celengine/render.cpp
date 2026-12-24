@@ -1490,7 +1490,11 @@ void Renderer::renderScene(const Observer& observer,
     // periodically evict stale cache entries.
     m_resourceSystem->beginFrame();
     if (m_resourceSystem->currentFrame() == m_resourceSystem->firstViewFrame())
+    {
         m_galaxyRenderer->purgeStale(*m_resourceSystem);
+        if (m_terrain)
+            m_terrain->retireShadows(m_resourceSystem->previousViewFrame());
+    }
     m_resourceSystem->drainCaches();
     m_resourceSystem->purgeIfDue();
     settingsChanged = false;
@@ -1686,6 +1690,10 @@ void Renderer::renderScene(const Observer& observer,
 #ifndef GL_ES
     glPolygonMode(GL_FRONT_AND_BACK, (GLenum) renderMode);
 #endif
+
+    if (m_terrain && (!util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) ||
+                      !util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows)))
+        m_terrain->resetShadows();
 
     int nIntervals = buildDepthPartitions();
     objectAnnotationBatches.resize(nIntervals);
@@ -6513,6 +6521,8 @@ Renderer::setShadowMapSize(unsigned size)
     m_shadowMapSize = std::min(size, static_cast<unsigned>(gl::maxTextureSize));
     if (m_shadowFBO != nullptr && m_shadowMapSize == m_shadowFBO->width())
         return;
+    if (m_terrain)
+        m_terrain->resetShadows();
     if (m_shadowMapSize == 0)
         m_shadowFBO = nullptr;
     else

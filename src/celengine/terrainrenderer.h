@@ -12,6 +12,7 @@
 
 #include "glsupport.h"
 #include "terrainlod.h"
+#include "terrainshadows.h"
 
 class Body;
 class CelestiaGLProgram;
@@ -56,6 +57,10 @@ public:
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
+    bool prepareShadows(Renderer&, const Eigen::Vector3f& sun, const Eigen::Vector3f& forward,
+                        const Eigen::Vector3f& scale);
+    void resetShadows() { shadows.reset(); }
+    void retireShadows(std::uint64_t previous) { shadows.retire(previous); }
 
 private:
     void init();
@@ -63,6 +68,7 @@ private:
     struct Tile { int level, x, y; bool regional; auto operator<=>(const Tile&) const = default; };
     struct Draw { Tile tile; Instance instance; };
     TerrainLOD lod;
+    TerrainShadows shadows;
     std::vector<Draw> draws;
     std::vector<Instance> instances;
     GLuint vao{ 0 }, indices{ 0 }, buffer{ 0 };

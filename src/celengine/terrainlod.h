@@ -48,9 +48,31 @@ struct TerrainWindow
     int parentLevels{};
     std::bitset<16> pendingPages{};
     std::bitset<16> regionalPages{};
+    bool casterOnly{};
+    int cameraX{ -1 }, cameraY{};
+    std::uint16_t cameraPages{};
+
+    void useCameraOrigin()
+    {
+        if (cameraX >= 0)
+        {
+            x = cameraX;
+            y = cameraY;
+        }
+    }
 
     int handoffLevel() const { return level - parentLevels; }
     auto address() const { return std::array{level, x, y}; }
+    auto cameraAddress() const { return cameraX < 0 ? address() : std::array{level, cameraX, cameraY}; }
+    void prioritizeCamera(const TerrainWindow& active)
+    {
+        if (address() != active.address() && cameraAddress() != active.cameraAddress())
+            useCameraOrigin();
+    }
+    bool hasCasterDetail() const { return total.valid() && (casterOnly || address() != cameraAddress()); }
+    bool casterPage(int index) const;
+    bool containsCasterPage(int depth, int u, int v) const;
+    TerrainWindow cameraWindow() const;
     int pageIndex(int depth, int u, int v) const;
     bool needsReplacement(const TerrainWindow&) const;
     std::bitset<16> reusePages(const TerrainWindow&);
@@ -81,6 +103,7 @@ struct TerrainRequest
     };
     Candidate current, previous;
     std::uint64_t frame{};
+    std::uint64_t conflictFrame{};
 
     void select(TerrainWindow&, const Observer*, const Surface*, std::uint64_t displayFrame,
                 std::uint64_t previousFrame);
@@ -121,6 +144,11 @@ struct TerrainView
     int regionalLevel(int depth, int x, int y) const;
     std::uint64_t displayFrame{};
     std::uint64_t previousFrame{};
+    // Eye-relative unit ellipsoid to the Sun's orthographic clip volume.
+    const Eigen::Matrix4f* shadowClip{};
+    float shadowPixelSize{};
+    Eigen::Vector2f shadowFocus{Eigen::Vector2f::Zero()};
+    float shadowMagnification{1.0f};
 
     // Level zero is the base height image. A rolling window without a
     // resident parent has no stable grid for interpolation.
@@ -143,6 +171,7 @@ struct TerrainPatch
     int stitch;
     // Remaining eighths of parent interpolation: interior, then the four edges.
     unsigned int morph{};
+    bool casts{}, nearCaster{};
 };
 
 class TerrainLOD
@@ -153,6 +182,7 @@ public:
     static constexpr int MaxLevel = 17; // 512 samples per level-12 height tile
 
     const std::vector<TerrainPatch>& select(const TerrainView&, const Observer* = nullptr, const Surface* = nullptr);
+    const std::vector<TerrainPatch>& casters() const { return shadowPatches; }
 
 private:
     static constexpr int MaxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
@@ -173,6 +203,8 @@ private:
         std::uint8_t morph{};
         bool startMorph{};
         std::uint8_t mergeAge{};
+        bool casterOnly{};
+        bool casts{}, nearCaster{};
     };
     struct PreviousNode
     {
@@ -213,8 +245,9 @@ private:
     };
 
     int neighbor(int current, int edge) const;
-    void evaluate(const TerrainView&, int, bool retiring = false);
-    bool split(const TerrainView&, int, std::size_t limit, bool balancing);
+    void collect(std::vector<TerrainPatch>&, bool rememberEdges);
+    void evaluate(const TerrainView&, int, bool retiring = false, bool casterPass = false);
+    bool split(const TerrainView&, int, std::size_t limit, bool balancing, bool casterOnly);
     bool finishingSplit(const Node&) const;
     bool canRetainChildren(const TerrainView&, int index, bool hold) const;
     bool shouldDelayMerge(const TerrainView&, const Node&, MergeGrace) const;
@@ -227,6 +260,7 @@ private:
     std::vector<Candidate> surveyQueue;
     std::vector<Candidate> savedQueue;
     std::vector<TerrainPatch> visible;
+    std::vector<TerrainPatch> shadowPatches;
     std::array<SurveyHistory, 16> surveys{};
     int surveyLevel{};
     std::size_t groupedBudget{};

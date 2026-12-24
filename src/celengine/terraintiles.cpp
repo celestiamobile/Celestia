@@ -25,6 +25,21 @@ namespace
 constexpr std::array TileOrder{5, 6, 9, 10, 1, 2, 4, 7, 8, 11, 13, 14, 0, 3, 12, 15};
 constexpr int BlendFrames = 8;
 
+auto pageOrder(const TerrainWindow& view)
+{
+    auto order = TileOrder;
+    if (view.cameraPages != 0)
+    {
+        // Coverage uses physical atlas slots, not window-relative indices.
+        std::stable_partition(order.begin(), order.end(), [&](int i)
+        {
+            int slot = 4 * ((view.y + i / 4) & 3) + ((view.x + i % 4) & 3);
+            return (view.cameraPages & (1u << slot)) != 0;
+        });
+    }
+    return order;
+}
+
 bool canBlend(const TerrainWindow& a, const TerrainWindow& b)
 {
     return a.anchored && b.anchored && std::abs(a.level - b.level) == 1 &&
@@ -88,10 +103,12 @@ const TerrainWindow&
 TerrainTiles::parentFor(const TerrainWindow& view)
 {
     // The catalog is immutable. Sub-tile movement and uploads do not change the parent.
-    const std::array key{view.level, view.x, view.y, int(view.anchored)};
+    auto camera = view;
+    camera.useCameraOrigin();
+    const std::array key{camera.level, camera.x, camera.y, int(camera.anchored)};
     if (regions && key != parentKey)
     {
-        cachedParent = regions->fixedParent(view);
+        cachedParent = regions->fixedParent(camera);
         parentKey = key;
     }
     return cachedParent;
@@ -217,8 +234,7 @@ TileCoverage::covers(const TileCoverage& coarse, int scale, int columns) const
 }
 
 static bool
-visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float top, float right, float bottom,
-              int parentLevel = 0)
+visibleRegion(const TerrainView& view, int rows, float left, float top, float right, float bottom)
 {
     constexpr float pi = std::numbers::pi_v<float>;
     float halfTile = pi / (2 * rows);
@@ -229,21 +245,21 @@ visibleRegion(const TerrainView& view, int rows, int tileSize, float left, float
     // The half-diagonal in lat/lon bounds the angular distance to every
     // point in the survey, including a rectangle crossing longitude zero.
     float angle = halfTile * std::hypot(right - left, bottom - top);
-    if (view.shadows)
-    {
-        // Allow a margin beyond terrainLight's 241-texel limit, still
-        // capped at 0.04 radians. Bound the path along parallel + meridian.
-        // A ray starting outside the rolling window uses the parent spacing.
-        int shadowRows = parentLevel > 0 ? std::min(rows, 1 << parentLevel) : rows;
-        float spacing = pi / (static_cast<float>(shadowRows) * tileSize);
-        angle += std::numbers::sqrt2_v<float> * std::min(0.04f, 250.0f * spacing);
-    }
     float height = std::max(std::abs(view.low), std::abs(view.high)) / view.minAxis;
-    if (view.frustum.testSphere(axis, angle + height + 2.0e-6f) == math::FrustumAspect::Outside)
-        return false;
+    float radius = angle + height + 2.0e-6f;
     float distance = view.eye.norm();
     float limit = view.horizonAngle(distance) + angle;
-    return limit >= pi || axis.dot(view.eye) >= distance * std::cos(limit);
+    if ((limit >= pi || axis.dot(view.eye) >= distance * std::cos(limit)) &&
+        view.frustum.testSphere(axis, radius) != math::FrustumAspect::Outside)
+        return true;
+    if (view.shadowClip)
+    {
+        // An off-camera survey can still supply a ridge in the light volume.
+        const auto& clip = *view.shadowClip;
+        const Eigen::Vector3f center = clip.topRows<3>() * (axis - view.eye).homogeneous();
+        return (center.cwiseAbs().array() <= 1.0f + radius * clip.topLeftCorner<3, 3>().rowwise().norm().array()).all();
+    }
+    return false;
 }
 
 TerrainWindow
@@ -266,6 +282,24 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
     if (allocationFailed)
         return {};
 
+    // The atlas can hold only one window. Don't let an off-camera survey
+    // replace a visible one, even when they use different pyramid levels.
+    if (!view.shadowClip)
+        return selectWindow(pixWidth, view, viewportSpan);
+    auto camera = view;
+    camera.shadowClip = nullptr;
+    auto visible = selectWindow(pixWidth, camera, viewportSpan, &view);
+    view.preferredDepth = camera.preferredDepth;
+    if (visible.level > 0)
+        return visible;
+    auto shadow = selectWindow(pixWidth, view, viewportSpan);
+    shadow.casterOnly = shadow.level > 0;
+    return shadow;
+}
+
+TerrainWindow
+TerrainTiles::selectWindow(float pixWidth, TerrainView& view, int viewportSpan, const TerrainView* casters)
+{
     constexpr float pi = std::numbers::pi_v<float>;
     const auto& eye = view.eye;
     int steps = std::countr_zero(static_cast<unsigned>(size / TerrainLOD::Grid));
@@ -341,7 +375,7 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
             float right = std::min(dx + 1.0f, offsetX + 2.5f);
             float bottom = std::min(dy + 1.0f, offsetY + 2.5f);
             if (left < right && top < bottom &&
-                visibleRegion(view, rows, size, x + left, y + top, x + right, y + bottom, fallback.window.level))
+                visibleRegion(view, rows, x + left, y + top, x + right, y + bottom))
             {
                 visible = true;
                 if (parentFits && !fitsParent(i, j))
@@ -358,6 +392,7 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
             }
         }
         TileCoverage selected = bounds;
+        TileCoverage atlas = bounds;
         if (regions && !bounds.fits() && !rolling)
         {
             // Fit nearby surveys first so a distant one cannot evict a neighbor.
@@ -367,7 +402,7 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
                 if (depth >= static_cast<int>(source.footprint.size()))
                     continue;
                 const auto& area = source.footprint[depth];
-                if (!area.fits() || !visibleRegion(view, rows, size, area.left, area.top, area.right + 1, area.bottom + 1))
+                if (!area.fits() || !visibleRegion(view, rows, area.left, area.top, area.right + 1, area.bottom + 1))
                     continue;
                 float dx = std::abs(std::remainder(u + 1.5f - (area.left + area.right + 1) * 0.5f, 2.0f * rows));
                 dx = std::max(0.0f, dx - (area.right - area.left + 1) * 0.5f);
@@ -376,9 +411,8 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
             }
             std::sort(surveys.begin(), surveys.end(), [](auto a, auto b) { return a.first < b.first; });
             TileCoverage combined;
-            for (const auto& survey : surveys)
+            auto include = [&](const TileCoverage& area)
             {
-                const auto& area = *survey.second;
                 auto next = combined;
                 for (int j = area.top; j <= area.bottom; ++j)
                     for (int i = area.left; i <= area.right; ++i)
@@ -386,10 +420,23 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
                             next.add((i + 2 * rows) % (2 * rows), j, 2 * rows, !area.missingParent);
                 if (next.fits())
                     combined = next;
-            }
+            };
+            for (const auto& survey : surveys)
+                include(*survey.second);
             if (combined.fits())
             {
+                // Only camera coverage participates in parent/level selection.
                 selected = combined;
+                if (casters)
+                    for (const auto& source : regions->sources)
+                    {
+                        if (depth >= static_cast<int>(source.footprint.size()))
+                            continue;
+                        const auto& area = source.footprint[depth];
+                        if (area.fits() && visibleRegion(*casters, rows, area.left, area.top, area.right + 1, area.bottom + 1))
+                            include(area);
+                    }
+                atlas = combined;
                 local = visible;
                 visible = true;
             }
@@ -398,7 +445,7 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
             continue;
         // Even a neighboring survey can be entirely behind the camera.
         if (bounds.fits())
-            visible = visibleRegion(view, rows, size, bounds.left, bounds.top, bounds.right + 1, bounds.bottom + 1);
+            visible = visibleRegion(view, rows, bounds.left, bounds.top, bounds.right + 1, bounds.bottom + 1);
         if (!visible)
             continue;
         TerrainWindow window{depth, x, y, maxLevel, offsetX, offsetY};
@@ -406,8 +453,26 @@ TerrainTiles::window(float pixWidth, TerrainView& view, int viewportSpan)
             window = TileCoverage::window(coverage, depth, maxLevel);
         else if (selected.fits())
         {
-            window = {depth, (selected.left + 2 * rows) % (2 * rows), selected.top, maxLevel};
+            window = {depth, (atlas.left + 2 * rows) % (2 * rows), atlas.top, maxLevel};
+            window.cameraX = (selected.left + 2 * rows) % (2 * rows);
+            window.cameraY = selected.top;
+            window.cameraPages = selected.occupied;
             window.anchored = true;
+            // Even offscreen pages contribute to the camera's relief bounds.
+            // Expand only into empty slots, never evict a camera atlas page.
+            if (window.address() != window.cameraAddress())
+            {
+                for (int i = 0; i < 16; ++i)
+                {
+                    int col = (window.cameraX + i % 4) % (2 * rows);
+                    int row = window.cameraY + i / 4;
+                    if (row < rows && window.pageIndex(depth, col, row) < 0 && hasPage(depth, col, row))
+                    {
+                        window.useCameraOrigin();
+                        break;
+                    }
+                }
+            }
         }
         if (!local)
         {
@@ -558,7 +623,7 @@ TerrainTiles::requestPages(TerrainWindow& view, std::bitset<16> overlap)
     const bool inherit = regions && &view == &fallback.window;
     auto cache = regions && (inherit || !separate) ? std::make_shared<SurfaceRegions::DecodeCache>() : nullptr;
     int rows = 1 << view.level;
-    for (int index : TileOrder)
+    for (int index : pageOrder(view))
     {
         // The previous batch finished, including any failed reads.
         if (overlap[index] || view.pages[index].valid())
@@ -600,7 +665,7 @@ TerrainTiles::createAtlas(int columns, int rows) const
 }
 
 static int
-pageMask(const TerrainWindow& view)
+pageMask(const TerrainWindow& view, bool castersOnly = false)
 {
     // Pad the 4x4 window so one shift exposes a 2x2 neighborhood, including
     // at the borders. Only level 1 wraps across the full longitude range.
@@ -609,7 +674,7 @@ pageMask(const TerrainWindow& view)
     {
         int row = 0;
         for (int x = 0; x < 4; ++x)
-            if (view.pages[y * 4 + x].valid())
+            if (castersOnly ? view.casterPage(y * 4 + x) : view.pages[y * 4 + x].valid())
                 row |= 1 << (x + 1);
         if (view.level == 1)
             row |= (row >> 4) | ((row & 2) << 4);
@@ -773,6 +838,9 @@ TerrainTiles::updateWindow(TerrainWindow& view)
         active.window.offsetX = view.offsetX;
         active.window.offsetY = view.offsetY;
         active.window.anchored = view.anchored;
+        active.window.cameraX = view.cameraX;
+        active.window.cameraY = view.cameraY;
+        active.window.cameraPages = view.cameraPages;
         active.window.parentLevels = view.parentLevels;
         view = active.window;
     }
@@ -810,7 +878,7 @@ TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) 
 {
     glUniform1iv(program.regionalBaseLocation, static_cast<GLsizei>(baseCoverage.size()), baseCoverage.data());
     program.intParam("baseColumns") = texture->getUTileCount(0);
-    program.intParam("regionalPages") = static_cast<int>(view.detail.regionalPages.to_ulong());
+    program.intParam("regionalPages") = static_cast<int>(view.detail.cameraWindow().regionalPages.to_ulong());
     program.intParam("regionalParent") = view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0;
 }
 
@@ -818,10 +886,21 @@ void
 TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
+    const bool casterOnly = view.casterOnly;
     requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
-    selectedLevel = view.level;
+    if (!view.level)
+    {
+        program.heightTile = Eigen::Vector4f::Zero();
+        return;
+    }
+    if (!view.casterOnly)
+        selectedLevel = view.level;
+    // Promote a replacement with just the camera's pages first. A later
+    // expansion reuses them and cannot stall promotion on a slow caster.
+    view.prioritizeCamera(active.window);
     advanceBlend();
     auto id = updateWindow(view);
+    view.casterOnly = casterOnly;
     const bool wasParent = std::exchange(showingParent, id != 0 && id == fallback.id);
     if (wasParent != showingParent)
     {
@@ -840,15 +919,9 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
         return;
     }
     // Don't let the first draw after a gap revive an undisplayed survey.
-    const bool deriveNormals = program.derivesTerrainNormals();
+    const bool deriveNormals = !casterOnly && program.derivesTerrainNormals();
     if (deriveNormals)
         normalFrame = terrain.displayFrame;
-    program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
-    program.heightWindowFade = view.anchored ? 0.0f : 1.0f;
-    program.heightPages = pageMask(view);
-    program.intParam("wideDetail") = wide ? 1 : 0;
-    const auto survey = separate.value_or(SurveyPages{});
-    program.vec2Param("surveyRange") = Eigen::Vector2f(survey.offset, survey.scale);
     // A stationary survey can reuse the fallback sampler for the outgoing
     // atlas. Only its normals are needed; it must not affect mesh selection.
     const Atlas* secondary = nullptr;
@@ -866,12 +939,33 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     }
     if (secondary)
     {
-        const auto& parent = secondary->window;
         glActiveTexture(GL_TEXTURE11);
         glBindTexture(GL_TEXTURE_2D, secondary->id);
         glActiveTexture(GL_TEXTURE9);
-        program.vec4Param("heightParent") = Eigen::Vector4f(parent.x, parent.y, 1 << parent.level, weight);
-        program.intParam("heightParentPages") = pageMask(parent);
+    }
+    const auto camera = view.cameraWindow();
+    if (!camera.total.valid())
+        program.heightTile = Eigen::Vector4f::Zero();
+    else
+        setHeightParameters(program, camera, secondary ? &secondary->window : nullptr, weight);
+}
+
+void
+TerrainTiles::setHeightParameters(CelestiaGLProgram& program, const TerrainWindow& view,
+                                  const TerrainWindow* parent, float weight) const
+{
+    program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
+    program.heightWindowFade = view.anchored ? 0.0f : 1.0f;
+    int casters = view.address() != view.cameraAddress() && !view.casterOnly ? pageMask(view, true) : 0;
+    program.heightPages = pageMask(view) & ~casters;
+    program.intParam("casterPages") = casters;
+    program.intParam("wideDetail") = wide ? 1 : 0;
+    const auto survey = separate.value_or(SurveyPages{});
+    program.vec2Param("surveyRange") = Eigen::Vector2f(survey.offset, survey.scale);
+    if (parent)
+    {
+        program.vec4Param("heightParent") = Eigen::Vector4f(parent->x, parent->y, 1 << parent->level, weight);
+        program.intParam("heightParentPages") = pageMask(*parent);
     }
     else
         program.vec4Param("heightParent") = Eigen::Vector4f::Zero();
@@ -891,7 +985,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     std::array<int, 16> ready;
     std::size_t count = 0;
     bool waiting = false;
-    for (int i : TileOrder)
+    for (int i : pageOrder(view))
     {
         if (!pages[i].valid())
             continue;

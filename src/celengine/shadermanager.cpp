@@ -861,15 +861,6 @@ if (solarRadius <= atmosphereRadius.x || (solarMu < 0.0 && entrySq > 0.0))
 }
 
 
-constexpr std::string_view TerrainSelfShadow = R"glsl(
-{
-    // Interpolate the two horizons independently, then fade their visibility.
-    float weight = clamp(terrainClearance.z / max(terrainClearance.w, 1.0e-6), 0.0, 1.0);
-    vec2 visibility = smoothstep(-terrainPenumbra, terrainPenumbra, terrainClearance.xy);
-    shadow *= mix(visibility.x, visibility.y, weight);
-}
-)glsl"sv;
-
 std::string
 BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
 {
@@ -885,9 +876,6 @@ BeginLightSourceShadows(const ShaderProperties& props, unsigned int light)
     {
         source += "shadow = vec3(" + SeparateDiffuse(light) + ");\n";
     }
-
-    if (props.hasSelfShadowForLight(light) && !usesIndirectLight(props))
-        source += TerrainSelfShadow;
 
     if (props.hasRingShadowForLight(light))
     {
@@ -970,8 +958,9 @@ ShadowsForLightSource(const ShaderProperties& props, unsigned int light)
             source += "shadow *= " + SeparateDiffuse(light) + ";\n";
     }
 
-    if (props.hasSelfShadowForLight(light) && usesIndirectLight(props))
-        source += TerrainSelfShadow;
+    if (props.hasSelfShadowForLight(light))
+        source += props.usesTangentSpaceLighting() ? "shadow *= terrainVisibility(l * shadow);\n"
+                                                  : "shadow *= terrainVisibility(shadow);\n";
 
     return source;
 }
@@ -1965,26 +1954,10 @@ OutPrimitive(GLint prim)
     }
 }
 
-std::string_view
-surfaceShaderVersion(const ShaderProperties& props)
-{
-    if (util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows())
-    {
-#ifdef GL_ES
-        if (gl::checkVersion(gl::GLES_3_1))
-            return "#version 310 es\n"sv;
-#else
-        if (gl::checkVersion(gl::GL_4_0))
-            return "#version 400\n"sv;
-#endif
-    }
-    return VersionHeader;
-}
-
 GLVertexShader
 buildVertexShader(const ShaderProperties& props, bool fisheyeEnabled)
 {
-    std::string source(surfaceShaderVersion(props));
+    std::string source(VersionHeader);
     source += "// buildVertexShader\n";
     source += "/***************************************************\n";
     source += fmt::format(
@@ -2022,8 +1995,8 @@ R"glsl(
     }
     if (props.hasSelfShadows())
     {
-        source += celestia::engine::TerrainShadowWidth;
-        source += celestia::engine::TerrainShadow;
+        source += DeclareUniform("terrainShadowClip", Shader_Matrix4);
+        source += DeclareOutput("terrainLightCoord", Shader_Vector4);
     }
     source += TextureTransformUniforms(props);
 
@@ -2088,8 +2061,6 @@ R"glsl(
     if (terrain)
     {
         source += celestia::engine::TerrainSample;
-        if (props.hasSelfShadows())
-            source += "    clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);\n";
         if (props.derivesTerrainNormals())
         {
             // Authored normals replace the slope, except for shadow-map bias.
@@ -2114,9 +2085,8 @@ R"glsl(
                 source += fmt::format("regionUV{0} = regionTransform{0}.xy + uv * regionTransform{0}.zw;\n", i);
         if (props.hasSelfShadows())
             source += R"glsl(
-    // Only odd vertices can move relative to the parent triangle.
-    float odd = float((grid.x | grid.y) & 1);
-    terrainClearance = vec4(vertex.clearance, vertex.parentClearance, vertex.weight, odd);
+    terrainLightCoord.xyz = (terrainShadowClip * vec4(terrainOffset, 1.0)).xyz * 0.5 + 0.5;
+    terrainLightCoord.w = dot(in_Normal, light_direction[0]);
 )glsl";
     }
     if (props.lightModel != LightingModel::ParticleDiffuseModel)
@@ -2297,7 +2267,7 @@ buildFragmentShader(const ShaderProperties& props)
 {
     const bool emitLineAA = util::is_set(props.texUsage, TexUsage::LineAsTriangles);
 
-    std::string source(surfaceShaderVersion(props));
+    std::string source(VersionHeader);
     source += CommonHeader;
     if (props.applyCameraExposure)
         source += CameraExposureDefine;
@@ -2339,8 +2309,8 @@ buildFragmentShader(const ShaderProperties& props)
     source += TextureCoordDeclarations(props, Shader_In);
     if (props.hasSelfShadows())
     {
-        source += celestia::engine::TerrainShadowWidth;
-        source += DeclareInput("terrainClearance", Shader_Vector4);
+        source += DeclareInput("terrainLightCoord", Shader_Vector4);
+        source += celestia::engine::TerrainShadow;
     }
 
     if (props.hasScattering())

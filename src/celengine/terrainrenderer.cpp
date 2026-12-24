@@ -203,6 +203,14 @@ TerrainRenderer::groundAlbedo(TextureManager& manager) const
     return texture;
 }
 
+bool
+TerrainRenderer::prepareShadows(Renderer& renderer, const Eigen::Vector3f& sun, const Eigen::Vector3f& forward,
+                                const Eigen::Vector3f& scale)
+{
+    return shadows.prepare(renderer, sun, forward, scale, eye, low, high, pixWidth, historyObserver, historySurface,
+                           displayFrame, previousFrame);
+}
+
 void
 TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> textures,
                         CelestiaGLProgram& program, std::size_t groundIndex)
@@ -251,6 +259,8 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                      minLevel, axes.minCoeff(), {}, maxLevel, program.hasSelfShadows()};
     view.displayFrame = displayFrame;
     view.previousFrame = previousFrame;
+    if (view.shadows)
+        shadows.extend(view);
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     glActiveTexture(GL_TEXTURE9);
@@ -277,12 +287,20 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     maxLevel = std::max(maxLevel, albedoLevel);
     instances.clear();
     draws.clear();
-    for (const auto& patch : patches)
+    auto makeInstance = [](const TerrainPatch& patch)
     {
         float size = 1.0f / static_cast<float>(1 << patch.level);
         // Four stitch bits plus five three-bit weights fit exactly in a float.
-        Instance instance{patch.x * size * 0.5f, patch.y * size, size / Grid,
-                          static_cast<float>(patch.stitch | (patch.morph << 4))};
+        return Instance{patch.x * size * 0.5f, patch.y * size, size / Grid,
+                        static_cast<float>(patch.stitch | (patch.morph << 4))};
+    };
+    bool wideReceiver = false;
+    bool nearReceiver = false;
+    for (const auto& patch : patches)
+    {
+        wideReceiver |= patch.casts;
+        nearReceiver |= patch.nearCaster;
+        auto instance = makeInstance(patch);
         if (!tiled)
         {
             instances.push_back(instance);
@@ -304,16 +322,49 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     {
         if (!vao)
             init();
+        const auto visible = instances.size();
+        GLsizei nearCount = 0;
+        if (wideReceiver)
+        {
+            // The detail map draws a prefix of the wide map's caster list.
+            if (nearReceiver)
+                for (const auto& patch : lod.casters())
+                    if (patch.nearCaster)
+                        instances.push_back(makeInstance(patch));
+            nearCount = static_cast<GLsizei>(instances.size() - visible);
+            for (const auto& patch : lod.casters())
+                if (patch.casts && (!nearReceiver || !patch.nearCaster))
+                    instances.push_back(makeInstance(patch));
+        }
         glBindVertexArray(vao);
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
         glBufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(Instance), instances.data(), GL_STREAM_DRAW);
         glActiveTexture(GL_TEXTURE8);
         heightMap->bind();
-        program.heightRange = Eigen::Vector2f(low, high - low);
-        program.wideHeights = heightMap->wide ? 1 : 0;
-        program.heightLevels = heightMap->levels;
-        program.terrainAxes = axes;
-        program.terrainEye = eye;
+        auto setGeometry = [&](CelestiaGLProgram& shader)
+        {
+            shader.heightRange = Eigen::Vector2f(low, high - low);
+            shader.wideHeights = heightMap->wide ? 1 : 0;
+            shader.heightLevels = heightMap->levels;
+            shader.terrainAxes = axes;
+            shader.terrainEye = eye;
+        };
+        setGeometry(program);
+        if (view.shadows)
+        {
+            auto& depth = shadows.depthProgram();
+            depth.use();
+            setGeometry(depth);
+            // Reuse the camera's resident pages without advancing streaming or fades again.
+            if (view.detail.level > 0 && view.detail.total.valid())
+                heightMap->tiles->setHeightParameters(depth, view.detail, view.fallback, 0.0f);
+            else
+                depth.heightTile = Eigen::Vector4f::Zero();
+            glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
+                                  reinterpret_cast<const void*>(visible * sizeof(Instance)));
+            shadows.render(program, IndexCount, static_cast<GLsizei>(instances.size() - visible), nearCount);
+            instances.resize(visible);
+        }
 
         for (std::size_t start = 0; start < instances.size();)
         {

@@ -260,7 +260,9 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         if (regional.albedo && ri.terrain->displaced() && shadprop.nLights > 0 && shadprop.lightModel != LightingModel::UnlitModel)
             shadprop.texUsage |= TexUsage::RegionAlbedo;
         if (ri.terrain->displaced() && util::is_set(renderer->getAdditionalRenderFlags(), AdditionalRenderFlags::ShowTerrainShadows) &&
-            shadprop.nLights > 0 && ls.lights[0].castsShadows)
+            shadprop.nLights > 0 && ls.lights[0].castsShadows &&
+            ri.terrain->prepareShadows(*renderer, ls.lights[0].direction_obj,
+                                       ri.orientation.conjugate() * -Eigen::Vector3f::UnitZ(), semiAxes))
             shadprop.setSelfShadowForLight(0, true);
     }
     if (ri.baseTex != nullptr)

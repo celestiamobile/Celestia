@@ -1324,6 +1324,17 @@ TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
         SUBCASE("Adjacent compact surveys outside the rolling window") {}
         std::filesystem::create_directories(directory.getPath("east/level8"));
         int farColumn = 100;
+        Eigen::Matrix4f clip = Eigen::Matrix4f::Identity();
+        SUBCASE("A compatible offscreen caster shares the camera atlas")
+        {
+            view.eye.z() = -0.02f;
+            frustum = surveyFrustum(view.eye.z());
+            view.shadows = true;
+            clip.topLeftCorner<3, 3>() *= 40.0f;
+            view.shadowClip = &clip;
+            SUBCASE("Empty slots can be reused") {}
+            SUBCASE("An occupied slot must not be displaced") { farColumn = 5; }
+        }
         SUBCASE("A third visible survey exceeds the atlas")
         {
             view.eye.z() = -0.025f;
@@ -1341,7 +1352,8 @@ TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
         middle->path = directory.getPath("middle.ctx");
         std::ofstream(middle->path) << R"(VirtualTexture { ImageDirectory "middle" BaseSplit 0 TileSize 64 TileType "png" })";
         std::filesystem::create_directories(directory.getPath("middle/level8"));
-        std::ofstream(directory.getPath("middle/level8/tx_1_128.png"));
+        int middleColumn = view.shadows ? 511 : 1;
+        std::ofstream(directory.getPath("middle/level8/tx_" + std::to_string(middleColumn) + "_128.png"));
         middle->previous = west;
         east->previous = middle;
         auto regions = std::make_shared<SurfaceRegions>(east);
@@ -1349,7 +1361,15 @@ TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
         auto window = tiles.window(200000, view, 1920);
         CHECK(window.level == 8);
         CHECK(window.anchored);
-        CHECK(window.pageIndex(8, 1, 128) >= 0);
+        if (farColumn == 5)
+        {
+            CHECK(window.pageIndex(8, 5, 128) >= 0);
+            CHECK(window.pageIndex(8, middleColumn, 128) < 0);
+        }
+        else
+        {
+            CHECK(window.pageIndex(8, middleColumn, 128) >= 0);
+        }
         CHECK(window.pageIndex(8, 2, 128) >= 0);
     }
     auto withInset = [&](int x)
@@ -1493,17 +1513,24 @@ TEST_CASE("Visible height surveys do not displace unrelated nearby terrain")
         std::ofstream(directory.getPath("level8/tx_1_129.png"));
         CHECK(selected(200000) == 8);
     }
-    SUBCASE("Offscreen shadow casters stay available within trace reach")
+    SUBCASE("Offscreen shadow casters stay available inside the light volume")
     {
         std::ofstream(directory.getPath("level8/tx_0_128.png"));
         view.eye.z() = -0.02f;
         frustum = surveyFrustum(view.eye.z());
         CHECK(selected(200000) == 0);
         view.shadows = true;
+        Eigen::Matrix4f clip = Eigen::Matrix4f::Identity();
+        clip.topLeftCorner<3, 3>() *= 40.0f;
+        view.shadowClip = &clip;
         CHECK(selected(200000) == 8);
         view.eye.z() = -0.1f;
         frustum = surveyFrustum(view.eye.z());
-        CHECK(selected(200000) == 0);
+        auto texture = LoadVirtualTexture(path, Texture::LinearColorspace);
+        REQUIRE(texture);
+        auto empty = TerrainTiles(std::move(texture)).window(200000, view, 1920);
+        CHECK(empty.level == 0);
+        CHECK_FALSE(empty.casterOnly);
     }
 }
 

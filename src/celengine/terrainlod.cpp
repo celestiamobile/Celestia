@@ -18,6 +18,17 @@ void
 TerrainRequest::select(TerrainWindow& view, const Observer* eye, const Surface* body,
                        std::uint64_t displayFrame, std::uint64_t previousFrame)
 {
+    auto preferred = [](const TerrainWindow& a, const TerrainWindow& b)
+    {
+        if (a.casterOnly != b.casterOnly)
+            return !a.casterOnly;
+        if (a.cameraAddress() != b.cameraAddress())
+            return a.cameraAddress() < b.cameraAddress();
+        const int columns = 2 << a.level;
+        int westA = (a.cameraAddress()[1] - a.x + columns) % columns;
+        int westB = (b.cameraAddress()[1] - b.x + columns) % columns;
+        return westA != westB ? westA > westB : a.y < b.y;
+    };
     // Keep the group's best raw request separate from the selection carried
     // over from another camera. Otherwise a departed view could win forever.
     if (frame != displayFrame)
@@ -26,16 +37,49 @@ TerrainRequest::select(TerrainWindow& view, const Observer* eye, const Surface* 
         current = {view, eye, body};
         frame = displayFrame;
     }
-    else if (view.address() < current.window.address())
-        current = {view, eye, body};
+    else
+    {
+        auto& best = current.window;
+        if (!view.casterOnly && !best.casterOnly && view.cameraAddress() == best.cameraAddress() &&
+            view.cameraPages == best.cameraPages && view.address() != best.address())
+        {
+            // With identical required pages, the westernmost and northernmost
+            // origins can be combined without moving any camera page out.
+            int top = std::min(view.y, best.y);
+            if (preferred(view, best))
+                best = view;
+            best.y = top;
+            current.observer = nullptr;
+        }
+        else
+        {
+            if (!view.casterOnly && !best.casterOnly &&
+                (view.cameraAddress() != best.cameraAddress() || view.cameraPages != best.cameraPages))
+                conflictFrame = displayFrame;
+            if (preferred(view, best))
+                current = {view, eye, body};
+        }
+    }
 
     if (previous.observer == eye && previous.surface == body)
         previous.window.level = 0;
-    const auto& selected = previous.window.level > 0 && previous.window.address() < current.window.address()
+    const auto& selected = previous.window.level > 0 && preferred(previous.window, current.window)
                          ? previous.window : current.window;
     // The pages are shared, but each eye centers its own rolling fade.
-    if (selected.address() != view.address())
+    if (selected.address() != view.address() || selected.cameraAddress() != view.cameraAddress() ||
+        selected.casterOnly != view.casterOnly)
         view = selected;
+    // Wait for one complete display before starting a caster-only upload:
+    // a later eye may still need the shared decode queue for visible pages.
+    if (view.casterOnly && !previous.window.casterOnly)
+    {
+        view = {};
+        return;
+    }
+    // Keep the raw requests above. A competing camera must not cause the
+    // first eye to reload optional pages at the start of every frame.
+    if (conflictFrame != 0 && (conflictFrame == displayFrame || conflictFrame == previousFrame))
+        view.useCameraOrigin();
 }
 
 bool
@@ -57,20 +101,70 @@ TerrainWindow::reusePages(const TerrainWindow& old)
 
     // Overlapping pages stay in the same physical atlas slot, including
     // when the window crosses the longitude seam.
-    int cols = 2 << level;
     for (int i = 0; i < 16; ++i)
     {
-        int dx = (x + i % 4 - old.x + cols) % cols;
-        int dy = y + i / 4 - old.y;
-        if (dx < 4 && dy >= 0 && dy < 4)
-        {
-            overlap.set(i);
-            pages[i] = old.pages[dy * 4 + dx];
-            regionalPages[i] = old.regionalPages[dy * 4 + dx];
-            total.include(pages[i]);
-        }
+        int u = x + i % 4;
+        int v = y + i / 4;
+        int source = old.pageIndex(level, u, v);
+        if (source < 0)
+            continue;
+        overlap.set(i);
+        pages[i] = old.pages[source];
+        pendingPages[i] = old.pendingPages[source];
+        regionalPages[i] = old.regionalPages[source];
+        total.include(pages[i]);
     }
     return overlap;
+}
+
+TerrainWindow
+TerrainWindow::cameraWindow() const
+{
+    if (casterOnly)
+        return {};
+    if (address() == cameraAddress())
+        return *this;
+
+    // Keep every overlapping page, including those used by another eye.
+    auto camera = *this;
+    camera.useCameraOrigin();
+    camera.total = {};
+    camera.pages = {};
+    camera.pendingPages.reset();
+    camera.regionalPages.reset();
+    camera.reusePages(*this);
+    camera.pending = camera.pendingPages.any();
+    return camera;
+}
+
+bool
+TerrainWindow::casterPage(int index) const
+{
+    const int columns = 2 << level;
+    const int row = y + index / 4;
+    return pages[index].valid() && (casterOnly || (cameraX >= 0 &&
+        ((x + index % 4 - cameraX + columns) % columns >= 4 || row < cameraY || row >= cameraY + 4)));
+}
+
+bool
+TerrainWindow::containsCasterPage(int depth, int u, int v) const
+{
+    if (!hasCasterDetail())
+        return false;
+    const int columns = 2 << level;
+    const int shift = std::max(0, level - depth);
+    u >>= std::max(0, depth - level);
+    v >>= std::max(0, depth - level);
+    for (int i = 0; i < 16; ++i)
+    {
+        if (!casterPage(i))
+            continue;
+        int col = (x + i % 4) % columns;
+        int row = y + i / 4;
+        if ((col >> shift) == u && (row >> shift) == v)
+            return true;
+    }
+    return false;
 }
 
 int
@@ -149,9 +243,10 @@ insideFinePages(const TerrainWindow& window, int level, int x, int y)
 }
 
 void
-TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
+TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring, bool casterPass)
 {
     auto& node = nodes[index];
+    node.casterOnly = false;
     constexpr float pi = std::numbers::pi_v<float>;
     const float span = pi / static_cast<float>(1 << node.level);
     const float lat = pi * 0.5f - (node.y + 0.5f) * span;
@@ -162,7 +257,7 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
     auto detail = view.detail.range(node.level, node.x, node.y);
     auto coarse = view.fallback ? view.fallback->range(node.level, node.x, node.y) : TerrainRange{};
     const bool hasCoverage = detail.valid() || coarse.valid();
-    if (!hasCoverage && (node.startMorph || node.morph != 0))
+    if (!casterPass && !hasCoverage && (node.startMorph || node.morph != 0))
     {
         // Fade ordinary terrain outside the survey, but let it catch up
         // immediately after a zoom cut. Missing pages cannot interpolate.
@@ -209,17 +304,53 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
         const auto& plane = view.frustum.plane(side);
         float extent = footprint + halfHeight * std::abs(plane.normal().dot(axis));
         if (plane.signedDistance(center) < -extent)
-            return;
+        {
+            node.casterOnly = true;
+            break;
+        }
     }
 
     // Both the eye and the highest point can see beyond the datum horizon.
     // Only reject patches behind the guaranteed opaque inner sphere.
     float limit = horizon + angle;
     if (limit < pi && axis.dot(view.eye) < eyeDistance * std::cos(limit))
+        node.casterOnly = true;
+    const bool receiver = !node.casterOnly;
+    if (node.casterOnly && !casterPass)
+        return;
+    node.casterOnly = casterPass;
+
+    // Extend the same balanced tree beyond the camera. A ridge outside the
+    // image can cast onto it, but must not trigger material tile requests.
+    node.casts = view.shadowClip != nullptr;
+    float casterPixel = view.shadowPixelSize;
+    if (node.casts)
+    {
+        const auto& clip = *view.shadowClip;
+        node.nearCaster = view.shadowMagnification > 1.0f;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto row = clip.row(i).head<3>();
+            float extent = footprint * row.norm() + halfHeight * std::abs(row.dot(axis));
+            float p = row.dot(center - view.eye) + clip(i, 3);
+            if (std::abs(p) > 1.0f + extent)
+            {
+                node.casts = node.nearCaster = false;
+                break;
+            }
+            if (i < 2 && std::abs(p - view.shadowFocus[i]) > 1.0f / view.shadowMagnification + extent)
+                node.nearCaster = false;
+        }
+        if (node.nearCaster)
+            casterPixel /= view.shadowMagnification;
+    }
+    if (node.casterOnly && !node.casts)
         return;
 
     node.visible = true;
     if (retiring || node.level == MaxLevel)
+        return;
+    if (casterPass && receiver && !view.detail.containsCasterPage(node.level, node.x, node.y))
         return;
 
     // A wide patch can contain the eye in its bounding sphere even from
@@ -241,10 +372,11 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
     if (view.fallback && node.level >= std::max(view.fallback->maxLevel, view.detail.level + 2) &&
         node.level < maxLevel)
         relief = (localRange.high - localRange.low) * scale * 0.25f;
-    float error = std::max(curvature, relief) / (distance * view.pixelSize);
+    float pixel = node.casterOnly ? casterPixel : distance * view.pixelSize;
+    float error = std::max(curvature, relief) / pixel;
     // Flat patches still need to resolve material tiles, but wait for the
     // first height page before requesting imagery that may be occluded.
-    if (!view.detail.pending || view.detail.total.valid())
+    if (!node.casterOnly && (!view.detail.pending || view.detail.total.valid()))
     {
         // Only walk the regional tile trees when imagery can affect the split queue.
         float materialError = span / (256.0f * distance * view.pixelSize);
@@ -254,19 +386,19 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
               node.level < view.regionalLevel(node.level, node.x, node.y))))
             error = materialError;
     }
-    if (node.level < view.minLevel || view.regional.required(node.level, node.x, node.y))
+    if (!node.casterOnly && (node.level < view.minLevel || view.regional.required(node.level, node.x, node.y)))
         error = 1.0e20f / (node.level + 1);
     if (error > 0.75f)
     {
         // A split halves grid spacing. During continuous motion retain it
         // until a competing patch gains a full level, including parent-only
         // terrain. Never bias the refinement threshold itself.
-        if (surveys.front().prioritizePrevious && node.previousChildren >= 0 && node.mergeAge < MergeDelay &&
+        if (!node.casterOnly && surveys.front().prioritizePrevious && node.previousChildren >= 0 && node.mergeAge < MergeDelay &&
             (hasCoverage || surveys.front().gridLevel == 0) && node.level >= view.minLevel)
             error *= morphMode == MorphMode::Full ? 2.0f : std::numbers::sqrt2_v<float>;
         // A fixed survey shares page ranges across many patches. At wide
         // angles their errors are nearly tied; finish one layer at a time.
-        bool grouped = detail.valid() && surveyLevel < MaxLevel;
+        bool grouped = !node.casterOnly && detail.valid() && surveyLevel < MaxLevel;
         auto& candidates = grouped ? surveyQueue : queue;
         int layer = grouped && surveyLevel >= 0 && node.level >= surveyLevel ? node.level : -1;
         candidates.push_back({error, index, layer});
@@ -275,10 +407,13 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
 }
 
 bool
-TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool balancing)
+TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool balancing, bool casterOnly)
 {
     const Node node = nodes[index];
     if (node.children >= 0)
+        return true;
+    // Keep receiver geometry identical unless balancing a separate survey.
+    if (casterOnly && !node.casterOnly && !view.detail.hasCasterDetail())
         return true;
     // A finer grid inherits the parent's even vertices at full height.
     // Finish their transition first, including for balancing splits.
@@ -300,7 +435,7 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
             continue;
         if (nodes[other].level < node.level)
         {
-            if (!split(view, other, limit, true))
+            if (!split(view, other, limit, true, casterOnly))
                 return false;
             other = neighbor(index, edge);
             if (nodes[other].level < node.level)
@@ -311,8 +446,7 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
         if (node.previousChildren < 0 && node.level >= view.minLevel && nodes[other].morph != 0)
             return true;
     }
-    // Moving odd vertices trace two additional shadow rays. Stagger large
-    // bursts without cutting short transitions that have already started.
+    // Moving odd vertices need two extra samples in every depth pass.
     if (node.startMorph && view.shadows && node.level >= view.minLevel && startedSplits >= MaxTransitionGroups)
         return true;
     if (nodes.size() + required > limit)
@@ -323,7 +457,7 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
     bool resume = morphMode != MorphMode::Disabled;
     if (resume && view.shadows && !survey.shadows && node.previousChildren >= 0)
     {
-        // An inherited split starts tracing extra rays when lighting changes.
+        // An inherited split adds depth work when lighting changes.
         const auto siblings = std::span(survey.previous).subspan(node.previousChildren, 4);
         if (std::any_of(siblings.begin(), siblings.end(), [](const auto& p) { return p.children < 0 && p.morph > 1; }))
         {
@@ -356,7 +490,7 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
         }
         else if (node.startMorph)
             child.morph = 7;
-        evaluate(view, static_cast<int>(nodes.size()) - 1);
+        evaluate(view, static_cast<int>(nodes.size()) - 1, false, casterOnly);
     }
     return true;
 }
@@ -504,7 +638,7 @@ TerrainLOD::easeMerges(const TerrainView& view, MergeGrace grace)
             // Settle excess merges at the nearer endpoint.
             if ((continuing || !survey.shadows) && previousWeight >= 4)
                 continue;
-            // A base split already tracing shadows can finish on its
+            // A base split already casting shadows can finish on its
             // original schedule before requesting a merge slot.
             finishSplit = survey.shadows && !continuing && previousWeight != 0;
             if (finishSplit && survey.gridLevel != 0)
@@ -582,7 +716,7 @@ TerrainLOD::refine(const TerrainView& view, std::vector<Candidate>& candidates, 
         candidates.pop_back();
         if (nodes[index].children >= 0)
             continue;
-        if (nodes.size() + 4 > limit || !split(view, index, limit, false))
+        if (nodes.size() + 4 > limit || !split(view, index, limit, false, nodes[index].casterOnly))
         {
             if (layer >= 0 && view.preferredDepth > view.detail.handoffLevel())
                 candidates.swap(savedQueue);
@@ -622,8 +756,13 @@ TerrainView::horizonAngle(float eyeDistance) const
 }
 
 const std::vector<TerrainPatch>&
-TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surface* surface)
+TerrainLOD::select(const TerrainView& input, const Observer* observer, const Surface* surface)
 {
+    // Offscreen surveys must not change the camera's height range or morph grid.
+    auto view = input;
+    view.detail = input.detail.cameraWindow();
+    if (input.detail.casterOnly)
+        view.fallback = nullptr;
     nodes.clear();
     queue.clear();
     surveyQueue.clear();
@@ -730,7 +869,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
             ? MorphMode::Full : MorphMode::ContinueOnly;
 
     // Estimate how long the finest grid needs to retire before the next
-    // atlas downgrade. Shadow rays limit how many groups can fade together.
+    // atlas downgrade. Shadow passes limit how many groups can fade together.
     if (!fixedSurvey || !retained || !continuous || !steadyScale || view.detail.parentLevels == 0 ||
         view.detail.maxLevel <= std::max(view.minLevel, view.materialLevel))
         survey.resumeDepth = 0.0f;
@@ -840,7 +979,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     }
     survey.prioritizePrevious = budgetLimited || nodes.size() == MaxNodes;
     // Preserve complete wide layers without shadows. In adaptive views a
-    // budget-driven merge can move the silhouette even without shadow rays.
+    // budget-driven merge can move the silhouette even without shadows.
     const bool ease = morphMode == MorphMode::ContinueOnly ||
                       (morphMode == MorphMode::Full && (view.shadows || !wholeLayers));
     // Don't extend the wait if the camera crosses a finest patch in less
@@ -870,6 +1009,37 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
                 ++survey.finestGroups;
         }
     }
+    collect(visible, gridLevel >= 0);
+    shadowPatches.clear();
+    if (input.shadowClip)
+    {
+        // Freeze the camera mesh first. A coarse leaf crossing the frustum
+        // can contain a narrow offscreen survey missed by its camera grid.
+        queue.clear();
+        for (int i = 0; i < static_cast<int>(nodes.size()); ++i)
+        {
+            auto& node = nodes[i];
+            if (node.children >= 0)
+                continue;
+            node.previousChildren = -1;
+            node.startMorph = false;
+            if (node.casterOnly || input.detail.containsCasterPage(node.level, node.x, node.y))
+                evaluate(input, i, false, true);
+        }
+        // Leave a bounded allowance for ridges even during camera merges.
+        constexpr auto casterLimit = MaxNodes + 4 * MaxTransitionGroups + MaxNodes / 8;
+        static_assert(casterLimit <= std::numeric_limits<std::int16_t>::max());
+        while (!queue.empty() && nodes.size() < casterLimit)
+            if (!refine(input, queue, -1, casterLimit))
+                break;
+        collect(shadowPatches, false);
+    }
+    return visible;
+}
+
+void
+TerrainLOD::collect(std::vector<TerrainPatch>& patches, bool rememberEdges)
+{
     for (int index = 0; index < static_cast<int>(nodes.size()); ++index)
     {
         const auto& node = nodes[index];
@@ -885,8 +1055,8 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
             if (nodes[other].level < node.level)
             {
                 stitch |= 1 << edge;
-                if (gridLevel >= 0)
-                    previous[other].supportsFiner = true;
+                if (rememberEdges)
+                    surveys.front().previous[other].supportsFiner = true;
             }
             else if (nodes[other].children < 0)
             {
@@ -896,8 +1066,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
                 morph |= weight << (3 * (edge + 1));
             }
         }
-        visible.push_back({node.x, node.y, node.level, stitch, morph});
+        patches.push_back({node.x, node.y, node.level, stitch, morph, node.casts, node.nearCaster});
     }
-    return visible;
 }
 }

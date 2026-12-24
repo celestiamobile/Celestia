@@ -278,6 +278,7 @@ public:
     CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
 
     void use() const;
+    bool isTerrain() const { return celestia::util::is_set(props.texUsage, TexUsage::Terrain); }
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }

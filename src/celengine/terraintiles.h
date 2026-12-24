@@ -41,11 +41,14 @@ public:
     float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
                     const Eigen::Vector3f& axes, float low, float high, float target) const;
     void bind(TerrainView&, CelestiaGLProgram&, const Observer*, const Surface*);
+    void setHeightParameters(CelestiaGLProgram&, const TerrainWindow&, const TerrainWindow* parent,
+                             float weight) const;
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
 
 private:
     static constexpr int Blocks = 8;
+    TerrainWindow selectWindow(float pixWidth, TerrainView&, int viewportSpan, const TerrainView* casters = nullptr);
     bool hasPage(int depth, int x, int y, bool inherit = false) const;
     const TerrainWindow& parentFor(const TerrainWindow&);
     using Peaks = std::array<float, Blocks * Blocks>;

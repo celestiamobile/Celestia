@@ -58,6 +58,7 @@ TEST_CASE("Terrain windows reuse only overlapping pages of the same level")
     old.pages[0] = {0, 255};
     old.pages[5] = {20, 40};
     old.pages[15] = {30, 60};
+    old.pendingPages.set(6);
 
     TerrainWindow same{3, 15, 2, 7};
     CHECK(same.reusePages(old).all());
@@ -67,6 +68,7 @@ TEST_CASE("Terrain windows reuse only overlapping pages of the same level")
     auto overlap = moved.reusePages(old);
     CHECK(overlap.count() == 9);
     CHECK(overlap[1]);
+    CHECK(moved.pendingPages.to_ulong() == 2);
     CHECK_FALSE(moved.pages[1].valid());
     CHECK_FALSE(overlap[3]);
     CHECK(moved.pages[0].low == 20);
@@ -154,6 +156,133 @@ TEST_CASE("Split terrain views still prefer the coarser request in either order"
     TerrainWindow coarse{3, 4, 2, 7};
     previous.select(coarse, &first, &surface, 1, 0);
     CHECK(coarse.level == 3);
+
+    TerrainRequest shared;
+    coarse.casterOnly = true;
+    finer = {4, 8, 4, 8};
+    shared.select(coarse, &first, &surface, 1, 0);
+    CHECK(coarse.level == 0);
+    shared.select(finer, &second, &surface, 1, 0);
+    CHECK(finer.level == 4);
+    coarse = {3, 4, 2, 7};
+    coarse.casterOnly = true;
+    shared.select(coarse, &first, &surface, 2, 1);
+    CHECK(coarse.level == 4);
+
+    TerrainRequest alone;
+    for (int frame = 1; frame <= 3; ++frame)
+    {
+        TerrainWindow caster{3, 4, 2, 7};
+        caster.casterOnly = true;
+        alone.select(caster, &first, &surface, frame, frame - 1);
+        CHECK(caster.level == (frame == 1 ? 0 : 3));
+    }
+}
+
+TEST_CASE("Split terrain views keep caster pages until camera windows compete")
+{
+    auto settings = std::make_shared<ObserverSettings>();
+    Observer first(settings), second(settings);
+    TerrainRequest request;
+    TerrainWindow expanded{5, 9, 0, 8};
+    expanded.cameraX = 10;
+    auto moving = expanded;
+    moving.x = 8;
+    moving.prioritizeCamera(expanded);
+    CHECK(moving.x == 8);
+    moving.prioritizeCamera({5, 20, 0, 8});
+    CHECK(moving.x == 10);
+    for (int frame = 1; frame <= 2; ++frame)
+    {
+        auto copy = expanded;
+        request.select(copy, &first, nullptr, frame, frame - 1);
+        request.select(copy, &second, nullptr, frame, frame - 1);
+        CHECK(copy.x == 9);
+    }
+    for (bool reverse : {false, true})
+    {
+        TerrainRequest split;
+        TerrainRequest compatible;
+        TerrainRequest wider;
+        TerrainRequest corner;
+        for (int frame = 1; frame <= 3; ++frame)
+        {
+            TerrainWindow west{5, 63, 10, 8};
+            TerrainWindow north{5, 0, 9, 8};
+            west.cameraX = north.cameraX = 0;
+            west.cameraY = north.cameraY = 10;
+            west.cameraPages = north.cameraPages = 1u << 8; // Physical slot for (0, 10).
+            corner.select(reverse ? north : west, &first, nullptr, frame, frame - 1);
+            corner.select(reverse ? west : north, &second, nullptr, frame, frame - 1);
+            if (frame > 1)
+            {
+                CHECK(west.x == 63);
+                CHECK(west.y == 9);
+                CHECK(north.address() == west.address());
+                CHECK(west.cameraPages == (1u << 8));
+                CHECK(north.cameraPages == west.cameraPages);
+            }
+            auto narrow = expanded;
+            narrow.cameraPages = 0x4;
+            TerrainWindow full{5, 10, 0, 8};
+            full.cameraPages = 0xf;
+            wider.select(reverse ? full : narrow, &first, nullptr, frame, frame - 1);
+            wider.select(reverse ? narrow : full, &second, nullptr, frame, frame - 1);
+            if (frame > 1)
+            {
+                CHECK(narrow.x == 10);
+                CHECK(full.x == 10);
+                full.total = full.pages[3] = {0, 255};
+                CHECK(full.cameraWindow().pages[3].valid());
+            }
+            auto withCaster = expanded;
+            TerrainWindow camera{5, 10, 0, 8};
+            compatible.select(reverse ? camera : withCaster, &first, nullptr, frame, frame - 1);
+            compatible.select(reverse ? withCaster : camera, &second, nullptr, frame, frame - 1);
+            auto a = expanded;
+            TerrainWindow b{5, 13, 0, 8};
+            split.select(reverse ? b : a, &first, nullptr, frame, frame - 1);
+            split.select(reverse ? a : b, &second, nullptr, frame, frame - 1);
+            if (frame > 1)
+            {
+                CHECK(camera.x == 9);
+                CHECK(withCaster.x == 9);
+                CHECK(a.x == 10);
+                CHECK(b.x == 10);
+            }
+        }
+
+        // Three eyes, changing draw order, then the competing camera leaves.
+        Observer third(settings);
+        TerrainRequest group;
+        for (int frame = 1; frame <= 6; ++frame)
+        {
+            auto a = expanded;
+            auto b = expanded;
+            b.y = 1;
+            b.cameraY = 2;
+            TerrainWindow c{5, 13, 0, 8};
+            if ((frame % 2 == 0) == reverse)
+                group.select(c, &third, nullptr, frame, frame - 1);
+            group.select(a, &first, nullptr, frame, frame - 1);
+            group.select(b, &second, nullptr, frame, frame - 1);
+            if ((frame % 2 == 0) != reverse)
+                group.select(c, &third, nullptr, frame, frame - 1);
+            if (frame > 1)
+            {
+                CHECK(a.x == 10);
+                CHECK(b.address() == a.address());
+                CHECK(c.address() == a.address());
+            }
+        }
+        for (int frame = 7; frame <= 8; ++frame)
+        {
+            auto a = expanded;
+            group.select(a, &first, nullptr, frame, frame - 1);
+            if (frame == 8)
+                CHECK(a.x == 9);
+        }
+    }
 }
 
 TEST_CASE("Shared rolling terrain pages retain each eye's fade center")
@@ -1692,6 +1821,135 @@ TEST_CASE("A rejected terrain split does not leave a partial chain of finer neig
     CHECK(isLeaf(3071, 1018, 11));
 }
 
+TEST_CASE("Shadow texel density does not drive camera terrain refinement")
+{
+    TerrainBounds bounds(flatMap());
+    celestia::math::Frustum frustum(1.5f, 1.0f, 0.001f, 10.0f);
+    Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
+    transform(2, 3) = 4.0f;
+    frustum.transform(transform);
+    TerrainView view{bounds, frustum, {0, 0, 4}, 0.001f, -0.01f, 0.01f, 0};
+    SUBCASE("A caster split would force a coarser visible neighbor to split")
+    {
+        view.pixelSize = 0.0004f;
+    }
+
+    SUBCASE("Offscreen terrain leaves room for camera merge transitions")
+    {
+        view.pixelSize = 0.01f;
+        view.minLevel = 3;
+        view.shadows = true;
+        view.shadowClip = &transform;
+        view.shadowPixelSize = 1.0e-7f;
+        TerrainLOD lod, control;
+        lod.select(view);
+        auto cameraView = view;
+        cameraView.shadowClip = nullptr;
+        control.select(cameraView);
+        view.minLevel = 2;
+        cameraView.minLevel = 2;
+        const auto& patches = lod.select(view);
+        const auto& expected = control.select(cameraView);
+        CAPTURE(patches.size());
+        CHECK(patches.size() <= TerrainLOD::MaxLeaves);
+        auto merging = [](const TerrainPatch& p) { return p.level == 3 && (p.morph & 7) == 1; };
+        auto count = std::count_if(expected.begin(), expected.end(), merging);
+        REQUIRE(count > 0);
+        CHECK(std::count_if(patches.begin(), patches.end(), merging) == count);
+        return;
+    }
+    SUBCASE("Coarse camera grid") {}
+    TerrainLOD camera, shadow;
+    const auto& visible = camera.select(view);
+    REQUIRE_FALSE(visible.empty());
+    Eigen::Matrix4f clip = Eigen::Matrix4f::Identity();
+    clip(2, 3) = 4.0f;
+    view.shadows = true;
+    view.shadowClip = &clip;
+    view.shadowPixelSize = 0.000154f;
+    const auto& patches = shadow.select(view);
+    for (const auto& patch : visible)
+        CHECK(std::any_of(patches.begin(), patches.end(), [&](const TerrainPatch& other)
+        {
+            return other.x == patch.x && other.y == patch.y && other.level == patch.level;
+        }));
+}
+
+TEST_CASE("Spare terrain pages cannot change camera relief when the caster atlas shifts")
+{
+    TerrainWindow atlas{5, 0, 10, 8};
+    atlas.cameraX = 0;
+    atlas.cameraY = 10;
+    atlas.cameraPages = 1u << 8;
+    atlas.pages[0] = {120, 132};
+    atlas.total = atlas.pages[0];
+    atlas.pendingPages.set(2);
+    const auto camera = atlas.cameraWindow();
+    CHECK(camera.total.low == 120);
+    CHECK(camera.total.high == 132);
+    CHECK(camera.pendingPages[2]);
+    TerrainWindow shifted{5, 63, 9, 8};
+    shifted.cameraX = atlas.cameraX;
+    shifted.cameraY = atlas.cameraY;
+    shifted.cameraPages = atlas.cameraPages;
+    shifted.reusePages(atlas);
+    shifted.total = shifted.pages[0] = {0, 255};
+    shifted.regionalPages.set(0);
+    shifted.regionalPages.set(5);
+    CHECK(shifted.containsCasterPage(4, 31, 4));
+    CHECK(shifted.containsCasterPage(6, 126, 18));
+    CHECK_FALSE(shifted.containsCasterPage(5, 0, 10));
+    CHECK_FALSE(shifted.containsCasterPage(6, 1, 20));
+    const auto other = shifted.cameraWindow();
+    CHECK(other.address() == camera.address());
+    CHECK(other.total.low == camera.total.low);
+    CHECK(other.total.high == camera.total.high);
+    CHECK(other.pendingPages == camera.pendingPages);
+    CHECK(other.regionalPages.to_ulong() == 1);
+    CHECK_FALSE(other.pages[3].valid());
+}
+
+TEST_CASE("A narrow offscreen survey refines the shadow grid but not its camera parent")
+{
+    TerrainBounds bounds(flatMap());
+    celestia::math::Frustum frustum(0.06f, 1.0f, 0.001f, 10.0f);
+    Eigen::Matrix4f clip = Eigen::Matrix4f::Identity();
+    clip(2, 3) = 4.0f;
+    frustum.transform(clip);
+    TerrainView view{bounds, frustum, {0, 0, 4}, 0.001f, -0.01f, 0.01f, 0};
+    int column = 375;
+    SUBCASE("Camera refinement exhausts its budget")
+    {
+        view.minLevel = 12;
+        column = 350;
+    }
+    TerrainLOD lod;
+    const auto camera = lod.select(view);
+    REQUIRE_FALSE(camera.empty());
+    view.shadows = true;
+    view.shadowClip = &clip;
+    view.shadowPixelSize = 0.003f;
+    view.detail = {8, column, 130, 10};
+    view.detail.casterOnly = true;
+    view.detail.total = view.detail.pages[0] = {0, 255};
+    SUBCASE("The survey is the only detail window") {}
+    SUBCASE("The same coarse leaf also contains a flat camera survey")
+    {
+        view.detail.casterOnly = false;
+        view.detail.cameraX = 376;
+        view.detail.cameraY = 130;
+        view.detail.cameraPages = 1u << 8;
+        view.detail.pages[1] = {128, 128};
+    }
+    const auto& patches = lod.select(view);
+    CHECK(patches.size() == camera.size());
+    const auto& casters = lod.casters();
+    CHECK(std::any_of(casters.begin(), casters.end(), [&](const TerrainPatch& p)
+    {
+        return p.level >= 8 && view.detail.pageIndex(p.level, p.x, p.y) == 0;
+    }));
+}
+
 TEST_CASE("Terrain selection rejects a planet behind the camera")
 {
     TerrainBounds bounds(flatMap());
@@ -1700,7 +1958,22 @@ TEST_CASE("Terrain selection rejects a planet behind the camera")
     transform(2, 3) = -4.0f;
     frustum.transform(transform);
     TerrainLOD lod;
-    CHECK(lod.select({bounds, frustum, {0, 0, -4}, 0.001f, -0.01f, 0.01f, 0}).empty());
+    TerrainView view{bounds, frustum, {0, 0, -4}, 0.001f, -0.01f, 0.01f, 0};
+    CHECK(lod.select(view).empty());
+
+    // The light volume is eye-relative, unlike the camera frustum.
+    Eigen::Matrix4f clip = Eigen::Matrix4f::Identity();
+    clip(2, 3) = -4.0f;
+    view.shadows = true;
+    view.shadowClip = &clip;
+    view.shadowPixelSize = 0.001f;
+    CHECK(lod.select(view).empty());
+    const auto& casters = lod.casters();
+    REQUIRE_FALSE(casters.empty());
+    CHECK(std::all_of(casters.begin(), casters.end(), [](const TerrainPatch& patch) { return patch.casts; }));
+    clip(2, 3) = 10.0f;
+    CHECK(lod.select(view).empty());
+    CHECK(lod.casters().empty());
 }
 
 TEST_CASE("Overlapping surveys count each compact window cell once")
