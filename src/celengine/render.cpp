@@ -1693,7 +1693,6 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
         {
             auto* prog = shaderManager->getShader(shader, StaticShaderOptions::MultisampleDepth);
             prog->use();
-            prog->samplerParam("depthTex") = 1;
             prog->vec2Param("viewOrigin") = Eigen::Vector2f(m_viewport[0], m_viewport[1]);
             return prog;
         };
@@ -6849,6 +6848,13 @@ void
 Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
 {
     m_pipelineState.apply(ps, transparentBackground);
+}
+
+void
+Renderer::bindPipeline(const CelestiaGLProgram& program, const gpu::VertexObject& vertices,
+                       const FramebufferObject& target, const PipelineState& state)
+{
+    program.bindPipeline(m_pipelineState, vertices, target, state, transparentBackground);
 }
 
 void Renderer::buildProjectionMatrix(Eigen::Matrix4f &mat, float nearZ, float farZ, float zoom) const

@@ -110,7 +110,6 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         return false;
 
     renderer.removeScissor();
-    renderer.setPipelineState({});
     const Eigen::Vector2f sceneSize(
         static_cast<float>(scene.width()),
         static_cast<float>(scene.height()));
@@ -119,42 +118,37 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
     for (std::size_t i = 0; i < m_levels.size(); ++i)
     {
         auto *program = i == 0 ? prefilter : i + 3 >= m_levels.size() ? coarseDown : down;
-        if (program != activeDown)
-        {
-            program->use();
-            program->samplerParam("tex") = 0;
-            activeDown                   = program;
-        }
         auto &target = *m_levels[i];
         if (!target.beginPass({ .discard = gpu::Attachment::Color }))
         {
             GetLogger()->error("Unable to bind HDR bloom downsample buffer.\n");
             return false;
         }
+        if (program != activeDown)
+        {
+            renderer.bindPipeline(*program, m_quad, target);
+            activeDown = program;
+        }
         source->bindColor(0);
         m_quad.draw();
         source = &target;
     }
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::PremultipliedAlpha;
-    renderer.setPipelineState(ps);
     CelestiaGLProgram *activeUp = nullptr;
     for (std::size_t i = m_levels.size() - 1; i > 0; --i)
     {
         auto *program = i + 2 >= m_levels.size() ? coarseUp : up;
-        if (program != activeUp)
-        {
-            program->use();
-            program->samplerParam("tex")    = 0;
-            program->vec2Param("sceneSize") = sceneSize;
-            activeUp                        = program;
-        }
         auto &target = *m_levels[i - 1];
         if (!target.beginPass({}))
         {
             GetLogger()->error("Unable to bind HDR bloom upsample buffer.\n");
             return false;
+        }
+        if (program != activeUp)
+        {
+            renderer.bindPipeline(*program, m_quad, target, { .blend = Renderer::Blend::PremultipliedAlpha });
+            program->vec2Param("sceneSize") = sceneSize;
+            activeUp                        = program;
         }
         m_levels[i]->bindColor(0);
         program->floatParam("zeroBorder") = i + 1 == m_levels.size() ? 1.0f : 0.0f;

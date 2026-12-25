@@ -224,6 +224,15 @@ RenderTarget::~RenderTarget()
     cleanup();
 }
 
+RenderTarget::Layout
+RenderTarget::layout() const
+{
+    const auto color = m_useFloatColor ? ColorFormat::RGBA16F : ColorFormat::RGBA8;
+    return { m_colorTexId ? color : ColorFormat::None,
+             hasMeter() ? color : ColorFormat::None,
+             m_depthFormat, isMultisample() ? m_samples : 1 };
+}
+
 void
 RenderTarget::bindForReadback() const
 {
@@ -301,6 +310,10 @@ RenderTarget::attachDepthTexture(bool stencil)
 void
 RenderTarget::generateFbo(Attachment attachments)
 {
+    if (celestia::util::is_set(attachments, Attachment::Depth))
+        m_depthFormat = celestia::util::is_set(attachments, Attachment::Stencil)
+            ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
+
     bool useRenderbufferMSAA = m_samples > 1 && celestia::util::is_set(attachments, Attachment::Color);
 
     // Create the texture-based FBO (resolve target for renderbuffer MSAA,
@@ -426,6 +439,9 @@ RenderTarget::generateMSAAFbo(Attachment attachments)
     }
 
     m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    // Drivers may round up to the next supported sample count.
+    if (m_status == GL_FRAMEBUFFER_COMPLETE)
+        m_samples = gpu::TargetBinding::currentSamples();
     glBindFramebuffer(GL_FRAMEBUFFER, m_fboId);
 
     if (m_status != GL_FRAMEBUFFER_COMPLETE)

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <ostream>
 #include <string_view>
@@ -28,6 +29,7 @@
 #include <fmt/format.h>
 
 #include <celrender/capabilities.h>
+#include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/flag.h>
 #include <celutil/fsutils.h>
@@ -55,34 +57,39 @@ constexpr TexUsage TransformableTexturesMask = TexUsage::DiffuseTexture
 
 const std::filesystem::path ShaderDirectory{ "shaders" };
 
-constexpr std::array StaticShaderBaseNames
+struct StaticShaderInfo
 {
-    "comet"sv,
-    "crosshair"sv,
-    "depth"sv,
-    "galaxy"sv,
-    "globular"sv,
-    "largestar"sv,
-    "psfstarglow"sv,
-    "psfstarglowlarge"sv,
-    "psfstarpoint"sv,
-    "srgb"sv,
-    "selpointer"sv,
-    "star"sv,
-    "text"sv,
-    "tidal"sv,
-    "warpmesh"sv,
-    "exposuresample"sv,
-    "exposurehistogram"sv,
-    "exposurereduce"sv,
-    "exposuretarget"sv,
-    "bloomdownsample"sv,
-    "bloomupsample"sv,
-    "galaxyvolume"sv,
-    "surfacepsf"sv,
+    std::string_view name;
+    std::initializer_list<gpu::TextureBinding> textures{};
 };
 
-static_assert(StaticShaderBaseNames.size() == static_cast<std::size_t>(StaticShader::_Count));
+constexpr StaticShaderInfo StaticShaders[]{
+    { "comet" },
+    { "crosshair", { { "depthTex", 1 } } },
+    { "depth", { { "baseMap", 0 } } },
+    { "galaxy", { { "galaxyTex", 0 }, { "colorTex", 1 } } },
+    { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
+    { "largestar", { { "starTex", 0 } } },
+    { "psfstarglow" },
+    { "psfstarglowlarge" },
+    { "psfstarpoint" },
+    { "srgb", { { "tex", 0 }, { "depthTex", 1 }, { "bloomTex", 2 } } },
+    { "selpointer" },
+    { "star", { { "starTex", 0 } } },
+    { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
+    { "tidal", { { "colorTex", 0 }, { "tidalTex", 1 } } },
+    { "warpmesh", { { "tex", 0 } } },
+    { "exposuresample", { { "tex", 0 } } },
+    { "exposurehistogram", { { "tex", 0 } } },
+    { "exposurereduce", { { "tex", 0 } } },
+    { "exposuretarget", { { "meterTex", 0 } } },
+    { "bloomdownsample", { { "tex", 0 } } },
+    { "bloomupsample", { { "tex", 0 } } },
+    { "galaxyvolume", { { "galaxyVolume", 0 }, { "galaxySurface", 1 }, { "dustNoise", 2 } } },
+    { "surfacepsf" },
+};
+
+static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader::_Count));
 
 constexpr bool isExposureShader(StaticShader shader)
 {
@@ -300,7 +307,8 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
 
 std::shared_ptr<CelestiaGLProgram>
 compileProgram(std::string_view vsSrc, std::string_view fsSrc,
-               gpu::ShaderProgram::Features features = {}, const ShaderProperties* props = nullptr)
+               gpu::ShaderProgram::Features features = {}, const ShaderProperties* props = nullptr,
+               StaticShader shader = StaticShader::_Count)
 {
     static constexpr gpu::ShaderProgram::FragmentOutput atmosphereOutputs[] = {
         { 0, 0, "fragColor" },
@@ -315,7 +323,7 @@ compileProgram(std::string_view vsSrc, std::string_view fsSrc,
 
     if (props != nullptr)
         return std::make_shared<CelestiaGLProgram>(std::move(program), *props);
-    return std::make_shared<CelestiaGLProgram>(std::move(program));
+    return std::make_shared<CelestiaGLProgram>(std::move(program), shader);
 }
 
 } // end unnamed namespace
@@ -642,7 +650,7 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
 std::shared_ptr<CelestiaGLProgram>
 ShaderManager::loadShader(StaticShaderProperties props)
 {
-    auto name = StaticShaderBaseNames[static_cast<std::size_t>(props.shader)];
+    auto name = StaticShaders[static_cast<std::size_t>(props.shader)].name;
     auto vertexName = isExposureShader(props.shader) ? "exposure"sv : name;
     auto vs = loadSource(fmt::format("{}_vert.glsl", vertexName));
     auto fs = loadSource(fmt::format("{}_frag.glsl", name));
@@ -691,7 +699,7 @@ ShaderManager::loadShader(StaticShaderProperties props)
         util::is_set(options, StaticShaderOptions::TransparentBackground) ? "#define TRANSPARENT_BACKGROUND\n"sv : ""sv;
     std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
 
-    auto result = compileProgram(vsSrc, fsSrc, { .multisampleDepth = multisampleDepth });
+    auto result = compileProgram(vsSrc, fsSrc, { .multisampleDepth = multisampleDepth }, nullptr, props.shader);
     if (result)
     {
         result->setCameraExposure(m_cameraExposure);
@@ -780,8 +788,9 @@ CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _progra
     }
 }
 
-CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program) :
-    program(std::move(_program))
+CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program, StaticShader shader) :
+    program(std::move(_program)),
+    pendingSamplers(shader)
 {
     initCommonParameters();
 }
@@ -807,6 +816,26 @@ void CelestiaGLProgram::setPhysicalLightScale(float scale)
 void CelestiaGLProgram::use() const
 {
     program->use();
+    updateParameters();
+}
+
+void CelestiaGLProgram::bindPipeline(gpu::PipelineStateCache& cache, const gpu::VertexObject& vertices,
+                                     const gpu::RenderTarget& target, const gpu::PipelineState& state,
+                                     bool transparentBackground) const
+{
+    cache.bind({ *program, vertices.layout(), target.layout(), state, transparentBackground });
+    updateParameters();
+}
+
+void CelestiaGLProgram::updateParameters() const
+{
+    if (pendingSamplers != StaticShader::_Count)
+    {
+        // Loading a static shader must not change the active program.
+        for (auto binding : StaticShaders[static_cast<std::size_t>(pendingSamplers)].textures)
+            program->setTextureBinding(binding);
+        pendingSamplers = StaticShader::_Count;
+    }
     if (cameraExposureDirty)
     {
         cameraExposureParam.set(cameraExposure);
@@ -827,12 +856,6 @@ CelestiaGLProgram::floatParam(const char *paramName)
 
 IntegerShaderParameter
 CelestiaGLProgram::intParam(const char *paramName)
-{
-    return program->parameter<int>(paramName);
-}
-
-IntegerShaderParameter
-CelestiaGLProgram::samplerParam(const char *paramName)
 {
     return program->parameter<int>(paramName);
 }
@@ -1019,26 +1042,26 @@ CelestiaGLProgram::initSamplers()
 {
     program->use();
     if (props.hasEclipseShadows())
-        samplerParam("eclipseProfileTex") = static_cast<int>(celestia::engine::EclipseTextureUnit);
+        program->setTextureBinding({ "eclipseProfileTex", celestia::engine::EclipseTextureUnit });
 
     if (props.lightModel == LightingModel::GltfModel)
-        celestia::engine::initGltfSamplers(*this);
+        celestia::engine::initGltfSamplers(*program);
 
     unsigned int nSamplers = 0;
 
     if (util::is_set(props.texUsage, TexUsage::Terrain))
     {
-        samplerParam("heightMap") = 8; // after seven surface maps and ring
+        program->setTextureBinding({ "heightMap", 8 }); // after seven surface maps and ring
         heightRange = vec2Param("heightRange");
         terrainAxes = vec3Param("terrainAxes");
         terrainEye = vec3Param("terrainEye");
-        samplerParam("heightDetail") = 9;
-        samplerParam("heightFallback") = 11; // unit 10 is the multiple-scattering LUT
+        program->setTextureBinding({ "heightDetail", 9 });
+        program->setTextureBinding({ "heightFallback", 11 }); // unit 10 is the multiple-scattering LUT
         for (unsigned i = 0; i < RegionMaps.size(); ++i)
         {
             if (!util::is_set(props.texUsage, RegionMaps[i]))
                 continue;
-            samplerParam(fmt::format("regionTex{}", i).c_str()) = RegionMapUnits[i];
+            program->setTextureBinding({ fmt::format("regionTex{}", i).c_str(), RegionMapUnits[i] });
             regionTransforms[i] = vec4Param(fmt::format("regionTransform{}", i).c_str());
         }
         regionLoaded = vec3Param("regionLoaded");
@@ -1052,39 +1075,26 @@ CelestiaGLProgram::initSamplers()
         heightPages = intParam("heightPages");
     }
 
-    if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
-        samplerParam("diffTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::NormalTexture))
-        samplerParam("normTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::SpecularTexture))
-        samplerParam("specTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::NightTexture))
-        samplerParam("nightTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::EmissiveTexture))
-        samplerParam("emissiveTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::OverlayTexture))
-        samplerParam("overlayTex") = nSamplers++;
-    if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
-        samplerParam("groundAlbedoTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::CloudShadowTexture))
-        samplerParam("cloudShadowTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::RingShadowTexture))
-        samplerParam("ringTex") = nSamplers++;
-
-    if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
-        samplerParam("shadowMapTex0") = nSamplers++;
+    auto add = [&](TexUsage usage, const char* name)
+    {
+        if (util::is_set(props.texUsage, usage))
+            program->setTextureBinding({ name, nSamplers++ });
+    };
+    add(TexUsage::DiffuseTexture, "diffTex");
+    add(TexUsage::NormalTexture, "normTex");
+    add(TexUsage::SpecularTexture, "specTex");
+    add(TexUsage::NightTexture, "nightTex");
+    add(TexUsage::EmissiveTexture, "emissiveTex");
+    add(TexUsage::OverlayTexture, "overlayTex");
+    add(TexUsage::GroundAlbedoTexture, "groundAlbedoTex");
+    add(TexUsage::CloudShadowTexture, "cloudShadowTex");
+    add(TexUsage::RingShadowTexture, "ringTex");
+    add(TexUsage::ShadowMapTexture, "shadowMapTex0");
     if (props.multipleScattering)
     {
         // Terrain reserves units 8 and 9 for its base and detail height maps.
         scatterUnit = util::is_set(props.texUsage, TexUsage::Terrain) ? 10u : nSamplers;
-        samplerParam("multipleScatteringTex") = scatterUnit;
+        program->setTextureBinding({ "multipleScatteringTex", scatterUnit });
     }
 }
 

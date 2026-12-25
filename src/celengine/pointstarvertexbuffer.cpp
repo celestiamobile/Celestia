@@ -77,11 +77,7 @@ void PointStarVertexBuffer::makeCurrent()
 
     m_prog->use();
     m_prog->setMVPMatrices(m_renderer.getCurrentProjectionMatrix(), m_renderer.getCurrentModelViewMatrix());
-    if (m_pointSizeFromVertex)
-    {
-        m_prog->samplerParam("starTex") = 0;
-    }
-    else
+    if (!m_pointSizeFromVertex)
     {
         m_prog->pointScale = m_pointScale;
         gpu::VertexObject::setConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);

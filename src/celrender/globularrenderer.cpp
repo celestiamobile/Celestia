@@ -786,7 +786,6 @@ GlobularRenderer::renderForm(const Object &obj) const
                 Eigen::Vector2f(m_renderer.getPointWidth(), m_renderer.getPointHeight()) * (4.f * sigma);
             globProg->vec3Param("starLight") = scale * normalization;
             globProg->floatParam("samples") = samples;
-            globProg->samplerParam("colorTex") = 0;
             it->second.drawInstances(count, 4);
         }
 
@@ -825,8 +824,6 @@ GlobularRenderer::renderForm(const Object &obj) const
         tidalProg->vec4Param("screenAxes")   = screenAxes(tidalSize / (distance * angularPixel), 1.f);
         tidalProg->floatParam("brightness")  = obj.brightness;
         tidalProg->floatParam("pixelWeight") = pixelWeight;
-        tidalProg->samplerParam("colorTex")  = 0;
-        tidalProg->samplerParam("tidalTex")  = 1;
         m_formManager->tidalQuad.draw(4);
     }
 
@@ -851,8 +848,6 @@ GlobularRenderer::renderForm(const Object &obj) const
     globProg->floatParam("brightness")  = obj.brightness;
     globProg->floatParam("pixelWeight") = pixelWeight;
     globProg->floatParam("scale")       = size * static_cast<float>(m_renderer.getScreenDpi()) / 96.0f;
-    globProg->samplerParam("colorTex")  = 0;
-    globProg->samplerParam("starTex")   = 2;
 
     vo.draw(gpu::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 0);
 }

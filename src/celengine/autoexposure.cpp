@@ -220,15 +220,13 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         return false;
 
     renderer.removeScissor();
-    renderer.setPipelineState({});
     float cameraEV = std::log2(m_meterExposure);
     if (!m_samples->beginPass({}))
     {
         GetLogger()->error("Unable to bind auto camera exposure samples.\n");
         return false;
     }
-    sample->use();
-    sample->samplerParam("tex") = 0;
+    renderer.bindPipeline(*sample, m_quad, *m_samples);
     sample->intParam("outputSize") = SampleSize;
     scene.bindMeter(0);
     m_quad.draw();
@@ -238,8 +236,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure histogram strips.\n");
         return false;
     }
-    histogram->use();
-    histogram->samplerParam("tex") = 0;
+    renderer.bindPipeline(*histogram, m_quad, *m_histogramStrips);
     histogram->floatParam("cameraEV") = cameraEV;
     const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
         WhiteLuminance, renderer.getLogicalPixelAngularWidth());
@@ -252,8 +249,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure histogram.\n");
         return false;
     }
-    reduce->use();
-    reduce->samplerParam("tex") = 0;
+    renderer.bindPipeline(*reduce, m_quad, *m_histogram);
     m_histogramStrips->bindColor(0);
     m_quad.draw();
     m_histogram->bindColor(0);
@@ -264,8 +260,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         return false;
     }
     const float compensationEV = renderer.getAutoExposureCompensation();
-    target->use();
-    target->samplerParam("meterTex") = 0;
+    renderer.bindPipeline(*target, m_quad, *m_target);
     target->floatParam("maxEV")      = std::log2(MaximumExposure) + compensationEV;
     target->floatParam("middleGray") = MiddleGray * std::exp2(compensationEV);
     target->floatParam("cameraEV")   = cameraEV;

@@ -30,6 +30,7 @@ set(CELRENDER_SOURCES
   nebularenderer.h
   openclusterrenderer.cpp
   openclusterrenderer.h
+  pipeline.h
   pipelinestate.h
   rasterstate.h
   referencemarkrenderer.cpp

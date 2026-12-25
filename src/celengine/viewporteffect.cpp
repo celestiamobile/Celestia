@@ -99,7 +99,6 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
         prog->floatParam("exposure") = renderer->getToneMappingExposure();
     if (bloom)
     {
-        prog->samplerParam("bloomTex") = 2;
         prog->floatParam("bloomStrength") = renderer->getBloomStrength();
         m_bloomSource->bindColor(2);
     }
@@ -108,8 +107,6 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     pipelineState.depthTest = preserveDepth;
     pipelineState.depthMask = preserveDepth;
     renderer->setPipelineState(pipelineState);
-    prog->samplerParam("tex") = 0;
-    prog->samplerParam("depthTex") = 1;
     if (multisampleDepth)
         fbo->bindMultisampleDepth(1);
     else if (preserveDepth)
@@ -194,7 +191,6 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     initialize();
 
     prog->use();
-    prog->samplerParam("tex") = 0;
     prog->floatParam("screenRatio") = (float)height / width;
     fbo->bindColor(0);
     renderer->setPipelineState(ps);

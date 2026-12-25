@@ -1,5 +1,6 @@
-#include <celrender/pipelinestate.h>
+#include <celrender/pipeline.h>
 #include <celrender/rasterstate.h>
+#include <celrender/shaderprogram.h>
 
 namespace celestia::gpu
 {
@@ -38,6 +39,13 @@ void setBlend(Blend blend, bool transparentBackground)
 }
 
 } // namespace
+
+void PipelineStateCache::bind(const PipelineDescriptor& pipeline)
+{
+    // GL applies the attachment layout at pass begin and the vertex layout at draw.
+    apply(pipeline.state, pipeline.transparentBackground);
+    pipeline.program.use();
+}
 
 void PipelineStateCache::apply(const PipelineState& state, bool transparentBackground) noexcept
 {

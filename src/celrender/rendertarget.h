@@ -74,6 +74,17 @@ class RenderTarget : private util::NoMove
 public:
     using Attachment = gpu::Attachment;
 
+    enum class ColorFormat { None, RGBA8, RGBA16F };
+    enum class DepthFormat { None, Depth24, Depth24Stencil8 };
+    struct Layout
+    {
+        ColorFormat color;
+        ColorFormat meter;
+        DepthFormat depth;
+        int samples;
+    };
+
+    virtual Layout layout() const = 0;
     static std::unique_ptr<RenderTarget> create(unsigned int width, unsigned int height,
                                                 Attachment, int samples = 1, bool useFloatColor = false);
     virtual ~RenderTarget() = default;

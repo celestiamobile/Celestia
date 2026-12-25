@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
+#include <span>
 
 #include "buffer.h"
 
@@ -44,6 +46,13 @@ public:
         std::size_t firstInstance = 0; // Offset in instance records, not a shader ID bias.
     };
 
+    struct Layout
+    {
+        std::span<const Attribute> attributes;
+        Primitive primitive;
+        std::optional<IndexType> indexType;
+    };
+
     // Default construction reserves an empty slot without creating a GPU resource.
     VertexObject();
     explicit VertexObject(Primitive);
@@ -52,6 +61,7 @@ public:
     ~VertexObject();
 
     bool created() const { return m_impl != nullptr; }
+    Layout layout() const;
     int count() const { return m_count; }
     VertexObject& setCount(int count)
     {

@@ -70,6 +70,14 @@ VertexObject::VertexObject(VertexObject&&) noexcept = default;
 VertexObject& VertexObject::operator=(VertexObject&&) noexcept = default;
 VertexObject::~VertexObject() = default;
 
+VertexObject::Layout
+VertexObject::layout() const
+{
+    if (!m_impl)
+        return { {}, m_primitive, std::nullopt };
+    return { m_impl->attributes, m_primitive, m_impl->indices ? std::optional{ m_impl->indexType } : std::nullopt };
+}
+
 VertexObject&
 VertexObject::addAttribute(Attribute attribute)
 {

@@ -10,6 +10,7 @@
 
 #include <Eigen/Core>
 
+#include <celrender/texturebinding.h>
 #include <celutil/classops.h>
 
 namespace celestia::gpu
@@ -79,6 +80,7 @@ public:
     static void unbind();
     virtual ~ShaderProgram() = default;
     virtual void use() const = 0;
+    virtual void setTextureBinding(TextureBinding) const = 0;
     virtual int attribIndex(const char* name) const = 0;
 
     template<ShaderValue T>

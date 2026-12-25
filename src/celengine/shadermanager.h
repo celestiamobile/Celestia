@@ -27,6 +27,13 @@
 
 struct Atmosphere;
 class LightingState;
+namespace celestia::gpu
+{
+class PipelineStateCache;
+class RenderTarget;
+class VertexObject;
+struct PipelineState;
+}
 
 enum class StaticShader
 {
@@ -274,10 +281,13 @@ struct CelestiaGLProgramShadow
 class CelestiaGLProgram
 {
 public:
-    explicit CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>);
+    explicit CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>, StaticShader = StaticShader::_Count);
     CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
 
     void use() const;
+    void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,
+                      const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
+                      bool transparentBackground) const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
@@ -434,7 +444,6 @@ public:
 
     FloatShaderParameter floatParam(const char*);
     IntegerShaderParameter intParam(const char*);
-    IntegerShaderParameter samplerParam(const char*);
     Vec2ShaderParameter vec2Param(const char*);
     Vec3ShaderParameter vec3Param(const char*);
     Vec4ShaderParameter vec4Param(const char*);
@@ -450,6 +459,7 @@ public:
     int attribIndex(const char*) const;
 
 private:
+    void updateParameters() const;
     void initCommonParameters();
     void initAtmosphereParameters();
     void initRingParameters();
@@ -458,6 +468,7 @@ private:
 
     std::unique_ptr<celestia::gpu::ShaderProgram> program;
     const ShaderProperties props;
+    mutable StaticShader pendingSamplers{ StaticShader::_Count };
     unsigned int scatterUnit{ 0 };
     FloatShaderParameter cameraExposureParam;
     float cameraExposure{ 1.0f };

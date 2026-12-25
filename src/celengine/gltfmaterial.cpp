@@ -8,15 +8,14 @@
 namespace celestia::engine
 {
 // Units 0..2 are reserved for ring shadows, the shadow map and atmospheric scattering.
-constexpr int FirstMaterialUnit = 3;
+constexpr gpu::TextureBinding MaterialMaps[]{
+    { "baseMap", 3 }, { "mrMap", 4 }, { "normalMap", 5 }, { "occlusionMap", 6 }, { "emissionMap", 7 },
+};
 
-void initGltfSamplers(CelestiaGLProgram& program)
+void initGltfSamplers(gpu::ShaderProgram& program)
 {
-    program.samplerParam("baseMap") = FirstMaterialUnit;
-    program.samplerParam("mrMap") = FirstMaterialUnit + 1;
-    program.samplerParam("normalMap") = FirstMaterialUnit + 2;
-    program.samplerParam("occlusionMap") = FirstMaterialUnit + 3;
-    program.samplerParam("emissionMap") = FirstMaterialUnit + 4;
+    for (auto binding : MaterialMaps)
+        program.setTextureBinding(binding);
 }
 
 void bindGltfMaterial(CelestiaGLProgram& program, const cmod::Material& material,
@@ -30,7 +29,7 @@ void bindGltfMaterial(CelestiaGLProgram& program, const cmod::Material& material
             return;
         if (auto* texture = textures.find(handle))
         {
-            texture->bind(FirstMaterialUnit + index);
+            texture->bind(MaterialMaps[index].slot);
             maps |= 1 << index;
         }
     };

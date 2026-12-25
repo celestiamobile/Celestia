@@ -168,8 +168,6 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
     bindTextures();
 
     prog->use();
-    prog->samplerParam("galaxyTex") = 0;
-    prog->samplerParam("colorTex") = 1;
     prog->mat3Param("viewMat") = m_viewMat;
     prog->floatParam("maxSpriteRadius") = kMaxSpriteRadius;
     prog->vec3Param("logicalPixel") = Eigen::Vector3f(m_renderer.getPointWidth(), m_renderer.getPointHeight(),

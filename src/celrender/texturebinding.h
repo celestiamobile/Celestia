@@ -27,4 +27,10 @@ private:
     unsigned int m_index{ ~0u };
 };
 
+struct TextureBinding
+{
+    const char* name;
+    TextureSlot slot;
+};
+
 } // namespace celestia::gpu

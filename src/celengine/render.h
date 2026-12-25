@@ -235,6 +235,8 @@ class Renderer
     bool isMSAAEnabled() const noexcept;
 
     void setPipelineState(const PipelineState &ps) noexcept;
+    void bindPipeline(const CelestiaGLProgram&, const celestia::gpu::VertexObject&,
+                      const FramebufferObject&, const PipelineState& = {});
     void clearSceneIfNeeded();
     // True only while the scene pass owns stencil bit 0 of this draw target.
     void setRingStencilEnabled(bool enabled);

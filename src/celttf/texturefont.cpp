@@ -1001,7 +1001,6 @@ TextureFont::bind()
     glActiveTexture(GL_TEXTURE0);
     m_impl->m_tex->bind();
     prog->use();
-    prog->samplerParam("atlasTex") = 0;
     prog->setMVPMatrices(m_impl->m_projection, m_impl->m_modelView);
     m_impl->m_shaderInUse = true;
 }

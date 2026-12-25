@@ -29,7 +29,6 @@ LegacyLargeStarRenderer::onMakeCurrent(const Eigen::Vector2f &viewportRcp)
     if (m_texture != nullptr)
         m_texture->bind();
 
-    program()->samplerParam("starTex") = 0;
     program()->vec2Param("viewportRcp") = viewportRcp;
 }
 

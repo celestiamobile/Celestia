@@ -17,6 +17,7 @@ public:
     RenderTarget(GLuint width, GLuint height, Attachment, int samples, bool useFloatColor);
     ~RenderTarget() override;
 
+    Layout layout() const override;
     bool isValid() const override { return m_status == GL_FRAMEBUFFER_COMPLETE; }
     bool isMultisample() const override { return m_msaaFboId != 0; }
     gpu::TargetBinding binding() const override
@@ -39,6 +40,7 @@ public:
     bool resolve(Attachment) override;
 
 private:
+    DepthFormat m_depthFormat{ DepthFormat::None };
     void generateColorTexture(GLuint &texture);
     GLenum attachDepthTexture(bool stencil);
     void generateFbo(Attachment);

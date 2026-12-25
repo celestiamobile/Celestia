@@ -824,9 +824,6 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     program->use();
     program->intParam("renderMode")        = 0;
     program->vec4Param("screenRect")       = rect;
-    program->samplerParam("galaxyVolume")  = 0;
-    program->samplerParam("galaxySurface") = 1;
-    program->samplerParam("dustNoise")     = 2;
     program->floatParam("patternPhase")    = definition.patternPhase;
     program->intParam("separableDisk")      = model.isSeparableDisk() ? 1 : 0;
     program->vec2Param("clusterFractions")  = volume->data->clusterFractions;
@@ -1398,9 +1395,6 @@ GalaxyVolumeRenderer::preparePoints(CelestiaGLProgram* program, float sigma)
     const auto& projection = renderer.getProjectionMatrix();
     program->vec2Param("projectionScale")  = Eigen::Vector2f(projection(0, 0), projection(1, 1));
     program->vec2Param("projectionOffset") = Eigen::Vector2f(projection(0, 2), projection(1, 2));
-    program->samplerParam("galaxyVolume")  = 0;
-    program->samplerParam("galaxySurface") = 1;
-    program->samplerParam("dustNoise")     = 2;
     program->floatParam("volumeWeight")    = 0;
     program->floatParam("pointSigma")      = sigma;
 }

@@ -21,9 +21,12 @@ struct PipelineState
     bool depthMask{ false };
 };
 
+struct PipelineDescriptor;
+
 class PipelineStateCache
 {
 public:
+    void bind(const PipelineDescriptor&);
     void apply(const PipelineState&, bool transparentBackground) noexcept;
     void setDepthMask(bool) noexcept;
     bool depthMask() const noexcept { return m_state.depthMask; }

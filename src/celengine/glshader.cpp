@@ -151,6 +151,11 @@ public:
     explicit GLProgram(GLuint id) : m_id(id) {}
     ~GLProgram() override { glDeleteProgram(m_id); }
     void use() const override { glUseProgram(m_id); }
+    void setTextureBinding(celestia::gpu::TextureBinding binding) const override
+    {
+        assert(binding.slot.specified());
+        parameter<int>(binding.name).set(static_cast<int>(binding.slot.index()));
+    }
     int attribIndex(const char* name) const override { return glGetAttribLocation(m_id, name); }
 
 private:
