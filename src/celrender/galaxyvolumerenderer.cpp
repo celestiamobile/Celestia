@@ -1227,12 +1227,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 reprojection.setIdentity();
             }
             int rows = refine ? std::min(fieldH - row, rowsPerFrame(fieldW)) : fieldH;
-            glViewport(0, row, fieldW, rows);
+            gpu::TargetBinding::setViewport(0, row, fieldW, rows);
             Renderer::PipelineState halfState;
             renderer.setPipelineState(halfState);
-            constexpr std::array<float, 4> clearZero{};
             if (!staged)
-                glClearBufferfv(GL_COLOR, 0, clearZero.data());
+                gpu::TargetBinding::clearColorAttachment(0, {});
 
             float areaRatio = static_cast<float>(halfW * halfH)
                               / static_cast<float>(viewport[2] * viewport[3]);
@@ -1285,7 +1284,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             scene.bindForDrawing();
             if (scissorEnabled)
                 gpu::setScissorEnabled(true);
-            glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            gpu::TargetBinding::setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             renderer.setPipelineState(state);
         }
         // Composite only the last complete field, even while drawing new strips.

@@ -1732,7 +1732,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     // Background annotations belong behind all scene geometry, not at the
     // midpoint of the depth buffer used by their orthographic projection.
     // This preserves opaque occlusion, but not attenuation by transparent objects.
-    glDepthRange(1.0, 1.0);
+    gpu::TargetBinding::setDepthRange(1.0f, 1.0f);
     for (const auto& batch : backgroundAnnotationBatches)
         renderAnnotations(std::span(backgroundAnnotations.cbegin() + batch.start,
                                     backgroundAnnotations.cbegin() + batch.end),
@@ -1743,8 +1743,8 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     float intervalSize = 1.0f / static_cast<float>(std::max(1, nIntervals));
     for (int interval = 0; interval < nIntervals; ++interval)
     {
-        glDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                     1.0f - static_cast<float>(interval) * intervalSize);
+        gpu::TargetBinding::setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
+                                          1.0f - static_cast<float>(interval) * intervalSize);
         const auto& partition = depthPartitions[interval];
         annotations = renderSortedAnnotations(annotations,
                                               -partition.nearZ,
@@ -1765,7 +1765,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
         gpu::TextureSlot(1).clearMultisample();
         gpu::TextureSlot::restoreDefault();
     }
-    glDepthRange(0.0, 1.0);
+    gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
     renderForegroundAnnotations(FontStyle::Normal);
     if (selectionPointerPosition)
         renderSelectionPointer(*selectionPointerPosition);
@@ -5138,8 +5138,7 @@ void Renderer::clearSceneIfNeeded()
     // The galaxy composite disables depth writes, which also masks glClear.
     const bool depthMask = m_pipelineState.depthMask();
     m_pipelineState.setDepthMask(true);
-    glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    gpu::TargetBinding::clearColorAndDepth({ 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f }, true);
     m_pipelineState.setDepthMask(depthMask);
     m_sceneClearPending = false;
 }
@@ -6075,20 +6074,18 @@ void Renderer::getViewport(int* x, int* y, int* w, int* h) const
 
 void Renderer::getViewport(std::span<int, 4> viewport) const
 {
-    static_assert(sizeof(int) == sizeof(GLint), "int and GLint size mismatch");
     std::copy(std::begin(m_viewport), std::end(m_viewport), std::begin(viewport));
 }
 
 void Renderer::setViewport(int x, int y, int w, int h)
 {
     m_viewport = {x, y, w, h};
-    glViewport(x, y, w, h);
+    gpu::TargetBinding::setViewport(x, y, w, h);
 }
 
 void Renderer::setViewport(std::span<const int, 4> viewport)
 {
-    std::copy(std::begin(viewport), std::end(viewport), std::begin(m_viewport));
-    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
 }
 
 void Renderer::setScissor(int x, int y, int w, int h)
@@ -6925,8 +6922,8 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 
         // Set the depth range for this interval--each interval is allocated an
         // equal section of the depth buffer.
-        glDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                     1.0f - static_cast<float>(interval) * intervalSize);
+        gpu::TargetBinding::setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
+                                          1.0f - static_cast<float>(interval) * intervalSize);
 
         // Set up a perspective projection using the current interval's near and
         // far clip planes.
@@ -7037,7 +7034,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
     m_legacyLargeGlareRenderer->finish();
 
     // reset the depth range
-    glDepthRange(0, 1);
+    gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
     setDefaultProjectionMatrix();
 }
 

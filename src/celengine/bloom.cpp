@@ -132,7 +132,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             return false;
         }
         target.discard(FramebufferObject::Attachment::Color);
-        glViewport(0, 0, target.width(), target.height());
+        target.setFullViewport();
         source->bindColor(0);
         m_quad.draw();
         source = &target;
@@ -158,7 +158,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             GetLogger()->error("Unable to bind HDR bloom upsample buffer.\n");
             return false;
         }
-        glViewport(0, 0, target.width(), target.height());
+        target.setFullViewport();
         m_levels[i]->bindColor(0);
         program->floatParam("zeroBorder") = i + 1 == m_levels.size() ? 1.0f : 0.0f;
         m_quad.draw();

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -23,6 +24,15 @@ public:
     int depthBitsWhileBound() const;
     static int currentSamples();
     static void setMetering(bool);
+
+    // These operations affect the current draw target, including frontend output.
+    static void setViewport(int x, int y, int width, int height);
+    static std::array<float, 2> depthRange();
+    static void setDepthRange(float nearDepth, float farDepth);
+    static void clearDepth();
+    static void clearColorAndDepth(const std::array<float, 4>& color, bool clearStencil = false);
+    static void clearColorAttachment(int index, const std::array<float, 4>& color);
+
     bool bind() const;
     void bindForDrawing() const;
     bool operator==(const TargetBinding&) const = default;
@@ -57,6 +67,7 @@ public:
     virtual bool isMultisample() const = 0;
     virtual TargetBinding binding() const = 0;
     bool bind() const { return binding().bind(); }
+    void setFullViewport() const { TargetBinding::setViewport(0, 0, m_width, m_height); }
 
     virtual bool hasMeter() const = 0;
     virtual bool hasMultisampleDepth() const = 0;

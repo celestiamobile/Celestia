@@ -156,7 +156,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     const bool scissorEnabled = gpu::scissorEnabled();
     if (scissorEnabled)
         gpu::setScissorEnabled(false);
-    glViewport(0, 0, shadowFbo->width(), shadowFbo->height());
+    shadowFbo->setFullViewport();
 
     // Write only to the depth buffer
     gpu::setColorMask({});
@@ -168,7 +168,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     ps.depthTest = true;
     renderer->setPipelineState(ps);
     // Depth clears obey the depth write mask.
-    glClear(GL_DEPTH_BUFFER_BIT);
+    gpu::TargetBinding::clearDepth();
 
     prog->use();
 
@@ -483,16 +483,15 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         std::array<int, 4> viewport;
         renderer->getViewport(viewport);
 
-        float range[2];
-        glGetFloatv(GL_DEPTH_RANGE, range);
-        glDepthRange(0.0f, 1.0f);
+        const auto savedRange = gpu::TargetBinding::depthRange();
+        gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
 
 #ifdef DEPTH_STATE_DEBUG
-        float bias, bits, clear, range[2], scale;
+        float bias, bits, clear, scale;
         glGetFloatv(GL_DEPTH_BIAS, &bias);
         glGetFloatv(GL_DEPTH_BITS, &bits);
         glGetFloatv(GL_DEPTH_CLEAR_VALUE, &clear);
-        glGetFloatv(GL_DEPTH_RANGE, range);
+        const auto range = gpu::TargetBinding::depthRange();
         glGetFloatv(GL_DEPTH_SCALE, &scale);
         fmt::printf("bias: %f bits: %f clear: %f range: %f - %f, scale:%f\n", bias, bits, clear, range[0], range[1], scale);
 #endif
@@ -536,7 +535,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         glDisable(GL_TEXTURE_2D);
         gpu::setDepthTest(true);
 #endif
-        glDepthRange(range[0], range[1]);
+        gpu::TargetBinding::setDepthRange(savedRange[0], savedRange[1]);
     }
 
     GLSL_RenderContext rc(renderer, ls, geometryScale, planetOrientation, m.modelview, m.projection);

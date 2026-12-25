@@ -301,7 +301,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure samples.\n");
         return false;
     }
-    glViewport(0, 0, SampleSize, SampleSize);
+    m_samples->setFullViewport();
     sample->use();
     sample->samplerParam("tex") = 0;
     sample->intParam("outputSize") = SampleSize;
@@ -313,7 +313,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure histogram strips.\n");
         return false;
     }
-    glViewport(0, 0, HistogramWidth, HistogramStrips);
+    m_histogramStrips->setFullViewport();
     histogram->use();
     histogram->samplerParam("tex") = 0;
     histogram->floatParam("cameraEV") = cameraEV;
@@ -328,7 +328,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure histogram.\n");
         return false;
     }
-    glViewport(0, 0, HistogramWidth, 1);
+    m_histogram->setFullViewport();
     reduce->use();
     reduce->samplerParam("tex") = 0;
     m_histogramStrips->bindColor(0);
@@ -340,9 +340,9 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to bind auto camera exposure target.\n");
         return false;
     }
-    glViewport(0, 0, 1, 1);
+    m_target->setFullViewport();
     constexpr std::array invalidMeasurement{ 0.0f, 0.0f, 0.0f, 0.0f };
-    glClearBufferfv(GL_COLOR, 0, invalidMeasurement.data());
+    gpu::TargetBinding::clearColorAttachment(0, invalidMeasurement);
     const float compensationEV = renderer.getAutoExposureCompensation();
     target->use();
     target->samplerParam("meterTex") = 0;

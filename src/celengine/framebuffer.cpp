@@ -114,6 +114,45 @@ TargetBinding::setMetering(bool enabled)
     glDrawBuffers(enabled ? buffers.size() : 1, buffers.data());
 }
 
+void
+TargetBinding::setViewport(int x, int y, int width, int height)
+{
+    glViewport(x, y, width, height);
+}
+
+std::array<float, 2>
+TargetBinding::depthRange()
+{
+    std::array<float, 2> range;
+    glGetFloatv(GL_DEPTH_RANGE, range.data());
+    return range;
+}
+
+void
+TargetBinding::setDepthRange(float nearDepth, float farDepth)
+{
+    glDepthRange(nearDepth, farDepth);
+}
+
+void
+TargetBinding::clearDepth()
+{
+    glClear(GL_DEPTH_BUFFER_BIT);
+}
+
+void
+TargetBinding::clearColorAndDepth(const std::array<float, 4>& color, bool clearStencil)
+{
+    glClearColor(color[0], color[1], color[2], color[3]);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (clearStencil ? GL_STENCIL_BUFFER_BIT : 0));
+}
+
+void
+TargetBinding::clearColorAttachment(int index, const std::array<float, 4>& color)
+{
+    glClearBufferfv(GL_COLOR, index, color.data());
+}
+
 } // namespace celestia::gpu
 
 namespace celestia::gl
