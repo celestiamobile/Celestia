@@ -49,7 +49,7 @@ public:
     void attachToResourceSystem(celestia::engine::ResourceSystem& system);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
 
     int getLODCount() const override;
     int getUTileCount(int lod) const override;

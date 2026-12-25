@@ -21,6 +21,7 @@
 #include <celengine/lightenv.h>
 #include <celengine/lodspheremesh.h>
 #include <celengine/render.h>
+#include <celrender/rasterstate.h>
 #include <celengine/renderinfo.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>
@@ -332,8 +333,7 @@ AtmosphereRenderer::renderLegacy(
 
     Renderer::PipelineState ps;
     ps.depthTest = true;
-    ps.blending = true;
-    ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::PremultipliedAlpha;
     m_renderer.setPipelineState(ps);
 
     m_bo->setData(std::as_bytes(std::span{m_skyVertices}), gpu::Buffer::Usage::Stream);
@@ -391,19 +391,10 @@ AtmosphereRenderer::render(
         shadprop.setRingShadowForLight(0, true);
     }
 
-    bool useDualSource = false;
-    GLenum scatteringBlendDestination = GL_ONE;
     // Dual-source blending generally supports only one draw buffer. The
     // transmission/scattering path composites both HDR attachments identically.
-    useDualSource = ls.nLights > 0 && gl::dualSourceBlending
-                    && !m_renderer.isMeteringScene();
-    if (useDualSource)
-#ifdef GL_ES
-        scatteringBlendDestination = GL_SRC1_COLOR_EXT;
-#else
-        scatteringBlendDestination = GL_SRC1_COLOR;
-#endif
-
+    const bool useDualSource = ls.nLights > 0 && gl::dualSourceBlending
+                               && !m_renderer.isMeteringScene();
     if (useDualSource)
         shadprop.effects = LightingEffects::AtmosphereDualSource;
 
@@ -432,10 +423,9 @@ AtmosphereRenderer::render(
         prog->setMVPMatrices(*m.projection, (*m.modelview) * math::scale(atmScale));
     };
 
-    glFrontFace(GL_CW);
+    gpu::setFrontFace(gpu::Winding::Clockwise);
 
     Renderer::PipelineState ps;
-    ps.blending = true;
     ps.depthTest = true;
 
     math::Frustum shellFrustum = frustum;
@@ -444,7 +434,7 @@ AtmosphereRenderer::render(
     if (transmissionProg != nullptr)
     {
         setupAtmosphereProgram(transmissionProg);
-        ps.blendFunc = {GL_ZERO, GL_SRC_COLOR};
+        ps.blend = Renderer::Blend::Multiply;
         m_renderer.setPipelineState(ps);
         m_renderer.m_lodSphere->render(0,
                                        shellFrustum,
@@ -475,7 +465,7 @@ AtmosphereRenderer::render(
             scatteringProg->setRingShadowParameters(ls, bodyScale * atmScale);
         }
 
-        ps.blendFunc = {GL_ONE, scatteringBlendDestination};
+        ps.blend = useDualSource ? Renderer::Blend::DualSource : Renderer::Blend::Additive;
         m_renderer.setPipelineState(ps);
         m_renderer.m_lodSphere->render(0,
                                        shellFrustum,
@@ -484,7 +474,7 @@ AtmosphereRenderer::render(
                                        scatteringProg);
     }
 
-    glFrontFace(GL_CCW);
+    gpu::setFrontFace(gpu::Winding::CounterClockwise);
 }
 
 } // namespace celestia::render

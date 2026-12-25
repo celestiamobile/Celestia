@@ -8,10 +8,12 @@
 // of the License, or (at your option) any later version.
 
 #include "glshader.h"
+#include "glsupport.h"
 
 #include <cassert>
 #include <limits>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 #include <fmt/ostream.h>
@@ -95,329 +97,144 @@ writeShaderLog(fmt::format_string<Args...> format, Args&&... args)
     fmt::print(*g_shaderLogFile, format, std::forward<Args>(args)...);
 }
 
-GLShaderStatus
-compile(GLuint id, std::string_view source)
+bool
+attachShader(GLuint program, GLenum type, std::string_view source)
 {
-    if (source.empty())
-        return GLShaderStatus::EmptyProgram;
+    if (source.empty() || source.size() > std::numeric_limits<GLint>::max())
+    {
+        writeShaderLog("Invalid {} shader source length: {}\n", shaderType(type), source.size());
+        return false;
+    }
 
-    if (source.size() > std::numeric_limits<GLint>::max())
-        return GLShaderStatus::OutOfMemory;
+    GLuint shader = glCreateShader(type);
+    if (shader == 0)
+    {
+        writeShaderLog("Could not obtain {} shader id\n", shaderType(type));
+        return false;
+    }
 
     const char* ptr = source.data();
     GLint length = static_cast<GLint>(source.size());
+    glShaderSource(shader, 1, &ptr, &length);
+    glCompileShader(shader);
+    GLint success;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &success);
+    if (success == GL_TRUE)
+        glAttachShader(program, shader);
+    else
+        writeShaderLog("Error compiling {} shader:\n{}", shaderType(type), GetInfoLog(shader));
 
-    glShaderSource(id, 1, &ptr, &length);
-
-    // Actually compile the shader
-    glCompileShader(id);
-
-    GLint compileSuccess;
-    glGetShaderiv(id, GL_COMPILE_STATUS, &compileSuccess);
-    if (compileSuccess != GL_TRUE)
-        return GLShaderStatus::CompileError;
-
-    return GLShaderStatus::OK;
+    // Attached stages stay alive until the program releases them.
+    glDeleteShader(shader);
+    return success == GL_TRUE;
 }
 
-template<typename Shader, typename Key>
-Shader
-createShader(Key key, std::string_view source, GLShaderStatus& status)
+class GLProgram final : public celestia::gpu::ShaderProgram
 {
-    GLuint id = glCreateShader(Shader::ShaderType);
-    if (id == 0)
-    {
-        status = GLShaderStatus::OutOfMemory;
-        writeShaderLog("Could not obtain {} shader id\n", shaderType(Shader::ShaderType));
-        return Shader();
-    }
+public:
+    explicit GLProgram(GLuint id) : m_id(id) {}
+    ~GLProgram() override { glDeleteProgram(m_id); }
+    void use() const override { glUseProgram(m_id); }
+    int attribIndex(const char* name) const override { return glGetAttribLocation(m_id, name); }
 
-    Shader shader{ key, id };
-    status = compile(id, source);
-    if (status != GLShaderStatus::OK)
-    {
-        writeShaderLog("Error compiling {} shader:\n{}", shaderType(Shader::ShaderType), GetInfoLog(id));
-        return Shader();
-    }
+private:
+    int parameterSlot(const char* name) const override { return glGetUniformLocation(m_id, name); }
+    GLuint m_id;
+};
 
-    return shader;
-}
-
-} // end unnamed namespace
+} // namespace
 
 std::ostream* g_shaderLogFile = nullptr;
 
-GLShader::GLShader(GLuint _id) :
-    id(_id)
+namespace celestia::gpu
 {
-}
 
-GLShader::GLShader(GLShader&& other) noexcept :
-    id(other.id)
+std::unique_ptr<ShaderProgram>
+ShaderProgram::create(const Sources& sources)
 {
-    other.id = 0;
-}
-
-GLShader&
-GLShader::operator=(GLShader&& other) noexcept
-{
-    if (this != &other)
+    GLuint id = glCreateProgram();
+    if (id == 0)
     {
-        destroy();
-        id = other.id;
-        other.id = 0;
+        writeShaderLog("Could not create shader program\n");
+        return nullptr;
     }
 
-    return *this;
-}
+    auto program = std::make_unique<GLProgram>(id);
+    bool vertex = attachShader(id, GL_VERTEX_SHADER, sources.vertex);
+    bool fragment = attachShader(id, GL_FRAGMENT_SHADER, sources.fragment);
+    if (!vertex || !fragment)
+        return nullptr;
 
-void
-GLShader::destroy() const
-{
-    if (id != 0)
-        glDeleteShader(id);
-}
-
-//************* GLxxxProperty **********
-
-FloatShaderParameter::FloatShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-FloatShaderParameter&
-FloatShaderParameter::operator=(float f)
-{
-    if (slot != -1)
-        glUniform1f(slot, f);
-    return *this;
-}
-
-Vec2ShaderParameter::Vec2ShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-Vec2ShaderParameter&
-Vec2ShaderParameter::operator=(const Eigen::Vector2f& v)
-{
-    if (slot != -1)
-        glUniform2fv(slot, 1, v.data());
-    return *this;
-}
-
-Vec3ShaderParameter::Vec3ShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-Vec3ShaderParameter&
-Vec3ShaderParameter::operator=(const Eigen::Vector3f& v)
-{
-    if (slot != -1)
-        glUniform3fv(slot, 1, v.data());
-    return *this;
-}
-
-Vec4ShaderParameter::Vec4ShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-Vec4ShaderParameter&
-Vec4ShaderParameter::operator=(const Eigen::Vector4f& v)
-{
-    if (slot != -1)
-        glUniform4fv(slot, 1, v.data());
-    return *this;
-}
-
-IntegerShaderParameter::IntegerShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-IntegerShaderParameter&
-IntegerShaderParameter::operator=(int i)
-{
-    if (slot != -1)
-        glUniform1i(slot, i);
-    return *this;
-}
-
-Mat3ShaderParameter::Mat3ShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-Mat3ShaderParameter&
-Mat3ShaderParameter::operator=(const Eigen::Matrix3f& v)
-{
-    if (slot != -1)
-        glUniformMatrix3fv(slot, 1, GL_FALSE, v.data());
-    return *this;
-}
-
-Mat4ShaderParameter::Mat4ShaderParameter(GLuint obj, const char* name)
-{
-    slot = glGetUniformLocation(obj, name);
-}
-
-Mat4ShaderParameter&
-Mat4ShaderParameter::operator=(const Eigen::Matrix4f& v)
-{
-    if (slot != -1)
-        glUniformMatrix4fv(slot, 1, GL_FALSE, v.data());
-    return *this;
-}
-
-//************* GLProgram **************
-
-GLProgram::GLProgram(GLuint _id) :
-    id(_id)
-{
-}
-
-GLProgram::GLProgram(GLProgram&& other) noexcept :
-    id(other.id)
-{
-    other.id = 0;
-}
-
-GLProgram&
-GLProgram::operator=(GLProgram&& other) noexcept
-{
-    if (this != &other)
+    for (const auto& attribute : sources.attributes)
+        glBindAttribLocation(id, attribute.location, attribute.name);
+    for (const auto& output : sources.outputs)
     {
-        destroy();
-        id = other.id;
-        other.id = 0;
-    }
-
-    return *this;
-}
-
-void
-GLProgram::destroy() const
-{
-    if (id != 0)
-        glDeleteProgram(id);
-}
-
-void
-GLProgram::use() const
-{
-    glUseProgram(id);
-}
-
-GLVertexShader
-GLVertexShader::create(std::string_view source, GLShaderStatus& status)
-{
-    return createShader<GLVertexShader>(CreateToken{}, source, status);
-}
-
-GLFragmentShader
-GLFragmentShader::create(std::string_view source, GLShaderStatus& status)
-{
-    return createShader<GLFragmentShader>(CreateToken{}, source, status);
-}
-
-GLProgramBuilder::GLProgramBuilder(GLProgramBuilder&& other) noexcept :
-    id(other.id)
-{
-    other.id = 0;
-}
-
-GLProgramBuilder&
-GLProgramBuilder::operator=(GLProgramBuilder&& other) noexcept
-{
-    if (this != &other)
-    {
-        destroy();
-        id = other.id;
-        other.id = 0;
-    }
-
-    return *this;
-}
-
-void
-GLProgramBuilder::destroy() const
-{
-    if (id != 0)
-        glDeleteProgram(id);
-}
-
-GLProgramBuilder
-GLProgramBuilder::create(GLShaderStatus& status)
-{
-    GLuint progId = glCreateProgram();
-    if (progId == 0)
-    {
-        status = GLShaderStatus::OutOfMemory;
-        return GLProgramBuilder{};
-    }
-
-    status = GLShaderStatus::OK;
-    return GLProgramBuilder{ progId };
-}
-
-void
-GLProgramBuilder::attach(GLVertexShader&& vs)
-{
-    vertexShader = std::move(vs);
-}
-
-void
-GLProgramBuilder::attach(GLFragmentShader&& fs)
-{
-    fragmentShader = std::move(fs);
-}
-
-void
-GLProgramBuilder::bindAttribute(GLuint index, const GLchar* name) const
-{
-    if (isValid())
-        glBindAttribLocation(id, index, name);
-}
-
-void
-GLProgramBuilder::bindFragmentOutput(GLuint colorNumber, GLuint index, const GLchar* name) const
-{
-    if (isValid())
 #ifdef GL_ES
-        glBindFragDataLocationIndexedEXT(id, colorNumber, index, name);
+        glBindFragDataLocationIndexedEXT(id, output.location, output.index, output.name);
 #else
-        glBindFragDataLocationIndexed(id, colorNumber, index, name);
+        glBindFragDataLocationIndexed(id, output.location, output.index, output.name);
 #endif
-}
-
-GLProgram
-GLProgramBuilder::link(GLShaderStatus& status)
-{
-    if (!isValid())
-    {
-        status = GLShaderStatus::OutOfMemory;
-        return GLProgram{};
     }
-
-    if (vertexShader.isValid())
-        glAttachShader(id, vertexShader.getID());
-    if (fragmentShader.isValid())
-        glAttachShader(id, fragmentShader.getID());
 
     glLinkProgram(id);
-
-    GLint linkSuccess;
-    glGetProgramiv(id, GL_LINK_STATUS, &linkSuccess);
-    if (linkSuccess != GL_TRUE)
+    GLint success;
+    glGetProgramiv(id, GL_LINK_STATUS, &success);
+    if (success != GL_TRUE)
     {
         writeShaderLog("Error linking shader program:\n{}", GetInfoLog(id));
-        status = GLShaderStatus::LinkError;
+        return nullptr;
     }
-
-    status = GLShaderStatus::OK;
-    GLProgram program{ id };
-    id = 0;
     return program;
 }
+
+void ShaderProgram::unbind()
+{
+    glUseProgram(0);
+}
+
+template<ShaderValue T>
+void ShaderParameter<T>::set(const T& value) const
+{
+    if (!isValid())
+        return;
+
+    if constexpr (requires { value.empty(); })
+    {
+        if (value.empty())
+            return;
+    }
+
+    if constexpr (std::is_same_v<T, float>)
+        glUniform1f(m_slot, value);
+    else if constexpr (std::is_same_v<T, int>)
+        glUniform1i(m_slot, value);
+    else if constexpr (std::is_same_v<T, Eigen::Vector2f>)
+        glUniform2fv(m_slot, 1, value.data());
+    else if constexpr (std::is_same_v<T, Eigen::Vector3f>)
+        glUniform3fv(m_slot, 1, value.data());
+    else if constexpr (std::is_same_v<T, Eigen::Vector4f>)
+        glUniform4fv(m_slot, 1, value.data());
+    else if constexpr (std::is_same_v<T, Eigen::Matrix3f>)
+        glUniformMatrix3fv(m_slot, 1, GL_FALSE, value.data());
+    else if constexpr (std::is_same_v<T, Eigen::Matrix4f>)
+        glUniformMatrix4fv(m_slot, 1, GL_FALSE, value.data());
+    else if constexpr (std::is_same_v<T, std::span<const int>>)
+        glUniform1iv(m_slot, static_cast<GLsizei>(value.size()), value.data());
+    else if constexpr (std::is_same_v<T, std::span<const Eigen::Vector3f>>)
+        glUniform3fv(m_slot, static_cast<GLsizei>(value.size()), value.front().data());
+    else if constexpr (std::is_same_v<T, std::span<const Eigen::Matrix4f>>)
+        glUniformMatrix4fv(m_slot, static_cast<GLsizei>(value.size()), GL_FALSE, value.front().data());
+}
+
+template class ShaderParameter<float>;
+template class ShaderParameter<int>;
+template class ShaderParameter<Eigen::Vector2f>;
+template class ShaderParameter<Eigen::Vector3f>;
+template class ShaderParameter<Eigen::Vector4f>;
+template class ShaderParameter<Eigen::Matrix3f>;
+template class ShaderParameter<Eigen::Matrix4f>;
+template class ShaderParameter<std::span<const int>>;
+template class ShaderParameter<std::span<const Eigen::Vector3f>>;
+template class ShaderParameter<std::span<const Eigen::Matrix4f>>;
+
+} // namespace celestia::gpu

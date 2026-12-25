@@ -3,6 +3,8 @@
 
 #include "eclipsetexture.h"
 
+#include <celrender/gl/texturebinding.h>
+
 #include "eclipse.h"
 #include "glsupport.h"
 
@@ -18,16 +20,15 @@ void EclipseTexture::bind(std::span<const Row> rows)
 {
     GLint active;
     glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    glActiveTexture(GL_TEXTURE0 + EclipseTextureUnit);
-    if (!m_id)
-    {
+    const bool create = !m_id;
+    if (create)
         glGenTextures(1, &m_id);
-        glBindTexture(GL_TEXTURE_2D, m_id);
+    gl::bindTexture(EclipseTextureUnit, GL_TEXTURE_2D, m_id);
+    if (create)
+    {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    else
-        glBindTexture(GL_TEXTURE_2D, m_id);
     if (m_rows.size() != rows.size())
     {
         m_rows.assign(rows.size(), nullptr);
@@ -42,6 +43,6 @@ void EclipseTexture::bind(std::span<const Row> rows)
                         GL_RGBA, GL_FLOAT, rows[row]->pixels.data());
         m_rows[row] = rows[row];
     }
-    glActiveTexture(active);
+    gl::selectTextureSlot(active - GL_TEXTURE0);
 }
 } // namespace celestia::engine

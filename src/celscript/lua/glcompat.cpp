@@ -23,6 +23,7 @@
 
 
 namespace math = celestia::math;
+namespace gpu = celestia::gpu;
 
 namespace
 {
@@ -63,11 +64,12 @@ GLenum g_blendDst     = GL_ONE_MINUS_SRC_ALPHA;      // NOSONAR(cpp:S5421)
 class GLSLProgram
 {
 public:
-    explicit GLSLProgram(GLProgram&& prog) : m_prog(std::move(prog))
+    explicit GLSLProgram(std::unique_ptr<gpu::ShaderProgram> prog) : m_prog(std::move(prog))
     {
-        m_MVPMatrix = Mat4ShaderParameter(m_prog.getID(), "MVPMatrix");
-        m_PointSize = FloatShaderParameter(m_prog.getID(), "PointSize");
-        IntegerShaderParameter(m_prog.getID(), "u_tex") = 0;
+        m_MVPMatrix = m_prog->parameter<Eigen::Matrix4f>("MVPMatrix");
+        m_PointSize = m_prog->parameter<float>("PointSize");
+        m_prog->use();
+        m_prog->parameter<int>("u_tex") = 0;
     }
     ~GLSLProgram() = default;
     GLSLProgram(const GLSLProgram&) = delete;
@@ -77,7 +79,7 @@ public:
 
     void use()
     {
-        m_prog.use();
+        m_prog->use();
     }
     void setMVPMatrix(const Eigen::Matrix4f &m)
     {
@@ -89,7 +91,7 @@ public:
     }
 
 private:
-    GLProgram m_prog;
+    std::unique_ptr<gpu::ShaderProgram> m_prog;
     Mat4ShaderParameter m_MVPMatrix;
     FloatShaderParameter m_PointSize;
 };
@@ -191,27 +193,6 @@ struct Vertex
 
 std::array<Vertex, 16> vertices {};
 
-GLProgram BuildProgram(const std::string &vertex, const std::string &fragment)
-{
-    GLShaderStatus status = GLShaderStatus::OK;
-    auto vs = GLVertexShader::create(vertex, status);
-    auto fs = GLFragmentShader::create(fragment, status);
-    if (!vs.isValid() || !fs.isValid())
-        return GLProgram{};
-
-    auto builder = GLProgramBuilder::create(status);
-    if (status != GLShaderStatus::OK)
-        return GLProgram{};
-
-    builder.attach(std::move(vs));
-    builder.attach(std::move(fs));
-
-    if (auto program = builder.link(status); status == GLShaderStatus::OK)
-        return program;
-
-    return GLProgram{};
-}
-
 GLSLProgram* FindGLProgram(ShaderAttributes attr)
 {
     static std::array<GLSLProgram*, SHADER_COUNT> programs;
@@ -221,8 +202,7 @@ GLSLProgram* FindGLProgram(ShaderAttributes attr)
         int texture = attr == SHADER_TEXCOORD ? 1 : 0;
         std::string vertex = fmt::format(kVertexShader, glsl_version, color, texture);
         std::string fragment = fmt::format(kFragmentShader, glsl_version, color, texture);
-        auto glprog = BuildProgram(vertex, fragment);
-        if (glprog.isValid())
+        if (auto glprog = gpu::ShaderProgram::create({ vertex, fragment }))
             programs[attr] = std::make_unique<GLSLProgram>(std::move(glprog)).release();
     }
     return programs[attr];

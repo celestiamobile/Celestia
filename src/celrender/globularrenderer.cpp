@@ -35,6 +35,8 @@
 #include <celmath/geomutil.h>
 #include <celmath/randutils.h>
 #include <celrender/buffer.h>
+#include <celrender/gl/texturebinding.h>
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/logger.h>
@@ -509,6 +511,7 @@ GlobularRenderer::FormManager::getCenterTex(int form)
 {
     if (centerTex[form] == nullptr)
     {
+        gl::selectTextureSlot(1);
         centerTex[form] = ImageTexture::createProcedural(cntrTexWidth, cntrTexHeight,
                                                          engine::PixelFormat::R8,
                                                          &centerCloudTexEval);
@@ -523,6 +526,7 @@ GlobularRenderer::FormManager::getGlobularTex()
 {
     if (globularTex == nullptr)
     {
+        gl::selectTextureSlot(2);
         globularTex = ImageTexture::createProcedural(starTexWidth, starTexHeight,
                                                      engine::PixelFormat::R8,
                                                      &globularTextureEval);
@@ -614,21 +618,16 @@ GlobularRenderer::render()
     if (m_formManager == nullptr)
         m_formManager = std::make_unique<FormManager>();
 
-    glActiveTexture(GL_TEXTURE0);
-    m_formManager->getColorTex()->bind();
+    m_formManager->getColorTex()->bind(0);
 
-#ifndef GL_ES
-    glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
+    gpu::setProgramPointSize(true);
 
     for (const auto &obj : m_objects)
         renderForm(obj);
 
     m_objects.clear();
-#ifndef GL_ES
-    glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
-    glActiveTexture(GL_TEXTURE0);
+    gpu::setProgramPointSize(false);
+    gpu::TextureSlot::restoreDefault();
 }
 
 void
@@ -679,12 +678,10 @@ GlobularRenderer::renderForm(const Object &obj) const
         pr = m_renderer.getProjectionMatrix();
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.smoothLines = true;
     if (calibrated)
-        ps.blendFunc = { GL_ONE, GL_ONE };
+        ps.blend = Renderer::Blend::Additive;
     else
-        ps.blendFunc = { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA };
+        ps.blend = Renderer::Blend::Alpha;
     m_renderer.setPipelineState(ps);
 
     float exposure = m_renderer.getEffectiveCameraExposure();
@@ -823,8 +820,7 @@ GlobularRenderer::renderForm(const Object &obj) const
 
     if (visibleProfile && pixelWeight > 0.f)
     {
-        glActiveTexture(GL_TEXTURE1);
-        m_formManager->getCenterTex(obj.globular->getFormId())->bind();
+        m_formManager->getCenterTex(obj.globular->getFormId())->bind(1);
         tidalProg->use();
         tidalProg->setMVPMatrices(pr, mv);
         tidalProg->vec4Param("screenAxes")   = screenAxes(tidalSize / (distance * angularPixel), 1.f);
@@ -841,8 +837,7 @@ GlobularRenderer::renderForm(const Object &obj) const
      * This RGBA texture fades away when resolution decreases (e.g. via automag!),
      * or when distance from globular center decreases.
      */
-    glActiveTexture(GL_TEXTURE2);
-    m_formManager->getGlobularTex()->bind();
+    m_formManager->getGlobularTex()->bind(2);
 
     int w, h; // NOSONAR
     m_renderer.getViewport(nullptr, nullptr, &w, &h);

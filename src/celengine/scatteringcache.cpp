@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 
+#include <celrender/gl/texturebinding.h>
 #include <celutil/logger.h>
 
 #include "glsupport.h"
@@ -41,7 +42,7 @@ struct ScatteringCache::Entry
         GLint previous;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
         glGenTextures(1, &id);
-        glBindTexture(GL_TEXTURE_2D, id);
+        gl::bindTexture({}, GL_TEXTURE_2D, id);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -54,7 +55,7 @@ struct ScatteringCache::Entry
                         GL_RGBA, GL_FLOAT, pending->transmission.data());
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, TransmissionSize, ScatterLutSize, ScatterLutRows,
                         GL_RGBA, GL_FLOAT, pending->diffuse.data());
-        glBindTexture(GL_TEXTURE_2D, previous);
+        gl::bindTexture({}, GL_TEXTURE_2D, previous);
         pending.reset();
     }
 

@@ -295,7 +295,6 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
 
     renderer.removeScissor();
     renderer.setPipelineState({});
-    glActiveTexture(GL_TEXTURE0);
     float cameraEV = std::log2(m_meterExposure);
     if (!m_samples->bind())
     {
@@ -306,7 +305,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     sample->use();
     sample->samplerParam("tex") = 0;
     sample->intParam("outputSize") = SampleSize;
-    scene.bindMeter();
+    scene.bindMeter(0);
     m_quad.draw();
 
     if (!m_histogramStrips->bind())
@@ -321,7 +320,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
         WhiteLuminance, renderer.getLogicalPixelAngularWidth());
     histogram->floatParam("whiteRadiance") = whiteRadiance;
-    m_samples->bindColor();
+    m_samples->bindColor(0);
     m_quad.draw();
 
     if (!m_histogram->bind())
@@ -332,9 +331,9 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     glViewport(0, 0, HistogramWidth, 1);
     reduce->use();
     reduce->samplerParam("tex") = 0;
-    m_histogramStrips->bindColor();
+    m_histogramStrips->bindColor(0);
     m_quad.draw();
-    m_histogram->bindColor();
+    m_histogram->bindColor(0);
 
     if (!m_target->bind())
     {
@@ -359,7 +358,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     target->floatParam("pointArea") = NormalizedScreenArea * diameter * diameter /
                                      (static_cast<float>(scene.width()) * scene.height());
     m_quad.draw();
-    glBindTexture(GL_TEXTURE_2D, 0);
+    gpu::TextureSlot(0).clear2D();
 
     m_readbackQueued = false;
     m_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

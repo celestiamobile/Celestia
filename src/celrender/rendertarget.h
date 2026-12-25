@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 
+#include <celrender/texturebinding.h>
 #include <celutil/classops.h>
 #include <celutil/flag.h>
 
@@ -59,10 +60,10 @@ public:
 
     virtual bool hasMeter() const = 0;
     virtual bool hasMultisampleDepth() const = 0;
-    virtual void bindColor() const = 0;
-    virtual void bindDepth() const = 0;
-    virtual void bindMultisampleDepth() const = 0;
-    virtual void bindMeter() const = 0;
+    virtual void bindColor(TextureSlot = {}) const = 0;
+    virtual void bindDepth(TextureSlot = {}) const = 0;
+    virtual void bindMultisampleDepth(TextureSlot = {}) const = 0;
+    virtual void bindMeter(TextureSlot = {}) const = 0;
     virtual void bindForReadback() const = 0;
     virtual bool resolve(Attachment = Attachment::Color) = 0;
 

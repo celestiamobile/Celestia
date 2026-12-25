@@ -64,9 +64,9 @@ public:
         return {m_texture.get()};
     }
 
-    void bind() override
+    void bind(celestia::gpu::TextureSlot slot = {}) override
     {
-        m_texture->bind();
+        m_texture->bind(slot);
     }
 
 private:

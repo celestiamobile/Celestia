@@ -41,6 +41,7 @@
 #include <celengine/textlayout.h>
 #include <celimage/pixelformat.h>
 #include <celrender/buffer.h>
+#include <celrender/pipelinestate.h>
 #include <celrender/rendererfwd.h>
 #include "framebuffer.h"
 #include "rendercolors.h"
@@ -127,21 +128,8 @@ class Renderer
     Renderer();
     ~Renderer();
 
-    struct PipelineState
-    {
-        bool blending       { false };
-        bool scissor        { false };
-        bool multisample    { false };
-        bool depthMask      { false };
-        bool depthTest      { false };
-        bool smoothLines    { false };
-
-        struct
-        {
-            GLenum src      { GL_NONE };
-            GLenum dst      { GL_NONE };
-        } blendFunc;
-    };
+    using PipelineState = celestia::gpu::PipelineState;
+    using Blend = celestia::gpu::Blend;
 
     struct DetailOptions
     {
@@ -880,7 +868,7 @@ class Renderer
     std::array<std::shared_ptr<celestia::ttf::TextureFont>, static_cast<std::size_t>(FontStyle::Count)> fonts;
 
     std::shared_ptr<celestia::engine::ProjectionMode> projectionMode;
-    int renderMode;
+    RenderMode renderMode{ RenderMode::Fill };
     bool ringStencilEnabled{ false };
     bool m_meteringScene{ false };
     RenderLabels labelMode{ RenderLabels::NoLabels };
@@ -1043,9 +1031,8 @@ class Renderer
 
     int currentIntervalIndex{ 0 };
 
-    PipelineState m_pipelineState;
+    celestia::gpu::PipelineStateCache m_pipelineState;
     bool m_sceneClearPending{ false };
-    bool m_blendTransparentBackground{ false };
 
     std::array<int, 4> m_viewport { 0, 0, 0, 0 };
 

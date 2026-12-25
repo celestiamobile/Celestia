@@ -34,12 +34,12 @@ struct TextureTile
     // Borrowed from the owning texture for the current usage interval.
     const celestia::gpu::SampledTexture* texture{ nullptr };
 
-    void bind() const
+    void bind(celestia::gpu::TextureSlot slot = {}) const
     {
         if (texture)
-            texture->bind();
+            texture->bind(slot);
         else
-            celestia::gpu::SampledTexture::unbind(celestia::gpu::SampledTexture::Type::Image2D);
+            slot.clear2D();
     }
 
     float u{ 0.0f };
@@ -54,7 +54,7 @@ public:
     virtual ~Texture() = default;
 
     virtual TextureTile getTile(int lod, int u, int v) = 0;
-    virtual void bind() = 0;
+    virtual void bind(celestia::gpu::TextureSlot = {}) = 0;
 
     virtual int getLODCount() const;
     virtual int getUTileCount(int lod) const;
@@ -138,7 +138,7 @@ public:
                                                           Texture::MipMapMode mipMode = Texture::DefaultMipMaps);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
 
 private:
@@ -177,7 +177,7 @@ public:
     TiledTexture(const celestia::engine::Image& img, int _uSplit, int _vSplit, MipMapMode);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
 
     int getUTileCount(int lod) const override;
@@ -200,7 +200,7 @@ public:
                                                      F func);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
 
 private:

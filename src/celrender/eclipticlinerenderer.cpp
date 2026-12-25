@@ -52,9 +52,7 @@ EclipticLineRenderer::render()
         init();
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
+    ps.blend = Renderer::Blend::Alpha;
     m_renderer.setPipelineState(ps);
 
     m_lineRenderer.render({&m_renderer.getProjectionMatrix(), &m_renderer.getModelViewMatrix()}, m_renderer.colors.Ecliptic, kEclipticCount);

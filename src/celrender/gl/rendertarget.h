@@ -5,6 +5,7 @@
 #pragma once
 
 #include <celengine/glsupport.h>
+#include <celrender/gl/texturebinding.h>
 #include <celrender/rendertarget.h>
 
 namespace celestia::gl
@@ -25,10 +26,10 @@ public:
 
     bool hasMeter() const override { return m_meterTexId != 0; }
     bool hasMultisampleDepth() const override { return m_msaaDepthTexId != 0; }
-    void bindColor() const override { glBindTexture(GL_TEXTURE_2D, m_colorTexId); }
-    void bindDepth() const override { glBindTexture(GL_TEXTURE_2D, m_depthTexId); }
-    void bindMultisampleDepth() const override { glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId); }
-    void bindMeter() const override { glBindTexture(GL_TEXTURE_2D, m_meterTexId); }
+    void bindColor(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_colorTexId); }
+    void bindDepth(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_depthTexId); }
+    void bindMultisampleDepth(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId); }
+    void bindMeter(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_meterTexId); }
     void bindForReadback() const override;
     bool resolve(Attachment) override;
     void discard(Attachment) const override;

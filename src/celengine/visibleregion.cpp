@@ -160,11 +160,9 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     Eigen::Matrix4f modelView = (*m.modelview) * transform.matrix();
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
     ps.depthTest = true;
-    ps.smoothLines = true;
     refMarkRenderer->renderer().setPipelineState(ps);
 
     lr.render({ m.projection, &modelView }, Color(m_color, opacity), nSections+1, 0);

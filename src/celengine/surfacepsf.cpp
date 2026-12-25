@@ -112,8 +112,7 @@ void SurfacePsf::composite(Renderer& renderer, const LightingState& lights, cons
                            const Body& body, const Eigen::Vector3f& position, const Matrices& m)
 {
     Renderer::PipelineState state;
-    state.blending = true;
-    state.blendFunc = { GL_ONE, GL_ONE };
+    state.blend = Renderer::Blend::Additive;
     state.depthTest = true;
     renderer.setPipelineState(state);
 

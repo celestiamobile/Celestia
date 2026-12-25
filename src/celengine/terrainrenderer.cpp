@@ -240,15 +240,14 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     view.previousFrame = previousFrame;
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
-    glActiveTexture(GL_TEXTURE9);
     if (view.detail.level > 0)
         heightMap->tiles->bind(view, program, historyObserver, historySurface);
     else
     {
-        heightMap->bind();
+        heightMap->bind(9);
         program.heightTile = Eigen::Vector4f::Zero();
     }
-    if (program.regionalBaseLocation != -1 && heightMap->tiles)
+    if (program.regionalBase.isValid() && heightMap->tiles)
         heightMap->tiles->bindCoverage(program, view);
     bool hasRegions = false;
     for (std::size_t i = 0; i < heightMap->materials.size(); ++i)
@@ -292,8 +291,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
         if (!vao.created())
             init();
         buffer->setData(std::as_bytes(std::span{instances}), gpu::Buffer::Usage::Stream);
-        glActiveTexture(GL_TEXTURE8);
-        heightMap->bind();
+        heightMap->bind(8);
         program.heightRange = Eigen::Vector2f(low, high - low);
         program.wideHeights = heightMap->wide ? 1 : 0;
         program.heightLevels = heightMap->levels;
@@ -341,14 +339,13 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                 int rows = selected->getVTileCount(level);
                 int x = tile.x / ((2 << tile.level) / cols);
                 int y = tile.y / ((1 << tile.level) / rows);
-                glActiveTexture(GL_TEXTURE0 + (regional ? RegionMapUnits[i - textures.size()] : i));
                 auto t = selected->getTile(level, x, y);
                 if (level > 0 && !t.texture)
                     selected->getTile(0, x >> level, y >> level);
                 else if (level > 0 && nearTransition[i] &&
                          (regional ? tileLevel(*selected, level) == view.regionalLevels[i - textures.size()] : level == levels[i]))
                     selected->getTile(level - 1, x >> 1, y >> 1);
-                t.bind();
+                t.bind(regional ? RegionMapUnits[i - textures.size()] : static_cast<unsigned int>(i));
                 // Zero scale signals missing coverage while a virtual albedo tile loads.
                 if (!t.texture && i == groundIndex)
                     t.du = t.dv = 0.0f;
@@ -366,6 +363,6 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     for (auto* texture : maps)
         if (texture)
             texture->endUsage();
-    glActiveTexture(GL_TEXTURE0);
+    gpu::TextureSlot::restoreDefault();
 }
 }

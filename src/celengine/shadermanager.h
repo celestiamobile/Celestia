@@ -23,6 +23,7 @@
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celengine/glshader.h>
+#include <celengine/glsupport.h>
 #include <celengine/eclipsetexture.h>
 
 struct Atmosphere;
@@ -274,8 +275,8 @@ struct CelestiaGLProgramShadow
 class CelestiaGLProgram
 {
 public:
-    explicit CelestiaGLProgram(GLProgram&& _program);
-    CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
+    explicit CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>);
+    CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
 
     void use() const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
@@ -370,7 +371,7 @@ public:
     std::array<Vec4ShaderParameter, 7> texCoordTransforms;
     std::array<Vec4ShaderParameter, 3> regionTransforms;
     Vec3ShaderParameter regionLoaded;
-    GLint regionalBaseLocation{ -1 };
+    celestia::gpu::ShaderParameter<std::span<const int>> regionalBase;
     Vec3ShaderParameter uncoveredColor;
     IntegerShaderParameter wideHeights;
     FloatShaderParameter heightLevels;
@@ -456,13 +457,13 @@ private:
     void initParameters();
     void initSamplers();
 
-    GLProgram program;
+    std::unique_ptr<celestia::gpu::ShaderProgram> program;
     const ShaderProperties props;
     unsigned int scatterUnit{ 0 };
-    int cameraExposureLocation{ -1 };
+    FloatShaderParameter cameraExposureParam;
     float cameraExposure{ 1.0f };
     mutable bool cameraExposureDirty{ true };
-    int physicalLightScaleLocation{ -1 };
+    FloatShaderParameter physicalLightScaleParam;
     float physicalLightScale{ 1.0f };
     mutable bool physicalLightScaleDirty{ true };
     celestia::engine::EclipseTexture eclipseTexture;

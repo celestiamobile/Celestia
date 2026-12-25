@@ -483,9 +483,7 @@ SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
     Matrices matrices = {&m_renderer.getProjectionMatrix(), &m};
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
+    ps.blend = Renderer::Blend::Alpha;
     m_renderer.setPipelineState(ps);
 
     for (int offset = 0, i = 0; i < count; ++i)

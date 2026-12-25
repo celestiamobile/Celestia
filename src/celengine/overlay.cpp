@@ -38,8 +38,7 @@ void Overlay::begin()
     // ModelView is Identity
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
     renderer.setPipelineState(ps);
 }

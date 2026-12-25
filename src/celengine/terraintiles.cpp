@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <celmath/frustum.h>
+#include <celrender/gl/texturebinding.h>
 #include <celutil/logger.h>
 #include "glsupport.h"
 #include "shadermanager.h"
@@ -585,7 +586,7 @@ TerrainTiles::createAtlas(int columns, int rows) const
     }
     GLuint id = 0;
     glGenTextures(1, &id);
-    glBindTexture(GL_TEXTURE_2D, id);
+    gl::bindTexture({}, GL_TEXTURE_2D, id);
     glTexImage2D(GL_TEXTURE_2D, 0, wide ? GL_RG8 : GL_R8, columns * size, rows * size, 0,
                  wide ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -808,7 +809,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
 void
 TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) const
 {
-    glUniform1iv(program.regionalBaseLocation, static_cast<GLsizei>(baseCoverage.size()), baseCoverage.data());
+    program.regionalBase = baseCoverage;
     program.intParam("baseColumns") = texture->getUTileCount(0);
     program.intParam("regionalPages") = static_cast<int>(view.detail.regionalPages.to_ulong());
     program.intParam("regionalParent") = view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0;
@@ -821,6 +822,7 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
     selectedLevel = view.level;
     advanceBlend();
+    gl::selectTextureSlot(9);
     auto id = updateWindow(view);
     const bool wasParent = std::exchange(showingParent, id != 0 && id == fallback.id);
     if (wasParent != showingParent)
@@ -833,7 +835,7 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
         else
             endBlend();
     }
-    glBindTexture(GL_TEXTURE_2D, id);
+    gl::bindTexture({}, GL_TEXTURE_2D, id);
     if (!view.total.valid())
     {
         program.heightTile = Eigen::Vector4f::Zero();
@@ -867,9 +869,8 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     if (secondary)
     {
         const auto& parent = secondary->window;
-        glActiveTexture(GL_TEXTURE11);
-        glBindTexture(GL_TEXTURE_2D, secondary->id);
-        glActiveTexture(GL_TEXTURE9);
+        gl::bindTexture(11, GL_TEXTURE_2D, secondary->id);
+        gl::selectTextureSlot(9);
         program.vec4Param("heightParent") = Eigen::Vector4f(parent.x, parent.y, 1 << parent.level, weight);
         program.intParam("heightParentPages") = pageMask(parent);
     }
@@ -941,7 +942,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
         if (auto page = pages[i].get(); page.image)
         {
             if (bytes == 0)
-                glBindTexture(GL_TEXTURE_2D, target.id ? target.id : active.id);
+                gl::bindTexture({}, GL_TEXTURE_2D, target.id ? target.id : active.id);
             int x = (view.x + i % 4) % 4;
             int y = (view.y + i / 4) % 4;
             int column = loadingParent ? x % fallbackColumns : x;

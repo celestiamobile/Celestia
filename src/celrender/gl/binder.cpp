@@ -11,6 +11,29 @@
 //
 #include "binder.h"
 #include "buffer.h"
+#include "texturebinding.h"
+#include "pipelinestate.inc"
+#include "rasterstate.inc"
+
+namespace celestia::gpu
+{
+
+void TextureSlot::restoreDefault()
+{
+    gl::selectTextureSlot(0);
+}
+
+void TextureSlot::clear2D() const
+{
+    gl::bindTexture(*this, GL_TEXTURE_2D, 0);
+}
+
+void TextureSlot::clearMultisample() const
+{
+    gl::bindTexture(*this, GL_TEXTURE_2D_MULTISAMPLE, 0);
+}
+
+} // namespace celestia::gpu
 
 namespace celestia::gl
 {

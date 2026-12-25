@@ -30,8 +30,7 @@ void bindGltfMaterial(CelestiaGLProgram& program, const cmod::Material& material
             return;
         if (auto* texture = textures.find(handle))
         {
-            glActiveTexture(GL_TEXTURE0 + FirstMaterialUnit + index);
-            texture->bind();
+            texture->bind(FirstMaterialUnit + index);
             maps |= 1 << index;
         }
     };
@@ -46,7 +45,7 @@ void bindGltfMaterial(CelestiaGLProgram& program, const cmod::Material& material
     bind(4, emission);
     if (!(maps & (1 << 4)) && emission != util::TextureHandle::Invalid && textures.isLoading(emission))
         emissionScale = 0.0f;
-    glActiveTexture(GL_TEXTURE0);
+    gpu::TextureSlot::restoreDefault();
 
     program.intParam("materialMaps") = maps;
     program.intParam("secondaryUV") = pbr.secondaryUV;

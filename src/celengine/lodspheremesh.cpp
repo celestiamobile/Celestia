@@ -370,8 +370,6 @@ void LODSphereMesh::render(unsigned int attributes,
         tex[i]->beginUsage();
         textures[i] = tex[i];
         subtextures[i] = nullptr;
-        if (nTextures > 1)
-            glActiveTexture(GL_TEXTURE0 + i);
     }
 
     // Compute the size of a vertex
@@ -433,7 +431,7 @@ void LODSphereMesh::render(unsigned int attributes,
     }
 
     if (nTextures > 1)
-        glActiveTexture(GL_TEXTURE0);
+        gpu::TextureSlot::restoreDefault();
 }
 
 
@@ -613,8 +611,6 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             u /= patchesPerUSubtex;
             v /= patchesPerVSubtex;
 
-            if (nTexturesUsed > 1)
-                glActiveTexture(GL_TEXTURE0 + tex);
             TextureTile tile = textures[tex]->getTile(ri.texLOD[tex],
                                                       uTexSplit - u - 1,
                                                       vTexSplit - v - 1);
@@ -630,7 +626,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             // texture state changes.
             if (tile.texture != subtextures[tex])
             {
-                tile.bind();
+                tile.bind(tex);
                 subtextures[tex] = tile.texture;
             }
         }

@@ -75,6 +75,7 @@
 #include <celrender/globularrenderer.h>
 #include <celrender/nebularenderer.h>
 #include <celrender/openclusterrenderer.h>
+#include <celrender/rasterstate.h>
 #include <celrender/referencemarkrenderer.h>
 #include <celrender/ringrenderer.h>
 #include <celrender/skygridrenderer.h>
@@ -235,9 +236,6 @@ inline void glVertexAttrib(GLuint index, const Color &color)
 }
 
 Renderer::Renderer() :
-#ifndef GL_ES
-    renderMode(GL_FILL),
-#endif
     pointStarVertexBuffer(std::make_unique<PointStarVertexBuffer>(*this, StarBufferCapacity)),
     glareVertexBuffer(std::make_unique<PointStarVertexBuffer>(*this, StarBufferCapacity)),
     psfPointBuffer(std::make_unique<PsfStarVertexBuffer>(*this, StarBufferCapacity)),
@@ -493,8 +491,7 @@ bool Renderer::init(int winWidth, int winHeight,
     m_legacyLargeStarRenderer->setTexture(m_gaussianDiscTex.get());
     m_legacyLargeGlareRenderer->setTexture(m_gaussianGlareTex.get());
 
-    glEnable(GL_CULL_FACE);
-    glCullFace(GL_BACK);
+    gpu::initializeRasterState();
 
 #ifndef GL_ES
     if (detailOptions.useMesaPackInvert && gl::MESA_pack_invert)
@@ -502,9 +499,6 @@ bool Renderer::init(int winWidth, int winHeight,
     else
         detailOptions.useMesaPackInvert = false;
 #endif
-
-    // LEQUAL rather than LESS required for multipass rendering
-    glDepthFunc(GL_LEQUAL);
 
     resize(winWidth, winHeight);
 
@@ -650,17 +644,9 @@ void Renderer::updateFonts()
 void Renderer::setRenderMode(RenderMode _renderMode)
 {
 #ifndef GL_ES
-    switch(_renderMode)
-    {
-    case RenderMode::Fill:
-        renderMode = GL_FILL;
-        break;
-    case RenderMode::Line:
-        renderMode = GL_LINE;
-        break;
-    default:
+    if (_renderMode != RenderMode::Fill && _renderMode != RenderMode::Line)
         return;
-    }
+    renderMode = _renderMode;
     markSettingsChanged();
 #endif
 }
@@ -1203,11 +1189,9 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
     ps.depthMask = false;
-    ps.smoothLines = true;
     setPipelineState(ps);
 
     if (orbit->isPeriodic())
@@ -1683,9 +1667,7 @@ void Renderer::renderScene(const Observer& observer,
     std::ranges::sort(orbitPathList, std::greater{},
                       [](const auto& op) { return op.centerZ - op.radius; });
 
-#ifndef GL_ES
-    glPolygonMode(GL_FRONT_AND_BACK, (GLenum) renderMode);
-#endif
+    gpu::setPolygonMode(renderMode == RenderMode::Line ? gpu::PolygonMode::Line : gpu::PolygonMode::Fill);
 
     int nIntervals = buildDepthPartitions();
     objectAnnotationBatches.resize(nIntervals);
@@ -1699,9 +1681,7 @@ void Renderer::renderScene(const Observer& observer,
             selectionPointerPosition = position;
     }
 
-#ifndef GL_ES
-    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-#endif
+    gpu::setPolygonMode(gpu::PolygonMode::Fill);
     annotationsPending = true;
     shaderManager->setCameraExposure(1.0f);
 }
@@ -1730,9 +1710,8 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     if (multisampleDepth != nullptr)
     {
         // The destination depth buffer still orders annotations against each other.
-        glActiveTexture(GL_TEXTURE1);
-        multisampleDepth->bindMultisampleDepth();
-        glActiveTexture(GL_TEXTURE0);
+        multisampleDepth->bindMultisampleDepth(1);
+        gpu::TextureSlot::restoreDefault();
         auto prepare = [&](StaticShader shader)
         {
             auto* prog = shaderManager->getShader(shader, StaticShaderOptions::MultisampleDepth);
@@ -1746,10 +1725,8 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     }
 
     PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
-    ps.smoothLines = true;
     setPipelineState(ps);
 
     // Background annotations belong behind all scene geometry, not at the
@@ -1785,9 +1762,8 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     {
         m_annotationTextShader = nullptr;
         m_annotationCrosshairShader = nullptr;
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
-        glActiveTexture(GL_TEXTURE0);
+        gpu::TextureSlot(1).clearMultisample();
+        gpu::TextureSlot::restoreDefault();
     }
     glDepthRange(0.0, 1.0);
     renderForegroundAnnotations(FontStyle::Normal);
@@ -1904,8 +1880,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
         glareSize = std::max(glareSize, pointSize * discSizeInPixels / scale * 3.0f);
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+    ps.blend = Renderer::Blend::AdditiveAlpha;
     ps.depthTest = true;
     setPipelineState(ps);
 
@@ -1976,8 +1951,7 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     // Pre-set the PSF pipeline state so that an auto-flush from
     // addStar() (when a buffer fills) draws with the correct blending.
     Renderer::PipelineState ps;
-    ps.blending  = true;
-    ps.blendFunc = {GL_ONE, GL_ONE};
+    ps.blend = Renderer::Blend::Additive;
     ps.depthTest = true;
     setPipelineState(ps);
 
@@ -2203,8 +2177,7 @@ static void renderCloudsUnlit(const RenderInfo& ri,
     prog->textureOffset = cloudTexOffset;
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
     r->setPipelineState(ps);
 
@@ -2883,7 +2856,7 @@ float Renderer::renderObject(const Vector3f& pos,
                                       meshTime,
                                       planetMVP, this);
         }
-        glActiveTexture(GL_TEXTURE0);
+        gpu::TextureSlot::restoreDefault();
     }
 
     if (showRings)
@@ -2980,7 +2953,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
             ? (obj.orientation * pos).cwiseQuotient(scaleFactors).squaredNorm() < cloudScale * cloudScale
             : distance - radius < atmosphere->cloudHeight;
         if (insideCloudLayer)
-            glFrontFace(GL_CW);
+            gpu::setFrontFace(gpu::Winding::Clockwise);
 
         cloudTex->bind();
 
@@ -2989,10 +2962,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
         // of the planet. We'll help out by offsetting the cloud layer toward
         // the viewer.
         if (distance > radius * 1.1f)
-        {
-            glEnable(GL_POLYGON_OFFSET_FILL);
-            glPolygonOffset(-1.0f, -1.0f);
-        }
+            gpu::setDepthBias(-1.0f, -1.0f);
 
         if (lit)
         {
@@ -3015,8 +2985,8 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
             renderCloudsUnlit(ri, viewFrustum, cloudTex, cloudTexOffset, mvp, this, m_lodSphere.get());
         }
 
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        glFrontFace(GL_CCW);
+        gpu::disableDepthBias();
+        gpu::setFrontFace(gpu::Winding::CounterClockwise);
     }
 }
 
@@ -4177,9 +4147,7 @@ void Renderer::renderAsterisms(const Universe& universe, float dist, const Matri
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
+    ps.blend = Renderer::Blend::Alpha;
     setPipelineState(ps);
 
     m_asterismRenderer->render(Color(colors.Constellation, opacity), mvp);
@@ -4216,9 +4184,7 @@ void Renderer::renderBoundaries(const Universe& universe, float dist, const Matr
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
+    ps.blend = Renderer::Blend::Alpha;
     setPipelineState(ps);
 
     m_boundariesRenderer->render(Color(colors.Boundary, opacity), mvp);
@@ -5089,11 +5055,10 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     DistantStarFilter distantFilter;
     starRenderer.psf.minimumMeterIrradiance = minimumStarIrradiance;
     Renderer::PipelineState ps;
-    ps.blending = true;
 
     if (starStyle == StarStyle::PointSpreadFunction)
     {
-        ps.blendFunc = {GL_ONE, GL_ONE};
+        ps.blend = Renderer::Blend::Additive;
 
         // Precompute per-frame PSF constants once instead of recomputing
         // them per-star inside PointStarRenderer::process.
@@ -5134,7 +5099,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         else
             starRenderer.starVertexBuffer->startSprites();
 
-        ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+        ps.blend = Renderer::Blend::AdditiveAlpha;
     }
 
     setPipelineState(ps);
@@ -5171,12 +5136,11 @@ void Renderer::clearSceneIfNeeded()
         return;
 
     // The galaxy composite disables depth writes, which also masks glClear.
-    if (!m_pipelineState.depthMask)
-        glDepthMask(GL_TRUE);
+    const bool depthMask = m_pipelineState.depthMask();
+    m_pipelineState.setDepthMask(true);
     glClearColor(0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    if (!m_pipelineState.depthMask)
-        glDepthMask(GL_FALSE);
+    m_pipelineState.setDepthMask(depthMask);
     m_sceneClearPending = false;
 }
 
@@ -5521,10 +5485,8 @@ void
 Renderer::renderForegroundAnnotations(FontStyle fs)
 {
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
-    ps.smoothLines = true;
     setPipelineState(ps);
 
     renderAnnotations(foregroundAnnotations, fs);
@@ -5540,11 +5502,9 @@ Renderer::renderSortedAnnotations(std::span<const Annotation> annotations,
                                   FontStyle fs)
 {
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
     ps.depthTest = true;
-    ps.smoothLines = true;
     setPipelineState(ps);
 
     return renderAnnotations(annotations, nearDist, farDist, fs);
@@ -6133,47 +6093,26 @@ void Renderer::setViewport(std::span<const int, 4> viewport)
 
 void Renderer::setScissor(int x, int y, int w, int h)
 {
-    if (!m_pipelineState.scissor)
-    {
-        glEnable(GL_SCISSOR_TEST);
-        m_pipelineState.scissor = true;
-    }
-    glScissor(x, y, w, h);
+    m_pipelineState.setScissor(x, y, w, h);
 }
 
 void Renderer::removeScissor()
 {
-    if (m_pipelineState.scissor)
-    {
-        glDisable(GL_SCISSOR_TEST);
-        m_pipelineState.scissor = false;
-    }
+    m_pipelineState.removeScissor();
 }
 
 void Renderer::enableMSAA() noexcept
 {
-#ifndef GL_ES
-    if (!m_pipelineState.multisample)
-    {
-        glEnable(GL_MULTISAMPLE);
-        m_pipelineState.multisample = true;
-    }
-#endif
+    m_pipelineState.setMultisample(true);
 }
 void Renderer::disableMSAA() noexcept
 {
-#ifndef GL_ES
-    if (m_pipelineState.multisample)
-    {
-        glDisable(GL_MULTISAMPLE);
-        m_pipelineState.multisample = false;
-    }
-#endif
+    m_pipelineState.setMultisample(false);
 }
 
 bool Renderer::isMSAAEnabled() const noexcept
 {
-    return m_pipelineState.multisample;
+    return m_pipelineState.multisample();
 }
 
 constexpr GLenum toGLFormat(PixelFormat format)
@@ -7053,8 +6992,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         }
 
         Renderer::PipelineState ps;
-        ps.blending = true;
-        ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+        ps.blend = Renderer::Blend::AdditiveAlpha;
         ps.depthTest = true;
         setPipelineState(ps);
 
@@ -7080,8 +7018,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         if (starStyle == StarStyle::PointSpreadFunction)
         {
             Renderer::PipelineState psPsf;
-            psPsf.blending  = true;
-            psPsf.blendFunc = {GL_ONE, GL_ONE};
+            psPsf.blend = Renderer::Blend::Additive;
             psPsf.depthTest = true;
             setPipelineState(psPsf);
 
@@ -7107,47 +7044,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 void
 Renderer::setPipelineState(const Renderer::PipelineState &ps) noexcept
 {
-    if (ps.blending != m_pipelineState.blending)
-    {
-        if (ps.blending)
-            glEnable(GL_BLEND);
-        else
-            glDisable(GL_BLEND);
-        m_pipelineState.blending = ps.blending;
-    }
-    if (ps.blending && (ps.blendFunc.src != m_pipelineState.blendFunc.src ||
-                        ps.blendFunc.dst != m_pipelineState.blendFunc.dst ||
-                        transparentBackground != m_blendTransparentBackground))
-    {
-        // Only source-over draws add coverage. Emission and multiplicative
-        // atmospheric transmission must preserve destination alpha.
-        const bool accumulateAlpha = transparentBackground && ps.blendFunc.dst == GL_ONE_MINUS_SRC_ALPHA;
-        glBlendFuncSeparate(ps.blendFunc.src, ps.blendFunc.dst,
-                            accumulateAlpha ? GL_ONE : GL_ZERO,
-                            accumulateAlpha ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
-        m_pipelineState.blendFunc = ps.blendFunc;
-        m_blendTransparentBackground = transparentBackground;
-    }
-    if (ps.depthTest != m_pipelineState.depthTest)
-    {
-        if (ps.depthTest)
-            glEnable(GL_DEPTH_TEST);
-        else
-            glDisable(GL_DEPTH_TEST);
-        m_pipelineState.depthTest = ps.depthTest;
-    }
-    if (ps.depthMask != m_pipelineState.depthMask)
-    {
-        glDepthMask(ps.depthMask ? GL_TRUE : GL_FALSE);
-        m_pipelineState.depthMask = ps.depthMask;
-    }
-    if (ps.smoothLines != m_pipelineState.smoothLines)
-    {
-        // GL_LINE_SMOOTH was removed in GL 3.2 Core Profile and is unsupported
-        // on GLES. Shader-based line AA in LineRenderer handles antialiasing
-        // for thick lines; we just track the flag for downstream code.
-        m_pipelineState.smoothLines = ps.smoothLines;
-    }
+    m_pipelineState.apply(ps, transparentBackground);
 }
 
 void Renderer::buildProjectionMatrix(Eigen::Matrix4f &mat, float nearZ, float farZ, float zoom) const

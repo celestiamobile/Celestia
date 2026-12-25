@@ -290,7 +290,6 @@ PlanetographicGrid::render(render::ReferenceMarkRenderer* refMarkRenderer,
     Renderer::PipelineState ps;
     ps.depthMask = true;
     ps.depthTest = true;
-    ps.smoothLines = true;
     renderer.setPipelineState(ps);
 
     // Only show the coordinate labels if the body is sufficiently large on screen

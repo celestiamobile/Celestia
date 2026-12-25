@@ -1,0 +1,45 @@
+#pragma once
+
+namespace celestia::gpu
+{
+
+enum class Blend
+{
+    Disabled,
+    Alpha,
+    PremultipliedAlpha,
+    Additive,
+    AdditiveAlpha,
+    Multiply,
+    DualSource,
+};
+
+struct PipelineState
+{
+    Blend blend{ Blend::Disabled };
+    bool depthTest{ false };
+    bool depthMask{ false };
+};
+
+class PipelineStateCache
+{
+public:
+    void apply(const PipelineState&, bool transparentBackground) noexcept;
+    void setDepthMask(bool) noexcept;
+    bool depthMask() const noexcept { return m_state.depthMask; }
+
+    // These settings persist across draw-state changes.
+    void setScissor(int x, int y, int width, int height) noexcept;
+    void removeScissor() noexcept;
+    void setMultisample(bool) noexcept;
+    bool multisample() const noexcept { return m_multisample; }
+
+private:
+    PipelineState m_state;
+    bool m_blending{ false };
+    bool m_transparentBackground{ false };
+    bool m_scissor{ false };
+    bool m_multisample{ false };
+};
+
+} // namespace celestia::gpu

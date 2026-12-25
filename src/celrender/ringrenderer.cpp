@@ -22,6 +22,7 @@
 #include <celengine/body.h>
 #include <celengine/lightenv.h>
 #include <celengine/render.h>
+#include <celrender/rasterstate.h>
 #include <celengine/renderinfo.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texmanager.h>
@@ -234,8 +235,7 @@ RingRenderer::renderRings(const RingSystem& rings,
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
     ps.depthMask = inside;
     renderer.setPipelineState(ps);
@@ -287,19 +287,14 @@ void
 RingRenderer::stampSilhouette(CelestiaGLProgram& prog, unsigned int level, std::uint32_t nSections)
 {
     // Overlapping fragments set the same bit; neither color nor scene depth is touched.
-    glStencilMask(1);
-    constexpr GLint zero = 0;
-    glClearBufferiv(GL_STENCIL, 0, &zero);
-    glStencilFunc(GL_ALWAYS, 1, 1);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-    glDisable(GL_DEPTH_TEST);
-    GLboolean colorMask[4];
-    glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    gpu::beginStencilWrite(1);
+    gpu::setDepthTest(false);
+    const auto colorMask = gpu::colorMask();
+    gpu::setColorMask({});
     prog.ringPass = 0.f;
     renderLOD(level, nSections);
-    glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
-    glEnable(GL_DEPTH_TEST);
+    gpu::setColorMask(colorMask);
+    gpu::setDepthTest(true);
 }
 
 void
@@ -320,13 +315,8 @@ RingRenderer::renderScreenRing(CelestiaGLProgram& prog, unsigned int level, std:
            0, 2.0 / vp[3], -1.0 - 2.0 * vp[1] / vp[3],
            0, 0, 1;
     prog.ringFromPixel = (fromNdc * ndc).cast<float>().eval();
-    glEnable(GL_STENCIL_TEST);
-    bool reusable = !glIsEnabled(GL_SCISSOR_TEST);
-#ifndef GL_ES
-    GLint polygonMode[2];
-    glGetIntegerv(GL_POLYGON_MODE, polygonMode);
-    reusable = reusable && polygonMode[0] == GL_FILL;
-#endif
+    const auto mode = gpu::polygonMode();
+    const bool reusable = !gpu::scissorEnabled() && mode == gpu::PolygonMode::Fill;
     Coverage stamp{*m.projection * *m.modelview, vp, inner, outer, level};
     // The stencil vertex shader replaces clip Z, so depth partitions can share the silhouette.
     stamp.mvp.row(2).setZero();
@@ -336,23 +326,16 @@ RingRenderer::renderScreenRing(CelestiaGLProgram& prog, unsigned int level, std:
         coverage = reusable ? std::optional{stamp} : std::nullopt;
     }
     // Rasterization, not a per-pixel discard, decides which samples belong to this interval.
-    glStencilFunc(GL_EQUAL, 1, 1);
-    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    gpu::testStencil(1);
     prog.ringPass = 1.f;
-#ifndef GL_ES
-    if (polygonMode[0] != GL_FILL)
-        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-#endif
-    glDisable(GL_CULL_FACE);
+    if (mode != gpu::PolygonMode::Fill)
+        gpu::setPolygonMode(gpu::PolygonMode::Fill);
+    gpu::setCulling(false);
     sliceObject.draw(count);
-    glEnable(GL_CULL_FACE);
-#ifndef GL_ES
-    if (polygonMode[0] != GL_FILL)
-        glPolygonMode(GL_FRONT_AND_BACK, polygonMode[0]);
-#endif
-    glDisable(GL_STENCIL_TEST);
-    glStencilMask(~GLuint{0});
-    glStencilFunc(GL_ALWAYS, 0, ~GLuint{0});
+    gpu::setCulling(true);
+    if (mode != gpu::PolygonMode::Fill)
+        gpu::setPolygonMode(mode);
+    gpu::disableStencil();
 }
 
 void
@@ -408,9 +391,9 @@ RingRenderer::renderLOD(unsigned int level, std::uint32_t nSections)
 {
     if (!vertexObjects[level].created())
         initializeLOD(level, nSections);
-    glDisable(GL_CULL_FACE);
+    gpu::setCulling(false);
     vertexObjects[level].draw();
-    glEnable(GL_CULL_FACE);
+    gpu::setCulling(true);
 }
 
 } // end namespace celestia::render

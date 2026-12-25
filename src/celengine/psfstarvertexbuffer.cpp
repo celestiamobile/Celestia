@@ -14,6 +14,7 @@
 #include <numbers>
 #include <span>
 
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celrender/psfpointlargerenderer.h>
 #include <celastro/astro.h>
@@ -118,14 +119,10 @@ PsfStarVertexBuffer::render()
 
     m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gpu::Buffer::Usage::Stream);
 
-#ifndef GL_ES
     // makeCurrent() may flush another buffer, so enable only after it returns.
-    glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
+    gpu::setProgramPointSize(true);
     m_vo->draw(m_nStars);
-#ifndef GL_ES
-    glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
+    gpu::setProgramPointSize(false);
     m_nStars = 0;
 }
 

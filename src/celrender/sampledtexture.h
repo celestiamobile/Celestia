@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 
+#include <celrender/texturebinding.h>
 #include <celutil/classops.h>
 
 class Color;
@@ -46,10 +47,10 @@ public:
     static std::unique_ptr<SampledTexture> create(Type, const Sampler&);
     static int maxSize();
     static bool needsRGBAExpansion(engine::PixelFormat, bool generateMipmaps);
-    static void unbind(Type);
+    static void unbind(Type, TextureSlot = {});
 
     virtual ~SampledTexture() = default;
-    virtual void bind() const = 0;
+    virtual void bind(TextureSlot = {}) const = 0;
     virtual void setBorderColor(Color) = 0;
     virtual void upload(const engine::Image&, Mipmaps, int face = 0) = 0;
     virtual void generateMipmaps() = 0;

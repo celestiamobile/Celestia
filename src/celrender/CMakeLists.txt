@@ -30,6 +30,8 @@ set(CELRENDER_SOURCES
   nebularenderer.h
   openclusterrenderer.cpp
   openclusterrenderer.h
+  pipelinestate.h
+  rasterstate.h
   referencemarkrenderer.cpp
   referencemarkrenderer.h
   rendertarget.h
@@ -37,6 +39,8 @@ set(CELRENDER_SOURCES
   ringrenderer.h
   ringslice.h
   sampledtexture.h
+  shaderprogram.h
+  texturebinding.h
   skygridrenderer.cpp
   skygridrenderer.h
   vertexobject.h
@@ -44,8 +48,11 @@ set(CELRENDER_SOURCES
   gl/binder.h
   gl/buffer.cpp
   gl/buffer.h
+  gl/pipelinestate.inc
+  gl/rasterstate.inc
   gl/rendertarget.h
   gl/sampledtexture.h
+  gl/texturebinding.h
   gl/vertexobject.cpp
   gl/vertexobject.h
 )

@@ -176,8 +176,6 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
                                                      m_renderer.getLogicalPixelAngularWidth());
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.smoothLines = true;
 
     auto samplesParam = prog->floatParam("calibratedSamples");
     auto sizeParam = prog->floatParam("size");
@@ -196,9 +194,9 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
             continue;
 
         if (calibratedSamples > 0.f)
-            ps.blendFunc = { GL_ONE, GL_ONE };
+            ps.blend = Renderer::Blend::Additive;
         else
-            ps.blendFunc = { GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA };
+            ps.blend = Renderer::Blend::Alpha;
         m_renderer.setPipelineState(ps);
         prog->setMVPMatrices(pr, m_renderer.getModelViewMatrix());
 
@@ -210,7 +208,7 @@ GalaxyRenderer::render(engine::ResourceSystem& system)
         m_renderData[obj.galaxy->getFormId()].vo.drawInstances(nPoints);
     }
 
-    glActiveTexture(GL_TEXTURE0);
+    gpu::TextureSlot::restoreDefault();
     m_objects.clear();
 }
 
@@ -293,7 +291,6 @@ GalaxyRenderer::getRenderInfo(const GalaxyRenderer::Object &obj, float &brightne
 void
 GalaxyRenderer::bindTextures()
 {
-    glActiveTexture(GL_TEXTURE0);
     if (m_galaxyTex == nullptr)
     {
         m_galaxyTex = ImageTexture::createProcedural(kGalaxyTextureSize,
@@ -302,11 +299,6 @@ GalaxyRenderer::bindTextures()
                                                      &galaxyTextureEval);
     }
 
-    assert(m_galaxyTex != nullptr);
-    m_galaxyTex->bind();
-
-    // Texture creation binds on the active unit; preserve the galaxy mask on unit 0.
-    glActiveTexture(GL_TEXTURE1);
     if (m_colorTex == nullptr)
     {
         // Color values are authored in sRGB; mark the texture accordingly so
@@ -317,8 +309,9 @@ GalaxyRenderer::bindTextures()
                                                     Texture::NoMipMaps);
     }
 
-    assert(m_colorTex != nullptr);
-    m_colorTex->bind();
+    assert(m_galaxyTex != nullptr && m_colorTex != nullptr);
+    m_galaxyTex->bind(0);
+    m_colorTex->bind(1);
 }
 
 void

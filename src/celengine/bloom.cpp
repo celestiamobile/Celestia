@@ -111,7 +111,6 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
 
     renderer.removeScissor();
     renderer.setPipelineState({});
-    glActiveTexture(GL_TEXTURE0);
     const Eigen::Vector2f sceneSize(
         static_cast<float>(scene.width()),
         static_cast<float>(scene.height()));
@@ -134,14 +133,13 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         }
         target.discard(FramebufferObject::Attachment::Color);
         glViewport(0, 0, target.width(), target.height());
-        source->bindColor();
+        source->bindColor(0);
         m_quad.draw();
         source = &target;
     }
 
     Renderer::PipelineState ps;
-    ps.blending  = true;
-    ps.blendFunc = { GL_ONE, GL_ONE_MINUS_SRC_ALPHA };
+    ps.blend = Renderer::Blend::PremultipliedAlpha;
     renderer.setPipelineState(ps);
     CelestiaGLProgram *activeUp = nullptr;
     for (std::size_t i = m_levels.size() - 1; i > 0; --i)
@@ -161,10 +159,10 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             return false;
         }
         glViewport(0, 0, target.width(), target.height());
-        m_levels[i]->bindColor();
+        m_levels[i]->bindColor(0);
         program->floatParam("zeroBorder") = i + 1 == m_levels.size() ? 1.0f : 0.0f;
         m_quad.draw();
     }
-    glBindTexture(GL_TEXTURE_2D, 0);
+    gpu::TextureSlot(0).clear2D();
     return true;
 }

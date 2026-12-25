@@ -17,6 +17,8 @@
 #include <celengine/resourcesystem.h>
 #include <celengine/shadermanager.h>
 #include <celrender/buffer.h>
+#include <celrender/rasterstate.h>
+#include <celrender/gl/texturebinding.h>
 #include <celutil/logger.h>
 #include <chrono>
 #include <cmath>
@@ -292,11 +294,12 @@ struct GalaxyVolumeRenderer::Volume
     {
         auto& light = data->light;
         GLenum target = light.isSeparableDisk() ? GL_TEXTURE_2D : GL_TEXTURE_3D;
-        glActiveTexture(light.isSeparableDisk() ? GL_TEXTURE1 : GL_TEXTURE0);
-        if (texture == 0)
-        {
+        const bool create = texture == 0;
+        if (create)
             glGenTextures(1, &texture);
-            glBindTexture(target, texture);
+        gl::bindTexture(light.isSeparableDisk() ? 1 : 0, target, texture);
+        if (create)
+        {
             bool useMipmaps = gl::colorBufferHalfFloat;
             glTexParameteri(target, GL_TEXTURE_MIN_FILTER, useMipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
             glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -332,9 +335,8 @@ struct GalaxyVolumeRenderer::Volume
                 glGenerateMipmap(target);
             light.releaseRaster();
         }
-        else
-            glBindTexture(target, texture);
-        glActiveTexture(GL_TEXTURE0);
+        if (light.isSeparableDisk())
+            gpu::TextureSlot::restoreDefault();
     }
 
     std::future<std::unique_ptr<VolumeData>> pending;
@@ -355,7 +357,7 @@ namespace
 {
 
 GLuint
-createTileableDustNoiseTexture()
+createTileableDustNoiseTexture(gpu::TextureSlot slot)
 {
     constexpr int N = 32;
     auto hash3 = [](int x, int y, int z, int period) {
@@ -417,7 +419,7 @@ createTileableDustNoiseTexture()
 
     GLuint tex = 0;
     glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_3D, tex);
+    gl::bindTexture(slot, GL_TEXTURE_3D, tex);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
@@ -792,36 +794,30 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     }
 
     Renderer::PipelineState state;
-    state.blending  = true;
-    state.blendFunc = { GL_ONE, GL_ONE };
+    state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
-    glActiveTexture(GL_TEXTURE2);
     if (noiseTexture == 0)
-        noiseTexture = createTileableDustNoiseTexture();
+        noiseTexture = createTileableDustNoiseTexture(2);
     else
-        glBindTexture(GL_TEXTURE_3D, noiseTexture);
-    glActiveTexture(GL_TEXTURE0);
+        gl::bindTexture(2, GL_TEXTURE_3D, noiseTexture);
     if (dummy2DTexture == 0)
     {
-        glActiveTexture(GL_TEXTURE1);
         glGenTextures(1, &dummy2DTexture);
-        glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
+        gl::bindTexture(1, GL_TEXTURE_2D, dummy2DTexture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         constexpr std::array<std::uint8_t, 4> zero{ 0, 0, 0, 0 };
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero.data());
-        glActiveTexture(GL_TEXTURE0);
     }
     if (!model.isAnalytic())
         volume->bind();
     if (model.isSeparableDisk() || model.isAnalytic())
-        glBindTexture(GL_TEXTURE_3D, noiseTexture);
+        gl::bindTexture(0, GL_TEXTURE_3D, noiseTexture);
     if (!model.isSeparableDisk())
     {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
+        gl::bindTexture(1, GL_TEXTURE_2D, dummy2DTexture);
+        gpu::TextureSlot::restoreDefault();
     }
-    glActiveTexture(GL_TEXTURE0);
     // Transfer the same fraction in both passes. A typical disk association
     // has sigma ~0.002 radii. Leave unresolved knots in the disk mipmaps.
     float clusterWeight
@@ -1132,17 +1128,18 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             lastView.galaxy = nullptr;
             refine = false;
             reuseZoom = false;
-            glActiveTexture(GL_TEXTURE1);
+            gl::selectTextureSlot(1);
             buffer = FramebufferObject::create(width, height, FramebufferObject::Attachment::Color, 1, true);
             // Restore the galaxy surface before ray marching.
             if (model.isSeparableDisk())
+            {
                 volume->bind();
+            }
             else
             {
-                glActiveTexture(GL_TEXTURE1);
-                glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
+                gl::bindTexture(1, GL_TEXTURE_2D, dummy2DTexture);
+                gpu::TextureSlot::restoreDefault();
             }
-            glActiveTexture(GL_TEXTURE0);
             return buffer->isValid();
         };
         if (!reserve(target->field, staged ? 2 : divisor)
@@ -1209,9 +1206,9 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         }
         if (!reuse)
         {
-            GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+            const bool scissorEnabled = gpu::scissorEnabled();
             if (scissorEnabled)
-                glDisable(GL_SCISSOR_TEST);
+                gpu::setScissorEnabled(false);
             (drawPreview ? target->preview : target->field)->binding().bindForDrawing();
             int row = refine ? target->completedRows : 0;
             if (refineAtAnchor)
@@ -1232,7 +1229,6 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             int rows = refine ? std::min(fieldH - row, rowsPerFrame(fieldW)) : fieldH;
             glViewport(0, row, fieldW, rows);
             Renderer::PipelineState halfState;
-            halfState.blending = false;
             renderer.setPipelineState(halfState);
             constexpr std::array<float, 4> clearZero{};
             if (!staged)
@@ -1288,7 +1284,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
 
             scene.bindForDrawing();
             if (scissorEnabled)
-                glEnable(GL_SCISSOR_TEST);
+                gpu::setScissorEnabled(true);
             glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             renderer.setPipelineState(state);
         }
@@ -1299,9 +1295,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         const auto& cached = target->showingPreview ? target->preview : target->field;
         float halfResWidth = static_cast<float>(cached->width());
         float halfResHeight = static_cast<float>(cached->height());
-        glActiveTexture(GL_TEXTURE1);
-        cached->bindColor();
-        glActiveTexture(GL_TEXTURE0);
+        cached->bindColor(1);
+        gpu::TextureSlot::restoreDefault();
         program->intParam("renderMode")         = 3;
         program->mat3Param("reprojection") = reprojection;
         program->vec2Param("halfResBorder") = Eigen::Vector2f(static_cast<float>(target->border) / halfResWidth,
@@ -1418,23 +1413,17 @@ void
 GalaxyVolumeRenderer::preparePoints(CelestiaGLProgram* program, float sigma)
 {
     Renderer::PipelineState state;
-    state.blending  = true;
-    state.blendFunc = { GL_ONE, GL_ONE };
+    state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
     program->use();
     if (noiseTexture != 0)
     {
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_3D, noiseTexture);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_3D, noiseTexture);
+        gl::bindTexture(0, GL_TEXTURE_3D, noiseTexture);
+        gl::bindTexture(2, GL_TEXTURE_3D, noiseTexture);
     }
     if (dummy2DTexture != 0)
-    {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, dummy2DTexture);
-    }
-    glActiveTexture(GL_TEXTURE0);
+        gl::bindTexture(1, GL_TEXTURE_2D, dummy2DTexture);
+    gpu::TextureSlot::restoreDefault();
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     program->vec4Param("viewport") = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);

@@ -124,8 +124,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     {
         prog->samplerParam("bloomTex") = 2;
         prog->floatParam("bloomStrength") = renderer->getBloomStrength();
-        glActiveTexture(GL_TEXTURE2);
-        m_bloomSource->bindColor();
+        m_bloomSource->bindColor(2);
     }
     bool preserveDepth = util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth);
     Renderer::PipelineState pipelineState;
@@ -134,29 +133,21 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     renderer->setPipelineState(pipelineState);
     prog->samplerParam("tex") = 0;
     prog->samplerParam("depthTex") = 1;
-    glActiveTexture(GL_TEXTURE1);
     if (multisampleDepth)
-        fbo->bindMultisampleDepth();
+        fbo->bindMultisampleDepth(1);
     else if (preserveDepth)
-        fbo->bindDepth();
+        fbo->bindDepth(1);
     else
-        glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    fbo->bindColor();
+        gpu::TextureSlot(1).clear2D();
+    fbo->bindColor(0);
     vo.draw();
-    glBindTexture(GL_TEXTURE_2D, 0);
+    gpu::TextureSlot(0).clear2D();
     if (multisampleDepth)
-    {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
-        glActiveTexture(GL_TEXTURE0);
-    }
+        gpu::TextureSlot(1).clearMultisample();
     if (bloom)
-    {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, 0);
-        glActiveTexture(GL_TEXTURE0);
-    }
+        gpu::TextureSlot(2).clear2D();
+    if (multisampleDepth || bloom)
+        gpu::TextureSlot::restoreDefault();
 
     return true;
 }
@@ -228,10 +219,10 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     prog->use();
     prog->samplerParam("tex") = 0;
     prog->floatParam("screenRatio") = (float)height / width;
-    fbo->bindColor();
+    fbo->bindColor(0);
     renderer->setPipelineState(ps);
     vo.draw();
-    glBindTexture(GL_TEXTURE_2D, 0);
+    gpu::TextureSlot(0).clear2D();
 
     return true;
 }

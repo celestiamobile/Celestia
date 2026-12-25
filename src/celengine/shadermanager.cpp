@@ -28,6 +28,7 @@
 #include <fmt/format.h>
 #include <fmt/ostream.h>
 
+#include <celrender/gl/texturebinding.h>
 #include <celutil/flag.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
@@ -41,6 +42,7 @@
 using celestia::util::GetLogger;
 using namespace std::string_view_literals;
 namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 namespace
@@ -201,54 +203,6 @@ needsTransmission(const ShaderProperties& props)
 }
 
 
-GLProgram
-CreateErrorProgram(GLShaderStatus& status)
-{
-    auto builder = GLProgramBuilder::create(status);
-    if (status != GLShaderStatus::OK)
-        return GLProgram{};
-
-    if (auto vs = GLVertexShader::create(fmt::format("{}{}{}\n",
-                                                     VersionHeader,
-                                                     CommonHeader,
-                                                     errorVertexShaderSource),
-                                         status);
-        status == GLShaderStatus::OK)
-    {
-        builder.attach(std::move(vs));
-    }
-    else
-    {
-        return GLProgram{};
-    }
-
-    if (auto fs = GLFragmentShader::create(fmt::format("{}{}{}\n",
-                                                       VersionHeader,
-                                                       CommonHeader,
-                                                       errorFragmentShaderSource),
-                                           status);
-        status == GLShaderStatus::OK)
-    {
-        builder.attach(std::move(fs));
-    }
-    else
-    {
-        return GLProgram{};
-    }
-
-
-    GLProgram program = builder.link(status);
-    if (status != GLShaderStatus::OK)
-    {
-        if (g_shaderLogFile != nullptr)
-            *g_shaderLogFile << "Failed to create error shader!\n";
-
-        return GLProgram{};
-    }
-
-    return program;
-}
-
 std::string_view
 surfaceShaderVersion(const ShaderProperties& props)
 {
@@ -393,36 +347,21 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
 std::shared_ptr<CelestiaGLProgram>
 compileProgram(std::string_view vsSrc, std::string_view fsSrc, const ShaderProperties* props = nullptr)
 {
-    GLShaderStatus status = GLShaderStatus::OK;
-    auto vs = GLVertexShader::create(vsSrc, status);
-    auto fs = GLFragmentShader::create(fsSrc, status);
-    GLProgram program;
-    if (vs.isValid() && fs.isValid())
-    {
-        auto builder = GLProgramBuilder::create(status);
-        if (status == GLShaderStatus::OK)
-        {
-            builder.attach(std::move(vs));
-            builder.attach(std::move(fs));
-            if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
-            {
-                builder.bindFragmentOutput(0, 0, "fragColor");
-                builder.bindFragmentOutput(0, 1, "atmosphereTransmission");
-            }
-            program = builder.link(status);
-        }
-    }
-    else
-    {
-        status = GLShaderStatus::CompileError;
-    }
+    static constexpr gpu::ShaderProgram::FragmentOutput atmosphereOutputs[] = {
+        { 0, 0, "fragColor" },
+        { 0, 1, "atmosphereTransmission" },
+    };
+    gpu::ShaderProgram::Sources sources{ vsSrc, fsSrc };
+    if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
+        sources.outputs = atmosphereOutputs;
+    auto program = gpu::ShaderProgram::create(sources);
 
 #if defined(_DEBUG) || defined(DEBUG)
     constexpr bool dumpAllShaders = true;
 #else
     constexpr bool dumpAllShaders = false;
 #endif
-    if (g_shaderLogFile != nullptr && (dumpAllShaders || status != GLShaderStatus::OK))
+    if (g_shaderLogFile != nullptr && (dumpAllShaders || !program))
     {
         *g_shaderLogFile << "Vertex shader source:\n";
         DumpShaderSource(*g_shaderLogFile, vsSrc);
@@ -431,7 +370,7 @@ compileProgram(std::string_view vsSrc, std::string_view fsSrc, const ShaderPrope
         *g_shaderLogFile << '\n';
     }
 
-    if (status != GLShaderStatus::OK)
+    if (!program)
         return nullptr;
 
     if (props != nullptr)
@@ -837,10 +776,10 @@ ShaderManager::getErrorProgram()
 {
     if (!m_errorProgram)
     {
-        GLShaderStatus status;
-        auto program = CreateErrorProgram(status);
-        if (status == GLShaderStatus::OK)
-            m_errorProgram = std::make_shared<CelestiaGLProgram>(std::move(program));
+        m_errorProgram = compileProgram(fmt::format("{}{}{}\n", VersionHeader, CommonHeader, errorVertexShaderSource),
+                                        fmt::format("{}{}{}\n", VersionHeader, CommonHeader, errorFragmentShaderSource));
+        if (!m_errorProgram && g_shaderLogFile != nullptr)
+            *g_shaderLogFile << "Failed to create error shader!\n";
     }
 
     return m_errorProgram;
@@ -887,7 +826,7 @@ void ShaderManager::setPhysicalLightScale(float scale)
     updateScale(m_staticShaders);
 }
 
-CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program,
+CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program,
                                      const ShaderProperties& _props) :
     program(std::move(_program)),
     props(_props)
@@ -912,7 +851,7 @@ CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program,
     }
 }
 
-CelestiaGLProgram::CelestiaGLProgram(GLProgram&& _program) :
+CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program) :
     program(std::move(_program))
 {
     initCommonParameters();
@@ -938,17 +877,15 @@ void CelestiaGLProgram::setPhysicalLightScale(float scale)
 
 void CelestiaGLProgram::use() const
 {
-    program.use();
+    program->use();
     if (cameraExposureDirty)
     {
-        if (cameraExposureLocation != -1)
-            glUniform1f(cameraExposureLocation, cameraExposure);
+        cameraExposureParam.set(cameraExposure);
         cameraExposureDirty = false;
     }
     if (physicalLightScaleDirty)
     {
-        if (physicalLightScaleLocation != -1)
-            glUniform1f(physicalLightScaleLocation, physicalLightScale);
+        physicalLightScaleParam.set(physicalLightScale);
         physicalLightScaleDirty = false;
     }
 }
@@ -956,55 +893,55 @@ void CelestiaGLProgram::use() const
 FloatShaderParameter
 CelestiaGLProgram::floatParam(const char *paramName)
 {
-    return FloatShaderParameter(program.getID(), paramName);
+    return program->parameter<float>(paramName);
 }
 
 IntegerShaderParameter
 CelestiaGLProgram::intParam(const char *paramName)
 {
-    return IntegerShaderParameter(program.getID(), paramName);
+    return program->parameter<int>(paramName);
 }
 
 IntegerShaderParameter
 CelestiaGLProgram::samplerParam(const char *paramName)
 {
-    return IntegerShaderParameter(program.getID(), paramName);
+    return program->parameter<int>(paramName);
 }
 
 Vec2ShaderParameter
 CelestiaGLProgram::vec2Param(const char *paramName)
 {
-    return Vec2ShaderParameter(program.getID(), paramName);
+    return program->parameter<Eigen::Vector2f>(paramName);
 }
 
 Vec3ShaderParameter
 CelestiaGLProgram::vec3Param(const char *paramName)
 {
-    return Vec3ShaderParameter(program.getID(), paramName);
+    return program->parameter<Eigen::Vector3f>(paramName);
 }
 
 Vec4ShaderParameter
 CelestiaGLProgram::vec4Param(const char *paramName)
 {
-    return Vec4ShaderParameter(program.getID(), paramName);
+    return program->parameter<Eigen::Vector4f>(paramName);
 }
 
 Mat3ShaderParameter
 CelestiaGLProgram::mat3Param(const char *paramName)
 {
-    return Mat3ShaderParameter(program.getID(), paramName);
+    return program->parameter<Eigen::Matrix3f>(paramName);
 }
 
 Mat4ShaderParameter
 CelestiaGLProgram::mat4Param(const char *paramName)
 {
-    return Mat4ShaderParameter(program.getID(), paramName);
+    return program->parameter<Eigen::Matrix4f>(paramName);
 }
 
 int
 CelestiaGLProgram::attribIndex(const char *paramName) const
 {
-    return glGetAttribLocation(program.getID(), paramName);
+    return program->attribIndex(paramName);
 }
 
 void
@@ -1018,8 +955,8 @@ CelestiaGLProgram::initCommonParameters()
         nodeTransform = mat4Param("nodeTransform");
         nodeNormalMatrix = mat3Param("nodeNormalMatrix");
     }
-    cameraExposureLocation = glGetUniformLocation(program.getID(), "cameraExposure");
-    physicalLightScaleLocation = glGetUniformLocation(program.getID(), "physicalLightScale");
+    cameraExposureParam = floatParam("cameraExposure");
+    physicalLightScaleParam = floatParam("physicalLightScale");
     lineWidthX = floatParam("lineWidthX");
     lineWidthY = floatParam("lineWidthY");
 }
@@ -1151,7 +1088,7 @@ CelestiaGLProgram::initParameters()
 void
 CelestiaGLProgram::initSamplers()
 {
-    program.use();
+    program->use();
     if (props.hasEclipseShadows())
         samplerParam("eclipseProfileTex") = static_cast<int>(celestia::engine::EclipseTextureUnit);
 
@@ -1177,7 +1114,7 @@ CelestiaGLProgram::initSamplers()
         }
         regionLoaded = vec3Param("regionLoaded");
         if (props.regionalSlopes)
-            regionalBaseLocation = glGetUniformLocation(program.getID(), "regionalBase[0]");
+            regionalBase = program->parameter<std::span<const int>>("regionalBase[0]");
         uncoveredColor = vec3Param("uncoveredColor");
         wideHeights = intParam("wideHeights");
         heightLevels = floatParam("heightLevels");
@@ -1187,74 +1124,38 @@ CelestiaGLProgram::initSamplers()
     }
 
     if (util::is_set(props.texUsage, TexUsage::DiffuseTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "diffTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("diffTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::NormalTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "normTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("normTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::SpecularTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "specTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("specTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::NightTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "nightTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("nightTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::EmissiveTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "emissiveTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("emissiveTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::OverlayTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "overlayTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("overlayTex") = nSamplers++;
     if (util::is_set(props.texUsage, TexUsage::GroundAlbedoTexture))
         samplerParam("groundAlbedoTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::CloudShadowTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "cloudShadowTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("cloudShadowTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::RingShadowTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "ringTex"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("ringTex") = nSamplers++;
 
     if (util::is_set(props.texUsage, TexUsage::ShadowMapTexture))
-    {
-        if (GLint slot = glGetUniformLocation(program.getID(), "shadowMapTex0"); slot != -1)
-            glUniform1i(slot, nSamplers);
-        nSamplers++;
-    }
+        samplerParam("shadowMapTex0") = nSamplers++;
     if (props.multipleScattering)
     {
         // Terrain reserves units 8 and 9 for its base and detail height maps.
         scatterUnit = util::is_set(props.texUsage, TexUsage::Terrain) ? 10u : nSamplers;
-        glUniform1i(glGetUniformLocation(program.getID(), "multipleScatteringTex"), scatterUnit);
+        samplerParam("multipleScatteringTex") = scatterUnit;
     }
 }
 
@@ -1462,9 +1363,8 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
     mieExtinction = tMieExtinction;
     if (props.multipleScattering)
     {
-        glActiveTexture(GL_TEXTURE0 + scatterUnit);
-        glBindTexture(GL_TEXTURE_2D, scatteringTexture);
-        glActiveTexture(GL_TEXTURE0);
+        gl::bindTexture(scatterUnit, GL_TEXTURE_2D, scatteringTexture);
+        gpu::TextureSlot::restoreDefault();
     }
     mieScaleHeight = objRadius / sourceMieScaleHeight;
 

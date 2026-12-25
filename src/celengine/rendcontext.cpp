@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cstddef>
 
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/flag.h>
@@ -195,8 +196,8 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
     Renderer::PipelineState ps;
     ps.depthTest = true;
     ps.depthMask = !m.pbr->blend;
-    ps.blending = m.pbr->blend;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    if (m.pbr->blend)
+        ps.blend = Renderer::Blend::Alpha;
     renderer->setPipelineState(ps);
     blendMode = m.pbr->blend ? cmod::BlendMode::NormalBlend : cmod::BlendMode::InvalidBlend;
 }
@@ -223,33 +224,25 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         return;
     }
 
-#ifndef GL_ES
-    bool drawPoints = false;
-#endif
-    if (group.prim == cmod::PrimitiveGroupType::SpriteList || group.prim == cmod::PrimitiveGroupType::PointList)
+    const bool drawPoints = group.prim == cmod::PrimitiveGroupType::SpriteList ||
+                            group.prim == cmod::PrimitiveGroupType::PointList;
+    if (drawPoints)
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
             glVertexAttrib1f(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
-#ifndef GL_ES
-        drawPoints = true;
-        glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
-        glActiveTexture(GL_TEXTURE0);
+        gpu::setProgramPointSize(true);
+        gpu::TextureSlot::restoreDefault();
     }
 
-    bool twoSided = material && material->pbr && material->pbr->doubleSided && glIsEnabled(GL_CULL_FACE);
+    bool twoSided = material && material->pbr && material->pbr->doubleSided && gpu::cullingEnabled();
     if (twoSided)
-        glDisable(GL_CULL_FACE);
+        gpu::setCulling(false);
     vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
     if (twoSided)
-        glEnable(GL_CULL_FACE);
+        gpu::setCulling(true);
 
-#ifndef GL_ES
     if (drawPoints)
-    {
-        glDisable(GL_PROGRAM_POINT_SIZE);
-    }
-#endif
+        gpu::setProgramPointSize(false);
 }
 
 void
@@ -291,8 +284,7 @@ Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog,
     RenderContext(r), program(prog), lightMatrix(light)
 {
     // The preceding color pass may have left the current depth attachment on unit zero.
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    gpu::TextureSlot(0).clear2D();
     program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
 }
 
@@ -316,8 +308,7 @@ Shadow_RenderContext::makeCurrent(const cmod::Material& m)
             mask.y() = m.opacity;
             if (texture)
             {
-                glActiveTexture(GL_TEXTURE0);
-                texture->bind();
+                texture->bind(0);
                 mask.z() = 1.0f;
             }
         }
@@ -336,10 +327,10 @@ Shadow_RenderContext::drawGroup(gpu::VertexObject& vao, const cmod::PrimitiveGro
     // Single-sided glTF sheets may have no back faces to cast a shadow.
     bool frontCaster = pbr && !pbr->doubleSided;
     if (frontCaster)
-        glCullFace(GL_BACK);
+        gpu::setCullFace(gpu::CullFace::Back);
     RenderContext::drawGroup(vao, group);
     if (frontCaster)
-        glCullFace(GL_FRONT);
+        gpu::setCullFace(gpu::CullFace::Front);
 }
 
 GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
@@ -507,8 +498,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         Texture* ringsTex = renderer->getTextureManager()->findShadow(lightingState.shadowingRingSystem->texture);
         if (ringsTex != nullptr)
         {
-            glActiveTexture(GL_TEXTURE0 + nTextures);
-            ringsTex->bind();
+            ringsTex->bind(nTextures);
             textures[nTextures++] = ringsTex;
 
 #ifdef GL_ES
@@ -529,7 +519,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 #ifdef GL_ES
             }
 #endif
-            glActiveTexture(GL_TEXTURE0);
+            gpu::TextureSlot::restoreDefault();
 
             shaderProps.texUsage |= TexUsage::RingShadowTexture;
             for (unsigned int lightIndex = 0; lightIndex < shaderProps.nLights; lightIndex++)
@@ -573,15 +563,11 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
 
     for (unsigned int i = 0; i < nTextures; i++)
-    {
-        glActiveTexture(GL_TEXTURE0 + i);
-        textures[i]->bind();
-    }
+        textures[i]->bind(i);
 
     if (hasShadowMap)
     {
-        glActiveTexture(GL_TEXTURE0 + nTextures);
-        shadowMap->bindDepth();
+        shadowMap->bindDepth(nTextures);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());
         shadowBias.diagonal() = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
@@ -690,18 +676,15 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         switch (blendMode)
         {
         case cmod::BlendMode::NormalBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::Alpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         case cmod::BlendMode::AdditiveBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+            ps.blend = Renderer::Blend::AdditiveAlpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         case cmod::BlendMode::PremultipliedAlphaBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::PremultipliedAlpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         default:
@@ -845,10 +828,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
 
     for (unsigned int i = 0; i < nTextures; i++)
-    {
-        glActiveTexture(GL_TEXTURE0 + i);
-        textures[i]->bind();
-    }
+        textures[i]->bind(i);
 
     prog->lights.diffuse[0] = convertMaterialColor(m.diffuse).toVector3();
     prog->emissiveScale = emissiveScale;
@@ -880,16 +860,13 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         switch (blendMode)
         {
         case cmod::BlendMode::NormalBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::Alpha;
             break;
         case cmod::BlendMode::AdditiveBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+            ps.blend = Renderer::Blend::AdditiveAlpha;
             break;
         case cmod::BlendMode::PremultipliedAlphaBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::PremultipliedAlpha;
             break;
         default:
             ps.depthMask = true;

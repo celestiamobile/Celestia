@@ -141,8 +141,7 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
     setPipelineState(ps);
 

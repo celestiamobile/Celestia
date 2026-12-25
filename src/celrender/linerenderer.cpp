@@ -17,6 +17,7 @@
 
 #include <celengine/glsupport.h>
 #include <celengine/render.h>
+#include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
 #include "gl/binder.h"
 
@@ -118,7 +119,7 @@ LineRenderer::setup_shader()
     }
     else
     {
-        glLineWidth(rasterized_width());
+        gpu::setLineWidth(rasterized_width());
     }
 }
 

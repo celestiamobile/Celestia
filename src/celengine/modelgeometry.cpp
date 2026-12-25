@@ -21,10 +21,10 @@
 #include <Eigen/Eigenvalues>
 
 #include <celrender/buffer.h>
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
-#include "glsupport.h"
 #include "gltfanimation.h"
 #include "gltfdraworder.h"
 #include "rendcontext.h"
@@ -263,7 +263,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                 continue;
             mirrored = m_winding[animation->meshNodes[meshIndex]] < 0;
             if (mirrored)
-                glFrontFace(GL_CW);
+                gpu::setFrontFace(gpu::Winding::Clockwise);
             if (lods)
                 unitsPerPixel /= transform.linear().operatorNorm();
         }
@@ -282,7 +282,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             rc.drawGroup(m_vaos[meshIndex], *group);
         }
         if (mirrored)
-            glFrontFace(GL_CCW);
+            gpu::setFrontFace(gpu::Winding::CounterClockwise);
     }
 }
 

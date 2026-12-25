@@ -23,6 +23,7 @@
 #include <celengine/observer.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
+#include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
 #include <celmath/vecgl.h>
@@ -301,8 +302,7 @@ CometRenderer::render(const Body &body,
     }
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+    ps.blend = Renderer::Blend::AdditiveAlpha;
     ps.depthTest = true;
     m_renderer.setPipelineState(ps);
 
@@ -314,9 +314,9 @@ CometRenderer::render(const Body &body,
     m_bo->setData(std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices)), gpu::Buffer::Usage::Stream);
     m_ibo->setData(std::as_bytes(std::span(m_indices.get(), count)), gpu::Buffer::Usage::Stream);
 
-    glDisable(GL_CULL_FACE);
+    gpu::setCulling(false);
     m_vo.draw(count);
-    glEnable(GL_CULL_FACE);
+    gpu::setCulling(true);
 }
 
 } // namespace celestia::render

@@ -8,6 +8,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include "glsupport.h"
@@ -56,16 +57,12 @@ void PointStarVertexBuffer::render()
 
     m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gpu::Buffer::Usage::Stream);
 
-#ifndef GL_ES
-    glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
+    gpu::setProgramPointSize(true);
     if (m_pointSizeFromVertex)
         m_vo1->draw(m_nStars);
     else
         m_vo2->draw(m_nStars);
-#ifndef GL_ES
-    glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
+    gpu::setProgramPointSize(false);
     m_nStars = 0;
 }
 

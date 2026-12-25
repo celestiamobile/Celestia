@@ -22,6 +22,7 @@
 #include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celmodel/material.h>
+#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/flag.h>
@@ -152,15 +153,15 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     shadowFbo->bind();
     // Disable scissor test while rendering to shadow FBO to prevent
     // multi-view scissor rectangles from clipping the shadow map.
-    GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
+    const bool scissorEnabled = gpu::scissorEnabled();
     if (scissorEnabled)
-        glDisable(GL_SCISSOR_TEST);
+        gpu::setScissorEnabled(false);
     glViewport(0, 0, shadowFbo->width(), shadowFbo->height());
 
     // Write only to the depth buffer
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    gpu::setColorMask({});
     // Render backfaces only in order to reduce self-shadowing artifacts
-    glCullFace(GL_FRONT);
+    gpu::setCullFace(gpu::CullFace::Front);
 
     Renderer::PipelineState ps;
     ps.depthMask = true;
@@ -172,8 +173,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     prog->use();
 
     // Enable poligon offset to decrease "shadow acne"
-    glEnable(GL_POLYGON_OFFSET_FILL);
-    glPolygonOffset(.001f, .001f);
+    gpu::setDepthBias(.001f, .001f);
 
     const float radius = geometry->poseRadius(tsec);
     Eigen::Matrix4f projMat = math::Ortho(-radius, radius, -radius, radius, -radius, radius);
@@ -183,12 +183,12 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     prog->setMVPMatrices(projMat, modelViewMat);
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
 
-    glDisable(GL_POLYGON_OFFSET_FILL);
+    gpu::disableDepthBias();
     // Re-enable the color buffer
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    glCullFace(GL_BACK);
+    gpu::setColorMask({ true, true, true, true });
+    gpu::setCullFace(gpu::CullFace::Back);
     if (scissorEnabled)
-        glEnable(GL_SCISSOR_TEST);
+        gpu::setScissorEnabled(true);
     previousTarget.bind();
 }
 
@@ -236,9 +236,9 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         ps.depthTest = true;
         renderer->setPipelineState(ps);
 
-        glDisable(GL_CULL_FACE);
+        gpu::setCulling(false);
         lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog);
-        glEnable(GL_CULL_FACE);
+        gpu::setCulling(true);
         return;
     }
 
@@ -383,9 +383,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
         ringsTex != nullptr)
     {
-        glActiveTexture(GL_TEXTURE0 + textures.size());
-        ringsTex->bind();
-        glActiveTexture(GL_TEXTURE0);
+        ringsTex->bind(static_cast<unsigned int>(textures.size()));
+        gpu::TextureSlot::restoreDefault();
         if (textures.size() == RegionMapUnits[2])
             shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
@@ -502,17 +501,17 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                                   tsec, renderer, &lightMatrix);
         renderer->setViewport(viewport);
 #ifdef DEPTH_BUFFER_DEBUG
-        glDisable(GL_DEPTH_TEST);
+        gpu::setDepthTest(false);
         glMatrixMode(GL_PROJECTION);
         glPushMatrix();
         glLoadMatrixf(Ortho2D(0.0f, (float)viewport[2], 0.0f, (float)viewport[3]).data());
         glMatrixMode(GL_MODELVIEW);
         glPushMatrix();
         glLoadIdentity();
-        glUseProgram(0);
+        celestia::gpu::ShaderProgram::unbind();
         glColor4f(1, 1, 1, 1);
 
-        glActiveTexture(GL_TEXTURE0);
+        gpu::TextureSlot::restoreDefault();
         glEnable(GL_TEXTURE_2D);
         shadowBuffer->bindDepth();
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
@@ -533,9 +532,9 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         glPopMatrix();
         glMatrixMode(GL_PROJECTION);
         glPopMatrix();
-        glBindTexture(GL_TEXTURE_2D, 0);
+        gpu::TextureSlot(0).clear2D();
         glDisable(GL_TEXTURE_2D);
-        glEnable(GL_DEPTH_TEST);
+        gpu::setDepthTest(true);
 #endif
         glDepthRange(range[0], range[1]);
     }
@@ -713,8 +712,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
         attributes |= LODSphereMesh::Tangents;
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
     renderer->setPipelineState(ps);
 

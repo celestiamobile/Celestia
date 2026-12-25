@@ -51,9 +51,9 @@ gpu::SampledTexture::needsRGBAExpansion(PixelFormat format, bool generateMipmaps
 }
 
 void
-gpu::SampledTexture::unbind(Type type)
+gpu::SampledTexture::unbind(Type type, TextureSlot slot)
 {
-    gl::SampledTexture::unbind(type);
+    gl::SampledTexture::unbind(type, slot);
 }
 
 namespace
@@ -345,9 +345,9 @@ ImageTexture::ImageTexture(const Image& img, gpu::Sampler sampler, MipMapMode mi
 }
 
 void
-ImageTexture::bind()
+ImageTexture::bind(gpu::TextureSlot slot)
 {
-    texture->bind();
+    texture->bind(slot);
 }
 
 TextureTile
@@ -444,9 +444,10 @@ TiledTexture::TiledTexture(const Image& img,
 }
 
 void
-TiledTexture::bind()
+TiledTexture::bind(gpu::TextureSlot slot)
 {
-    // nothing to do
+    // Only individual tiles have a texture, but subsequent sampler edits use this slot.
+    gl::selectTextureSlot(slot);
 }
 
 void
@@ -512,12 +513,12 @@ CubeMap::CubeMap(std::span<const Image, 6> faces) :
 }
 
 void
-CubeMap::bind()
+CubeMap::bind(gpu::TextureSlot slot)
 {
     if (texture)
-        texture->bind();
+        texture->bind(slot);
     else
-        SampledTexture::unbind(SampledTexture::Type::Cube);
+        SampledTexture::unbind(SampledTexture::Type::Cube, slot);
 }
 
 TextureTile CubeMap::getTile(int lod, int u, int v)

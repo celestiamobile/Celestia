@@ -23,6 +23,7 @@
 
 #include <fmt/format.h>
 
+#include <celrender/gl/texturebinding.h>
 #include <celutil/filetype.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
@@ -269,10 +270,10 @@ VirtualTexture::getTile(int lod, int u, int v)
 
 
 void
-VirtualTexture::bind()
+VirtualTexture::bind(celestia::gpu::TextureSlot slot)
 {
-    // Treating a virtual texture like an ordinary one will not work; this is a
-    // weakness in the class hierarchy.
+    // Only individual tiles have a texture, but subsequent sampler edits use this slot.
+    celestia::gl::selectTextureSlot(slot);
 }
 
 

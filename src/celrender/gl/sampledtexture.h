@@ -10,6 +10,7 @@
 
 #include <celengine/glsupport.h>
 #include <celimage/image.h>
+#include <celrender/gl/texturebinding.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/color.h>
 
@@ -38,11 +39,11 @@ public:
 
     ~SampledTexture() override { glDeleteTextures(1, &id); }
 
-    void bind() const override { glBindTexture(target, id); }
+    void bind(gpu::TextureSlot slot = {}) const override { bindTexture(slot, target, id); }
 
-    static void unbind(Type type)
+    static void unbind(Type type, gpu::TextureSlot slot)
     {
-        glBindTexture(textureTarget(type), 0);
+        bindTexture(slot, textureTarget(type), 0);
     }
 
     void setBorderColor(Color color) override
