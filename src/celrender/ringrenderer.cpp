@@ -272,8 +272,8 @@ RingRenderer::uploadSlice(const Eigen::Matrix3d& fromNdc, const Matrices& m, flo
 
     if (!sliceBuffer)
     {
-        sliceBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
-        sliceObject = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
+        sliceBuffer = renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
+        sliceObject = renderer.device().createVertexObject(gpu::VertexObject::Primitive::Triangles);
         sliceObject.addVertexBuffer(sliceBuffer, CelestiaGLProgram::VertexCoordAttributeIndex, 3,
                                     gpu::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
     }
@@ -363,9 +363,9 @@ RingRenderer::initializeLOD(unsigned int level, std::uint32_t nSections)
         ringCoord.push_back(vertex);
     }
 
-    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{ringCoord}));
+    auto bo = renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{ringCoord}));
     auto& vo = vertexObjects[level];
-    vo = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+    vo = renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
     vo.setCount(static_cast<int>((nSections + 1) * 2))
       .addVertexBuffer(bo,
                        CelestiaGLProgram::TextureCoord0AttributeIndex,

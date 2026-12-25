@@ -74,9 +74,6 @@ public:
         bool multisampleDepth{};
     };
 
-    // Complete sources supplied by compatibility clients already have their own headers.
-    static std::unique_ptr<ShaderProgram> create(const Sources&);
-    static std::unique_ptr<ShaderProgram> createFromBodies(const Sources&, Features);
     static void unbind();
     virtual ~ShaderProgram() = default;
     virtual void use() const = 0;

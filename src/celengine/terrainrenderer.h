@@ -10,7 +10,7 @@
 #include <string_view>
 #include <vector>
 
-#include <celrender/buffer.h>
+#include <celrender/device.h>
 #include <celrender/vertexobject.h>
 #include "terrainlod.h"
 
@@ -51,14 +51,14 @@ public:
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
-    void render(const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
+    void render(gpu::Device&, const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex = std::dynamic_extent);
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
 
 private:
-    void init();
+    void init(gpu::Device&);
     struct Instance { float u, v, step, stitch; };
     struct Tile { int level, x, y; bool regional; auto operator<=>(const Tile&) const = default; };
     struct Draw { Tile tile; Instance instance; };

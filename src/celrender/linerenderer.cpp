@@ -127,9 +127,9 @@ void
 LineRenderer::create_vbo_lines()
 {
     using Primitive = gpu::VertexObject::Primitive;
-    m_lnVO = gpu::VertexObject(m_primType == PrimType::Lines ? Primitive::Lines :
+    m_lnVO = m_renderer.device().createVertexObject(m_primType == PrimType::Lines ? Primitive::Lines :
                                m_primType == PrimType::LineLoop ? Primitive::LineLoop : Primitive::LineStrip);
-    m_lnBO = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{m_vertices}), m_storageType);
+    m_lnBO = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{m_vertices}), m_storageType);
 
     m_lnVO.addVertexBuffer(
         m_lnBO,
@@ -174,8 +174,8 @@ LineRenderer::setup_vbo_lines()
 void
 LineRenderer::create_vbo_triangles()
 {
-    m_trVO = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    m_trBO = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+    m_trVO = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    m_trBO = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
 
     int stride;
     std::array<std::size_t, 5> offset;

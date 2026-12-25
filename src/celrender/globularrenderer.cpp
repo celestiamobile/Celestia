@@ -211,7 +211,7 @@ sampleKingRadius(std::mt19937& rng, float ratio)
 }
 
 void
-initGlobularData(gpu::VertexObject& vo, const GlobularForm& form, float ratio,
+initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm& form, float ratio,
                  const gpu::Buffer::SharedPtr& corners = {})
 {
     const bool calibrated = corners != nullptr;
@@ -297,9 +297,9 @@ initGlobularData(gpu::VertexObject& vo, const GlobularForm& form, float ratio,
         globularVtx.push_back(vtx);
     }
 
-    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{globularVtx}));
+    auto bo = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{globularVtx}));
     using VO = gpu::VertexObject;
-    vo = VO(calibrated ? VO::Primitive::TriangleFan : VO::Primitive::Points);
+    vo = device.createVertexObject(calibrated ? VO::Primitive::TriangleFan : VO::Primitive::Points);
     if (calibrated)
         vo.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex, 2, VO::DataType::Float);
     auto add = calibrated ? &VO::addInstanceBuffer : &VO::addVertexBuffer;
@@ -472,10 +472,12 @@ CalculateSpriteCount(const GlobularForm* form, float detail, float starSize, flo
 class GlobularRenderer::FormManager
 {
 public:
-    FormManager()
+    explicit FormManager(gpu::Device& device) :
+        tidalQuad(device.createVertexObject(gpu::VertexObject::Primitive::TriangleFan)),
+        m_device(device)
     {
         constexpr std::array<float, 8> quad{ -1, -1, 1, -1, 1, 1, -1, 1 };
-        corners = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{quad}));
+        corners = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{quad}));
         tidalQuad.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex,
                                   2, gpu::VertexObject::DataType::Float);
         initializeForms();
@@ -486,11 +488,12 @@ public:
     Texture* getGlobularTex();
     Texture* getColorTex();
     gpu::Buffer::SharedPtr corners;
-    gpu::VertexObject tidalQuad{gpu::VertexObject::Primitive::TriangleFan};
+    gpu::VertexObject tidalQuad;
 
 private:
     void initializeForms();
 
+    gpu::Device& m_device;
     std::array<GlobularForm, Globular::GlobularBuckets> globularForms;
     std::array<std::unique_ptr<Texture>, Globular::GlobularBuckets> centerTex;
     std::unique_ptr<Texture> globularTex;
@@ -511,7 +514,7 @@ GlobularRenderer::FormManager::getCenterTex(int form)
     if (centerTex[form] == nullptr)
     {
         gpu::TextureSlot(1).select();
-        centerTex[form] = ImageTexture::createProcedural(cntrTexWidth, cntrTexHeight,
+        centerTex[form] = ImageTexture::createProcedural(m_device, cntrTexWidth, cntrTexHeight,
                                                          engine::PixelFormat::R8,
                                                          &centerCloudTexEval);
     }
@@ -526,7 +529,7 @@ GlobularRenderer::FormManager::getGlobularTex()
     if (globularTex == nullptr)
     {
         gpu::TextureSlot(2).select();
-        globularTex = ImageTexture::createProcedural(starTexWidth, starTexHeight,
+        globularTex = ImageTexture::createProcedural(m_device, starTexWidth, starTexHeight,
                                                      engine::PixelFormat::R8,
                                                      &globularTextureEval);
     }
@@ -541,7 +544,7 @@ GlobularRenderer::FormManager::getColorTex()
     {
         // Color values are authored in sRGB; mark the texture accordingly so
         // GL linearizes them when the shader samples the colour lookup table.
-        colorTex = ImageTexture::createProcedural(256, 1, engine::PixelFormat::sRGBA,
+        colorTex = ImageTexture::createProcedural(m_device, 256, 1, engine::PixelFormat::sRGBA,
                                                   &colorTextureEval,
                                                   Texture::EdgeClamp,
                                                   Texture::NoMipMaps);
@@ -615,7 +618,7 @@ GlobularRenderer::render()
         return;
 
     if (m_formManager == nullptr)
-        m_formManager = std::make_unique<FormManager>();
+        m_formManager = std::make_unique<FormManager>(m_renderer.device());
 
     m_formManager->getColorTex()->bind(0);
 
@@ -768,7 +771,7 @@ GlobularRenderer::renderForm(const Object &obj) const
             // by the catalog ratio rather than the legacy concentration bin.
             auto [it, inserted] = form->calibratedVOs.try_emplace(kingRatio);
             if (inserted)
-                initGlobularData(it->second, *form, kingRatio, m_formManager->corners);
+                initGlobularData(m_renderer.device(), it->second, *form, kingRatio, m_formManager->corners);
             // Leave the omitted stars' RGB light in the diffuse profile.
             const auto& total = form->cumulativeLight.back();
             Eigen::Vector3f scale = diffuseLight.cwiseQuotient(total);
@@ -813,7 +816,7 @@ GlobularRenderer::renderForm(const Object &obj) const
     RRatio = std::pow(10.0f, cbin);
     XI = 1.0f / std::sqrt(1.0f + RRatio * RRatio);
     if (!form->legacyVO)
-        initGlobularData(form->legacyVO.emplace(), *form, RRatio);
+        initGlobularData(m_renderer.device(), form->legacyVO.emplace(), *form, RRatio);
     auto& vo = *form->legacyVO;
 
     if (visibleProfile && pixelWeight > 0.f)

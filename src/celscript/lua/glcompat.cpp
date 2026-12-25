@@ -17,9 +17,11 @@
 #include <Eigen/Core>
 #include <fmt/format.h>
 #include <celengine/glsupport.h>
+#include <celrender/device.h>
 #include <celengine/shadermanager.h>    // CelestiaGLProgram::*Index
 #include <celmath/vecgl.h>              // math::translate
 #include <celrender/rasterstate.h>
+#include <celestia/celestiacore.h>
 #include "glcompat.h"
 
 
@@ -178,41 +180,42 @@ struct Vertex
 
 std::array<Vertex, 16> vertices {};
 
-GLSLProgram* FindGLProgram(ShaderAttributes attr)
+} // namespace
+
+struct LuaDrawResources
 {
-    static std::array<GLSLProgram*, SHADER_COUNT> programs;
+    std::array<std::unique_ptr<GLSLProgram>, SHADER_COUNT> programs;
+    gpu::Buffer::SharedPtr buffer;
+    std::array<gpu::VertexObject, 4> layouts;
+};
+
+namespace
+{
+GLSLProgram* FindGLProgram(gpu::Device& device, LuaDrawResources& resources, ShaderAttributes attr)
+{
+    auto& programs = resources.programs;
     if (programs[attr] == nullptr)
     {
         int color = attr == SHADER_COLOR ? 1 : 0;
         int texture = attr == SHADER_TEXCOORD ? 1 : 0;
         std::string vertex = fmt::format(kVertexShader, color, texture);
         std::string fragment = fmt::format(kFragmentShader, color, texture);
-        if (auto glprog = gpu::ShaderProgram::createFromBodies({ vertex, fragment }, {}))
-            programs[attr] = std::make_unique<GLSLProgram>(std::move(glprog)).release();
+        if (auto glprog = device.createShaderProgram({ vertex, fragment }))
+            programs[attr] = std::make_unique<GLSLProgram>(std::move(glprog));
     }
-    return programs[attr];
+    return programs[attr].get();
 }
 
-
-GLuint gVao = 0;        // NOSONAR(cpp:S5421) lazily-created GL object handle
-GLuint gVbo = 0;        // NOSONAR(cpp:S5421)
-
-void EnsureBuffers()
+void Draw(gpu::Device& device, LuaDrawResources& resources)
 {
-    if (gVao == 0)
-    {
-        glGenVertexArrays(1, &gVao);
-        glGenBuffers(1, &gVbo);
-        glBindVertexArray(gVao);
-        glBindBuffer(GL_ARRAY_BUFFER, gVbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), nullptr, GL_DYNAMIC_DRAW);
-    }
-}
-
-void Draw()
-{
-    if (gPrimitive == kNoPrimitive || gVertexCounter == 0)
-        return; // Do nothing
+    using Primitive = gpu::VertexObject::Primitive;
+    using DataType = gpu::VertexObject::DataType;
+    // Indexed by GL_POINTS through GL_TRIANGLE_FAN.
+    constexpr std::array primitives{ Primitive::Points, Primitive::Lines, Primitive::LineLoop,
+                                     Primitive::LineStrip, Primitive::Triangles,
+                                     Primitive::TriangleStrip, Primitive::TriangleFan };
+    if (gPrimitive >= primitives.size())
+        return;
 
     bool hasTexCoords       = gTexCoordCounter == gVertexCounter;
     bool hasColors          = gColorCounter == gVertexCounter;
@@ -234,47 +237,25 @@ void Draw()
     GLint prevProgram = 0;
     glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
 
-    EnsureBuffers();
-    glBindVertexArray(gVao);
-    glBindBuffer(GL_ARRAY_BUFFER, gVbo);
-    glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(Vertex) * gVertexCounter, vertices.data());
-
-    glEnableVertexAttribArray(CelestiaGLProgram::VertexCoordAttributeIndex);
-    glVertexAttribPointer(
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-        reinterpret_cast<const void*>(offsetof(Vertex, x))
-    );
-
-    if (hasTexCoords)
+    auto& buffer = resources.buffer;
+    if (!buffer)
+        buffer = device.createBuffer(gpu::Buffer::Type::Vertex, sizeof(vertices), gpu::Buffer::Usage::Dynamic);
+    buffer->setSubData(0, std::as_bytes(std::span(vertices).first(gVertexCounter)));
+    auto& layout = resources.layouts[(hasColors ? 1 : 0) | (hasTexCoords ? 2 : 0)];
+    if (!layout.created())
     {
-        glEnableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
-        glVertexAttribPointer(
-            CelestiaGLProgram::TextureCoord0AttributeIndex,
-            2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-            reinterpret_cast<const void*>(offsetof(Vertex, u))
-        );
-    }
-    else
-    {
-        glDisableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
+        layout = device.createVertexObject(primitives[gPrimitive]);
+        layout.addVertexBuffer(buffer, CelestiaGLProgram::VertexCoordAttributeIndex, 2,
+                               DataType::Float, false, sizeof(Vertex), offsetof(Vertex, x));
+        if (hasTexCoords)
+            layout.addVertexBuffer(buffer, CelestiaGLProgram::TextureCoord0AttributeIndex, 2,
+                                   DataType::Float, false, sizeof(Vertex), offsetof(Vertex, u));
+        if (hasColors)
+            layout.addVertexBuffer(buffer, CelestiaGLProgram::ColorAttributeIndex, 4,
+                                   DataType::Float, false, sizeof(Vertex), offsetof(Vertex, r));
     }
 
-    if (hasColors)
-    {
-        glEnableVertexAttribArray(CelestiaGLProgram::ColorAttributeIndex);
-        glVertexAttribPointer(
-            CelestiaGLProgram::ColorAttributeIndex,
-            4, GL_FLOAT, GL_FALSE, sizeof(Vertex),
-            reinterpret_cast<const void*>(offsetof(Vertex, r))
-        );
-    }
-    else
-    {
-        glDisableVertexAttribArray(CelestiaGLProgram::ColorAttributeIndex);
-    }
-
-    if (auto *prog = FindGLProgram(type); prog != nullptr)
+    if (auto *prog = FindGLProgram(device, resources, type); prog != nullptr)
     {
         prog->use();
         prog->setMVPMatrix(g_projectionStack[g_projectionPosition] * g_modelViewStack[g_modelViewPosition]);
@@ -298,7 +279,7 @@ void Draw()
         if (g_blendEnabled)
             glBlendFuncSeparate(g_blendSrc, g_blendDst, GL_ZERO, GL_ONE);
 
-        glDrawArrays(gPrimitive, 0, gVertexCounter);
+        layout.draw(primitives[gPrimitive], gVertexCounter);
 
         // Restore blend state exactly as the engine left it.
         if (g_blendEnabled && !prevBlend)
@@ -322,12 +303,6 @@ void Draw()
     glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, prevGenericColor.data());
     if (prevProgram >= 0)
         glUseProgram(static_cast<GLuint>(prevProgram));
-
-    // reset state
-    gVertexCounter = 0;
-    gTexCoordCounter = 0;
-    gColorCounter = 0;
-    gPrimitive = kNoPrimitive;
 }
 
 void PushVertex(float x, float y)
@@ -598,9 +573,18 @@ void fpcBegin(GLenum param) noexcept
         gPrimitive = (param == GL_POLYGON || param == GL_QUADS) ? GL_TRIANGLE_FAN : param;
 }
 
-void fpcEnd() noexcept
+void fpcEnd(CelestiaCore& core) noexcept
 {
-    Draw();
+    if (gPrimitive != kNoPrimitive && gVertexCounter != 0)
+    {
+        if (!core.m_luaDrawResources)
+            core.m_luaDrawResources = std::make_shared<LuaDrawResources>();
+        Draw(core.getRenderer()->device(), *core.m_luaDrawResources);
+    }
+    gVertexCounter = 0;
+    gTexCoordCounter = 0;
+    gColorCounter = 0;
+    gPrimitive = kNoPrimitive;
 }
 
 void fpcColor4f(float r, float g, float b, float a) noexcept

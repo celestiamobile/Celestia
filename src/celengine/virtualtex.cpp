@@ -421,7 +421,7 @@ VirtualTexture::drainReady(std::size_t byteBudget)
             continue;
         }
 
-        tile->tex = std::make_unique<ImageTexture>(*ready.image, EdgeClamp, DefaultMipMaps);
+        tile->tex = std::make_unique<ImageTexture>(m_system->device(), *ready.image, EdgeClamp, DefaultMipMaps);
         tile->state = TileState::Loaded;
         tile->lastUsedFrame = m_system->currentFrame();
         bytes += static_cast<std::size_t>(ready.image->getSize());

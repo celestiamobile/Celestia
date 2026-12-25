@@ -68,7 +68,7 @@ private:
 
     celestia::gpu::VertexObject vo;
 
-    void initialize();
+    void initialize(celestia::gpu::Device&);
 
     bool initialized{ false };
 };
@@ -88,7 +88,7 @@ private:
 
     std::unique_ptr<WarpMesh> mesh;
 
-    void initialize();
+    void initialize(celestia::gpu::Device&);
 
     bool initialized{ false };
 };

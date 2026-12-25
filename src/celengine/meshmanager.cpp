@@ -763,7 +763,7 @@ RenderGeometryManager::find(GeometryHandle handle)
         return nullptr;
 
     Entry entry;
-    entry.geometry = geometry->createRenderGeometry();
+    entry.geometry = geometry->createRenderGeometry(m_system->device());
     entry.lastUsedFrame = frame;
     auto [it, inserted] = m_geometry.try_emplace(handle, std::move(entry));
     return it->second.geometry.get();

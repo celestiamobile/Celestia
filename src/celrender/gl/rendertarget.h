@@ -17,6 +17,9 @@ public:
     RenderTarget(GLuint width, GLuint height, Attachment, int samples, bool useFloatColor);
     ~RenderTarget() override;
 
+    // Zero names the default framebuffer, not an empty binding.
+    static gpu::TargetBinding framebuffer(GLuint id) { return makeBinding(id); }
+
     Layout layout() const override;
     bool isValid() const override { return m_status == GL_FRAMEBUFFER_COMPLETE; }
     bool isMultisample() const override { return m_msaaFboId != 0; }

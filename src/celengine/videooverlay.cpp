@@ -46,12 +46,12 @@ namespace
 class VideoFrameTexture : public Texture
 {
 public:
-    VideoFrameTexture(int w, int h)
+    VideoFrameTexture(celestia::gpu::Device& device, int w, int h)
         : Texture(w, h, /*alpha=*/true)
     {
         celestia::gpu::Sampler sampler{EdgeClamp, EdgeClamp};
         sampler.mipFilter = celestia::gpu::Sampler::MipFilter::None;
-        m_texture = celestia::gpu::SampledTexture::create(celestia::gpu::SampledTexture::Type::Image2D, sampler);
+        m_texture = device.createSampledTexture(celestia::gpu::SampledTexture::Type::Image2D, sampler);
     }
 
     void upload(std::span<const std::uint8_t> pixels)
@@ -181,7 +181,7 @@ struct VideoOverlay::Impl
                       const uint8_t* pixels);
 
     // Render thread helpers.
-    void uploadFrame();
+    void uploadFrame(celestia::gpu::Device&);
 };
 
 // ---------------------------------------------------------------------------
@@ -453,10 +453,10 @@ void VideoOverlay::Impl::decoderLoop()
 // Render thread helpers
 // ---------------------------------------------------------------------------
 
-void VideoOverlay::Impl::uploadFrame()
+void VideoOverlay::Impl::uploadFrame(celestia::gpu::Device& device)
 {
     if (!texture)
-        texture = std::make_unique<VideoFrameTexture>(ff.videoWidth, ff.videoHeight);
+        texture = std::make_unique<VideoFrameTexture>(device, ff.videoWidth, ff.videoHeight);
     texture->upload(uploadBuffer);
 }
 
@@ -464,7 +464,7 @@ void VideoOverlay::Impl::uploadFrame()
 // VideoOverlay public API
 // ---------------------------------------------------------------------------
 
-VideoOverlay::VideoOverlay(const std::filesystem::path& path, Renderer* renderer)
+VideoOverlay::VideoOverlay(const std::filesystem::path& path, Renderer& renderer)
     : m_impl(std::make_unique<Impl>())
     , m_renderer(renderer)
 {
@@ -599,8 +599,8 @@ void VideoOverlay::drawRect(int vpWidth, int vpHeight) const
     r.tex = m_impl->texture.get();
     r.colors.fill(Color::White);
     r.hasColors = true;
-    m_renderer->drawRectangle(r, FisheyeOverrideMode::Disabled,
-                              m_renderer->getOrthoProjectionMatrix());
+    m_renderer.drawRectangle(r, FisheyeOverrideMode::Disabled,
+                             m_renderer.getOrthoProjectionMatrix());
 }
 
 int VideoOverlay::width() const { return m_impl->ff.videoWidth; }
@@ -619,7 +619,7 @@ Texture* VideoOverlay::updateFrame(double currentTime)
     if (pickFrame(currentTime, elapsed, ringEmpty))
     {
         m_impl->slotFree.notify_all();
-        m_impl->uploadFrame();
+        m_impl->uploadFrame(m_renderer.device());
     }
 
     if (!m_finished && !m_paused && endStatus < 0 && ringEmpty &&
@@ -637,7 +637,7 @@ Texture* VideoOverlay::updateFrame(double currentTime)
 
 void VideoOverlay::render(double currentTime, int vpWidth, int vpHeight)
 {
-    if (m_renderer != nullptr && updateFrame(currentTime) != nullptr)
+    if (updateFrame(currentTime) != nullptr)
         drawRect(vpWidth, vpHeight);
 }
 

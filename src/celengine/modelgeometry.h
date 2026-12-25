@@ -25,7 +25,7 @@ public:
     explicit ModelGeometry(std::unique_ptr<const cmod::Model>&& model);
     ~ModelGeometry();
 
-    std::unique_ptr<RenderGeometry> createRenderGeometry() const override;
+    std::unique_ptr<RenderGeometry> createRenderGeometry(celestia::gpu::Device&) const override;
 
     /*! Find the closest intersection between the ray and the
      *  model.  If the ray intersects the model, return true

@@ -139,18 +139,19 @@ constexpr unsigned int circleSubdivisions = 100U;
 ArrowRenderer::~ArrowRenderer() = default;
 
 ArrowRenderer::ArrowRenderer(const Renderer& renderer) :
+    m_vo(renderer.device().createVertexObject(gpu::VertexObject::Primitive::Triangles)),
     m_lineRenderer(renderer)
 {
     auto vertices = getArrowVertices();
     auto indices = getArrowIndices();
 
-    auto m_buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
+    auto m_buffer = renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
 
     m_vo.addVertexBuffer(m_buffer,
                          CelestiaGLProgram::VertexCoordAttributeIndex,
                          3,
                          gpu::VertexObject::DataType::Float);
-    auto indexBuffer = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
+    auto indexBuffer = renderer.device().createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
     m_vo.setCount(static_cast<int>(indices.size()));
     m_vo.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedShort);
 

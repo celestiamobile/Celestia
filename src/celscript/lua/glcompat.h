@@ -111,11 +111,6 @@
 #endif
 #define glBegin(i) fpcBegin(i)
 
-#ifdef glEnd
-#undef glEnd
-#endif
-#define glEnd fpcEnd
-
 #ifdef glColor4f
 #undef glColor4f
 #endif
@@ -159,7 +154,6 @@ void fpcGetFloatv(GLenum pname, GLfloat *params) noexcept;
 void fpcEnable(GLenum param) noexcept;
 void fpcDisable(GLenum param) noexcept;
 void fpcBegin(GLenum param) noexcept;
-void fpcEnd() noexcept;
 void fpcColor4f(float r, float g, float b, float a) noexcept;
 void fpcVertex2f(float x, float y) noexcept;
 void fpcTexCoord2f(float x, float y) noexcept;

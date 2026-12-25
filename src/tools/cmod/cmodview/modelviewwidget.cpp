@@ -31,6 +31,7 @@
 #include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celmodel/model.h>
+#include <celrender/gl/device.h>
 #include <celutil/texhandle.h>
 
 #include "modelio.h"
@@ -319,7 +320,8 @@ MaterialLibrary::loadTexture(const QString& fileName)
     if (image == nullptr)
         return nullptr;
 
-    return new ImageTexture(*image, Texture::EdgeClamp, Texture::DefaultMipMaps);
+    celestia::gl::Device device;
+    return new ImageTexture(device, *image, Texture::EdgeClamp, Texture::DefaultMipMaps);
 }
 
 ShaderKey
@@ -796,7 +798,7 @@ ModelViewWidget::setShadows(bool enable)
         {
             makeCurrent();
             for (int i = 0; i < 2; ++i)
-                m_shadowBuffers.push_back(FramebufferObject::create(ShadowBufferSize, ShadowBufferSize,
+                m_shadowBuffers.push_back(celestia::gl::Device{}.createRenderTarget(ShadowBufferSize, ShadowBufferSize,
                                                                    FramebufferObject::Attachment::Depth));
             if (!m_shadowBuffers[0]->isValid() || !m_shadowBuffers[1]->isValid())
             {
@@ -1376,7 +1378,7 @@ ModelViewWidget::createProgram(const ShaderKey& shaderKey)
     if (shaderKey.hasNormalMap())
         sources.attributes = tangent;
 
-    auto program = gpu::ShaderProgram::create(sources);
+    auto program = celestia::gl::Device{}.createRawShaderProgram(sources);
     if (!program)
         qWarning("Failed to compile or link shader program");
     return program;

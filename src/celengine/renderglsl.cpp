@@ -453,7 +453,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
     if (ri.terrain)
-        ri.terrain->render(frustum, maps, *prog, groundIndex);
+        ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex);
     else
         lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog);
 }

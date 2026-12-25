@@ -2599,7 +2599,7 @@ static int celestia_addvideooverlay(lua_State* l)
     bool loop = Celx_SafeGetBoolean(l, 7, WrongType,
         "Sixth argument to celestia:addvideooverlay must be a boolean (loop)", false);
 
-    auto video = std::make_unique<VideoOverlay>(std::filesystem::path(filename), appCore->getRenderer());
+    auto video = std::make_unique<VideoOverlay>(std::filesystem::path(filename), *appCore->getRenderer());
     if (!video->isValid())
     {
         lua_pushnil(l);
@@ -3200,7 +3200,8 @@ static int celestia_loadtexture(lua_State* l)
     }
     std::filesystem::path base_dir = GetScriptPath(l);
     // celx textures are drawn in the HUD pass, which writes without sRGB encoding.
-    auto t = LoadTextureFromFile(base_dir / s, addressMode, mipMapMode, Texture::LinearColorspace);
+    auto t = LoadTextureFromFile(getAppCore(l, AllErrors)->getRenderer()->device(),
+                                 base_dir / s, addressMode, mipMapMode, Texture::LinearColorspace);
     if (t == nullptr) return 0;
     return celx.pushClass(t.release());
 }

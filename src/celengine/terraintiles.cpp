@@ -11,6 +11,7 @@
 #include <utility>
 
 #include <celmath/frustum.h>
+#include <celrender/device.h>
 #include <celutil/logger.h>
 
 #include "shadermanager.h"
@@ -572,7 +573,7 @@ std::unique_ptr<gpu::DataTexture>
 TerrainTiles::createAtlas(int columns, int rows) const
 {
     using Format = gpu::DataTexture::Format;
-    return gpu::DataTexture::create(wide ? Format::RG8 : Format::R8, columns * size, rows * size, {});
+    return system->device().createDataTexture(wide ? Format::RG8 : Format::R8, columns * size, rows * size, {});
 }
 
 static int

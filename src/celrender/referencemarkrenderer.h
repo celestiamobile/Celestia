@@ -33,7 +33,7 @@ public:
 
 private:
     CelestiaGLProgram* m_prog;
-    gpu::VertexObject m_vo{ gpu::VertexObject::Primitive::Triangles };
+    gpu::VertexObject m_vo;
     LineRenderer m_lineRenderer;
 };
 

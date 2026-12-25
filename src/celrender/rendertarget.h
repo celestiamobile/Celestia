@@ -47,6 +47,7 @@ public:
     TargetBinding() = default;
     static TargetBinding current();
     int depthBitsWhileBound() const;
+    bool supportsDirectReadbackWhileBound() const;
     static int currentSamples();
     static void setMetering(bool);
 
@@ -69,6 +70,17 @@ private:
     std::optional<std::uintptr_t> m_value;
 };
 
+// Borrowed for one draw. The frontend owns the attachments, synchronization
+// and presentation. Output samples are independent of scene MSAA.
+struct FrameTarget
+{
+    TargetBinding binding;
+    int width{ 0 };
+    int height{ 0 };
+    int depthBits{ 0 };
+    int samples{ 1 };
+};
+
 class RenderTarget : private util::NoMove
 {
 public:
@@ -85,8 +97,6 @@ public:
     };
 
     virtual Layout layout() const = 0;
-    static std::unique_ptr<RenderTarget> create(unsigned int width, unsigned int height,
-                                                Attachment, int samples = 1, bool useFloatColor = false);
     virtual ~RenderTarget() = default;
     virtual bool isValid() const = 0;
     unsigned int width() const { return m_width; }

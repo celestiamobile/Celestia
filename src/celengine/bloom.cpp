@@ -17,7 +17,7 @@ namespace gpu = celestia::gpu;
 using celestia::util::GetLogger;
 
 bool
-Bloom::initialize(unsigned int width, unsigned int height)
+Bloom::initialize(gpu::Device& device, unsigned int width, unsigned int height)
 {
     const int levels = std::max(1, static_cast<int>(std::bit_width(std::min(width, height))) - 4);
     width            = std::max(1u, width / 2);
@@ -30,7 +30,7 @@ Bloom::initialize(unsigned int width, unsigned int height)
     {
         for (int level = 0; level < levels; ++level)
         {
-            auto fbo = FramebufferObject::create(
+            auto fbo = device.createRenderTarget(
                 width,
                 height,
                 FramebufferObject::Attachment::Color,
@@ -55,8 +55,8 @@ Bloom::initialize(unsigned int width, unsigned int height)
             -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
             -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f,
         };
-        m_quad      = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
-        auto buffer = gpu::Buffer::create(
+        m_quad      = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+        auto buffer = device.createBuffer(
             gpu::Buffer::Type::Vertex,
             std::as_bytes(std::span{ vertices }),
             gpu::Buffer::Usage::Static);
@@ -106,7 +106,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to load HDR bloom shaders.\n");
         return false;
     }
-    if (!initialize(scene.width(), scene.height()))
+    if (!initialize(renderer.device(), scene.width(), scene.height()))
         return false;
 
     renderer.removeScissor();

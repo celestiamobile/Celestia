@@ -102,18 +102,18 @@ private:
     const gpu::RenderTarget* source{};
 };
 
-} // namespace celestia::gl
-
-namespace celestia::gpu
-{
-
-std::unique_ptr<PixelReadback> PixelReadback::create()
+std::unique_ptr<gpu::PixelReadback> Device::createPixelReadback()
 {
     auto result = std::make_unique<gl::PixelReadback>();
     if (!result->initialize())
         return nullptr;
     return result;
 }
+
+} // namespace celestia::gl
+
+namespace celestia::gpu
+{
 
 bool enableInvertedReadback()
 {
@@ -148,8 +148,42 @@ preferredCaptureFormat() noexcept
 #endif
 }
 
+FrameReadBuffer::FrameReadBuffer(Source source)
+{
+    GLint previous;
+    glGetIntegerv(GL_READ_BUFFER, &previous);
+    if (source == Source::Selected && previous != GL_NONE)
+        return;
+
+    GLint readFbo, drawFbo;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+    if (readFbo != drawFbo)
+        return;
+
+    GLint color;
+    glGetIntegerv(GL_DRAW_BUFFER0, &color);
+#ifndef GL_ES
+    if (color == GL_FRONT_AND_BACK)
+        color = GL_FRONT;
+#endif
+    if (color != GL_NONE && previous != color)
+    {
+        m_previous = previous;
+        glReadBuffer(color);
+    }
+}
+
+FrameReadBuffer::~FrameReadBuffer()
+{
+    if (m_previous != -1)
+        glReadBuffer(m_previous);
+}
+
 bool captureFrame(int x, int y, int w, int h, PixelFormat format, std::byte* buffer, bool inverted)
 {
+    // Preserve explicit read sources, including read-only framebuffers.
+    FrameReadBuffer readBuffer(FrameReadBuffer::Source::Selected);
     glReadPixels(x, y, w, h, static_cast<GLenum>(format), GL_UNSIGNED_BYTE, buffer);
     if (glGetError() != GL_NO_ERROR)
         return false;

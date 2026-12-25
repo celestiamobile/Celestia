@@ -23,7 +23,7 @@
 #include <utility>
 
 #include <celmath/mathlib.h>
-#include <celrender/buffer.h>
+#include <celrender/device.h>
 #include <celrender/vertexobject.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
@@ -105,7 +105,7 @@ readVertex(std::istream& in, WarpMesh::WarpVertex* vertex,
 
 template<typename T, gpu::VertexObject::IndexType IndexType>
 void
-setIndices(gpu::VertexObject& vo,
+setIndices(gpu::Device& device, gpu::VertexObject& vo,
            std::uint32_t nx, std::uint32_t ny)
 {
     const std::uint32_t indexCount = (nx - 1U) * (ny - 1U) * 6U;
@@ -133,8 +133,8 @@ setIndices(gpu::VertexObject& vo,
         ++idx;
     }
 
-    vo.setIndexBuffer(gpu::Buffer::create(gpu::Buffer::Type::Index,
-                                         std::as_bytes(std::span{indices})),
+    vo.setIndexBuffer(device.createBuffer(gpu::Buffer::Type::Index,
+                                          std::as_bytes(std::span{indices})),
                       0, IndexType);
     vo.setCount(static_cast<int>(indices.size()));
 }
@@ -209,15 +209,15 @@ WarpMesh::WarpMesh(std::uint32_t nx, std::uint32_t ny,
 WarpMesh::~WarpMesh() = default;
 
 void
-WarpMesh::setUpVertexObject(gpu::VertexObject& vo) const
+WarpMesh::setUpVertexObject(gpu::Device& device, gpu::VertexObject& vo) const
 {
     static_assert(sizeof(WarpMesh::WarpVertex) == 5 * sizeof(float));
     static_assert(std::is_standard_layout_v<WarpMesh::WarpVertex>);
 
     const std::uint32_t vertexCount = m_nx * m_ny;
-    auto buf = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                                  std::as_bytes(std::span{m_data}),
-                                  gpu::Buffer::Usage::Static);
+    auto buf = device.createBuffer(gpu::Buffer::Type::Vertex,
+                                   std::as_bytes(std::span{m_data}),
+                                   gpu::Buffer::Usage::Static);
 
     vo.addVertexBuffer(
         buf,
@@ -245,9 +245,9 @@ WarpMesh::setUpVertexObject(gpu::VertexObject& vo) const
         offsetof(WarpMesh::WarpVertex, i));
 
     if (vertexCount <= MaxUShortVertices)
-        setIndices<std::uint16_t, gpu::VertexObject::IndexType::UnsignedShort>(vo, m_nx, m_ny);
+        setIndices<std::uint16_t, gpu::VertexObject::IndexType::UnsignedShort>(device, vo, m_nx, m_ny);
     else
-        setIndices<std::uint32_t, gpu::VertexObject::IndexType::UnsignedInt>(vo, m_nx, m_ny);
+        setIndices<std::uint32_t, gpu::VertexObject::IndexType::UnsignedInt>(device, vo, m_nx, m_ny);
 }
 
 bool WarpMesh::mapVertex(float x, float y, float& u, float& v) const

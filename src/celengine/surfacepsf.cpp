@@ -38,7 +38,7 @@ Renderer::getSurfacePsf(const Body& body, const Surface& surface, const Eigen::V
         auto* shader = shaderManager->getShader(StaticShader::SurfacePsf);
         if (shader == nullptr)
             return nullptr;
-        m_surfacePsf = std::make_unique<celestia::engine::SurfacePsf>(*shader);
+        m_surfacePsf = std::make_unique<celestia::engine::SurfacePsf>(device(), *shader);
     }
     // The radial axis is stretched by sec(view angle) near the screen edge.
     float projectedRadius = radius / (pixelSize * (z - radius)) * (position.norm() / z);

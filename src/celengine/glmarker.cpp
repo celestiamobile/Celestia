@@ -36,9 +36,9 @@ constexpr float pif = std::numbers::pi_v<float>;
 #include "markers.inc"
 
 void
-initialize(LineRenderer &lr, gpu::VertexObject &vo)
+initialize(gpu::Device& device, LineRenderer &lr, gpu::VertexObject &vo)
 {
-    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
+    auto bo = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
 
     vo.addVertexBuffer(
         bo,
@@ -64,7 +64,7 @@ Renderer::renderMarker(MarkerSymbol symbol,
 
     if (!m_markerDataInitialized)
     {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
+        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
         m_markerDataInitialized = true;
     }
 
@@ -132,7 +132,7 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
 
     if (!m_markerDataInitialized)
     {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
+        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
         m_markerDataInitialized = true;
     }
 
@@ -170,7 +170,7 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
 
     if (!m_markerDataInitialized)
     {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
+        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
         m_markerDataInitialized = true;
     }
 

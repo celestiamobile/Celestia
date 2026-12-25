@@ -220,11 +220,14 @@ public:
 
     static constexpr int apiVersion() noexcept { return CELESTIA_API_VERSION; }
     static void initLocale();
+    // Startup hooks can load GPU resources. Supply a GL-compatible device on
+    // the first initialization, or omit it to use the current GL context.
     bool initSimulation(const std::filesystem::path& configFileName = std::filesystem::path(),
                         const std::vector<std::filesystem::path>& extrasDirs = {},
                         const std::vector<std::filesystem::path>& luaHooks = {},
                         ProgressNotifier* progressNotifier = nullptr,
-                        bool meshLod = false);
+                        bool meshLod = false,
+                        std::shared_ptr<celestia::gpu::Device> device = {});
     bool initRenderer(celestia::engine::TextureResolution,
                       std::optional<bool> sRGBRendering = std::nullopt,
                       std::optional<unsigned int> aaSamples = std::nullopt,
@@ -274,6 +277,9 @@ public:
     void resize(int w, int h);
     void draw();
     void draw(celestia::View*);
+    // Resize to the target's pixel extent if needed and leave it bound on return.
+    void draw(const celestia::gpu::FrameTarget&);
+    void draw(celestia::View*, const celestia::gpu::FrameTarget&);
     void tick();
     // Tick with elapsed time in seconds after last update, useful when
     // app provides a presentation time for the next frame to render
@@ -512,7 +518,10 @@ private:
     void charEnteredAutoComplete(const char*);
     void updateSelectionFromInput();
     void renderOverlay();
-    bool hasAnnotationDepthBuffer(celestia::gpu::TargetBinding framebuffer);
+    celestia::gpu::FrameTarget currentFrameTarget();
+    bool prepareFrameTarget(const celestia::gpu::FrameTarget&, const celestia::View* = nullptr);
+    void drawFrame(const celestia::gpu::FrameTarget&);
+    void drawView(celestia::View*, const celestia::gpu::FrameTarget&);
     Eigen::Vector3f getPickRay(float x, float y, const celestia::View *view) const;
     void dragUpdate(const Eigen::Vector2f &delta, const std::optional<Eigen::Vector2f> &from,
                     bool orbit, std::optional<bool> &startFromSurface);
@@ -521,6 +530,8 @@ private:
     bool initLuaHook(ProgressNotifier*);
 #endif // CELX
 
+    // Outlive HUD and script resources even after the renderer is deleted.
+    std::shared_ptr<celestia::gpu::Device> m_device;
     std::unique_ptr<CelestiaConfig> config;
 
     std::unique_ptr<FavoritesList> favorites;
@@ -570,6 +581,9 @@ private:
     std::unique_ptr<celestia::scripts::LegacyScriptPlugin>  m_legacyPlugin;
 #ifdef CELX
     std::unique_ptr<celestia::scripts::LuaScriptPlugin>     m_luaPlugin;
+    // Scripts can finish without a current graphics context.
+    std::shared_ptr<struct LuaDrawResources> m_luaDrawResources;
+    friend void fpcEnd(CelestiaCore&) noexcept;
 #endif
 
     bool m_shuttingDown{ false };
@@ -639,7 +653,7 @@ private:
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
     celestia::gpu::TargetBinding annotationDepthFramebuffer;
-    bool annotationDepthAvailable{ false };
+    int annotationDepthBits{ 0 };
     std::unique_ptr<ViewportEffect> presentationEffect;
     bool isViewportEffectUsed { false };
     bool needsUpdateFonts{ false };

@@ -18,6 +18,7 @@
 #include <span>
 
 #include <celrender/gl/sampledtexture.h>
+#include <celrender/gl/device.h>
 #include <celutil/filetype.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
@@ -33,13 +34,14 @@ using gpu::SampledTexture;
 using Mipmaps = SampledTexture::Mipmaps;
 
 std::unique_ptr<gpu::DataTexture>
-gpu::DataTexture::create(Format format, int width, int height, Sampler sampler, std::span<const Region> initial)
+gl::Device::createDataTexture(gpu::DataTexture::Format format, int width, int height, gpu::Sampler sampler,
+                              std::span<const gpu::DataTexture::Region> initial)
 {
     return gl::DataTexture::create(format, width, height, sampler, initial);
 }
 
 std::unique_ptr<SampledTexture>
-gpu::SampledTexture::create(Type type, const Sampler& sampler)
+gl::Device::createSampledTexture(gpu::SampledTexture::Type type, const gpu::Sampler& sampler)
 {
     return std::make_unique<gl::SampledTexture>(type, sampler);
 }
@@ -160,7 +162,7 @@ celestia::engine::PrepareTextureForUpload(Image& image, Texture::MipMapMode mode
 }
 
 std::unique_ptr<Texture>
-CreateTextureFromImage(const Image& img,
+CreateTextureFromImage(gpu::Device& device, const Image& img,
                        Texture::AddressMode addressMode,
                        Texture::MipMapMode mipMode)
 {
@@ -174,13 +176,13 @@ CreateTextureFromImage(const Image& img,
         int vSplit = std::max(1, img.getHeight() / maxDim);
         GetLogger()->info(_("Creating tiled texture. Width={}, max={}\n"),
                           img.getWidth(), maxDim);
-        tex = std::make_unique<TiledTexture>(img, uSplit, vSplit, mipMode);
+        tex = std::make_unique<TiledTexture>(device, img, uSplit, vSplit, mipMode);
     }
     else
     {
         GetLogger()->info(_("Creating ordinary texture: {}x{}\n"),
                           img.getWidth(), img.getHeight());
-        tex = std::make_unique<ImageTexture>(img, addressMode, mipMode);
+        tex = std::make_unique<ImageTexture>(device, img, addressMode, mipMode);
     }
 
     return tex;
@@ -329,14 +331,14 @@ Texture::setFormatOptions(unsigned int opts)
     formatOptions = opts;
 }
 
-ImageTexture::ImageTexture(const Image& img,
+ImageTexture::ImageTexture(gpu::Device& device, const Image& img,
                            AddressMode addressMode,
                            MipMapMode mipMapMode) :
-    ImageTexture(img, gpu::Sampler{addressMode, addressMode}, mipMapMode)
+    ImageTexture(device, img, gpu::Sampler{addressMode, addressMode}, mipMapMode)
 {
 }
 
-ImageTexture::ImageTexture(const Image& img, gpu::Sampler sampler, MipMapMode mipMapMode) :
+ImageTexture::ImageTexture(gpu::Device& device, const Image& img, gpu::Sampler sampler, MipMapMode mipMapMode) :
     Texture(img.getWidth(), img.getHeight(), img.hasSourceAlpha())
 {
     auto expansion = prepareDirectUpload(img, mipMapMode);
@@ -344,7 +346,7 @@ ImageTexture::ImageTexture(const Image& img, gpu::Sampler sampler, MipMapMode mi
     if (mipmaps == Mipmaps::None)
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
     sampler.anisotropy = PreferredTextureAnisotropy;
-    texture = SampledTexture::create(SampledTexture::Type::Image2D, sampler);
+    texture = device.createSampledTexture(SampledTexture::Type::Image2D, sampler);
     texture->upload(expansion.valid() ? expansion.get() : img, mipmaps);
     if (mipmaps == Mipmaps::Generate)
         texture->generateMipmaps();
@@ -371,7 +373,7 @@ ImageTexture::setBorderColor(Color borderColor)
     texture->setBorderColor(borderColor);
 }
 
-TiledTexture::TiledTexture(const Image& img,
+TiledTexture::TiledTexture(gpu::Device& device, const Image& img,
                            int _uSplit, int _vSplit,
                            MipMapMode mipMapMode) :
     Texture(img.getWidth(), img.getHeight(), img.hasSourceAlpha()),
@@ -422,7 +424,7 @@ TiledTexture::TiledTexture(const Image& img,
     {
         for (int u = 0; u < uSplit; ++u)
         {
-            auto& texture = tiles.emplace_back(SampledTexture::create(SampledTexture::Type::Image2D, sampler));
+            auto& texture = tiles.emplace_back(device.createSampledTexture(SampledTexture::Type::Image2D, sampler));
             if (precomputedMipMaps)
             {
                 CopyPrecomputedTileMipMaps(img, *tile, u, v, mipLevelCount, tileMipLevelCount);
@@ -484,7 +486,7 @@ TiledTexture::getTile(int lod, int u, int v)
     return {tiles[v * uSplit + u].get()};
 }
 
-CubeMap::CubeMap(std::span<const Image, 6> faces) :
+CubeMap::CubeMap(gpu::Device& device, std::span<const Image, 6> faces) :
     Texture(faces[0].getWidth(), faces[0].getHeight())
 {
     // Verify that all the faces are square and have the same size
@@ -508,7 +510,7 @@ CubeMap::CubeMap(std::span<const Image, 6> faces) :
     gpu::Sampler sampler{EdgeClamp, EdgeClamp};
     if (mipmaps == Mipmaps::None)
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
-    texture = SampledTexture::create(SampledTexture::Type::Cube, sampler);
+    texture = device.createSampledTexture(SampledTexture::Type::Cube, sampler);
     for (int i = 0; i < 6; ++i)
     {
         auto expansion = prepareDirectUpload(faces[i], DefaultMipMaps);
@@ -576,7 +578,7 @@ CubeMap::cubeVector(int face, float s, float t)
 }
 
 std::unique_ptr<Texture>
-LoadTextureFromFile(const std::filesystem::path& filename,
+LoadTextureFromFile(gpu::Device& device, const std::filesystem::path& filename,
                     Texture::AddressMode addressMode,
                     Texture::MipMapMode mipMode,
                     Texture::Colorspace colorspace)
@@ -596,7 +598,7 @@ LoadTextureFromFile(const std::filesystem::path& filename,
     if (colorspace == Texture::LinearColorspace)
         img->forceLinear();
 
-    std::unique_ptr<Texture> tex = CreateTextureFromImage(*img, addressMode, mipMode);
+    std::unique_ptr<Texture> tex = CreateTextureFromImage(device, *img, addressMode, mipMode);
 
     if (contentType == ContentType::DXT5NormalMap)
     {
@@ -615,7 +617,7 @@ LoadTextureFromFile(const std::filesystem::path& filename,
 
 // Load a height map texture from a file and convert it to a normal map.
 std::unique_ptr<Texture>
-LoadHeightMapFromFile(const std::filesystem::path& filename,
+LoadHeightMapFromFile(gpu::Device& device, const std::filesystem::path& filename,
                       float height,
                       Texture::AddressMode addressMode)
 {
@@ -629,5 +631,5 @@ LoadHeightMapFromFile(const std::filesystem::path& filename,
     if (normalMap == nullptr)
         return nullptr;
 
-    return CreateTextureFromImage(*normalMap, addressMode, Texture::DefaultMipMaps);
+    return CreateTextureFromImage(device, *normalMap, addressMode, Texture::DefaultMipMaps);
 }

@@ -64,6 +64,7 @@
 #include <celmath/vecgl.h>
 #include <celrender/sampledtexture.h>
 #include <celrender/capabilities.h>
+#include <celrender/gl/device.h>
 #include <celrender/asterismrenderer.h>
 #include <celrender/atmosphererenderer.h>
 #include <celrender/boundariesrenderer.h>
@@ -247,6 +248,22 @@ Renderer::Renderer() :
 
 Renderer::~Renderer() = default;
 
+bool Renderer::setDevice(std::shared_ptr<gpu::Device> renderDevice)
+{
+    if (!renderDevice || (m_device && m_device != renderDevice))
+        return false;
+
+    m_device = std::move(renderDevice);
+    return true;
+}
+
+const std::shared_ptr<gpu::Device>& Renderer::deviceHandle() const
+{
+    if (!m_device)
+        m_device = std::make_shared<gl::Device>();
+    return m_device;
+}
+
 #if 0
 // Not used yet.
 
@@ -365,7 +382,7 @@ static void BuildGlareMipLevel2(unsigned char* mipPixels,
 
 
 static std::unique_ptr<Texture>
-BuildGaussianDiscTexture(unsigned int log2size)
+BuildGaussianDiscTexture(gpu::Device& device, unsigned int log2size)
 {
     unsigned int size = 1U << log2size;
     Image img(PixelFormat::sLuminance, size, size, log2size + 1);
@@ -379,13 +396,13 @@ BuildGaussianDiscTexture(unsigned int log2size)
                                   std::exp2(static_cast<float>(log2size - mipLevel)));
     }
 
-    return std::make_unique<ImageTexture>(img,
+    return std::make_unique<ImageTexture>(device, img,
                                           Texture::EdgeClamp,
                                           Texture::DefaultMipMaps);
 }
 
 static std::unique_ptr<Texture>
-BuildGaussianGlareTexture(unsigned int log2size)
+BuildGaussianGlareTexture(gpu::Device& device, unsigned int log2size)
 {
     unsigned int size = 1U << log2size;
     Image img(PixelFormat::sLuminance, size, size, log2size + 1);
@@ -412,7 +429,7 @@ BuildGaussianGlareTexture(unsigned int log2size)
 #endif
     }
 
-    return std::make_unique<ImageTexture>(img,
+    return std::make_unique<ImageTexture>(device, img,
                                           Texture::EdgeClamp,
                                           Texture::DefaultMipMaps);
 }
@@ -448,6 +465,9 @@ bool Renderer::init(int winWidth, int winHeight,
                     std::shared_ptr<const engine::TexturePaths> texturePaths,
                     std::shared_ptr<engine::ResourceSystem> resourceSystem)
 {
+    if (!resourceSystem->bindDevice(deviceHandle()))
+        return false;
+
     m_scatteringCache.reset();
     m_resourceSystem = std::move(resourceSystem);
     m_geometryManager = std::make_unique<RenderGeometryManager>(geometryManager, *m_resourceSystem);
@@ -463,15 +483,15 @@ bool Renderer::init(int winWidth, int winHeight,
     if (!m_cometRenderer->initGL())
         return false;
 
-    m_markerVO = std::make_unique<celestia::gpu::VertexObject>(celestia::gpu::VertexObject::Primitive::Triangles);
+    m_markerVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::Triangles));
 
-    m_rectVO = std::make_unique<celestia::gpu::VertexObject>(celestia::gpu::VertexObject::Primitive::TriangleFan);
-    m_rectBO = celestia::gpu::Buffer::create(celestia::gpu::Buffer::Type::Vertex);
+    m_rectVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::TriangleFan));
+    m_rectBO = device().createBuffer(gpu::Buffer::Type::Vertex);
 
-    m_lodSphere = std::make_unique<LODSphereMesh>();
+    m_lodSphere = std::make_unique<LODSphereMesh>(device());
 
-    m_gaussianDiscTex = BuildGaussianDiscTexture(8);
-    m_gaussianGlareTex = BuildGaussianGlareTexture(9);
+    m_gaussianDiscTex = BuildGaussianDiscTexture(device(), 8);
+    m_gaussianGlareTex = BuildGaussianGlareTexture(device(), 9);
 
     m_legacyLargeStarRenderer->setTexture(m_gaussianDiscTex.get());
     m_legacyLargeGlareRenderer->setTexture(m_gaussianGlareTex.get());
@@ -482,7 +502,7 @@ bool Renderer::init(int winWidth, int winHeight,
 
     resize(winWidth, winHeight);
 
-    if (exposureMode == ExposureMode::Auto && (!gpu::sRGBRendering() || !gpu::colorBufferHalfFloat()))
+    if (exposureMode == ExposureMode::Auto && (!gpu::sRGBRendering() || !device().colorBufferHalfFloat()))
     {
         GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers; using Legacy exposure.\n");
         exposureMode = ExposureMode::Legacy;
@@ -2126,7 +2146,7 @@ static void renderSphereUnlit(const RenderInfo& ri,
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
     if (ri.terrain)
-        ri.terrain->render(frustum, maps, *prog);
+        ri.terrain->render(r->device(), frustum, maps, *prog);
     else
         lodSphere->render(frustum, ri.pixWidth, maps, prog);
 }
@@ -5693,7 +5713,7 @@ float Renderer::getCameraExposure() const
 
 void Renderer::setExposureMode(ExposureMode mode)
 {
-    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gpu::sRGBRendering() || !gpu::colorBufferHalfFloat()))
+    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gpu::sRGBRendering() || !device().colorBufferHalfFloat()))
     {
         GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers.\n");
         return;
@@ -5799,7 +5819,7 @@ ToneMappingMode Renderer::getToneMappingMode() const
 
 bool Renderer::supportsBloom() const
 {
-    return gpu::sRGBRendering() && gpu::colorBufferHalfFloat();
+    return gpu::sRGBRendering() && (m_device ? device().colorBufferHalfFloat() : gpu::colorBufferHalfFloat());
 }
 
 
@@ -6236,7 +6256,7 @@ Renderer::getShadowFBO(int index) const
 void
 Renderer::createShadowFBO()
 {
-    m_shadowFBO = FramebufferObject::create(m_shadowMapSize, m_shadowMapSize, FramebufferObject::Attachment::Depth);
+    m_shadowFBO = device().createRenderTarget(m_shadowMapSize, m_shadowMapSize, FramebufferObject::Attachment::Depth);
     if (!m_shadowFBO->isValid())
     {
         GetLogger()->warn("Error creating shadow FBO.\n");

@@ -314,24 +314,22 @@ TerrainData::fitsTextureLimit() const
 }
 
 std::unique_ptr<Texture>
-TerrainData::upload(ResourceSystem* system)
+TerrainData::upload(ResourceSystem& system)
 {
     if (!fitsTextureLimit())
         return nullptr;
-    if (tiles && (!system || !tiles->attach(*system)))
+    if (tiles && !tiles->attach(system))
         tiles.reset();
     for (auto& map : materials)
     {
-        if (!system)
-            map.reset();
-        else if (map)
-            map->attachToResourceSystem(*system);
+        if (map)
+            map->attachToResourceSystem(system);
     }
-    return std::make_unique<TerrainTexture>(std::move(*this));
+    return std::make_unique<TerrainTexture>(system.device(), std::move(*this));
 }
 
-TerrainTexture::TerrainTexture(TerrainData&& data) :
-    ImageTexture(*data.image, Texture::Wrap, Texture::NoMipMaps),
+TerrainTexture::TerrainTexture(gpu::Device& device, TerrainData&& data) :
+    ImageTexture(device, *data.image, Texture::Wrap, Texture::NoMipMaps),
     wide(!data.bounds.wideLevels.empty()),
     uploadComponents(TextureExpansionBytes(*data.image, Texture::NoMipMaps) ? 4 : data.image->getComponents()),
     levels(data.levels),

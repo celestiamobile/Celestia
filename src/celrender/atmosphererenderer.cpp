@@ -68,10 +68,10 @@ void AtmosphereRenderer::initGL()
     m_skyIndices.reserve(MaxIndices);
     m_skyContour.reserve(MaxSkySlices + 1);
 
-    m_vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                              MaxVertices * sizeof(SkyVertex),
-                              gpu::Buffer::Usage::Stream);
+    m_vo = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                            MaxVertices * sizeof(SkyVertex),
+                                            gpu::Buffer::Usage::Stream);
 
     m_vo.addVertexBuffer(
         m_bo,
@@ -89,9 +89,9 @@ void AtmosphereRenderer::initGL()
         true,
         sizeof(SkyVertex),
         offsetof(SkyVertex, color));
-    m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
-                               MaxIndices * sizeof(std::uint16_t),
-                               gpu::Buffer::Usage::Stream);
+    m_ibo = m_renderer.device().createBuffer(gpu::Buffer::Type::Index,
+                                             MaxIndices * sizeof(std::uint16_t),
+                                             gpu::Buffer::Usage::Stream);
     m_vo.setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
 }
 

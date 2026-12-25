@@ -53,30 +53,30 @@ AutoExposure::AutoExposure(float initialExposure) :
 AutoExposure::~AutoExposure() = default;
 
 bool
-AutoExposure::initialize()
+AutoExposure::initialize(gpu::Device& device)
 {
     if (m_readback)
         return true;
 
-    m_samples = FramebufferObject::create(
+    m_samples = device.createRenderTarget(
         SampleSize,
         SampleSize,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_histogramStrips = FramebufferObject::create(
+    m_histogramStrips = device.createRenderTarget(
         HistogramWidth,
         HistogramStrips,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_histogram = FramebufferObject::create(
+    m_histogram = device.createRenderTarget(
         HistogramWidth,
         1,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_target = FramebufferObject::create(1, 1, FramebufferObject::Attachment::Color);
+    m_target = device.createRenderTarget(1, 1, FramebufferObject::Attachment::Color);
     if (!m_samples->isValid() || !m_histogramStrips->isValid() || !m_histogram->isValid()
         || !m_target->isValid())
     {
@@ -84,7 +84,7 @@ AutoExposure::initialize()
         return false;
     }
 
-    m_readback = gpu::PixelReadback::create();
+    m_readback = device.createPixelReadback();
     if (!m_readback)
     {
         GetLogger()->error("Unable to allocate auto camera exposure readback.\n");
@@ -95,8 +95,8 @@ AutoExposure::initialize()
         -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
         -1.0f, 1.0f,  1.0f, -1.0f, 1.0f,  1.0f,
     };
-    m_quad      = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto buffer = gpu::Buffer::create(
+    m_quad      = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto buffer = device.createBuffer(
         gpu::Buffer::Type::Vertex,
         std::as_bytes(std::span{ vertices }),
         gpu::Buffer::Usage::Static);
@@ -216,7 +216,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
         GetLogger()->error("Unable to load auto camera exposure shaders.\n");
         return false;
     }
-    if (!initialize())
+    if (!initialize(renderer.device()))
         return false;
 
     renderer.removeScissor();

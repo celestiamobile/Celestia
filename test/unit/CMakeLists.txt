@@ -27,7 +27,8 @@ set(UNIT_TEST_SOURCES
   staroctree_test.cpp
   strnatcmp_test.cpp
   terrain_test.cpp
-  tokenizer_test.cpp)
+  tokenizer_test.cpp
+  view_test.cpp)
 
 list(APPEND UNIT_TEST_SOURCES unicode_test.cpp)
 

@@ -27,8 +27,10 @@
 
 struct Atmosphere;
 class LightingState;
+class Renderer;
 namespace celestia::gpu
 {
+class Device;
 class PipelineStateCache;
 class RenderTarget;
 class VertexObject;
@@ -281,8 +283,8 @@ struct CelestiaGLProgramShadow
 class CelestiaGLProgram
 {
 public:
-    explicit CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>, StaticShader = StaticShader::_Count);
-    CelestiaGLProgram(std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
+    CelestiaGLProgram(celestia::gpu::Device&, std::unique_ptr<celestia::gpu::ShaderProgram>, StaticShader = StaticShader::_Count);
+    CelestiaGLProgram(celestia::gpu::Device&, std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
 
     void use() const;
     void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,
@@ -482,7 +484,7 @@ private:
 class ShaderManager
 {
 public:
-    ShaderManager();
+    explicit ShaderManager(const Renderer&);
     ~ShaderManager() = default;
 
     CelestiaGLProgram* getShader(const ShaderProperties&);
@@ -498,6 +500,7 @@ private:
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
     std::shared_ptr<CelestiaGLProgram> getErrorProgram();
 
+    const Renderer& m_renderer;
     std::unordered_map<std::string, std::string> m_sources;
     std::unordered_map<ShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_dynamicShaders;
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;

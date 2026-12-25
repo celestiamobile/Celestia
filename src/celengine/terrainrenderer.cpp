@@ -141,7 +141,7 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
 }
 
 void
-TerrainRenderer::init()
+TerrainRenderer::init(gpu::Device& device)
 {
     std::array<std::uint16_t, IndexCount> elements;
     auto it = elements.begin();
@@ -155,9 +155,9 @@ TerrainRenderer::init()
                 *it++ = static_cast<std::uint16_t>(i);
         }
     }
-    vao = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto indices = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
-    buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+    vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto indices = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
+    buffer = device.createBuffer(gpu::Buffer::Type::Vertex);
     vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
     vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
 }
@@ -191,7 +191,7 @@ TerrainRenderer::groundAlbedo(TextureManager& manager) const
 }
 
 void
-TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> textures,
+TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::span<Texture* const> textures,
                         CelestiaGLProgram& program, std::size_t groundIndex)
 {
     constexpr auto capacity = LODSphereMesh::MAX_SPHERE_MESH_TEXTURES + 3;
@@ -289,7 +289,7 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
     if (!instances.empty())
     {
         if (!vao.created())
-            init();
+            init(device);
         buffer->setData(std::as_bytes(std::span{instances}), gpu::Buffer::Usage::Stream);
         heightMap->bind(8);
         program.heightRange = Eigen::Vector2f(low, high - low);

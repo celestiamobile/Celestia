@@ -9,11 +9,14 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 #include <celengine/framebuffer.h>
+
+namespace celestia::gpu { class Device; }
 
 class AutoExposure;
 class Bloom;
@@ -54,8 +57,9 @@ public:
     void reset();
     static View* remove(View*);
     void drawBorder(Overlay*, int gWidth, int gHeight, const Color &color, float linewidth = 1.0f) const;
-    bool updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, int gWidth, int gHeight,
-                   bool needsComposition, int sceneSamples);
+    std::array<int, 4> pixelViewport(int outputWidth, int outputHeight) const;
+    bool updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<ViewportEffect>>& effects,
+                    unsigned int newWidth, unsigned int newHeight, bool needsComposition, int sceneSamples, int outputSamples);
     FramebufferObject *getFBO(int index) const;
 
     Type           type;

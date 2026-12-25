@@ -20,6 +20,11 @@
 
 class RenderContext;
 
+namespace celestia::gpu
+{
+class Device;
+}
+
 class RenderGeometry
 {
 public:
@@ -42,7 +47,7 @@ class Geometry
 public:
     virtual ~Geometry() = default;
 
-    virtual std::unique_ptr<RenderGeometry> createRenderGeometry() const = 0;
+    virtual std::unique_ptr<RenderGeometry> createRenderGeometry(celestia::gpu::Device&) const = 0;
 
     /*! Find the closest intersection between the ray and the
      *  model.  If the ray intersects the model, return true
@@ -58,6 +63,6 @@ public:
 
 class EmptyGeometry : public Geometry
 {
-    std::unique_ptr<RenderGeometry> createRenderGeometry() const override;
+    std::unique_ptr<RenderGeometry> createRenderGeometry(celestia::gpu::Device&) const override;
     bool pick(const Eigen::ParametrizedLine<double, 3>&, double&, double = 0.0) const override { return false; }
 };

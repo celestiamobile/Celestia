@@ -92,7 +92,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     if (prog == nullptr)
         return false;
 
-    initialize();
+    initialize(renderer->device());
 
     prog->use();
     if (toneMap)
@@ -126,7 +126,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     return true;
 }
 
-void PassthroughViewportEffect::initialize()
+void PassthroughViewportEffect::initialize(gpu::Device& device)
 {
     if (initialized)
         return;
@@ -143,10 +143,10 @@ void PassthroughViewportEffect::initialize()
          1.0f,  1.0f,  1.0f, 1.0f
     };
 
-    vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                                 std::as_bytes(std::span{quadVertices}),
-                                 gpu::Buffer::Usage::Static);
+    vo = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto bo = device.createBuffer(gpu::Buffer::Type::Vertex,
+                                  std::as_bytes(std::span{quadVertices}),
+                                  gpu::Buffer::Usage::Static);
 
     vo.setCount(6);
     vo.addVertexBuffer(
@@ -188,7 +188,7 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     if (prog == nullptr)
         return false;
 
-    initialize();
+    initialize(renderer->device());
 
     prog->use();
     prog->floatParam("screenRatio") = (float)height / width;
@@ -200,14 +200,14 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     return true;
 }
 
-void WarpMeshViewportEffect::initialize()
+void WarpMeshViewportEffect::initialize(gpu::Device& device)
 {
     if (initialized)
         return;
     initialized = true;
 
-    vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
-    mesh->setUpVertexObject(vo);
+    vo = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    mesh->setUpVertexObject(device, vo);
 }
 
 bool WarpMeshViewportEffect::distortXY(float &x, float &y)

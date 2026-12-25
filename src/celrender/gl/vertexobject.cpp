@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "vertexobject.h"
+#include "device.h"
 
 #include <utility>
 
 #include "binder.h"
+
+celestia::gpu::VertexObject
+celestia::gl::Device::createVertexObject(gpu::VertexObject::Primitive primitive)
+{
+    return gpu::VertexObject(primitive);
+}
 
 namespace celestia::gpu
 {

@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include "shadermanager.h"
+#include "render.h"
 #include "gltfmaterial.h"
 
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include <fmt/format.h>
 
 #include <celrender/capabilities.h>
+#include <celrender/device.h>
 #include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/flag.h>
@@ -306,7 +308,7 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
 }
 
 std::shared_ptr<CelestiaGLProgram>
-compileProgram(std::string_view vsSrc, std::string_view fsSrc,
+compileProgram(gpu::Device& device, std::string_view vsSrc, std::string_view fsSrc,
                gpu::ShaderProgram::Features features = {}, const ShaderProperties* props = nullptr,
                StaticShader shader = StaticShader::_Count)
 {
@@ -317,13 +319,13 @@ compileProgram(std::string_view vsSrc, std::string_view fsSrc,
     gpu::ShaderProgram::Sources sources{ vsSrc, fsSrc };
     if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
         sources.outputs = atmosphereOutputs;
-    auto program = gpu::ShaderProgram::createFromBodies(sources, features);
+    auto program = device.createShaderProgram(sources, features);
     if (!program)
         return nullptr;
 
     if (props != nullptr)
-        return std::make_shared<CelestiaGLProgram>(std::move(program), *props);
-    return std::make_shared<CelestiaGLProgram>(std::move(program), shader);
+        return std::make_shared<CelestiaGLProgram>(device, std::move(program), *props);
+    return std::make_shared<CelestiaGLProgram>(device, std::move(program), shader);
 }
 
 } // end unnamed namespace
@@ -409,7 +411,7 @@ ShaderManager::loadShader(const ShaderProperties& props)
         return nullptr;
 
     auto defines = shaderDefines(props, m_fisheyeEnabled);
-    return compileProgram(fmt::format("{}{}{}", defines, projection, vs),
+    return compileProgram(m_renderer.device(), fmt::format("{}{}{}", defines, projection, vs),
                           fmt::format("{}{}{}", defines, fragment, fs),
                           { .preferTextureGather = util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows() },
                           &props);
@@ -598,7 +600,7 @@ std::hash<StaticShaderProperties>::operator()(const StaticShaderProperties& prop
     return seed;
 }
 
-ShaderManager::ShaderManager()
+ShaderManager::ShaderManager(const Renderer& renderer) : m_renderer(renderer)
 {
     if (g_shaderLogFile == nullptr)
 #ifdef _WIN32
@@ -699,7 +701,7 @@ ShaderManager::loadShader(StaticShaderProperties props)
         util::is_set(options, StaticShaderOptions::TransparentBackground) ? "#define TRANSPARENT_BACKGROUND\n"sv : ""sv;
     std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
 
-    auto result = compileProgram(vsSrc, fsSrc, { .multisampleDepth = multisampleDepth }, nullptr, props.shader);
+    auto result = compileProgram(m_renderer.device(), vsSrc, fsSrc, { .multisampleDepth = multisampleDepth }, nullptr, props.shader);
     if (result)
     {
         result->setCameraExposure(m_cameraExposure);
@@ -714,7 +716,7 @@ ShaderManager::getErrorProgram()
 {
     if (!m_errorProgram)
     {
-        m_errorProgram = compileProgram(errorVertexShaderSource, errorFragmentShaderSource);
+        m_errorProgram = compileProgram(m_renderer.device(), errorVertexShaderSource, errorFragmentShaderSource);
         if (!m_errorProgram && g_shaderLogFile != nullptr)
             *g_shaderLogFile << "Failed to create error shader!\n";
     }
@@ -763,10 +765,11 @@ void ShaderManager::setPhysicalLightScale(float scale)
     updateScale(m_staticShaders);
 }
 
-CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program,
+CelestiaGLProgram::CelestiaGLProgram(gpu::Device& device, std::unique_ptr<gpu::ShaderProgram> _program,
                                      const ShaderProperties& _props) :
     program(std::move(_program)),
-    props(_props)
+    props(_props),
+    eclipseTexture(device)
 {
     initParameters();
     initSamplers();
@@ -788,9 +791,10 @@ CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _progra
     }
 }
 
-CelestiaGLProgram::CelestiaGLProgram(std::unique_ptr<gpu::ShaderProgram> _program, StaticShader shader) :
+CelestiaGLProgram::CelestiaGLProgram(gpu::Device& device, std::unique_ptr<gpu::ShaderProgram> _program, StaticShader shader) :
     program(std::move(_program)),
-    pendingSamplers(shader)
+    pendingSamplers(shader),
+    eclipseTexture(device)
 {
     initCommonParameters();
 }

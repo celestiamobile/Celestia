@@ -20,7 +20,7 @@
 
 #include <Eigen/Eigenvalues>
 
-#include <celrender/buffer.h>
+#include <celrender/device.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/gettext.h>
@@ -117,7 +117,7 @@ setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const
 class ModelRenderGeometry : public RenderGeometry
 {
 public:
-    explicit ModelRenderGeometry(std::shared_ptr<const cmod::Model>);
+    ModelRenderGeometry(gpu::Device&, std::shared_ptr<const cmod::Model>);
 
     void render(RenderContext& rc, double t = 0.0) override;
 
@@ -142,7 +142,7 @@ private:
     float m_boundingRadius{ 1.0f };
 };
 
-ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> model) :
+ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<const cmod::Model> model) :
     m_model(model)
 {
     // The first time the mesh is rendered, we will try and place the
@@ -164,8 +164,8 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
         const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
-        auto vbo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                                      std::span(reinterpret_cast<const std::byte*>(mesh->getVertexData()), vertexBytes));
+        auto vbo = device.createBuffer(gpu::Buffer::Type::Vertex,
+                                       std::span(reinterpret_cast<const std::byte*>(mesh->getVertexData()), vertexBytes));
         m_gpuBytes += vertexBytes;
 
         indices.reserve(std::max(indices.capacity(), static_cast<std::size_t>(mesh->getIndexCount())));
@@ -179,7 +179,7 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
             indices.insert(indices.end(), model->lods[i].indices.begin(), model->lods[i].indices.end());
 
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
-        auto indexBuffer = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
+        auto indexBuffer = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
         if (mesh->getGroupCount() == 1)
         {
             auto* material = model->getMaterial(mesh->getGroup(0)->materialIndex);
@@ -188,7 +188,7 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         }
         indices.clear();
 
-        gpu::VertexObject& vao = m_vaos.emplace_back(gpu::VertexObject::Primitive::Triangles);
+        auto& vao = m_vaos.emplace_back(device.createVertexObject(gpu::VertexObject::Primitive::Triangles));
         setVertexArrays(vao, vbo, mesh->getVertexDescription());
         vao.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedInt);
         ++m_vboCount;
@@ -300,9 +300,9 @@ ModelGeometry::ModelGeometry(std::unique_ptr<const cmod::Model>&& model) :
 ModelGeometry::~ModelGeometry() = default;
 
 std::unique_ptr<RenderGeometry>
-ModelGeometry::createRenderGeometry() const
+ModelGeometry::createRenderGeometry(gpu::Device& device) const
 {
-    return std::make_unique<ModelRenderGeometry>(m_model);
+    return std::make_unique<ModelRenderGeometry>(device, m_model);
 }
 
 bool

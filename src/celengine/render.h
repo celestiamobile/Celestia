@@ -40,7 +40,7 @@
 #include <celengine/texmanager.h>
 #include <celengine/textlayout.h>
 #include <celimage/pixelformat.h>
-#include <celrender/buffer.h>
+#include <celrender/device.h>
 #include <celrender/pipelinestate.h>
 #include <celrender/rendererfwd.h>
 #include "framebuffer.h"
@@ -158,6 +158,8 @@ class Renderer
               std::shared_ptr<celestia::engine::GeometryManager>,
               std::shared_ptr<const celestia::engine::TexturePaths>,
               std::shared_ptr<celestia::engine::ResourceSystem>);
+    bool setDevice(std::shared_ptr<celestia::gpu::Device>);
+    celestia::gpu::Device& device() const { return *deviceHandle(); }
     void shutdown() {};
     void resize(int, int);
     float getAspectRatio() const;
@@ -853,7 +855,9 @@ class Renderer
     void createShadowFBO();
 
  private:
-    std::unique_ptr<ShaderManager> shaderManager{ std::make_unique<ShaderManager>() };
+    const std::shared_ptr<celestia::gpu::Device>& deviceHandle() const;
+    mutable std::shared_ptr<celestia::gpu::Device> m_device;
+    std::unique_ptr<ShaderManager> shaderManager{ std::make_unique<ShaderManager>(*this) };
 
     bool transparentBackground{ false };
     int viewportWidth{ 0 };

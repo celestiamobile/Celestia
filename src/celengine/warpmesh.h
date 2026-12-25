@@ -17,6 +17,7 @@
 
 namespace celestia::gpu
 {
+class Device;
 class VertexObject;
 } // end namespace gpu
 
@@ -33,7 +34,7 @@ public:
     static std::unique_ptr<WarpMesh> load(const std::filesystem::path&);
 
     // Map data to triangle vertices used for drawing
-    void setUpVertexObject(celestia::gpu::VertexObject& vo) const;
+    void setUpVertexObject(celestia::gpu::Device&, celestia::gpu::VertexObject& vo) const;
 
     // Convert a vertex coordinate to texture coordinate
     bool mapVertex(float x, float y, float& u, float& v) const;

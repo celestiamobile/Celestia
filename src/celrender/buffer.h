@@ -15,6 +15,8 @@
 namespace celestia::gpu
 {
 
+class Device;
+
 class Buffer : private util::NoMove
 {
 public:
@@ -22,10 +24,6 @@ public:
 
     enum class Type : std::uint8_t { Vertex, Index };
     enum class Usage : std::uint8_t { Static, Dynamic, Stream };
-
-    static SharedPtr create(Type);
-    static SharedPtr create(Type, std::size_t size, Usage);
-    static SharedPtr create(Type, std::span<const std::byte> data, Usage = Usage::Static);
 
     Type type() const noexcept { return m_type; }
 

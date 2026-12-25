@@ -8,6 +8,7 @@ set(CELRENDER_SOURCES
   buffer.h
   cometrenderer.cpp
   cometrenderer.h
+  device.h
   eclipticlinerenderer.cpp
   eclipticlinerenderer.h
   galaxyrenderer.cpp
@@ -49,6 +50,7 @@ set(CELRENDER_SOURCES
   gl/binder.h
   gl/buffer.cpp
   gl/buffer.h
+  gl/device.h
   gl/pipelinestate.inc
   gl/profile.h
   gl/rasterstate.inc

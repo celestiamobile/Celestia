@@ -356,7 +356,7 @@ void LODSphereMesh::render(unsigned int attributes,
     {
         gpu::clearErrors();
         for (auto& buffer : vertexBuffers)
-            buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+            buffer = m_device.createBuffer(gpu::Buffer::Type::Vertex);
         if (gpu::hasError())
         {
             vertexBuffers = {};
@@ -550,7 +550,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
 
         if (fullSphere)
         {
-            buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
+            buffer = m_device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
         }
         else
         {
@@ -563,7 +563,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     if (!input.created())
     {
         using VO = gpu::VertexObject;
-        input = VO(VO::Primitive::TriangleStrip);
+        input = m_device.createVertexObject(VO::Primitive::TriangleStrip);
         input.setIndexBuffer(cachedIB->buffer, 0, VO::IndexType::UnsignedShort);
         auto attribute = [&](int location, int components, int offset)
         {
@@ -674,7 +674,7 @@ LODSphereMesh::getOrCreateIndexBuffer(int nSlices)
         }
     }
 
-    it->second.buffer = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
+    it->second.buffer = m_device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
     it->second.indexCount = static_cast<int>(indices.size());
     return &it->second;
 }

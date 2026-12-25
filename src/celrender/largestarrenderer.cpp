@@ -118,12 +118,12 @@ LargeStarRenderer::setupVertexArrayObject()
 
     m_initialized = true;
 
-    auto vertexBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{kQuadCorners}));
+    auto vertexBuffer = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{kQuadCorners}));
 
-    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                              sizeof(StarInstance) * m_capacity,
-                              gpu::Buffer::Usage::Stream);
-    m_vo = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::TriangleStrip);
+    m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                            sizeof(StarInstance) * m_capacity,
+                                            gpu::Buffer::Usage::Stream);
+    m_vo = std::make_unique<gpu::VertexObject>(m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip));
 
     m_vo->addVertexBuffer(
         vertexBuffer,

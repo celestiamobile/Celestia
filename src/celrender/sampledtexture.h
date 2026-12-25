@@ -51,8 +51,6 @@ public:
         std::span<const std::byte> pixels;
     };
 
-    static std::unique_ptr<DataTexture> create(Format, int width, int height, Sampler,
-                                                std::span<const Region> initial = {});
     virtual ~DataTexture() = default;
     virtual void bind(TextureSlot = {}) const = 0;
     virtual void update(const Region&) = 0;
@@ -64,7 +62,6 @@ public:
     enum class Type { Image2D, Cube, Volume };
     enum class Mipmaps { None, Supplied, Generate };
 
-    static std::unique_ptr<SampledTexture> create(Type, const Sampler&);
     static int maxSize();
     static bool needsRGBAExpansion(engine::PixelFormat, bool generateMipmaps);
     static void unbind(Type, TextureSlot = {});

@@ -29,7 +29,7 @@ public:
     // 0 is reserved as "no id."
     using Id = std::uint64_t;
 
-    VideoOverlay(const std::filesystem::path& path, Renderer* renderer);
+    VideoOverlay(const std::filesystem::path& path, Renderer& renderer);
     ~VideoOverlay();
 
     VideoOverlay()               = delete;
@@ -113,7 +113,7 @@ private:
     bool   m_finished      { false };
     Id     m_id            { 0 };
     bool   m_valid         { false };
-    Renderer* m_renderer   { nullptr };
+    Renderer& m_renderer;
 };
 
 #endif // USE_FFMPEG

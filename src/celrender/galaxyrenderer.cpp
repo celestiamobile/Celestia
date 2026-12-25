@@ -291,7 +291,7 @@ GalaxyRenderer::bindTextures()
 {
     if (m_galaxyTex == nullptr)
     {
-        m_galaxyTex = ImageTexture::createProcedural(kGalaxyTextureSize,
+        m_galaxyTex = ImageTexture::createProcedural(m_renderer.device(), kGalaxyTextureSize,
                                                      kGalaxyTextureSize,
                                                      engine::PixelFormat::R8,
                                                      &galaxyTextureEval);
@@ -301,7 +301,7 @@ GalaxyRenderer::bindTextures()
     {
         // Color values are authored in sRGB; mark the texture accordingly so
         // GL linearizes them when the shader samples the colour lookup table.
-        m_colorTex = ImageTexture::createProcedural(256, 1, engine::PixelFormat::sRGBA,
+        m_colorTex = ImageTexture::createProcedural(m_renderer.device(), 256, 1, engine::PixelFormat::sRGBA,
                                                     &colorTextureEval,
                                                     Texture::EdgeClamp,
                                                     Texture::NoMipMaps);
@@ -333,8 +333,8 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
         0, 0, 255, 0, 0, 255, 255, 255,
     };
 
-    auto texCoordBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                                             std::as_bytes(std::span{texCoords}));
+    auto texCoordBuffer = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                                           std::as_bytes(std::span{texCoords}));
 
     auto sizeLoc = prog->attribIndex("in_Size");
     auto colorLoc = prog->attribIndex("in_ColorIndex");
@@ -380,10 +380,10 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
             weights.push_back(static_cast<float>(sum));
         }
 
-        auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                                     std::as_bytes(std::span{glVertices}));
+        auto bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                                   std::as_bytes(std::span{glVertices}));
 
-        gpu::VertexObject vo(gpu::VertexObject::Primitive::TriangleStrip);
+        auto vo = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
         vo.setCount(4);
 
         vo.addInstanceBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex,

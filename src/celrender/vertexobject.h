@@ -12,6 +12,8 @@
 
 class Color;
 
+namespace celestia::gl { class Device; }
+
 namespace celestia::gpu
 {
 
@@ -55,7 +57,6 @@ public:
 
     // Default construction reserves an empty slot without creating a GPU resource.
     VertexObject();
-    explicit VertexObject(Primitive);
     VertexObject(VertexObject&&) noexcept;
     VertexObject& operator=(VertexObject&&) noexcept;
     ~VertexObject();
@@ -91,6 +92,8 @@ public:
     void drawInstances(int instances, int count) { draw({m_primitive, count, 0, instances}); }
 
 private:
+    friend class gl::Device;
+    explicit VertexObject(Primitive);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     Primitive m_primitive{ Primitive::Triangles };

@@ -15,7 +15,7 @@ bool EclipseTexture::bind(std::span<const Row> rows)
     {
         gpu::Sampler sampler;
         sampler.minFilter = sampler.magFilter = gpu::Sampler::Filter::Nearest;
-        m_texture = gpu::DataTexture::create(gpu::DataTexture::Format::RGBA32F, EclipseProfileSize,
+        m_texture = m_device.createDataTexture(gpu::DataTexture::Format::RGBA32F, EclipseProfileSize,
                                              static_cast<int>(rows.size()), sampler);
         if (!m_texture)
             return false;

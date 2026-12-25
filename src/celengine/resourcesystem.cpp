@@ -33,6 +33,15 @@ ResourceSystem::~ResourceSystem()
     shutdown();
 }
 
+bool ResourceSystem::bindDevice(const std::shared_ptr<gpu::Device>& device)
+{
+    if (!device || (m_device && m_device != device))
+        return false;
+
+    m_device = device;
+    return true;
+}
+
 void
 ResourceSystem::shutdown() noexcept
 {

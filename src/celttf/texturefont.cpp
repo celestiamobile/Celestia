@@ -357,8 +357,8 @@ struct TextureFontPrivate
     std::array<FontInstance, MaxInstances> m_instances;
     unsigned int m_instanceCount{ 0 };
 
-    gpu::VertexObject      m_vao{ gpu::VertexObject::Primitive::TriangleStrip };
-    gpu::VertexObject      m_colorVao{ gpu::VertexObject::Primitive::TriangleStrip };
+    gpu::VertexObject      m_vao;
+    gpu::VertexObject      m_colorVao;
     gpu::Buffer::SharedPtr m_vbo;
 
     Eigen::Vector4f m_color{ Eigen::Vector4f::Zero() };
@@ -369,20 +369,22 @@ struct TextureFontPrivate
 
 TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCache) :
     m_renderer(fontCache->m_renderer),
-    m_fontCache(fontCache)
+    m_fontCache(fontCache),
+    m_vao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip)),
+    m_colorVao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip))
 {
     constexpr std::array<std::uint8_t, 8> vertexData{ 0, 0, 255, 0, 0, 255, 255, 255 };
     m_vao.addVertexBuffer(
-        gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertexData})),
+        m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertexData})),
         VertexLocation,
         2,
         gpu::VertexObject::DataType::UnsignedByte,
         true);
     m_vao.setCount(4);
 
-    m_vbo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                               sizeof(FontInstance) * MaxInstances,
-                               gpu::Buffer::Usage::Stream);
+    m_vbo = m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex,
+                                              sizeof(FontInstance) * MaxInstances,
+                                              gpu::Buffer::Usage::Stream);
 
     m_vao.addInstanceBuffer(
         m_vbo,
@@ -621,7 +623,7 @@ TextureFontPrivate::buildAtlas()
         ox += g->bitmap.width + 1;
     }
 
-    m_tex = std::make_unique<ImageTexture>(*img, Texture::EdgeClamp, Texture::NoMipMaps);
+    m_tex = std::make_unique<ImageTexture>(m_renderer->device(), *img, Texture::EdgeClamp, Texture::NoMipMaps);
 }
 
 int
@@ -781,7 +783,7 @@ TextureFontPrivate::resetPlatformAtlas()
     Image image(PixelFormat::R8, m_texWidth, m_texHeight);
     for (int row = 0; row < m_texHeight; ++row)
         std::memset(image.getPixelRow(row), 0, m_texWidth);
-    m_tex = std::make_unique<ImageTexture>(image, Texture::EdgeClamp, Texture::NoMipMaps);
+    m_tex = std::make_unique<ImageTexture>(m_renderer->device(), image, Texture::EdgeClamp, Texture::NoMipMaps);
 }
 
 std::pair<float, float>

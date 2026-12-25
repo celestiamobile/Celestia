@@ -162,10 +162,10 @@ PsfStarVertexBuffer::setupVertexArrayObject()
 
     m_initialized = true;
 
-    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                              sizeof(StarVertex) * m_capacity,
-                              gpu::Buffer::Usage::Stream);
-    m_vo = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::Points);
+    m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                            sizeof(StarVertex) * m_capacity,
+                                            gpu::Buffer::Usage::Stream);
+    m_vo = std::make_unique<gpu::VertexObject>(m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::Points));
 
     m_vo->addVertexBuffer(
         m_bo,

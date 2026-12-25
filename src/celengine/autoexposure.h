@@ -37,7 +37,7 @@ public:
     bool meter(Renderer &, const FramebufferObject &scene);
 
 private:
-    bool initialize();
+    bool initialize(celestia::gpu::Device&);
     bool readMeasurement();
 
     std::unique_ptr<FramebufferObject> m_samples;

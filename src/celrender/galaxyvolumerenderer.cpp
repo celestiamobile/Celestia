@@ -251,15 +251,15 @@ struct GalaxyVolumeRenderer::Volume
         return pending.valid() && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     }
 
-    void drawClusters(const gpu::Buffer::SharedPtr &quadBuf)
+    void drawClusters(gpu::Device& device, const gpu::Buffer::SharedPtr &quadBuf)
     {
         const auto& clusters = data->clusters;
         if (!clusterBuffer)
         {
-            clusterBuffer = gpu::Buffer::create(
+            clusterBuffer = device.createBuffer(
                 gpu::Buffer::Type::Vertex,
                 std::as_bytes(std::span{ clusters }));
-            clusterQuad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+            clusterQuad = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
             clusterQuad.addVertexBuffer(
                            quadBuf,
                            CelestiaGLProgram::VertexCoordAttributeIndex,
@@ -288,7 +288,7 @@ struct GalaxyVolumeRenderer::Volume
         clusterQuad.drawInstances(static_cast<int>(clusters.size()));
     }
 
-    void bind()
+    void bind(gpu::Device& device)
     {
         auto& light = data->light;
         const bool disk = light.isSeparableDisk();
@@ -298,14 +298,14 @@ struct GalaxyVolumeRenderer::Volume
             using Type = gpu::SampledTexture::Type;
             gpu::Sampler sampler;
             sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
-            if (!gpu::colorBufferHalfFloat())
+            if (!device.colorBufferHalfFloat())
                 sampler.mipFilter = gpu::Sampler::MipFilter::None;
             slot.select();
-            texture = gpu::SampledTexture::create(disk ? Type::Image2D : Type::Volume, sampler);
+            texture = device.createSampledTexture(disk ? Type::Image2D : Type::Volume, sampler);
             const auto& size = light.size();
             texture->uploadRGBA16F(size.x(), disk ? size.z() : size.y(), disk ? 1 : size.z(),
                                    std::as_bytes(std::span(light.data())));
-            if (gpu::colorBufferHalfFloat())
+            if (device.colorBufferHalfFloat())
                 texture->generateMipmaps();
             light.releaseRaster();
         }
@@ -335,7 +335,7 @@ namespace
 {
 
 std::unique_ptr<gpu::SampledTexture>
-createTileableDustNoiseTexture(gpu::TextureSlot slot)
+createTileableDustNoiseTexture(gpu::Device& device, gpu::TextureSlot slot)
 {
     constexpr int N = 32;
     auto hash3 = [](int x, int y, int z, int period) {
@@ -398,7 +398,7 @@ createTileableDustNoiseTexture(gpu::TextureSlot slot)
     gpu::Sampler sampler;
     sampler.mipFilter = gpu::Sampler::MipFilter::None;
     slot.select();
-    auto tex = gpu::SampledTexture::create(gpu::SampledTexture::Type::Volume, sampler);
+    auto tex = device.createSampledTexture(gpu::SampledTexture::Type::Volume, sampler);
     tex->uploadR8Volume(N, N, N, texels);
     return tex;
 }
@@ -524,10 +524,10 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (quad.count() == 0)
     {
         constexpr std::array vertices{ -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
-        quadBuffer = gpu::Buffer::create(
+        quadBuffer = renderer.device().createBuffer(
             gpu::Buffer::Type::Vertex,
             std::as_bytes(std::span{ vertices }));
-        quad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+        quad = renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
         quad.addVertexBuffer(
                 quadBuffer,
                 CelestiaGLProgram::VertexCoordAttributeIndex,
@@ -765,7 +765,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
     if (!noiseTexture)
-        noiseTexture = createTileableDustNoiseTexture(2);
+        noiseTexture = createTileableDustNoiseTexture(renderer.device(), 2);
     else
         noiseTexture->bind(2);
     if (!dummy2DTexture)
@@ -774,12 +774,12 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         sampler.minFilter = sampler.magFilter = gpu::Sampler::Filter::Nearest;
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
         gpu::TextureSlot(1).select();
-        dummy2DTexture = gpu::SampledTexture::create(gpu::SampledTexture::Type::Image2D, sampler);
+        dummy2DTexture = renderer.device().createSampledTexture(gpu::SampledTexture::Type::Image2D, sampler);
         constexpr std::array<std::uint8_t, 4> zero{ 0, 0, 0, 0 };
         dummy2DTexture->uploadRGBA8(1, 1, zero);
     }
     if (!model.isAnalytic())
-        volume->bind();
+        volume->bind(renderer.device());
     if (model.isSeparableDisk() || model.isAnalytic())
         noiseTexture->bind(0);
     if (!model.isSeparableDisk())
@@ -813,7 +813,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                      featureScale * std::abs(viewDirection.y())));
     float feature = featureScale * axes.minCoeff() * angularPixels;
     int samplingGrid
-        = (gpu::colorBufferHalfFloat() || model.isAnalytic())
+        = (renderer.device().colorBufferHalfFloat() || model.isAnalytic())
               ? (feature < 0.15f ? 2 : 1)
               : static_cast<int>(std::clamp(std::ceil(.65f / feature), 1.0f, 4.0f));
     if (model.isSeparableDisk() && !fisheye && samplingGrid == 1 && volumeWeight == 1.f)
@@ -864,7 +864,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     float rectPxW = (rect.z() - rect.x()) * 0.5f * static_cast<float>(viewport[2]);
     float rectPxH = (rect.w() - rect.y()) * 0.5f * static_cast<float>(viewport[3]);
     bool  useHalfRes
-        = !halfResUnavailable && gpu::colorBufferHalfFloat() && !model.isAnalytic()
+        = !halfResUnavailable && renderer.device().colorBufferHalfFloat() && !model.isAnalytic()
           && volumeWeight >= 1.0f && viewport[2] >= 64 && viewport[3] >= 64
           && (rectPxW * rectPxH) >= 128.0f * 128.0f;
     // Split views have independent scene framebuffers. Keep a bounded
@@ -1095,11 +1095,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             refine = false;
             reuseZoom = false;
             gpu::TextureSlot(1).select();
-            buffer = FramebufferObject::create(width, height, FramebufferObject::Attachment::Color, 1, true);
+            buffer = renderer.device().createRenderTarget(width, height, FramebufferObject::Attachment::Color, 1, true);
             // Restore the galaxy surface before ray marching.
             if (model.isSeparableDisk())
             {
-                volume->bind();
+                volume->bind(renderer.device());
             }
             else
             {
@@ -1283,7 +1283,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (clusterWeight > 0.0f)
     {
         if (useHalfRes)
-            volume->bind();
+            volume->bind(renderer.device());
         if (refine)
             program->mat3Param("eyeToGalaxy") = eyeToGalaxy;
         Eigen::Matrix3f galaxyToEye = eyeToWorld.transpose() * worldToGalaxy.transpose() * axes.asDiagonal();
@@ -1295,7 +1295,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         program->mat3Param("galaxyToEye")      = galaxyToEye;
         program->vec3Param("eyeCenter")        = eyeCenter.cast<float>();
         program->mat4Param("projectionMatrix") = projection;
-        volume->drawClusters(quadBuffer);
+        volume->drawClusters(renderer.device(), quadBuffer);
     }
     return true;
 }
@@ -1332,8 +1332,8 @@ GalaxyVolumeRenderer::flush()
     }
     if (!pointBuffer)
     {
-        pointBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
-        pointQuad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+        pointBuffer = renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
+        pointQuad = renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
         pointQuad.addVertexBuffer(
                      quadBuffer,
                      CelestiaGLProgram::VertexCoordAttributeIndex,

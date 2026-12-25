@@ -270,6 +270,9 @@ CelestiaCore::~CelestiaCore()
         resourceSystem->shutdown();
 
     viewManager.reset();
+#ifdef CELX
+    m_luaDrawResources.reset();
+#endif
     delete timer;
     delete renderer;
 
@@ -2495,9 +2498,18 @@ void CelestiaCore::tick(double dt)
 
 void CelestiaCore::draw()
 {
-    if (!viewUpdateRequired())
-        return;
+    if (viewUpdateRequired())
+        drawFrame(currentFrameTarget());
+}
 
+void CelestiaCore::draw(const gpu::FrameTarget& output)
+{
+    if (viewUpdateRequired() && prepareFrameTarget(output))
+        drawFrame(output);
+}
+
+void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
+{
     if (needsUpdateFonts)
     {
         needsUpdateFonts = false;
@@ -2508,7 +2520,7 @@ void CelestiaCore::draw()
     // Render each view
     resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
-        draw(view);
+        drawView(view, output);
     resourceSystem->endViewGroup();
 
     if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
@@ -2537,7 +2549,22 @@ void CelestiaCore::draw()
         renderer->enableMSAA();
 
     if (movieCapture != nullptr && recording)
-        movieCapture->captureFrame();
+    {
+        bool captured = false;
+        if (output.width >= movieCapture->getWidth() && output.height >= movieCapture->getHeight() &&
+            output.binding.supportsDirectReadbackWhileBound())
+        {
+            // Only errors from read-buffer selection or capture should pause recording.
+            gpu::clearErrors();
+            gpu::FrameReadBuffer readBuffer(gpu::FrameReadBuffer::Source::Draw);
+            captured = movieCapture->captureFrame();
+        }
+        if (!captured)
+        {
+            recordPause();
+            GetLogger()->error("Movie capture paused: unable to capture the requested frame from this output.\n");
+        }
+    }
 
     // Frame rate counter
     nFrames++;
@@ -2572,18 +2599,47 @@ void CelestiaCore::resize(int w, int h)
         return;
 }
 
-bool CelestiaCore::hasAnnotationDepthBuffer(gpu::TargetBinding framebuffer)
+gpu::FrameTarget CelestiaCore::currentFrameTarget()
 {
-    if (annotationDepthFramebuffer == framebuffer)
-        return annotationDepthAvailable;
+    auto framebuffer = gpu::TargetBinding::current();
+    if (annotationDepthFramebuffer != framebuffer)
+    {
+        annotationDepthFramebuffer = framebuffer;
+        annotationDepthBits = framebuffer.depthBitsWhileBound();
+    }
+    return { framebuffer, metrics.width, metrics.height, annotationDepthBits, gpu::TargetBinding::currentSamples() };
+}
 
-    annotationDepthFramebuffer = framebuffer;
-    // Require at least the precision requested for the scene framebuffer.
-    annotationDepthAvailable = framebuffer.depthBitsWhileBound() >= 24;
-    return annotationDepthAvailable;
+bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View* view)
+{
+    if (output.width <= 0 || output.height <= 0 || output.samples < 1 || !output.binding.bind())
+        return false;
+    annotationDepthFramebuffer = {};
+    if (output.width != metrics.width || output.height != metrics.height)
+    {
+        // A resize hook can close the view that owns a standalone view's camera.
+        const auto* observer = view != nullptr ? view->observer : nullptr;
+        const auto* owner = observer != nullptr ? getViewByObserver(observer) : nullptr;
+        resize(output.width, output.height);
+        if (owner != nullptr && getViewByObserver(observer) != owner)
+            return false;
+    }
+    return true;
 }
 
 void CelestiaCore::draw(View* view)
+{
+    if (view->type == View::ViewWindow)
+        drawView(view, currentFrameTarget());
+}
+
+void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
+{
+    if (view->type == View::ViewWindow && prepareFrameTarget(output, view))
+        drawView(view, output);
+}
+
+void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 {
     if (view->type != View::ViewWindow) return;
 
@@ -2596,11 +2652,20 @@ void CelestiaCore::draw(View* view)
         return;
     }
 
-    auto screenFbo = gpu::TargetBinding::current();
+    auto [x, y, viewWidth, viewHeight] = view->pixelViewport(output.width, output.height);
+    if (viewWidth <= 0 || viewHeight <= 0)
+        return;
+
+    auto screenFbo = output.binding;
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
     sceneDisplayEffect->setMetering(autoExposure);
-    bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo);
-    if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
+    bool needsComposition = !presentationEffect->isIdentity() || output.depthBits < 24;
+    auto updateFBOs = [&]()
+    {
+        return view->updateFBOs(renderer->device(), viewportEffects, viewWidth, viewHeight,
+                               needsComposition, sceneSamples, output.samples);
+    };
+    if (!updateFBOs())
     {
         if (!autoExposure)
             return;
@@ -2608,14 +2673,10 @@ void CelestiaCore::draw(View* view)
         view->autoExposure.reset();
         autoExposure = false;
         sceneDisplayEffect->setMetering(false);
-        if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
+        if (!updateFBOs())
             return;
     }
 
-    auto x = static_cast<int>(view->x * static_cast<float>(metrics.width));
-    auto y = static_cast<int>(view->y * static_cast<float>(metrics.height));
-    auto viewWidth = static_cast<int>(view->width * static_cast<float>(metrics.width));
-    auto viewHeight = static_cast<int>(view->height * static_cast<float>(metrics.height));
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
 
     if (autoExposure)
@@ -2653,7 +2714,7 @@ void CelestiaCore::draw(View* view)
 
     renderer->setRingStencilEnabled(true);
     renderer->setMeteringScene(meterScene);
-    if (view->isRootView())
+    if (view->observer == nullptr || (view->isRootView() && view == viewManager->activeView()))
         sim->renderScene(*renderer);
     else
         sim->renderScene(*renderer, *view->observer);
@@ -3107,8 +3168,16 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
                                   const vector<std::filesystem::path>& extrasDirs,
                                   [[maybe_unused]] const vector<std::filesystem::path>& luaHooks,
                                   ProgressNotifier* progressNotifier,
-                                  bool meshLod)
+                                  bool meshLod,
+                                  std::shared_ptr<gpu::Device> device)
 {
+    if (device)
+    {
+        if (!renderer->setDevice(device))
+            return false;
+        m_device = std::move(device);
+    }
+
     config = std::make_unique<CelestiaConfig>();
     bool hasConfig = false;
     texturePaths = std::make_shared<engine::TexturePaths>();
@@ -3490,13 +3559,13 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 bool useMesaPackInvert)
 {
     annotationDepthFramebuffer = {};
-    maxSceneSamples = gpu::maxSamples();
+    maxSceneSamples = renderer->device().maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
     const bool useSRGB = sRGBRendering.value_or(config->renderDetails.output.sRGB);
     gpu::setSRGBRendering(useSRGB);
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);
 
-    bool useFloatScene = useSRGB && gpu::colorBufferHalfFloat();
+    bool useFloatScene = useSRGB && renderer->device().colorBufferHalfFloat();
     if (useSRGB && !useFloatScene)
         GetLogger()->warn("Half-float color buffers are unavailable; using RGBA8 scene rendering "
                          "with reduced precision and clipped HDR highlights.\n");

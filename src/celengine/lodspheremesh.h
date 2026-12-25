@@ -18,7 +18,7 @@
 
 #include <Eigen/Core>
 
-#include <celrender/buffer.h>
+#include <celrender/device.h>
 #include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
 
@@ -37,7 +37,7 @@ public:
     static constexpr std::size_t MAX_SPHERE_MESH_TEXTURES = 7;
     static constexpr std::size_t NUM_SPHERE_VERTEX_BUFFERS = 2;
 
-    LODSphereMesh() = default;
+    explicit LODSphereMesh(celestia::gpu::Device& device) : m_device(device) {}
 
     LODSphereMesh(const LODSphereMesh&) = delete;
     LODSphereMesh& operator=(const LODSphereMesh&) = delete;
@@ -58,6 +58,7 @@ public:
     };
 
  private:
+    celestia::gpu::Device& m_device;
     struct RenderInfo
     {
         RenderInfo(int _step,

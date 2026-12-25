@@ -20,6 +20,7 @@
 #include "celx_internal.h"
 #include "celx_object.h"
 #include <celengine/glsupport.h>
+#include <celestia/celestiacore.h>
 #include "glcompat.h"
 
 
@@ -300,8 +301,8 @@ static int gl_Begin(lua_State* l)
 static int gl_End(lua_State* l)
 {
     CelxLua celx(l);
-    celx.checkArgs(0, 0, "No arguments expected for gl.PopMatrix()");
-    glEnd();
+    celx.checkArgs(0, 0, "No arguments expected for gl.End()");
+    fpcEnd(*getAppCore(l, AllErrors));
     return 0;
 }
 

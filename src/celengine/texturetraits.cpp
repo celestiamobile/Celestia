@@ -167,19 +167,19 @@ TextureTraits::decode(const Info& info) const
 std::unique_ptr<Texture>
 TextureTraits::upload(CpuData&& cpu) const
 {
+    if (!m_system)
+        return nullptr;
+
     if (cpu.terrain)
-        return cpu.terrain->upload(m_system);
+        return cpu.terrain->upload(*m_system);
 
     // Virtual textures were fully built on the worker. Attach to the
     // ResourceSystem here (render thread) so they get per-frame ticks, then
     // hand off the pointer.
     if (cpu.virtualTexture != nullptr)
     {
-        if (m_system != nullptr)
-        {
-            if (auto* vt = dynamic_cast<VirtualTexture*>(cpu.virtualTexture.get()))
-                vt->attachToResourceSystem(*m_system);
-        }
+        if (auto* vt = dynamic_cast<VirtualTexture*>(cpu.virtualTexture.get()))
+            vt->attachToResourceSystem(*m_system);
         return std::move(cpu.virtualTexture);
     }
 
@@ -189,8 +189,8 @@ TextureTraits::upload(CpuData&& cpu) const
     // CreateTextureFromImage does the GL allocation — the only step that
     // must run on the render thread.
     if (cpu.meshSampler)
-        return std::make_unique<ImageTexture>(*cpu.image, *cpu.meshSampler, cpu.mipMode);
-    auto tex = CreateTextureFromImage(*cpu.image, cpu.addressMode, cpu.mipMode);
+        return std::make_unique<ImageTexture>(m_system->device(), *cpu.image, *cpu.meshSampler, cpu.mipMode);
+    auto tex = CreateTextureFromImage(m_system->device(), *cpu.image, cpu.addressMode, cpu.mipMode);
     if (tex != nullptr && cpu.dxt5NormalMap)
         tex->setFormatOptions(Texture::DXT5NormalMap);
     return tex;

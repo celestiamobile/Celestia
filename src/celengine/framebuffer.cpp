@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include <celrender/gl/rendertarget.h>
+#include <celrender/gl/device.h>
 
 #include <algorithm>
 #include <array>
@@ -70,14 +71,19 @@ discardAttachments(celestia::gpu::Attachment attachments)
 
 } // namespace
 
-namespace celestia::gpu
+namespace celestia::gl
 {
 
-std::unique_ptr<RenderTarget>
-RenderTarget::create(unsigned int width, unsigned int height, Attachment attachments, int samples, bool useFloatColor)
+std::unique_ptr<gpu::RenderTarget>
+Device::createRenderTarget(unsigned int width, unsigned int height, gpu::Attachment attachments, int samples, bool useFloatColor)
 {
     return std::make_unique<gl::RenderTarget>(width, height, attachments, samples, useFloatColor);
 }
+
+} // namespace celestia::gl
+
+namespace celestia::gpu
+{
 
 TargetBinding
 TargetBinding::current()
@@ -108,6 +114,20 @@ TargetBinding::currentSamples()
     GLint samples = 0;
     glGetIntegerv(GL_SAMPLES, &samples);
     return std::max(1, samples);
+}
+
+bool
+TargetBinding::supportsDirectReadbackWhileBound() const
+{
+    if (!m_value)
+        return false;
+    if (*m_value == 0)
+        return true;
+
+    // Multisample storage requires a resolve even with a single sample.
+    GLint buffers = 0;
+    glGetIntegerv(GL_SAMPLE_BUFFERS, &buffers);
+    return buffers == 0;
 }
 
 bool

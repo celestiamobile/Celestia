@@ -69,13 +69,13 @@ CometRenderer::initGL()
 
     m_brightnessLoc = m_prog->attribIndex("in_Brightness");
 
-    m_vo = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
-    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
-                              sizeof(CometTailVertex) * MaxVertices,
-                              gpu::Buffer::Usage::Stream);
-    m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
-                               sizeof(std::uint16_t) * MaxIndices,
-                               gpu::Buffer::Usage::Stream);
+    m_vo = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+    m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                            sizeof(CometTailVertex) * MaxVertices,
+                                            gpu::Buffer::Usage::Stream);
+    m_ibo = m_renderer.device().createBuffer(gpu::Buffer::Type::Index,
+                                             sizeof(std::uint16_t) * MaxIndices,
+                                             gpu::Buffer::Usage::Stream);
 
     m_vo
         .addVertexBuffer(

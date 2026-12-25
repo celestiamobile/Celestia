@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "scatteringcache.h"
+#include <celrender/device.h>
 
 #include <atomic>
 #include <cmath>
@@ -36,7 +37,7 @@ struct ScatteringCache::Entry
         });
     }
 
-    void upload()
+    void upload(gpu::Device& device)
     {
         gpu::Sampler sampler;
         sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
@@ -46,7 +47,7 @@ struct ScatteringCache::Entry
             { 0, 0, TransmissionSize, TransmissionSize, std::as_bytes(std::span(pending->transmission)) },
             { 0, TransmissionSize, ScatterLutSize, ScatterLutRows, std::as_bytes(std::span(pending->diffuse)) },
         };
-        texture = gpu::DataTexture::create(gpu::DataTexture::Format::RGBA16F, TransmissionSize,
+        texture = device.createDataTexture(gpu::DataTexture::Format::RGBA16F, TransmissionSize,
                                            TransmissionSize + ScatterLutRows, sampler, tables);
         if (texture)
             pending.reset();
@@ -145,7 +146,7 @@ ScatteringCache::drainReady(std::size_t byteBudget)
         if (entry->pending && entry->retryFrame <= m_system.currentFrame() &&
             entry->pending->ready.load(std::memory_order_acquire))
         {
-            entry->upload();
+            entry->upload(m_system.device());
             if (entry->texture)
                 entry->uploadedFrame = m_system.currentFrame();
             else

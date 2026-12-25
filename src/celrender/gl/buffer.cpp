@@ -4,6 +4,7 @@
 #include "buffer.h"
 
 #include "binder.h"
+#include "device.h"
 
 namespace celestia::gl
 {
@@ -86,31 +87,18 @@ Buffer::invalidateData()
     glBufferData(bindForUpload(), m_size, nullptr, m_usage);
 }
 
-} // namespace celestia::gl
-
-namespace celestia::gpu
-{
-
 Buffer::SharedPtr
-Buffer::create(Type type)
+Device::createBuffer(Buffer::Type type)
 {
-    return SharedPtr(new gl::Buffer(type), false);
+    return Buffer::SharedPtr(new Buffer(type), false);
 }
 
 Buffer::SharedPtr
-Buffer::create(Type type, std::size_t size, Usage usage)
+Device::createBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
 {
-    auto* buffer = new gl::Buffer(type);
+    auto* buffer = new Buffer(type);
     buffer->allocate(size, usage, nullptr);
-    return SharedPtr(buffer, false);
+    return Buffer::SharedPtr(buffer, false);
 }
 
-Buffer::SharedPtr
-Buffer::create(Type type, std::span<const std::byte> data, Usage usage)
-{
-    auto buffer = create(type);
-    buffer->setData(data, usage);
-    return buffer;
-}
-
-} // namespace celestia::gpu
+} // namespace celestia::gl

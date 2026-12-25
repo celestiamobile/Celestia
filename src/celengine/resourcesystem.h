@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -20,6 +21,8 @@
 #include <vector>
 
 #include <celutil/classops.h>
+
+namespace celestia::gpu { class Device; }
 
 namespace celestia::engine
 {
@@ -58,6 +61,10 @@ public:
     // numWorkers == 0 selects max(1, hardware_concurrency - 1).
     explicit ResourceSystem(unsigned numWorkers = 0);
     ~ResourceSystem();
+
+    // CPU-only systems need no device. Bind it before the first render-thread upload.
+    bool bindDevice(const std::shared_ptr<gpu::Device>&);
+    gpu::Device& device() const { return *m_device; }
 
     // Stop and join all worker threads. Idempotent. Must be called (directly
     // or via the destructor) before any registered cache is destroyed, so an
@@ -117,6 +124,8 @@ private:
     // Apply deferred register/unregister and compact tombstones after an
     // iteration over m_caches completes.
     void finishCacheIteration();
+
+    std::shared_ptr<gpu::Device> m_device;
 
     // Worker thread pool + work queue.
     mutable std::mutex            m_workMutex;

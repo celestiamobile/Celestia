@@ -22,7 +22,7 @@ public:
     }
 
 private:
-    bool initialize(unsigned int width, unsigned int height);
+    bool initialize(celestia::gpu::Device&, unsigned int width, unsigned int height);
 
     std::vector<std::unique_ptr<FramebufferObject>> m_levels;
     celestia::gpu::VertexObject                      m_quad;

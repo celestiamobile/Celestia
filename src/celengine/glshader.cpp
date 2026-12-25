@@ -19,6 +19,7 @@
 
 #include <fmt/ostream.h>
 
+#include <celrender/gl/device.h>
 #include <celutil/logger.h>
 
 using namespace std::string_view_literals;
@@ -167,11 +168,11 @@ private:
 
 std::ostream* g_shaderLogFile = nullptr;
 
-namespace celestia::gpu
+namespace celestia::gl
 {
 
-std::unique_ptr<ShaderProgram>
-ShaderProgram::createFromBodies(const Sources& bodies, Features features)
+std::unique_ptr<gpu::ShaderProgram>
+Device::createShaderProgram(const gpu::ShaderProgram::Sources& bodies, gpu::ShaderProgram::Features features)
 {
     std::string_view extension;
 #ifdef GL_ES
@@ -191,7 +192,7 @@ ShaderProgram::createFromBodies(const Sources& bodies, Features features)
 #endif
     auto vertex = fmt::format("{}{}{}", version, precision, bodies.vertex);
     auto fragment = fmt::format("{}{}{}{}", version, extension, precision, bodies.fragment);
-    auto program = create({ vertex, fragment, bodies.attributes, bodies.outputs });
+    auto program = createRawShaderProgram({ vertex, fragment, bodies.attributes, bodies.outputs });
 
 #if defined(_DEBUG) || defined(DEBUG)
     constexpr bool dumpAllShaders = true;
@@ -209,8 +210,8 @@ ShaderProgram::createFromBodies(const Sources& bodies, Features features)
     return program;
 }
 
-std::unique_ptr<ShaderProgram>
-ShaderProgram::create(const Sources& sources)
+std::unique_ptr<gpu::ShaderProgram>
+Device::createRawShaderProgram(const gpu::ShaderProgram::Sources& sources)
 {
     GLuint id = glCreateProgram();
     if (id == 0)
@@ -246,6 +247,11 @@ ShaderProgram::create(const Sources& sources)
     }
     return program;
 }
+
+} // namespace celestia::gl
+
+namespace celestia::gpu
+{
 
 void ShaderProgram::unbind()
 {

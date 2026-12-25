@@ -426,16 +426,16 @@ bool FFMPEGCapturePrivate::openVideo()
     return true;
 }
 
-static void captureImage(AVFrame *pict, int width, int height, const Renderer *r)
+static bool captureImage(AVFrame *pict, int width, int height, const Renderer *r)
 {
     int x, y, w, h;
     r->getViewport(&x, &y, &w, &h);
 
     x += (w - width) / 2;
     y += (h - height) / 2;
-    r->captureFrame(x, y, width, height,
-                    r->getPreferredCaptureFormat(),
-                    reinterpret_cast<std::byte*>(pict->data[0]));
+    return r->captureFrame(x, y, width, height,
+                           r->getPreferredCaptureFormat(),
+                           reinterpret_cast<std::byte*>(pict->data[0]));
 }
 
 // encode one video frame and send it to the muxer
@@ -456,17 +456,15 @@ bool FFMPEGCapturePrivate::writeVideoFrame(bool finalize)
             return false;
         }
 
-        if (enc->pix_fmt != format)
+        bool convert = enc->pix_fmt != format;
+        if (!captureImage(convert ? tmpfr : frame, enc->width, enc->height, renderer))
+            return false;
+        if (convert)
         {
-            captureImage(tmpfr, enc->width, enc->height, renderer);
             // we need to compute the correct line width of our source data
             const int linesize = bytesPerPixel * enc->width;
             sws_scale(swsc, tmpfr->data, &linesize, 0, enc->height,
                       frame->data, frame->linesize);
-        }
-        else
-        {
-            captureImage(frame, enc->width, enc->height, renderer);
         }
 
         frame->pts = nextPts++;
