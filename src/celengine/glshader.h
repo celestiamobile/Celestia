@@ -16,3 +16,15 @@ using Mat3ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix3f>;
 using Mat4ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix4f>;
 
 extern std::ostream* g_shaderLogFile;
+
+namespace celestia::gl
+{
+class Buffer;
+struct ProgramBindings
+{
+    unsigned int textureMask{};
+    std::size_t blockCount{};
+};
+ProgramBindings programBindings(const gpu::ShaderProgram&);
+bool bindUniformBuffer(const gpu::ShaderProgram&, unsigned int slot, const Buffer&, std::size_t offset);
+}

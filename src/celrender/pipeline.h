@@ -2,6 +2,9 @@
 
 #pragma once
 
+#include <algorithm>
+#include <vector>
+
 #include <celrender/pipelinestate.h>
 #include <celrender/rendertarget.h>
 #include <celrender/vertexobject.h>
@@ -11,15 +14,46 @@ namespace celestia::gpu
 
 class ShaderProgram;
 
-// Borrowed for the bind call. Buffer identities and target dimensions are not
-// part of pipeline compatibility.
+// Borrowed for pipeline creation or an immediate legacy bind.
 struct PipelineDescriptor
 {
     const ShaderProgram& program;
-    VertexObject::Layout vertices;
-    RenderTarget::Layout target;
-    PipelineState state;
-    bool transparentBackground;
+    const VertexObject::Layout vertices;
+    const RenderTarget::Layout target;
+    const PipelineState state;
+    const bool transparentBackground;
+};
+
+// Only the shader must outlive the pipeline. Buffer identities and target
+// dimensions are dynamic; the formats and topology are fixed.
+class RenderPipeline : private util::NoMove
+{
+public:
+    explicit RenderPipeline(const PipelineDescriptor& desc) :
+        program(desc.program), target(desc.target), state(desc.state),
+        transparentBackground(desc.transparentBackground),
+        m_primitive(desc.vertices.primitive), m_indexType(desc.vertices.indexType),
+        m_attributes(desc.vertices.attributes.begin(), desc.vertices.attributes.end())
+    {
+    }
+    virtual ~RenderPipeline() = default;
+
+    bool accepts(VertexObject::Layout layout) const
+    {
+        return layout.primitive == m_primitive && layout.indexType == m_indexType
+            && std::equal(m_attributes.begin(), m_attributes.end(),
+                          layout.attributes.begin(), layout.attributes.end());
+    }
+
+    const ShaderProgram& program;
+    const RenderTarget::Layout target;
+    const PipelineState state;
+    const bool transparentBackground;
+
+private:
+    const VertexObject::Primitive m_primitive;
+    const std::optional<VertexObject::IndexType> m_indexType;
+    const std::vector<VertexObject::AttributeFormat> m_attributes;
 };
 
 } // namespace celestia::gpu

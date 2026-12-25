@@ -3,11 +3,15 @@
 #pragma once
 
 #include "buffer.h"
+#include "commandencoder.h"
+#include "pipeline.h"
 #include "readback.h"
 #include "rendertarget.h"
 #include "sampledtexture.h"
 #include "shaderprogram.h"
 #include "vertexobject.h"
+
+class ShaderSourceProvider;
 
 namespace celestia::gpu
 {
@@ -19,6 +23,13 @@ public:
 
     virtual unsigned int maxSamples() const noexcept = 0;
     virtual bool colorBufferHalfFloat() const noexcept = 0;
+    // Fixed for the device lifetime so cached shaders and their bindings agree.
+    virtual bool prefersUniformBuffers() const noexcept = 0;
+    virtual std::size_t uniformBufferOffsetAlignment() const noexcept = 0;
+
+    // The device and renderer state must outlive the encoder.
+    virtual std::unique_ptr<CommandEncoder> createCommandEncoder(PipelineStateCache&, bool transparentBackground) = 0;
+    [[nodiscard]] virtual bool submit(std::unique_ptr<CommandBuffer>) = 0;
 
     virtual Buffer::SharedPtr createBuffer(Buffer::Type) = 0;
     virtual Buffer::SharedPtr createBuffer(Buffer::Type, std::size_t, Buffer::Usage) = 0;
@@ -32,12 +43,15 @@ public:
     }
 
     virtual VertexObject createVertexObject(VertexObject::Primitive) = 0;
+    virtual std::unique_ptr<RenderPipeline> createRenderPipeline(const PipelineDescriptor&) = 0;
+    virtual std::unique_ptr<SamplerState> createSampler(const Sampler&) = 0;
     virtual std::unique_ptr<SampledTexture> createSampledTexture(SampledTexture::Type, const Sampler&) = 0;
     virtual std::unique_ptr<DataTexture> createDataTexture(DataTexture::Format, int width, int height, Sampler,
                                                            std::span<const DataTexture::Region> initial = {}) = 0;
     virtual std::unique_ptr<RenderTarget> createRenderTarget(unsigned int width, unsigned int height, Attachment,
                                                              int samples = 1, bool useFloatColor = false) = 0;
     virtual std::unique_ptr<PixelReadback> createPixelReadback() = 0;
+    virtual std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() = 0;
     virtual std::unique_ptr<ShaderProgram> createShaderProgram(const ShaderProgram::Sources&,
                                                                ShaderProgram::Features = {}) = 0;
 };

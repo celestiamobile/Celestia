@@ -23,6 +23,7 @@
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celengine/glshader.h>
+#include <celengine/shadersource.h>
 #include <celengine/eclipsetexture.h>
 
 struct Atmosphere;
@@ -32,6 +33,8 @@ namespace celestia::gpu
 {
 class Device;
 class PipelineStateCache;
+class RenderPassEncoder;
+class RenderPipeline;
 class RenderTarget;
 class VertexObject;
 struct PipelineState;
@@ -65,7 +68,7 @@ enum class StaticShader
     _Count,
 };
 
-// Compile-time options that select variants of a static shader via #define injection.
+// Compile-time options that select variants of a static shader.
 enum class StaticShaderOptions : std::uint16_t
 {
     None            = 0,
@@ -90,6 +93,10 @@ ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);
 struct StaticShaderProperties
 {
     bool operator==(const StaticShaderProperties&) const noexcept = default;
+    bool isExposure() const
+    {
+        return shader >= StaticShader::ExposureSample && shader <= StaticShader::ExposureTarget;
+    }
 
     StaticShader        shader;
     StaticShaderOptions options;
@@ -223,6 +230,9 @@ struct ShaderProperties
     bool hasTextureCoordTransform() const;
     bool hasSpecular() const;
     bool hasScattering() const;
+    bool usesAtmosphericLighting() const;
+    bool usesPlanetshine() const;
+    bool needsTransmission() const;
     bool isViewDependent() const;
 
     bool operator==(const ShaderProperties&) const noexcept = default;
@@ -287,6 +297,8 @@ public:
     CelestiaGLProgram(celestia::gpu::Device&, std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
 
     void use() const;
+    const celestia::gpu::ShaderProgram& shaderProgram() const { return *program; }
+    [[nodiscard]] bool bindPipeline(celestia::gpu::RenderPassEncoder&, const celestia::gpu::RenderPipeline&) const;
     void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
@@ -495,13 +507,13 @@ public:
     void setPhysicalLightScale(float scale);
 
 private:
-    std::string_view loadSource(const std::string& name);
+    ShaderSourceProvider& sourceProvider();
     std::shared_ptr<CelestiaGLProgram> loadShader(const ShaderProperties&);
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
     std::shared_ptr<CelestiaGLProgram> getErrorProgram();
 
     const Renderer& m_renderer;
-    std::unordered_map<std::string, std::string> m_sources;
+    std::unique_ptr<ShaderSourceProvider> m_sourceProvider;
     std::unordered_map<ShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_dynamicShaders;
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;
 

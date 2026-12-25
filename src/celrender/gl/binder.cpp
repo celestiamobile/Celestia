@@ -99,6 +99,8 @@ Binder::bind(const gpu::Buffer &bo)
 Binder&
 Binder::unbind(const gpu::Buffer &bo)
 {
+    if (bo.type() == gpu::Buffer::Type::Uniform)
+        return *this;
     const auto bound = bo.type() == gpu::Buffer::Type::Vertex ? m_boundVbo : m_boundIbo;
     if (bound == static_cast<const Buffer&>(bo).id())
         return unbind(bo.type());
@@ -137,6 +139,9 @@ Binder::bindVBO(gpu::Buffer::Type target, GLuint id)
     case gpu::Buffer::Type::Index:
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
         m_boundIbo = id;
+        break;
+    case gpu::Buffer::Type::Uniform:
+        glBindBuffer(GL_UNIFORM_BUFFER, id);
         break;
     }
     return *this;

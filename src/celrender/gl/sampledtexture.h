@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 
 #include <celengine/glsupport.h>
 #include <celimage/image.h>
@@ -30,17 +29,27 @@ public:
     {
         glGenTextures(1, &id);
         bind();
-        glTexParameteri(target, GL_TEXTURE_WRAP_S, address(sampler.wrapS));
-        glTexParameteri(target, GL_TEXTURE_WRAP_T, address(sampler.wrapT));
+        configureSampler(sampler, [this](GLenum param, GLint value) { glTexParameteri(target, param, value); });
         if (type == Type::Volume)
             glTexParameteri(target, GL_TEXTURE_WRAP_R, address(sampler.wrapS));
-        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.magFilter == Sampler::Filter::Linear ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter(sampler));
+    }
+
+    static void configureSampler(const Sampler& sampler, auto set)
+    {
+        set(GL_TEXTURE_WRAP_S, address(sampler.wrapS));
+        set(GL_TEXTURE_WRAP_T, address(sampler.wrapT));
+        set(GL_TEXTURE_MAG_FILTER, sampler.magFilter == Sampler::Filter::Linear ? GL_LINEAR : GL_NEAREST);
+        set(GL_TEXTURE_MIN_FILTER, minFilter(sampler));
         if (EXT_texture_filter_anisotropic && sampler.anisotropy > 1)
-            glTexParameteri(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(sampler.anisotropy, maxTextureAnisotropy));
+            set(GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(sampler.anisotropy, maxTextureAnisotropy));
     }
 
     ~SampledTexture() override { glDeleteTextures(1, &id); }
+
+    Type type() const override
+    {
+        return target == GL_TEXTURE_2D ? Type::Image2D : target == GL_TEXTURE_3D ? Type::Volume : Type::Cube;
+    }
 
     void bind(gpu::TextureSlot slot = {}) const override { bindTexture(slot, target, id); }
 
@@ -62,11 +71,8 @@ public:
         if (face == 0)
         {
             ApplyLegacyFormatSwizzle(image.getFormat(), target);
-#ifndef GL_ES
-            auto size = static_cast<unsigned>(std::max(image.getWidth(), image.getHeight()));
-            int maxLevel = mode == Mipmaps::Generate ? std::bit_width(size) - 1 : levels - 1;
-            glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxLevel);
-#endif
+            setMaxLevel(levels - 1);
+            videoWidth = 0;
         }
         GLenum dest = target == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + face : target;
         uploadLevels(image, dest, levels, mode == Mipmaps::Generate);
@@ -75,6 +81,7 @@ public:
     void generateMipmaps() override
     {
         bind();
+        setMaxLevel(DefaultMaxLevel);
         glGenerateMipmap(target);
     }
 
@@ -83,6 +90,7 @@ public:
         if (width <= 0 || height <= 0 || pixels.size() != static_cast<std::size_t>(width) * height * 4)
             return;
         bind();
+        setMaxLevel(0);
         if (width == videoWidth && height == videoHeight)
         {
             glTexSubImage2D(target, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
@@ -115,12 +123,28 @@ public:
             return;
         bind();
         if (target == GL_TEXTURE_2D && depth == 1)
+        {
+            setMaxLevel(0);
+            videoWidth = 0;
             glTexImage2D(target, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, pixels.data());
+        }
         else if (target == GL_TEXTURE_3D)
+        {
             glTexImage3D(target, 0, GL_RGBA16F, width, height, depth, 0, GL_RGBA, GL_FLOAT, pixels.data());
+        }
     }
 
 private:
+    // An independent sampler may request mipmaps even for a single-level upload.
+    void setMaxLevel(GLint level)
+    {
+        if (maxLevel != level)
+        {
+            glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, level);
+            maxLevel = level;
+        }
+    }
+
     static GLenum textureTarget(Type type)
     {
         if (type == Type::Volume)
@@ -430,6 +454,8 @@ private:
         }
     }
 
+    static constexpr GLint DefaultMaxLevel = 1000; // GL_TEXTURE_MAX_LEVEL initial value
+    GLint maxLevel{ DefaultMaxLevel };
     GLuint id{ 0 };
     GLenum target;
     int videoWidth{ 0 };

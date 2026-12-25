@@ -16,6 +16,7 @@ public:
     ~Buffer() override;
 
     GLuint id() const noexcept { return m_id; }
+    std::size_t size() const noexcept { return static_cast<std::size_t>(m_size); }
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t offset, std::span<const std::byte>) override;
     void invalidateData() override;

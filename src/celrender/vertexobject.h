@@ -27,9 +27,8 @@ public:
     enum class IndexType { UnsignedShort, UnsignedInt };
     enum class Primitive { Points, Lines, LineStrip, LineLoop, Triangles, TriangleStrip, TriangleFan };
 
-    struct Attribute
+    struct AttributeFormat
     {
-        Buffer::SharedPtr buffer;
         int location;
         int components;
         DataType type;
@@ -37,6 +36,13 @@ public:
         int stride;
         std::size_t offset;
         bool perInstance;
+
+        bool operator==(const AttributeFormat&) const = default;
+    };
+
+    struct Attribute : AttributeFormat
+    {
+        Buffer::SharedPtr buffer;
     };
 
     struct Draw
@@ -75,12 +81,12 @@ public:
     VertexObject& addVertexBuffer(const Buffer::SharedPtr& buffer, int location, int components, DataType type,
                                   bool normalized = false, int stride = 0, std::size_t offset = 0)
     {
-        return addAttribute({buffer, location, components, type, normalized, stride, offset, false});
+        return addAttribute({{location, components, type, normalized, stride, offset, false}, buffer});
     }
     VertexObject& addInstanceBuffer(const Buffer::SharedPtr& buffer, int location, int components, DataType type,
                                     bool normalized = false, int stride = 0, std::size_t offset = 0)
     {
-        return addAttribute({buffer, location, components, type, normalized, stride, offset, true});
+        return addAttribute({{location, components, type, normalized, stride, offset, true}, buffer});
     }
     VertexObject& setIndexBuffer(const Buffer::SharedPtr&, std::size_t byteOffset, IndexType);
 

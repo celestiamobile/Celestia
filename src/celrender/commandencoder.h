@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <cstddef>
+#include <memory>
+
+#include "pipelinestate.h"
+#include "rendertarget.h"
+
+namespace celestia::gpu
+{
+
+class Buffer;
+class RenderPipeline;
+class SamplerState;
+class SampledTexture;
+class VertexObject;
+
+struct RenderPassDescriptor
+{
+    RenderTarget& target;
+    PassLoad load{};
+    PassStore store{};
+};
+
+class RenderPassEncoder : private util::NoMove
+{
+public:
+    // The pipeline and its resources must remain alive until replaced or the pass ends.
+    [[nodiscard]] virtual bool setPipeline(const RenderPipeline&) = 0;
+    // Bind the texture and its paired sampler declared by the current shader.
+    [[nodiscard]] virtual bool setColorTexture(TextureSlot, const RenderTarget&, const SamplerState&) = 0;
+    [[nodiscard]] virtual bool setTexture(TextureSlot, const SampledTexture&, const SamplerState&) = 0;
+    // After setPipeline, bind the block's declared byte range at a device-aligned offset.
+    [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;
+    [[nodiscard]] virtual bool draw(VertexObject&) = 0;
+    [[nodiscard]] virtual bool end() = 0;
+
+protected:
+    ~RenderPassEncoder() = default;
+};
+
+class CommandBuffer : private util::NoMove
+{
+public:
+    virtual ~CommandBuffer() = default;
+};
+
+class CommandEncoder : private util::NoMove
+{
+public:
+    virtual ~CommandEncoder() = default;
+
+    // The pass is borrowed until end(). Immediate backends require exclusive
+    // use of the device during a pass, including legacy draws.
+    virtual RenderPassEncoder* beginRenderPass(const RenderPassDescriptor&) = 0;
+    // Finish once, after the last pass. Submit the result to the creating device.
+    [[nodiscard]] virtual std::unique_ptr<CommandBuffer> finish() = 0;
+};
+
+} // namespace celestia::gpu

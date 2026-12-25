@@ -22,7 +22,7 @@ class Buffer : private util::NoMove
 public:
     using SharedPtr = boost::intrusive_ptr<Buffer>;
 
-    enum class Type : std::uint8_t { Vertex, Index };
+    enum class Type : std::uint8_t { Vertex, Index, Uniform };
     enum class Usage : std::uint8_t { Static, Dynamic, Stream };
 
     Type type() const noexcept { return m_type; }

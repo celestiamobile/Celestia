@@ -70,6 +70,7 @@ set(CELENGINE_SOURCES
   globular.h
   glshader.cpp
   glshader.h
+  glshadersource.cpp
   glsupport.cpp
   glsupport.h
   lightenv.h
@@ -141,6 +142,7 @@ set(CELENGINE_SOURCES
   selection.h
   shadermanager.cpp
   shadermanager.h
+  shadersource.h
   shared.h
   simulation.cpp
   simulation.h

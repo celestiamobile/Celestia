@@ -39,6 +39,15 @@ struct Sampler
     auto operator<=>(const Sampler&) const = default;
 };
 
+class SamplerState : private util::NoMove
+{
+public:
+    virtual ~SamplerState() = default;
+
+protected:
+    SamplerState() = default;
+};
+
 // Single-level lookup tables and atlases, updated in rectangular regions.
 class DataTexture : private util::NoMove
 {
@@ -67,6 +76,7 @@ public:
     static void unbind(Type, TextureSlot = {});
 
     virtual ~SampledTexture() = default;
+    virtual Type type() const = 0;
     virtual void bind(TextureSlot = {}) const = 0;
     virtual void setBorderColor(Color) = 0;
     virtual void upload(const engine::Image&, Mipmaps, int face = 0) = 0;

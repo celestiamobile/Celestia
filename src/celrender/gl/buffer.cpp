@@ -57,7 +57,15 @@ Buffer::bindForUpload() const
     }
 
     Binder::get().bind(*this);
-    return GL_ARRAY_BUFFER;
+    return type() == Type::Uniform ? GL_UNIFORM_BUFFER : GL_ARRAY_BUFFER;
+}
+
+std::size_t
+Device::uniformBufferOffsetAlignment() const noexcept
+{
+    GLint alignment;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    return static_cast<std::size_t>(alignment);
 }
 
 void

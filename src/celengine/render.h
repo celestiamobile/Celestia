@@ -160,6 +160,10 @@ class Renderer
               std::shared_ptr<celestia::engine::ResourceSystem>);
     bool setDevice(std::shared_ptr<celestia::gpu::Device>);
     celestia::gpu::Device& device() const { return *deviceHandle(); }
+    std::unique_ptr<celestia::gpu::CommandEncoder> createCommandEncoder()
+    {
+        return device().createCommandEncoder(m_pipelineState, transparentBackground);
+    }
     void shutdown() {};
     void resize(int, int);
     float getAspectRatio() const;

@@ -18,6 +18,7 @@
 #include <span>
 
 #include <celrender/gl/sampledtexture.h>
+#include <celrender/gl/sampler.h>
 #include <celrender/gl/device.h>
 #include <celutil/filetype.h>
 #include <celutil/gettext.h>
@@ -38,6 +39,24 @@ gl::Device::createDataTexture(gpu::DataTexture::Format format, int width, int he
                               std::span<const gpu::DataTexture::Region> initial)
 {
     return gl::DataTexture::create(format, width, height, sampler, initial);
+}
+
+std::unique_ptr<gpu::SamplerState>
+gl::Device::createSampler(const gpu::Sampler& sampler)
+{
+#ifdef GL_ES
+    using Address = gpu::Sampler::AddressMode;
+    if (!OES_texture_border_clamp && (sampler.wrapS == Address::BorderClamp || sampler.wrapT == Address::BorderClamp))
+        return nullptr;
+#endif
+    auto state = std::make_unique<gl::SamplerState>();
+    if (state->id == 0)
+        return nullptr;
+    gl::SampledTexture::configureSampler(sampler, [&](GLenum param, GLint value)
+    {
+        glSamplerParameteri(state->id, param, value);
+    });
+    return state;
 }
 
 std::unique_ptr<SampledTexture>

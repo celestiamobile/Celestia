@@ -4,6 +4,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -60,12 +61,30 @@ public:
         const char* name;
     };
 
+    struct UniformBlock
+    {
+        unsigned int slot;
+        const char* name;
+        std::size_t size;
+    };
+
+    // GL combines these two bindings into a sampler2D on the texture unit.
+    struct TextureSampler
+    {
+        const char* name;
+        TextureSlot texture;
+        unsigned int sampler;
+    };
+
     struct Sources
     {
         std::string_view vertex;
         std::string_view fragment;
         std::span<const Attribute> attributes{};
         std::span<const FragmentOutput> outputs{};
+        // One entry per active block, with its padded byte size (std140 on GL).
+        std::span<const UniformBlock> uniformBlocks{};
+        std::span<const TextureSampler> textureSamplers{};
     };
 
     struct Features

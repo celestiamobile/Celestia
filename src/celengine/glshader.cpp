@@ -16,9 +16,11 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <fmt/ostream.h>
 
+#include <celrender/gl/buffer.h>
 #include <celrender/gl/device.h>
 #include <celutil/logger.h>
 
@@ -151,7 +153,16 @@ class GLProgram final : public celestia::gpu::ShaderProgram
 public:
     explicit GLProgram(GLuint id) : m_id(id) {}
     ~GLProgram() override { glDeleteProgram(m_id); }
-    void use() const override { glUseProgram(m_id); }
+    void use() const override
+    {
+        glUseProgram(m_id);
+        if (m_texturesPending)
+        {
+            for (auto [location, unit] : m_textures)
+                glUniform1i(location, unit);
+            m_texturesPending = false;
+        }
+    }
     void setTextureBinding(celestia::gpu::TextureBinding binding) const override
     {
         assert(binding.slot.specified());
@@ -159,8 +170,137 @@ public:
     }
     int attribIndex(const char* name) const override { return glGetAttribLocation(m_id, name); }
 
+    celestia::gl::ProgramBindings bindings() const { return { m_textureMask, m_blocks.size() }; }
+
+    bool configureTextures(std::span<const TextureSampler> textures)
+    {
+        if (textures.empty())
+            return true;
+
+        GLint limit, count, maxLength;
+        glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &limit);
+        glGetProgramiv(m_id, GL_ACTIVE_UNIFORMS, &count);
+        glGetProgramiv(m_id, GL_ACTIVE_UNIFORM_MAX_LENGTH, &maxLength);
+        std::vector<char> name(maxLength);
+        for (GLint i = 0; i < count; ++i)
+        {
+            GLint size;
+            GLenum type;
+            glGetActiveUniform(m_id, i, maxLength, nullptr, &size, &type, name.data());
+            // Numeric uniforms (including block members) are bound separately.
+            if (type == GL_FLOAT || type == GL_INT || type == GL_UNSIGNED_INT
+                || (type >= GL_FLOAT_VEC2 && type <= GL_FLOAT_MAT4)
+                || (type >= GL_FLOAT_MAT2x3 && type <= GL_FLOAT_MAT4x3)
+                || (type >= GL_UNSIGNED_INT_VEC2 && type <= GL_UNSIGNED_INT_VEC4))
+                continue;
+            // Explicit bindings represent individual textures, not sampler arrays.
+            if (type != GL_SAMPLER_2D || size != 1)
+                return false;
+            const auto binding = std::find_if(textures.begin(), textures.end(), [&](const auto& entry)
+            {
+                return entry.name && std::string_view(entry.name) == name.data();
+            });
+            if (binding == textures.end())
+                return false;
+            const GLint location = glGetUniformLocation(m_id, binding->name);
+            if (location < 0)
+                return false;
+            m_textures.emplace_back(location, static_cast<GLint>(binding->texture.index()));
+        }
+        if (m_textures.size() != textures.size())
+            return false;
+
+        for (const auto& binding : textures)
+        {
+            const auto unit = binding.texture.index();
+            if (unit >= static_cast<unsigned int>(limit)
+                || unit >= std::numeric_limits<unsigned int>::digits || (m_textureMask & (1u << unit)))
+                return false;
+            for (const auto& block : m_blocks)
+                if (block.slot == unit || block.slot == binding.sampler)
+                    return false;
+            for (const auto& other : textures)
+                if (other.sampler == unit || (&binding != &other && other.sampler == binding.sampler))
+                    return false;
+
+            m_textureMask |= 1u << unit;
+        }
+        m_texturesPending = true;
+        return true;
+    }
+
+    bool configureBlocks(std::span<const UniformBlock> blocks, const celestia::gl::Device& device)
+    {
+        GLint count;
+        glGetProgramiv(m_id, GL_ACTIVE_UNIFORM_BLOCKS, &count);
+        if (blocks.size() != static_cast<std::size_t>(count))
+            return false;
+        if (blocks.empty())
+            return true;
+
+        GLint limit, maxSize;
+        glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &limit);
+        glGetIntegerv(GL_MAX_UNIFORM_BLOCK_SIZE, &maxSize);
+        m_alignment = device.uniformBufferOffsetAlignment();
+        for (const auto& block : blocks)
+        {
+            if (block.slot >= static_cast<GLuint>(limit) || block.name == nullptr)
+                return false;
+            GLuint index = glGetUniformBlockIndex(m_id, block.name);
+            if (index == GL_INVALID_INDEX)
+                return false;
+            GLint size;
+            glGetActiveUniformBlockiv(m_id, index, GL_UNIFORM_BLOCK_DATA_SIZE, &size);
+            // ANGLE can report the last member's end without trailing std140 padding.
+            if (block.size < static_cast<std::size_t>(size) || block.size > static_cast<std::size_t>(maxSize))
+                return false;
+            for (const auto& binding : m_blocks)
+            {
+                if (binding.slot == block.slot || binding.index == index)
+                    return false;
+            }
+            glUniformBlockBinding(m_id, index, block.slot);
+            m_blocks.push_back({ block.slot, index, block.size });
+        }
+        return true;
+    }
+
+    bool bindBlock(GLuint slot, const celestia::gl::Buffer& buffer, std::size_t offset) const
+    {
+        for (const auto& block : m_blocks)
+        {
+            if (block.slot != slot)
+                continue;
+            if (offset % m_alignment != 0 || offset > buffer.size() || block.size > buffer.size() - offset)
+                return false;
+            glBindBufferRange(GL_UNIFORM_BUFFER, slot, buffer.id(), static_cast<GLintptr>(offset),
+                              static_cast<GLsizeiptr>(block.size));
+            return true;
+        }
+        return false;
+    }
+
 private:
-    int parameterSlot(const char* name) const override { return glGetUniformLocation(m_id, name); }
+    struct BlockBinding
+    {
+        GLuint slot;
+        GLuint index;
+        std::size_t size;
+    };
+    std::vector<BlockBinding> m_blocks;
+    std::vector<std::pair<GLint, GLint>> m_textures;
+    mutable bool m_texturesPending{};
+    unsigned int m_textureMask{};
+    std::size_t m_alignment{};
+    int parameterSlot(const char* name) const override
+    {
+        const auto location = glGetUniformLocation(m_id, name);
+        // Legacy uniform writes must not redirect an explicit sampler.
+        for (const auto& texture : m_textures)
+            if (texture.first == location)
+                return -1;
+        return location;
+    }
     GLuint m_id;
 };
 
@@ -170,6 +310,16 @@ std::ostream* g_shaderLogFile = nullptr;
 
 namespace celestia::gl
 {
+
+ProgramBindings programBindings(const gpu::ShaderProgram& program)
+{
+    return static_cast<const GLProgram&>(program).bindings();
+}
+
+bool bindUniformBuffer(const gpu::ShaderProgram& program, unsigned int slot, const Buffer& buffer, std::size_t offset)
+{
+    return static_cast<const GLProgram&>(program).bindBlock(slot, buffer, offset);
+}
 
 std::unique_ptr<gpu::ShaderProgram>
 Device::createShaderProgram(const gpu::ShaderProgram::Sources& bodies, gpu::ShaderProgram::Features features)
@@ -190,9 +340,13 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& bodies, gpu::Shad
     auto version = features.preferTextureGather && gl::checkVersion(gl::GL_4_0)
         ? "#version 400\n#define HAS_TEXTURE_GATHER\n"sv : "#version 330\n"sv;
 #endif
-    auto vertex = fmt::format("{}{}{}", version, precision, bodies.vertex);
-    auto fragment = fmt::format("{}{}{}{}", version, extension, precision, bodies.fragment);
-    auto program = createRawShaderProgram({ vertex, fragment, bodies.attributes, bodies.outputs });
+    auto uniformDefine = bodies.uniformBlocks.empty() ? ""sv : "#define USE_UNIFORM_BUFFERS\n"sv;
+    auto vertex = fmt::format("{}{}{}{}", version, precision, uniformDefine, bodies.vertex);
+    auto fragment = fmt::format("{}{}{}{}{}", version, extension, precision, uniformDefine, bodies.fragment);
+    auto sources = bodies;
+    sources.vertex = vertex;
+    sources.fragment = fragment;
+    auto program = createRawShaderProgram(sources);
 
 #if defined(_DEBUG) || defined(DEBUG)
     constexpr bool dumpAllShaders = true;
@@ -243,6 +397,16 @@ Device::createRawShaderProgram(const gpu::ShaderProgram::Sources& sources)
     if (success != GL_TRUE)
     {
         writeShaderLog("Error linking shader program:\n{}", GetInfoLog(id));
+        return nullptr;
+    }
+    if (!program->configureBlocks(sources.uniformBlocks, *this))
+    {
+        writeShaderLog("Uniform block layout does not match linked program\n");
+        return nullptr;
+    }
+    if (!program->configureTextures(sources.textureSamplers))
+    {
+        writeShaderLog("Texture layout does not match linked program\n");
         return nullptr;
     }
     return program;

@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "device.h"
+#include "buffer.h"
+#include "sampler.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
+#include <limits>
+#include <vector>
+#include <celengine/glshader.h>
+#include <celengine/glsupport.h>
+#include <celrender/pipeline.h>
+#include <celrender/rasterstate.h>
+
+namespace celestia::gl
+{
+namespace
+{
+
+void clearAttachments(const gpu::PassLoad& load, gpu::PipelineStateCache& cache)
+{
+    // Attachment loads must not inherit write masks or disabled meter output.
+    using gpu::Attachment;
+    const auto clear = load.clear;
+    const bool color = util::is_set(clear, Attachment::Color | Attachment::Meter);
+    const bool stencil = util::is_set(clear, Attachment::Stencil);
+    const bool depthMask = cache.depthMask();
+    gpu::ColorMask colorMask{};
+    std::array<GLenum, 2> drawBuffers{};
+    GLint stencilMask{};
+    if (color)
+    {
+        GLint first, second;
+        glGetIntegerv(GL_DRAW_BUFFER0, &first);
+        glGetIntegerv(GL_DRAW_BUFFER1, &second);
+        drawBuffers = { static_cast<GLenum>(first), static_cast<GLenum>(second) };
+        gpu::TargetBinding::setMetering(util::is_set(clear, Attachment::Meter));
+        colorMask = gpu::colorMask();
+        gpu::setColorMask({ true, true, true, true });
+    }
+    if (stencil)
+    {
+        // glClear uses the front stencil write mask.
+        glGetIntegerv(GL_STENCIL_WRITEMASK, &stencilMask);
+        glStencilMaskSeparate(GL_FRONT, ~GLuint{0});
+    }
+    if (util::is_set(clear, Attachment::Depth))
+        cache.setDepthMask(true);
+
+    gpu::TargetBinding::clearAttachments(clear, load.color);
+    cache.setDepthMask(depthMask);
+    if (stencil)
+        glStencilMaskSeparate(GL_FRONT, static_cast<GLuint>(stencilMask));
+    if (color)
+    {
+        gpu::setColorMask(colorMask);
+        glDrawBuffers(drawBuffers.size(), drawBuffers.data());
+    }
+}
+
+class CommandEncoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
+{
+public:
+    CommandEncoder(gpu::PipelineStateCache& cache, bool transparentBackground, bool& passActive) :
+        m_cache(cache), m_transparentBackground(transparentBackground), m_passActive(passActive)
+    {
+    }
+
+    ~CommandEncoder() override
+    {
+        if (m_target != nullptr)
+        {
+            releaseTextures();
+            m_passActive = false;
+        }
+    }
+
+    gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& pass) override
+    {
+        if (m_finished || m_passActive || util::is_set(pass.store.resolve, gpu::Attachment::Stencil))
+            return nullptr;
+
+        m_cache.removeScissor();
+        if (!pass.target.beginPass({ .discard = pass.load.discard }))
+            return nullptr;
+        if (pass.load.clear != gpu::Attachment::None)
+            clearAttachments(pass.load, m_cache);
+        m_passActive = true;
+        m_target = &pass.target;
+        m_store = pass.store;
+        return this;
+    }
+
+    std::unique_ptr<gpu::CommandBuffer> finish() override
+    {
+        if (m_finished || m_target != nullptr)
+            return nullptr;
+        m_finished = true;
+        return std::make_unique<gpu::CommandBuffer>();
+    }
+
+private:
+    bool setPipeline(const gpu::RenderPipeline& pipeline) override
+    {
+        if (!m_target || pipeline.target != m_target->layout()
+            || pipeline.transparentBackground != m_transparentBackground)
+            return false;
+        releaseTextures();
+        m_cache.apply(pipeline.state, pipeline.transparentBackground);
+        pipeline.program.use();
+        m_pipeline = &pipeline;
+        m_required = programBindings(pipeline.program);
+        m_boundBlocks.clear();
+        return true;
+    }
+
+    bool bindSampler(gpu::TextureSlot slot, const gpu::SamplerState& sampler)
+    {
+        if (!m_pipeline || slot.index() >= std::numeric_limits<unsigned int>::digits
+            || !(m_required.textureMask & (1u << slot.index())))
+            return false;
+        glBindSampler(slot.index(), static_cast<const SamplerState&>(sampler).id);
+        m_boundTextures |= 1u << slot.index();
+        return true;
+    }
+
+    void releaseTextures()
+    {
+        // Legacy draws rely on texture-local filtering and wrapping.
+        const bool restoreDefault = m_boundTextures > 1;
+        while (m_boundTextures)
+        {
+            const auto unit = static_cast<unsigned int>(std::countr_zero(m_boundTextures));
+            glBindSampler(unit, 0);
+            gpu::TextureSlot(unit).clear2D();
+            m_boundTextures &= m_boundTextures - 1;
+        }
+        if (restoreDefault)
+            gpu::TextureSlot::restoreDefault();
+    }
+
+    bool setColorTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source,
+                         const gpu::SamplerState& sampler) override
+    {
+        if (m_target == &source || source.layout().color == gpu::RenderTarget::ColorFormat::None
+            || !bindSampler(slot, sampler))
+            return false;
+        source.bindColor(slot);
+        return true;
+    }
+
+    bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source,
+                    const gpu::SamplerState& sampler) override
+    {
+        if (source.type() != gpu::SampledTexture::Type::Image2D || !bindSampler(slot, sampler))
+            return false;
+        source.bind(slot);
+        return true;
+    }
+
+    bool setUniformBuffer(unsigned int slot, const gpu::Buffer& buffer, std::size_t offset) override
+    {
+        if (!m_pipeline || buffer.type() != gpu::Buffer::Type::Uniform
+            || !bindUniformBuffer(m_pipeline->program, slot, static_cast<const Buffer&>(buffer), offset))
+            return false;
+        if (std::find(m_boundBlocks.begin(), m_boundBlocks.end(), slot) == m_boundBlocks.end())
+            m_boundBlocks.push_back(slot);
+        return true;
+    }
+
+    bool draw(gpu::VertexObject& vertices) override
+    {
+        if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
+            || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
+            return false;
+        vertices.draw();
+        return true;
+    }
+
+    bool end() override
+    {
+        assert(m_target != nullptr);
+        releaseTextures();
+        bool ok = m_target->endPass(m_store);
+        m_passActive = false;
+        m_target = nullptr;
+        m_pipeline = nullptr;
+        return ok;
+    }
+
+    gpu::PipelineStateCache& m_cache;
+    const bool m_transparentBackground;
+    bool& m_passActive;
+    bool m_finished{ false };
+    gpu::RenderTarget* m_target{};
+    gpu::PassStore m_store;
+    const gpu::RenderPipeline* m_pipeline{};
+    ProgramBindings m_required;
+    unsigned int m_boundTextures{};
+    std::vector<unsigned int> m_boundBlocks;
+};
+
+} // namespace
+
+std::unique_ptr<gpu::RenderPipeline>
+Device::createRenderPipeline(const gpu::PipelineDescriptor& desc)
+{
+    return std::make_unique<gpu::RenderPipeline>(desc);
+}
+
+std::unique_ptr<gpu::CommandEncoder>
+Device::createCommandEncoder(gpu::PipelineStateCache& cache, bool transparentBackground)
+{
+    return std::make_unique<CommandEncoder>(cache, transparentBackground, m_passActive);
+}
+
+bool Device::submit(std::unique_ptr<gpu::CommandBuffer> commands)
+{
+    // GL issued the commands during encoding. Submission is not a flush or fence.
+    return commands != nullptr;
+}
+
+} // namespace celestia::gl

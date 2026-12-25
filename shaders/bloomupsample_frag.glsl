@@ -22,8 +22,16 @@
 // SOFTWARE.
 
 uniform highp sampler2D tex;
+#ifdef USE_UNIFORM_BUFFERS
+layout(std140) uniform BloomParams
+{
+    vec2 sceneSize;
+    float zeroBorder;
+};
+#else
 uniform vec2 sceneSize;
 uniform float zeroBorder;
+#endif
 in vec2 texCoord;
 
 vec3 sampleColor(vec2 uv, vec2 size)

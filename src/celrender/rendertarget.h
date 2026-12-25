@@ -94,6 +94,8 @@ public:
         ColorFormat meter;
         DepthFormat depth;
         int samples;
+
+        bool operator==(const Layout&) const = default;
     };
 
     virtual Layout layout() const = 0;

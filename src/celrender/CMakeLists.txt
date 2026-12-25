@@ -6,6 +6,7 @@ set(CELRENDER_SOURCES
   boundariesrenderer.cpp
   boundariesrenderer.h
   buffer.h
+  commandencoder.h
   cometrenderer.cpp
   cometrenderer.h
   device.h
@@ -50,12 +51,14 @@ set(CELRENDER_SOURCES
   gl/binder.h
   gl/buffer.cpp
   gl/buffer.h
+  gl/commandencoder.cpp
   gl/device.h
   gl/pipelinestate.inc
   gl/profile.h
   gl/rasterstate.inc
   gl/rendertarget.h
   gl/sampledtexture.h
+  gl/sampler.h
   gl/texturebinding.h
   gl/vertexobject.cpp
   gl/vertexobject.h
