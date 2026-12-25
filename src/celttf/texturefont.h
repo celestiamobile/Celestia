@@ -15,6 +15,7 @@
 
 #include <Eigen/Core>
 
+class Color;
 class Renderer;
 
 namespace celestia::ttf
@@ -52,6 +53,8 @@ public:
     int  getMaxDescent() const;
 
     void bind();
+    // Applies to subsequent glyphs until unbind().
+    void setColor(const Color&);
     void unbind();
     void flush();
     bool update();

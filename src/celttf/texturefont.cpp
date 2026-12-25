@@ -32,6 +32,7 @@
 #include <celrender/buffer.h>
 #include <celrender/vertexobject.h>
 #include <celutil/classops.h>
+#include <celutil/color.h>
 #include <celutil/fsutils.h>
 #include <celutil/includeicu.h>
 #include <celutil/logger.h>
@@ -279,7 +280,7 @@ LoadFontFace(FT_Library ft, const std::filesystem::path &path, unsigned int inde
 
 struct TextureFontPrivate
 {
-    static constexpr std::size_t MaxInstances = 128; // This gives BO size 4kB
+    static constexpr std::size_t MaxInstances = 128;
 
     static constexpr GLuint VertexLocation = 0;
     static constexpr GLuint PositionLocation = 1;
@@ -293,6 +294,7 @@ struct TextureFontPrivate
         Eigen::Vector2f size;
         Eigen::Vector2f texCoord;
         Eigen::Vector2f texSize;
+        Eigen::Vector4f color;
     };
 
     static_assert(std::is_standard_layout_v<FontInstance>);
@@ -356,8 +358,11 @@ struct TextureFontPrivate
     unsigned int m_instanceCount{ 0 };
 
     gpu::VertexObject      m_vao{ gpu::VertexObject::Primitive::TriangleStrip };
+    gpu::VertexObject      m_colorVao{ gpu::VertexObject::Primitive::TriangleStrip };
     gpu::Buffer::SharedPtr m_vbo;
 
+    Eigen::Vector4f m_color{ Eigen::Vector4f::Zero() };
+    bool m_useInstanceColor{ false };
     bool m_shaderInUse{ false };
 };
 
@@ -414,6 +419,14 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
         false,
         sizeof(FontInstance),
         offsetof(FontInstance, texSize));
+
+    // Other text users supply a constant color, including floating-point HUD colors.
+    m_colorVao.setCount(m_vao.count());
+    for (const auto& attribute : m_vao.layout().attributes)
+        m_colorVao.addAttribute(attribute);
+    m_colorVao.addInstanceBuffer(m_vbo, CelestiaGLProgram::ColorAttributeIndex, 4,
+                                 gpu::VertexObject::DataType::Float, false,
+                                 sizeof(FontInstance), offsetof(FontInstance, color));
 }
 
 bool
@@ -704,9 +717,6 @@ TextureFontPrivate::render(std::u16string_view line, float x, float y)
     if (m_tex == nullptr)
         return {0.0f, 0.0f};
 
-    // Use the texture containing the atlas
-    m_tex->bind();
-
     std::u16string_view::size_type i = 0;
     while (i < line.size())
     {
@@ -737,6 +747,7 @@ TextureFontPrivate::render(std::u16string_view line, float x, float y)
             // Only render characters if they have bitmaps
             assert(m_instanceCount < MaxInstances);
             auto& instance = m_instances[m_instanceCount];
+            instance.color = m_color;
 
             // Make Sonar stop complaining about precision issues
             instance.position = Eigen::Vector2f(x + g.bl, y + g.bt - g.bh); //NOSONAR
@@ -825,9 +836,9 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                 return {x, y};
             }
         }
+        m_tex->bind(0);
     }
 
-    m_tex->bind();
     for (std::size_t i = 0; i < layout->glyphs.size(); ++i)
     {
         const auto& positioned = layout->glyphs[i];
@@ -847,7 +858,10 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                     platform.atlasRowHeight = 0;
                 }
                 if (platform.atlasY + bitmap.height + 1 > m_texHeight || platform.glyphs.size() >= 16384)
+                {
                     resetPlatformAtlas();
+                    m_tex->bind(0);
+                }
 
                 Glyph glyph{};
                 glyph.bw = bitmap.width;
@@ -875,6 +889,7 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
         if (glyph.bw == 0 || glyph.bh == 0)
             continue;
         auto& instance = m_instances[m_instanceCount++];
+        instance.color = m_color;
         instance.position = Eigen::Vector2f(x + positioned.x + glyph.bl, y + positioned.y + glyph.bt - glyph.bh);
         instance.size = Eigen::Vector2f(glyph.bw, glyph.bh);
         instance.texCoord = Eigen::Vector2f(glyph.tx, glyph.ty);
@@ -901,8 +916,9 @@ TextureFontPrivate::flush()
     if (m_instanceCount == 0)
         return;
 
+    m_tex->bind(0);
     m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
-    m_vao.drawInstances(m_instanceCount);
+    (m_useInstanceColor ? m_colorVao : m_vao).drawInstances(m_instanceCount);
 
     m_instanceCount = 0;
 }
@@ -998,11 +1014,18 @@ TextureFont::bind()
     if (prog == nullptr || m_impl->m_tex == nullptr)
         return;
 
-    glActiveTexture(GL_TEXTURE0);
-    m_impl->m_tex->bind();
     prog->use();
     prog->setMVPMatrices(m_impl->m_projection, m_impl->m_modelView);
     m_impl->m_shaderInUse = true;
+}
+
+void
+TextureFont::setColor(const Color& color)
+{
+    if (!m_impl->m_useInstanceColor)
+        flush();
+    m_impl->m_color = color.toVector4();
+    m_impl->m_useInstanceColor = true;
 }
 
 /**
@@ -1028,6 +1051,12 @@ void
 TextureFont::unbind()
 {
     flush();
+    if (m_impl->m_useInstanceColor)
+    {
+        const auto& c = m_impl->m_color;
+        gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c.x(), c.y(), c.z(), c.w());
+        m_impl->m_useInstanceColor = false;
+    }
     m_impl->m_shaderInUse = false;
 }
 

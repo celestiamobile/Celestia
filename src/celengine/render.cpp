@@ -5399,7 +5399,6 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
     Matrix4f mv = Matrix4f::Identity();
     Matrices m = { &m_orthoProjMatrix, &mv };
     bool textActive = false;
-    Color textColor;
 
     for (const auto &annotation : annotations)
     {
@@ -5412,14 +5411,12 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
 
         if (!annotation.labelText.empty())
         {
-            if (!textActive || textColor != annotation.color)
+            if (!textActive)
             {
-                layout.end();
-                gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, annotation.color);
                 layout.begin(*m.projection, *m.modelview);
-                textColor = annotation.color;
                 textActive = true;
             }
+            font->setColor(annotation.color);
 
             TextLayout::HorizontalAlignment alignment = TextLayout::HorizontalAlignment::Left;
             float hOffset = 0.0f;
