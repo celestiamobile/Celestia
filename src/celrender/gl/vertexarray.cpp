@@ -1,7 +1,7 @@
 // Copyright (C) 2023-present, Celestia Development Team.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include "vertexobject.h"
+#include "vertexarray.h"
 #include "device.h"
 
 #include "binder.h"

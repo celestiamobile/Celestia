@@ -61,8 +61,8 @@ set(CELRENDER_SOURCES
   gl/sampledtexture.h
   gl/sampler.h
   gl/texturebinding.h
-  gl/vertexobject.cpp
-  gl/vertexobject.h
+  gl/vertexarray.cpp
+  gl/vertexarray.h
 )
 
 add_library(celrender OBJECT ${CELRENDER_SOURCES})
