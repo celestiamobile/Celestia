@@ -16,8 +16,8 @@
 #include <Eigen/Core>
 
 #include <celutil/color.h>
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 
 class CelestiaGLProgram;
 class Renderer;
@@ -66,25 +66,14 @@ class LineRenderer
 
 public:
     //! Defines the GPU storage type, i.e. vertices update mode.
-    enum class StorageType
-    {
-        //! Update multiple times per frame
-        Stream                        = 0x88E0,
-        //! Don't update
-        Static                        = 0x88E4,
-        //! Update once per frame
-        Dynamic                       = 0x88E8,
-    };
+    using StorageType = gpu::Buffer::Usage;
 
     //! Defines the primitive used to render lines.
     enum class PrimType
     {
-        //! Line segments, i.e. GL_LINES
-        Lines                         = 0x0001,
-        //! Line loop, i.e. GL_LINE_LOOP
-        LineLoop                      = 0x0002,
-        //! Line strip, i.e. GL_LINE_STRIP
-        LineStrip                     = 0x0003,
+        Lines,
+        LineLoop,
+        LineStrip,
     };
 
     //! Bit flags to defines additional hints to renderer.
@@ -281,10 +270,10 @@ private:
     std::vector<LineSegment>  m_segments;
     std::vector<Vertex>       m_vertices;
     std::vector<Color>        m_colors;
-    gl::VertexObject          m_lnVO;
-    gl::VertexObject          m_trVO;
-    gl::Buffer::SharedPtr     m_lnBO;
-    gl::Buffer::SharedPtr     m_trBO;
+    gpu::VertexObject          m_lnVO;
+    gpu::VertexObject          m_trVO;
+    gpu::Buffer::SharedPtr     m_lnBO;
+    gpu::Buffer::SharedPtr     m_trBO;
     const Renderer           &m_renderer;
     float                     m_width;
     PrimType                  m_primType;

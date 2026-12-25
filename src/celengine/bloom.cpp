@@ -9,15 +9,15 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celutil/logger.h>
 #include <span>
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 using celestia::util::GetLogger;
 
 bool
-Bloom::initialize(GLuint width, GLuint height)
+Bloom::initialize(unsigned int width, unsigned int height)
 {
     const int levels = std::max(1, static_cast<int>(std::bit_width(std::min(width, height))) - 4);
     width            = std::max(1u, width / 2);
@@ -30,7 +30,7 @@ Bloom::initialize(GLuint width, GLuint height)
     {
         for (int level = 0; level < levels; ++level)
         {
-            auto fbo = std::make_unique<FramebufferObject>(
+            auto fbo = FramebufferObject::create(
                 width,
                 height,
                 FramebufferObject::Attachment::Color,
@@ -55,17 +55,17 @@ Bloom::initialize(GLuint width, GLuint height)
             -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
             -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f,
         };
-        m_quad      = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
-        auto buffer = gl::Buffer::create(
-            gl::Buffer::TargetHint::Array,
+        m_quad      = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+        auto buffer = gpu::Buffer::create(
+            gpu::Buffer::Type::Vertex,
             std::as_bytes(std::span{ vertices }),
-            gl::Buffer::BufferUsage::StaticDraw);
+            gpu::Buffer::Usage::Static);
         m_quad.setCount(4);
         m_quad.addVertexBuffer(
             buffer,
             CelestiaGLProgram::VertexCoordAttributeIndex,
             2,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             4 * sizeof(float),
             0);
@@ -73,7 +73,7 @@ Bloom::initialize(GLuint width, GLuint height)
             buffer,
             CelestiaGLProgram::TextureCoord0AttributeIndex,
             2,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             4 * sizeof(float),
             2 * sizeof(float));
@@ -115,7 +115,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
     const Eigen::Vector2f sceneSize(
         static_cast<float>(scene.width()),
         static_cast<float>(scene.height()));
-    GLuint source = scene.colorTexture();
+    const auto* source = &scene;
     CelestiaGLProgram *activeDown = nullptr;
     for (std::size_t i = 0; i < m_levels.size(); ++i)
     {
@@ -134,9 +134,9 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         }
         target.discard(FramebufferObject::Attachment::Color);
         glViewport(0, 0, target.width(), target.height());
-        glBindTexture(GL_TEXTURE_2D, source);
+        source->bindColor();
         m_quad.draw();
-        source = target.colorTexture();
+        source = &target;
     }
 
     Renderer::PipelineState ps;
@@ -161,7 +161,7 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             return false;
         }
         glViewport(0, 0, target.width(), target.height());
-        glBindTexture(GL_TEXTURE_2D, m_levels[i]->colorTexture());
+        m_levels[i]->bindColor();
         program->floatParam("zeroBorder") = i + 1 == m_levels.size() ? 1.0f : 0.0f;
         m_quad.draw();
     }

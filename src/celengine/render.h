@@ -40,8 +40,9 @@
 #include <celengine/texmanager.h>
 #include <celengine/textlayout.h>
 #include <celimage/pixelformat.h>
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celrender/rendererfwd.h>
+#include "framebuffer.h"
 #include "rendercolors.h"
 #include "renderflags.h"
 
@@ -62,16 +63,14 @@ class Observer;
 struct Surface;
 struct RenderInfo;
 class Texture;
-class FramebufferObject;
 namespace celestia::font { class Provider; }
 
 namespace celestia
 {
 class Rect;
 
-namespace gl
+namespace gpu
 {
-class Buffer;
 class VertexObject;
 }
 
@@ -191,7 +190,7 @@ class Renderer
                      float faintestVisible,
                      const Selection& sel);
     // Draw after scene display mapping, using retained scene depth.
-    void renderAnnotations(GLuint multisampleDepth = 0);
+    void renderAnnotations(const FramebufferObject* multisampleDepth = nullptr);
     bool annotationsRequireDepth() const;
     bool canSampleAnnotationDepth() const;
     CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
@@ -250,9 +249,9 @@ class Renderer
 
     void setPipelineState(const PipelineState &ps) noexcept;
     void clearSceneIfNeeded();
-    // Nonzero only while the scene pass owns stencil bit 0 of this draw target.
-    void setRingStencilTarget(GLuint fbo);
-    GLuint getRingStencilTarget() const { return ringStencilTarget; }
+    // True only while the scene pass owns stencil bit 0 of this draw target.
+    void setRingStencilEnabled(bool enabled);
+    bool isRingStencilEnabled() const { return ringStencilEnabled; }
     void setMeteringScene(bool enabled) { m_meteringScene = enabled; }
     bool isMeteringScene() const { return m_meteringScene; }
 
@@ -882,7 +881,7 @@ class Renderer
 
     std::shared_ptr<celestia::engine::ProjectionMode> projectionMode;
     int renderMode;
-    GLuint ringStencilTarget{ 0 };
+    bool ringStencilEnabled{ false };
     bool m_meteringScene{ false };
     RenderLabels labelMode{ RenderLabels::NoLabels };
     bool rtl{ false };
@@ -1084,11 +1083,11 @@ class Renderer
     unsigned m_shadowMapSize { 0 };
     std::unique_ptr<FramebufferObject> m_shadowFBO;
 
-    std::unique_ptr<celestia::gl::VertexObject> m_markerVO;
+    std::unique_ptr<celestia::gpu::VertexObject> m_markerVO;
     bool m_markerDataInitialized{ false };
 
-    std::unique_ptr<celestia::gl::VertexObject> m_rectVO;
-    celestia::gl::Buffer::SharedPtr m_rectBO;
+    std::unique_ptr<celestia::gpu::VertexObject> m_rectVO;
+    celestia::gpu::Buffer::SharedPtr m_rectBO;
     mutable bool m_rectInitialized{ false };
 
     // Logarithmic exposure for the legacy point-style display response.

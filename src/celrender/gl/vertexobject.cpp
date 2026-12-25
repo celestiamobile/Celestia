@@ -1,306 +1,159 @@
-// vertexobject.h
-//
 // Copyright (C) 2023-present, Celestia Development Team.
-//
-// VAO wrapper.
-//
-// This program is free software; you can redistribute it and/or
-// modify it under the terms of the GNU General Public License
-// as published by the Free Software Foundation; either version 2
-// of the License, or (at your option) any later version.
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "vertexobject.h"
 
-#include <celutil/flag.h>
+#include <utility>
+
 #include "binder.h"
-#include "buffer.h"
 
-#define PTR(p) (reinterpret_cast<const void*>(static_cast<std::intptr_t>(p)))
-
-namespace celestia::gl
+namespace celestia::gpu
 {
-
-enum class BufferFlags : std::uint8_t
+namespace
 {
-    None = 0,
-    Normalized = 1,
-    Instance = 2,
-};
-
-ENUM_CLASS_BITWISE_OPS(BufferFlags)
-
-struct VertexObject::BufferDesc
+GLenum primitiveMode(VertexObject::Primitive primitive)
 {
-    BufferDesc(GLsizeiptr               offset,
-               const Buffer::SharedPtr &buffer,
-               std::uint16_t            type,
-               std::int16_t             location,
-               std::uint8_t             elemSize,
-               std::uint8_t             stride,
-               BufferFlags              flags) :
-        buffer(buffer),
-        offset(offset),
-        type(type),
-        location(location),
-        elemSize(elemSize),
-        stride(stride),
-        flags(flags)
+    using Primitive = VertexObject::Primitive;
+    switch (primitive)
     {
+    case Primitive::Points:        return GL_POINTS;
+    case Primitive::Lines:         return GL_LINES;
+    case Primitive::LineStrip:     return GL_LINE_STRIP;
+    case Primitive::LineLoop:      return GL_LINE_LOOP;
+    case Primitive::Triangles:     return GL_TRIANGLES;
+    case Primitive::TriangleStrip: return GL_TRIANGLE_STRIP;
+    case Primitive::TriangleFan:   return GL_TRIANGLE_FAN;
     }
+    return GL_TRIANGLES;
+}
 
-    Buffer::SharedPtr buffer;
-    GLsizeiptr        offset;
-    std::uint16_t     type;       // all constants < 0xFFFF
-    std::int16_t      location;
-    std::uint8_t      elemSize;   // 1, 2, 3, 4
-    std::uint8_t      stride;     // WebGL allows only 255 bytes max
-    BufferFlags       flags;
+struct Format
+{
+    GLenum type;
+    int bytes;
 };
+
+Format format(VertexObject::DataType type)
+{
+    using Type = VertexObject::DataType;
+    switch (type)
+    {
+    case Type::Byte:          return {GL_BYTE, 1};
+    case Type::UnsignedByte:  return {GL_UNSIGNED_BYTE, 1};
+    case Type::Short:         return {GL_SHORT, 2};
+    case Type::UnsignedShort: return {GL_UNSIGNED_SHORT, 2};
+    case Type::Int:           return {GL_INT, 4};
+    case Type::UnsignedInt:   return {GL_UNSIGNED_INT, 4};
+    case Type::Half:          return {GL_HALF_FLOAT, 2};
+    case Type::Float:         return {GL_FLOAT, 4};
+    }
+    return {GL_FLOAT, 4};
+}
+}
+
+VertexObject::Impl::Impl()
+{
+    glGenVertexArrays(1, &id);
+}
+
+VertexObject::Impl::~Impl()
+{
+    glDeleteVertexArrays(1, &id);
+}
 
 VertexObject::VertexObject() = default;
-
-VertexObject::VertexObject(VertexObject::Primitive primitive) :
-    m_primitive(primitive)
+VertexObject::VertexObject(Primitive primitive) :
+    m_impl(std::make_unique<Impl>()), m_primitive(primitive)
 {
-    glGenVertexArrays(1, &m_id);
 }
-
-VertexObject::VertexObject(VertexObject &&other) noexcept :
-    m_bufferDesc(std::move(other.m_bufferDesc)),
-    m_indexBuffer(std::move(other.m_indexBuffer)),
-    m_indexType(other.m_indexType),
-    m_primitive(other.m_primitive),
-    m_count(other.m_count),
-    m_id(other.m_id),
-    m_initialized(other.m_initialized)
-{
-    other.clear();
-}
-
-VertexObject &VertexObject::operator=(VertexObject &&other) noexcept
-{
-    destroy();
-
-    m_bufferDesc = std::move(other.m_bufferDesc);
-    m_indexBuffer = std::move(other.m_indexBuffer);
-    m_indexType = other.m_indexType;
-    m_primitive = other.m_primitive;
-    m_count = other.m_count;
-    m_id = other.m_id;
-    m_initialized = other.m_initialized;
-
-    other.clear();
-
-    return *this;
-}
-
-VertexObject::~VertexObject()
-{
-    destroy();
-}
+VertexObject::VertexObject(VertexObject&&) noexcept = default;
+VertexObject& VertexObject::operator=(VertexObject&&) noexcept = default;
+VertexObject::~VertexObject() = default;
 
 VertexObject&
-VertexObject::setCount(GLsizei count)
+VertexObject::addAttribute(Attribute attribute)
 {
-    m_count = count;
-    return *this;
-}
-
-VertexObject&
-VertexObject::setPrimitive(VertexObject::Primitive primitive)
-{
-    m_primitive = primitive;
-    return *this;
-}
-
-void
-VertexObject::destroy() noexcept
-{
-    unbind();
-    if (m_id != 0)
-        glDeleteVertexArrays(1, &m_id);
-    m_id = 0;
-}
-
-void
-VertexObject::clear()
-{
-    m_primitive = Primitive::Triangles;
-    m_count = 0;
-    m_id = 0;
-    m_indexType = IndexType::UnsignedShort;
-    m_initialized = false;
-}
-
-VertexObject&
-VertexObject::addVertexBuffer(const Buffer::SharedPtr &buffer,
-                              int location,
-                              int elemSize,
-                              VertexObject::DataType type,
-                              bool normalized,
-                              int stride,
-                              std::ptrdiff_t offset)
-{
-    if (buffer->targetHint() != Buffer::TargetHint::Array)
-        return *this;
-
-    m_bufferDesc.emplace_back(offset,
-                              buffer,
-                              static_cast<std::uint16_t>(type),
-                              static_cast<std::uint16_t>(location),
-                              static_cast<std::uint8_t>(elemSize),
-                              static_cast<std::uint8_t>(stride),
-                              normalized ? BufferFlags::Normalized : BufferFlags::None);
-
-    return *this;
-}
-
-VertexObject&
-VertexObject::addInstanceBuffer(const Buffer::SharedPtr &buffer,
-                                int location,
-                                int elemSize,
-                                VertexObject::DataType type,
-                                bool normalized,
-                                int stride,
-                                std::ptrdiff_t offset)
-{
-    if (buffer->targetHint() != Buffer::TargetHint::Array)
-        return *this;
-
-    auto flags = BufferFlags::Instance;
-    if (normalized)
-        flags |= BufferFlags::Normalized;
-
-    m_bufferDesc.emplace_back(offset,
-                              buffer,
-                              static_cast<std::uint16_t>(type),
-                              static_cast<std::uint16_t>(location),
-                              static_cast<std::uint8_t>(elemSize),
-                              static_cast<std::uint8_t>(stride),
-                              flags);
-
-    return *this;
-}
-
-VertexObject&
-VertexObject::draw()
-{
-    return draw(m_primitive, m_count, 0);
-}
-
-VertexObject&
-VertexObject::draw(GLsizei count, GLint first)
-{
-    return draw(m_primitive, count, first);
-}
-
-VertexObject&
-VertexObject::draw(VertexObject::Primitive primitive, GLsizei count, GLint first)
-{
-    if (count == 0)
-        return *this;
-
-    bind();
-
-    if (isIndexed())
+    if (attribute.buffer->type() == Buffer::Type::Vertex)
     {
-        auto offset = PTR(first * (m_indexType == IndexType::UnsignedShort ? sizeof(GLushort) : sizeof(GLuint)));
-        glDrawElements(GLenum(primitive), count, GLenum(m_indexType), offset);
+        m_impl->attributes.push_back(std::move(attribute));
+        m_impl->initialized = false;
+    }
+    return *this;
+}
+
+VertexObject&
+VertexObject::setIndexBuffer(const Buffer::SharedPtr& buffer, std::size_t byteOffset, IndexType type)
+{
+    if (buffer->type() == Buffer::Type::Index)
+    {
+        m_impl->indices = buffer;
+        m_impl->indexType = type;
+        m_impl->indexOffset = byteOffset;
+        m_impl->initialized = false;
+    }
+    return *this;
+}
+
+void
+VertexObject::Impl::bind(std::size_t firstInstance)
+{
+    auto& binder = gl::Binder::get().bindVAO(id);
+    if (initialized && instanceBase == firstInstance)
+        return;
+
+    for (const auto& attr : attributes)
+    {
+        if (initialized && !attr.perInstance)
+            continue;
+        binder.bind(*attr.buffer);
+        auto [type, bytes] = format(attr.type);
+        auto offset = attr.offset;
+        // GLES and WebGL lack base-instance draws. Shift only the instance streams.
+        if (attr.perInstance)
+            offset += firstInstance * (attr.stride == 0 ? bytes * attr.components : attr.stride);
+        glVertexAttribPointer(attr.location, attr.components, type, attr.normalized, attr.stride,
+                              reinterpret_cast<const void*>(offset));
+        if (!initialized)
+        {
+            glEnableVertexAttribArray(attr.location);
+            glVertexAttribDivisor(attr.location, attr.perInstance ? 1 : 0);
+        }
+    }
+    if (!initialized && indices)
+        binder.bind(*indices);
+    instanceBase = firstInstance;
+    initialized = true;
+}
+
+void
+VertexObject::draw(const Draw& args)
+{
+    if (args.count == 0 || args.instances == 0)
+        return;
+
+    m_impl->bind(args.firstInstance);
+    auto mode = primitiveMode(args.primitive);
+    if (m_impl->indices)
+    {
+        bool narrow = m_impl->indexType == IndexType::UnsignedShort;
+        GLenum type = narrow ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+        auto offset = m_impl->indexOffset + args.first * (narrow ? sizeof(GLushort) : sizeof(GLuint));
+        auto ptr = reinterpret_cast<const void*>(offset);
+        if (args.instances == 1)
+            glDrawElements(mode, args.count, type, ptr);
+        else
+            glDrawElementsInstanced(mode, args.count, type, ptr, args.instances);
+    }
+    else if (args.instances == 1)
+    {
+        glDrawArrays(mode, args.first, args.count);
     }
     else
     {
-        glDrawArrays(GLenum(primitive), first, count);
+        glDrawArraysInstanced(mode, args.first, args.count, args.instances);
     }
 
-    unbind();
-
-    return *this;
+    gl::Binder::get().bindVAO(0);
 }
 
-VertexObject&
-VertexObject::drawInstances(GLsizei instanceCount)
-{
-    return drawInstances(instanceCount, m_primitive, m_count, 0);
-}
-
-VertexObject&
-VertexObject::drawInstances(GLsizei instanceCount, GLsizei count, GLint first)
-{
-    return drawInstances(instanceCount, m_primitive, count, first);
-}
-
-VertexObject&
-VertexObject::drawInstances(GLsizei instanceCount, VertexObject::Primitive primitive, GLsizei count, GLint first)
-{
-    if (count == 0)
-        return *this;
-
-    bind();
-
-    if (isIndexed())
-    {
-        auto offset = PTR(first * (m_indexType == IndexType::UnsignedShort ? sizeof(GLushort) : sizeof(GLuint)));
-        glDrawElementsInstanced(GLenum(primitive), count, GLenum(m_indexType), offset, instanceCount);
-    }
-    else
-    {
-        glDrawArraysInstanced(GLenum(primitive), first, count, instanceCount);
-    }
-
-    unbind();
-
-    return *this;
-}
-
-VertexObject&
-VertexObject::setIndexBuffer(const Buffer::SharedPtr &buffer, std::ptrdiff_t /*offset*/, VertexObject::IndexType type)
-{
-    if (buffer->targetHint() != Buffer::TargetHint::ElementArray)
-        return *this;
-
-    m_indexBuffer = buffer;
-    m_indexType = type;
-
-    return *this;
-}
-
-void
-VertexObject::enableAttribArrays() const
-{
-    auto &binder = Binder::get();
-
-    for (const auto &p : m_bufferDesc)
-    {
-        binder.bind(*p.buffer);
-
-        glEnableVertexAttribArray(p.location);
-
-        GLboolean normalized = util::is_set(p.flags, BufferFlags::Normalized) ? GL_TRUE : GL_FALSE;
-        glVertexAttribPointer(p.location, p.elemSize, p.type, normalized, p.stride, PTR(p.offset));
-        if (util::is_set(p.flags, BufferFlags::Instance))
-            glVertexAttribDivisor(p.location, 1);
-    }
-
-    if (isIndexed())
-        binder.bind(*m_indexBuffer);
-}
-
-void
-VertexObject::bind()
-{
-    Binder::get().bind(*this);
-
-    if (!m_initialized)
-    {
-        m_initialized = true;
-        enableAttribArrays();
-    }
-}
-
-void
-VertexObject::unbind() const noexcept
-{
-    Binder::get().unbind(*this);
-}
-
-} // namespace celestia::gl
+} // namespace celestia::gpu

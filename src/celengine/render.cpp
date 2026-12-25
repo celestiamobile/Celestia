@@ -78,7 +78,7 @@
 #include <celrender/referencemarkrenderer.h>
 #include <celrender/ringrenderer.h>
 #include <celrender/skygridrenderer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celutil/logger.h>
 #include <celutil/utf8.h>
 #include <celutil/timer.h>
@@ -480,10 +480,10 @@ bool Renderer::init(int winWidth, int winHeight,
     if (!m_cometRenderer->initGL())
         return false;
 
-    m_markerVO = std::make_unique<celestia::gl::VertexObject>(celestia::gl::VertexObject::Primitive::Triangles);
+    m_markerVO = std::make_unique<celestia::gpu::VertexObject>(celestia::gpu::VertexObject::Primitive::Triangles);
 
-    m_rectVO = std::make_unique<celestia::gl::VertexObject>(celestia::gl::VertexObject::Primitive::TriangleFan);
-    m_rectBO = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array);
+    m_rectVO = std::make_unique<celestia::gpu::VertexObject>(celestia::gpu::VertexObject::Primitive::TriangleFan);
+    m_rectBO = celestia::gpu::Buffer::create(celestia::gpu::Buffer::Type::Vertex);
 
     m_lodSphere = std::make_unique<LODSphereMesh>();
 
@@ -1722,16 +1722,16 @@ bool Renderer::canSampleAnnotationDepth() const
 }
 
 
-void Renderer::renderAnnotations(GLuint multisampleDepth)
+void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
 {
     if (!annotationsPending)
         return;
 
-    if (multisampleDepth != 0)
+    if (multisampleDepth != nullptr)
     {
         // The destination depth buffer still orders annotations against each other.
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, multisampleDepth);
+        multisampleDepth->bindMultisampleDepth();
         glActiveTexture(GL_TEXTURE0);
         auto prepare = [&](StaticShader shader)
         {
@@ -1781,7 +1781,7 @@ void Renderer::renderAnnotations(GLuint multisampleDepth)
                           FontStyle::Normal);
     }
 
-    if (multisampleDepth != 0)
+    if (multisampleDepth != nullptr)
     {
         m_annotationTextShader = nullptr;
         m_annotationCrosshairShader = nullptr;
@@ -3877,9 +3877,9 @@ void Renderer::renderPlanet(Body& body,
 }
 
 
-void Renderer::setRingStencilTarget(GLuint fbo)
+void Renderer::setRingStencilEnabled(bool enabled)
 {
-    ringStencilTarget = fbo;
+    ringStencilEnabled = enabled;
     m_ringRenderer->invalidateCoverage();
 }
 
@@ -6252,8 +6252,8 @@ static void draw_rectangle_solid(const Renderer &renderer,
                                  FisheyeOverrideMode fishEyeOverrideMode,
                                  const Eigen::Matrix4f& p,
                                  const Eigen::Matrix4f& m,
-                                 celestia::gl::VertexObject &vo,
-                                 const celestia::gl::Buffer::SharedPtr &bo,
+                                 celestia::gpu::VertexObject &vo,
+                                 const celestia::gpu::Buffer::SharedPtr &bo,
                                  bool &initialized)
 {
     namespace gl = celestia::gl;
@@ -6290,7 +6290,7 @@ static void draw_rectangle_solid(const Renderer &renderer,
             r.colors[i].get(vertices[i].color);
     }
 
-    bo->bind().setData(std::as_bytes(std::span{vertices}), gl::Buffer::BufferUsage::StreamDraw);
+    bo->setData(std::as_bytes(std::span{vertices}), gpu::Buffer::Usage::Stream);
 
     if (!initialized)
     {
@@ -6300,7 +6300,7 @@ static void draw_rectangle_solid(const Renderer &renderer,
             bo,
             CelestiaGLProgram::VertexCoordAttributeIndex,
             2,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             sizeof(RectVtx),
             offsetof(RectVtx, x));
@@ -6308,7 +6308,7 @@ static void draw_rectangle_solid(const Renderer &renderer,
             bo,
             CelestiaGLProgram::TextureCoord0AttributeIndex,
             2,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             sizeof(RectVtx),
             offsetof(RectVtx, u));
@@ -6316,7 +6316,7 @@ static void draw_rectangle_solid(const Renderer &renderer,
             bo,
             CelestiaGLProgram::ColorAttributeIndex,
             4,
-            gl::VertexObject::DataType::UnsignedByte,
+            gpu::VertexObject::DataType::UnsignedByte,
             true,
             sizeof(RectVtx),
             offsetof(RectVtx, color));
@@ -6497,9 +6497,7 @@ Renderer::getShadowFBO(int index) const
 void
 Renderer::createShadowFBO()
 {
-    m_shadowFBO = std::make_unique<FramebufferObject>(m_shadowMapSize,
-                                                      m_shadowMapSize,
-                                                      FramebufferObject::Attachment::Depth);
+    m_shadowFBO = FramebufferObject::create(m_shadowMapSize, m_shadowMapSize, FramebufferObject::Attachment::Depth);
     if (!m_shadowFBO->isValid())
     {
         GetLogger()->warn("Error creating shadow FBO.\n");
@@ -7640,15 +7638,14 @@ Renderer::renderDynamicModel(DynamicModelId id,
         setupRingShadows(lights, rp.orientation, max(nearPlaneDistance, altitude) * pixelSize);
 
     // Keep the existing meter samples behind an excluded model, even for blended meshes.
-    constexpr std::array<GLenum, 2> sceneBuffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
     const bool skipMeter = m_meteringScene && !model->exposureMetering;
     if (skipMeter)
-        glDrawBuffers(1, sceneBuffers.data());
+        celestia::gpu::TargetBinding::setMetering(false);
 
     renderObject(pos, distance, observer,
                  nearPlaneDistance, farPlaneDistance,
                  rp, lights, m);
 
     if (skipMeter)
-        glDrawBuffers(sceneBuffers.size(), sceneBuffers.data());
+        celestia::gpu::TargetBinding::setMetering(true);
 }

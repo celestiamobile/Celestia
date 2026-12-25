@@ -8,8 +8,9 @@
 #pragma once
 
 #include "framebuffer.h"
+#include "glsupport.h"
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <memory>
 
 class Renderer;
@@ -43,7 +44,7 @@ private:
     std::unique_ptr<FramebufferObject> m_histogramStrips;
     std::unique_ptr<FramebufferObject> m_histogram;
     std::unique_ptr<FramebufferObject> m_target;
-    celestia::gl::VertexObject         m_quad;
+    celestia::gpu::VertexObject         m_quad;
     GLuint                             m_readback{ 0 };
     GLsync                             m_fence{ nullptr };
     double                             m_ev;

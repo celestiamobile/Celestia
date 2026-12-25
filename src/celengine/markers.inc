@@ -132,7 +132,7 @@ constexpr std::array<float, 232> FilledMarkersData = {
 };
 
 void
-RenderFilledMarker(Renderer &r, gl::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
+RenderFilledMarker(Renderer &r, gpu::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
 {
     ShaderProperties shadprop;
     shadprop.texUsage = TexUsage::VertexColors;
@@ -146,25 +146,25 @@ RenderFilledMarker(Renderer &r, gl::VertexObject &vo, MarkerSymbol symbol, float
     switch (symbol)
     {
     case MarkerSymbol::FilledSquare:
-        vo.draw(gl::VertexObject::Primitive::TriangleFan, 4, 0);
+        vo.draw(gpu::VertexObject::Primitive::TriangleFan, 4, 0);
         break;
     case MarkerSymbol::RightArrow:
-        vo.draw(gl::VertexObject::Primitive::Triangles, 9, 4);
+        vo.draw(gpu::VertexObject::Primitive::Triangles, 9, 4);
         break;
     case MarkerSymbol::LeftArrow:
-        vo.draw(gl::VertexObject::Primitive::Triangles, 9, 13);
+        vo.draw(gpu::VertexObject::Primitive::Triangles, 9, 13);
         break;
     case MarkerSymbol::UpArrow:
-        vo.draw(gl::VertexObject::Primitive::Triangles, 9, 22);
+        vo.draw(gpu::VertexObject::Primitive::Triangles, 9, 22);
         break;
     case MarkerSymbol::DownArrow:
-        vo.draw(gl::VertexObject::Primitive::Triangles, 9, 31);
+        vo.draw(gpu::VertexObject::Primitive::Triangles, 9, 31);
         break;
     case MarkerSymbol::Disk:
         if (size <= 40.0f) // TODO: this should be configurable
-            vo.draw(gl::VertexObject::Primitive::TriangleFan, 10, 46);
+            vo.draw(gpu::VertexObject::Primitive::TriangleFan, 10, 46);
         else
-            vo.draw(gl::VertexObject::Primitive::TriangleFan, 60, 56);
+            vo.draw(gpu::VertexObject::Primitive::TriangleFan, 60, 56);
         break;
     default:
         break;

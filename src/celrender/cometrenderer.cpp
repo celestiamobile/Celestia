@@ -67,20 +67,20 @@ CometRenderer::initGL()
 
     m_brightnessLoc = m_prog->attribIndex("in_Brightness");
 
-    m_vo = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(CometTailVertex) * MaxVertices),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_ibo = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray,
-                               static_cast<GLsizeiptr>(sizeof(GLushort) * MaxIndices),
-                               gl::Buffer::BufferUsage::StreamDraw);
+    m_vo = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                              sizeof(CometTailVertex) * MaxVertices,
+                              gpu::Buffer::Usage::Stream);
+    m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
+                               sizeof(GLushort) * MaxIndices,
+                               gpu::Buffer::Usage::Stream);
 
     m_vo
         .addVertexBuffer(
             m_bo,
             CelestiaGLProgram::VertexCoordAttributeIndex,
             3,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             sizeof(CometTailVertex),
             offsetof(CometTailVertex, point))
@@ -88,11 +88,11 @@ CometRenderer::initGL()
             m_bo,
             m_brightnessLoc,
             1,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             sizeof(CometTailVertex),
             offsetof(CometTailVertex, brightness))
-        .setIndexBuffer(m_ibo, 0, gl::VertexObject::IndexType::UnsignedShort);
+        .setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
 
     m_initialized = true;
     return true;
@@ -311,8 +311,8 @@ CometRenderer::render(const Body &body,
     m_prog->vec3Param("color") = tailColor;
     m_prog->floatParam("fadeFactor") = fadeFactor;
 
-    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices)), gl::Buffer::BufferUsage::StreamDraw);
-    m_ibo->setData(std::as_bytes(std::span(m_indices.get(), count)), gl::Buffer::BufferUsage::StreamDraw);
+    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices)), gpu::Buffer::Usage::Stream);
+    m_ibo->setData(std::as_bytes(std::span(m_indices.get(), count)), gpu::Buffer::Usage::Stream);
 
     glDisable(GL_CULL_FACE);
     m_vo.draw(count);

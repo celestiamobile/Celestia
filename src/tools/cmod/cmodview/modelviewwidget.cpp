@@ -315,7 +315,7 @@ public:
 
     ~MaterialLibrary();
 
-    GLuint getTexture(const QString& resourceName);
+    TextureTile getTexture(const QString& resourceName);
 
 private:
     static ImageTexture* loadTexture(const QString& fileName);
@@ -333,7 +333,7 @@ MaterialLibrary::~MaterialLibrary()
     }
 }
 
-GLuint
+TextureTile
 MaterialLibrary::getTexture(const QString& resourceName)
 {
     ImageTexture* texture;
@@ -358,7 +358,7 @@ MaterialLibrary::getTexture(const QString& resourceName)
         texture = *it;
     }
 
-    return texture == nullptr ? 0 : texture->getName();
+    return texture == nullptr ? TextureTile{} : texture->getTile(0, 0, 0);
 }
 
 ImageTexture*
@@ -443,7 +443,14 @@ ModelViewWidget::ModelViewWidget(QWidget *parent) :
     setupDefaultLightSources();
 }
 
-ModelViewWidget::~ModelViewWidget() = default;
+ModelViewWidget::~ModelViewWidget()
+{
+    makeCurrent();
+    m_shadowBuffers.clear();
+    m_shaderCache.clear();
+    m_materialLibrary.reset();
+    doneCurrent();
+}
 
 void
 ModelViewWidget::setModel(std::unique_ptr<cmod::Model>&& model, const QString& modelDirPath)
@@ -680,7 +687,7 @@ ModelViewWidget::paintGL()
 
         for (int lightIndex = 0; lightIndex < m_lightSources.size(); ++lightIndex)
         {
-            FramebufferObject* shadowBuffer = m_shadowBuffers[lightIndex];
+            auto* shadowBuffer = m_shadowBuffers[lightIndex].get();
             if (shadowBuffer && shadowBuffer->isValid())
             {
                 renderShadow(lightIndex);
@@ -754,7 +761,7 @@ ModelViewWidget::paintGL()
     // viewport.
     if (m_shadowsEnabled && !m_shadowBuffers.empty())
     {
-        GLFrameBufferObject* shadowBuffer = m_shadowBuffers[0];
+        auto* shadowBuffer = m_shadowBuffers[0].get();
         if (shadowBuffer && shadowBuffer->isValid())
         {
             glDisable(GL_DEPTH_TEST);
@@ -768,7 +775,7 @@ ModelViewWidget::paintGL()
 
             glActiveTexture(GL_TEXTURE0);
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, shadowBuffer->depthTexture());
+            shadowBuffer->bindDepth();
 
             // Disable texture compare temporarily--we just want to see the
             // stored depth values.
@@ -841,10 +848,10 @@ ModelViewWidget::setShadows(bool enable)
         if (m_shadowsEnabled && m_shadowBuffers.size() < 2)
         {
             makeCurrent();
-            auto* fb0 = new FramebufferObject(ShadowBufferSize, ShadowBufferSize, FramebufferObject::Attachment::Depth);
-            auto* fb1 = new FramebufferObject(ShadowBufferSize, ShadowBufferSize, FramebufferObject::Attachment::Depth);
-            m_shadowBuffers << fb0 << fb1;
-            if (!fb0->isValid() || !fb1->isValid())
+            for (int i = 0; i < 2; ++i)
+                m_shadowBuffers.push_back(FramebufferObject::create(ShadowBufferSize, ShadowBufferSize,
+                                                                   FramebufferObject::Attachment::Depth));
+            if (!m_shadowBuffers[0]->isValid() || !m_shadowBuffers[1]->isValid())
             {
                 qWarning("Error creating shadow buffers.");
             }
@@ -890,42 +897,42 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
 
     if (shaderKey.hasDiffuseMap())
     {
-        GLuint diffuseMapId = m_materialLibrary->getTexture(
+        auto diffuseMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::DiffuseMap)));
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, diffuseMapId);
+        diffuseMap.bind();
         setSampler(shader, "diffuseMap", 0);
     }
 
     if (shaderKey.hasNormalMap())
     {
-        GLuint normalMapId = m_materialLibrary->getTexture(
+        auto normalMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::NormalMap)));
         glActiveTexture(GL_TEXTURE1);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, normalMapId);
+        normalMap.bind();
         setSampler(shader, "normalMap", 1);
         glActiveTexture(GL_TEXTURE0);
     }
 
     if (shaderKey.hasSpecularMap())
     {
-        GLuint specularMapId = m_materialLibrary->getTexture(
+        auto specularMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::SpecularMap)));
         glActiveTexture(GL_TEXTURE2);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, specularMapId);
+        specularMap.bind();
         setSampler(shader, "specularMap", 2);
         glActiveTexture(GL_TEXTURE0);
     }
 
     if (shaderKey.hasEmissiveMap())
     {
-        GLuint emissiveMapId = m_materialLibrary->getTexture(
+        auto emissiveMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::EmissiveMap)));
         glActiveTexture(GL_TEXTURE3);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, emissiveMapId);
+        emissiveMap.bind();
         setSampler(shader, "emissiveMap", 3);
         glActiveTexture(GL_TEXTURE0);
     }
@@ -978,7 +985,7 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
 
             glActiveTexture(GL_TEXTURE4 + i);
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, m_shadowBuffers[i]->depthTexture());
+            m_shadowBuffers[i]->bindDepth();
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
             setSampler(shader, samplerName, 4 + i);
             glActiveTexture(GL_TEXTURE0);
@@ -1450,17 +1457,16 @@ void
 ModelViewWidget::renderShadow(unsigned int lightIndex)
 {
     if ((int) lightIndex >= m_lightSources.size() ||
-        (int) lightIndex >= m_shadowBuffers.size() ||
+        lightIndex >= m_shadowBuffers.size() ||
         !m_shadowBuffers[lightIndex])
     {
         return;
     }
 
-    FramebufferObject* shadowBuffer = m_shadowBuffers[lightIndex];
+    auto* shadowBuffer = m_shadowBuffers[lightIndex].get();
     Eigen::Vector3f lightDirection = (m_lightOrientation * m_lightSources[lightIndex].direction).cast<float>();
 
-    GLint oldFboId;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
+    auto previousTarget = celestia::gpu::TargetBinding::current();
 
     shadowBuffer->bind();
     glViewport(0, 0, shadowBuffer->width(), shadowBuffer->height());
@@ -1486,7 +1492,7 @@ ModelViewWidget::renderShadow(unsigned int lightIndex)
 
     renderDepthOnly(m_model.get());
 
-    shadowBuffer->unbind(oldFboId);
+    previousTarget.bind();
 
     // Re-enable the color buffer and culling
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

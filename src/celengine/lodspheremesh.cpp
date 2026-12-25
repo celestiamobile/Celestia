@@ -22,8 +22,7 @@
 #include <celmath/frustum.h>
 #include <celmath/mathlib.h>
 
-#define PTR(p) (reinterpret_cast<const void*>(static_cast<std::uintptr_t>(p)))
-
+namespace gpu = celestia::gpu;
 namespace math = celestia::math;
 
 namespace
@@ -294,14 +293,6 @@ LODSphereMesh::innerRadius(float pixWidth)
     return std::cos(2.0f * std::numbers::pi_v<float> / static_cast<float>(divisions));
 }
 
-LODSphereMesh::~LODSphereMesh()
-{
-    glDeleteBuffers(vertexBuffers.size(), vertexBuffers.data());
-    if (vao != 0)
-        glDeleteVertexArrays(1, &vao);
-}
-
-
 void
 LODSphereMesh::render(const math::Frustum& frustum,
                       float pixWidth,
@@ -360,12 +351,16 @@ void LODSphereMesh::render(unsigned int attributes,
             ri.step /= ri.step / phiExtent;
     }
 
-    if (split > 1 && vertexBuffers.front() == 0)
+    if (split > 1 && !vertexBuffers.front())
     {
         while(glGetError() != GL_NO_ERROR);
-        glGenBuffers(vertexBuffers.size(), vertexBuffers.data());
+        for (auto& buffer : vertexBuffers)
+            buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
         if (glGetError() != GL_NO_ERROR)
+        {
+            vertexBuffers = {};
             return;
+        }
     }
 
     // Set the current textures
@@ -374,14 +369,10 @@ void LODSphereMesh::render(unsigned int attributes,
     {
         tex[i]->beginUsage();
         textures[i] = tex[i];
-        subtextures[i] = 0;
+        subtextures[i] = nullptr;
         if (nTextures > 1)
             glActiveTexture(GL_TEXTURE0 + i);
     }
-
-    if (vao == 0)
-        glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
 
     // Compute the size of a vertex
     vertexSize = 3;
@@ -389,16 +380,6 @@ void LODSphereMesh::render(unsigned int attributes,
         vertexSize += 3;
     if (nTextures > 0)
         vertexSize += 2;
-
-    glEnableVertexAttribArray(CelestiaGLProgram::VertexCoordAttributeIndex);
-    if ((attributes & Normals) != 0)
-        glEnableVertexAttribArray(CelestiaGLProgram::NormalAttributeIndex);
-
-    if (nTextures > 0)
-        glEnableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
-
-    if ((attributes & Tangents) != 0)
-        glEnableVertexAttribArray(CelestiaGLProgram::TangentAttributeIndex);
 
     if (split == 1)
     {
@@ -446,26 +427,13 @@ void LODSphereMesh::render(unsigned int attributes,
         }
     }
 
-    glDisableVertexAttribArray(CelestiaGLProgram::VertexCoordAttributeIndex);
-    if ((attributes & Normals) != 0)
-        glDisableVertexAttribArray(CelestiaGLProgram::NormalAttributeIndex);
-
-    if ((attributes & Tangents) != 0)
-        glDisableVertexAttribArray(CelestiaGLProgram::TangentAttributeIndex);
-
     for (int i = 0; i < nTextures; i++)
     {
         tex[i]->endUsage();
     }
 
-    if (nTextures > 0)
-        glDisableVertexAttribArray(CelestiaGLProgram::TextureCoord0AttributeIndex);
-
     if (nTextures > 1)
         glActiveTexture(GL_TEXTURE0);
-
-    glBindBuffer(GL_ARRAY_BUFFER, 0);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
 }
 
 
@@ -568,10 +536,11 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     // transforms are uniforms; split patches also depend on their origin.
     const bool fullSphere = extent == maxDivisions;
     const bool tangents = (ri.attributes & Tangents) != 0;
-    auto& cachedVertices = cachedIB->fullSphereVertices[(tangents ? 2 : 0) + (nTexturesUsed > 0 ? 1 : 0)];
-    if (fullSphere && cachedVertices)
-        cachedVertices->bind();
-    else
+    const bool normals = (ri.attributes & Normals) != 0;
+    const auto layout = (tangents ? 2 : 0) + (nTexturesUsed > 0 ? 1 : 0);
+    const auto slot = fullSphere ? NUM_SPHERE_VERTEX_BUFFERS : currentVB;
+    auto& buffer = fullSphere ? cachedIB->fullSphereVertices[layout] : vertexBuffers[currentVB];
+    if (!fullSphere || !buffer)
     {
         assert(nSlices <= maxThetaSteps && phiExtent / ri.step <= maxPhiSteps);
         vertices.resize((phiExtent / ri.step + 1) * (nSlices + 1) * vertexSize);
@@ -581,42 +550,34 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             createVertices<false>(vertices, phi0, phi0 + phiExtent, theta0, theta0 + thetaExtent, ri.step, tc);
 
         if (fullSphere)
-            cachedVertices = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::Array,
-                                                         std::as_bytes(std::span{vertices}));
+        {
+            buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
+        }
         else
         {
-            glBindBuffer(GL_ARRAY_BUFFER, vertexBuffers[currentVB]);
-            glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), vertices.data(), GL_STREAM_DRAW);
+            buffer->setData(std::as_bytes(std::span{vertices}), gpu::Buffer::Usage::Stream);
             currentVB = (currentVB + 1) % NUM_SPHERE_VERTEX_BUFFERS;
         }
     }
 
-    cachedIB->buffer->bind();
-    auto stride = static_cast<GLsizei>(vertexSize * sizeof(float));
-
-    glVertexAttribPointer(CelestiaGLProgram::VertexCoordAttributeIndex,
-                          3, GL_FLOAT, GL_FALSE,
-                          stride, PTR(0));
-    if ((ri.attributes & Normals) != 0)
+    auto& input = cachedIB->inputs[layout + (normals ? 4 : 0)][slot];
+    if (!input.created())
     {
-        glVertexAttribPointer(CelestiaGLProgram::NormalAttributeIndex,
-                              3, GL_FLOAT, GL_FALSE,
-                              stride, PTR(0));
-    }
-
-    if (nTexturesUsed > 0)
-    {
-        int texCoordOffset = tangents ? 6 : 3;
-        glVertexAttribPointer(CelestiaGLProgram::TextureCoord0AttributeIndex,
-                              2, GL_FLOAT, GL_FALSE,
-                              stride, PTR(texCoordOffset * sizeof(float)));
-    }
-
-    if (tangents)
-    {
-        glVertexAttribPointer(CelestiaGLProgram::TangentAttributeIndex,
-                              3, GL_FLOAT, GL_FALSE,
-                              stride, PTR(3 * sizeof(float))); // 3 == tangentOffset
+        using VO = gpu::VertexObject;
+        input = VO(VO::Primitive::TriangleStrip);
+        input.setIndexBuffer(cachedIB->buffer, 0, VO::IndexType::UnsignedShort);
+        auto attribute = [&](int location, int components, int offset)
+        {
+            input.addVertexBuffer(buffer, location, components, VO::DataType::Float, false,
+                                  vertexSize * sizeof(float), offset * sizeof(float));
+        };
+        attribute(CelestiaGLProgram::VertexCoordAttributeIndex, 3, 0);
+        if (normals)
+            attribute(CelestiaGLProgram::NormalAttributeIndex, 3, 0);
+        if (nTexturesUsed > 0)
+            attribute(CelestiaGLProgram::TextureCoord0AttributeIndex, 2, tangents ? 6 : 3);
+        if (tangents)
+            attribute(CelestiaGLProgram::TangentAttributeIndex, 3, 3);
     }
 
     // Set the current texture.  This is necessary because the texture
@@ -667,19 +628,15 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
 
             // We track the current texture to avoid unnecessary and costly
             // texture state changes.
-            if (tile.texID != subtextures[tex])
+            if (tile.texture != subtextures[tex])
             {
-                glBindTexture(GL_TEXTURE_2D, tile.texID);
-                subtextures[tex] = tile.texID;
+                tile.bind();
+                subtextures[tex] = tile.texture;
             }
         }
     }
 
-    // Use the cached index count for the draw call
-    glDrawElements(GL_TRIANGLE_STRIP,
-                   cachedIB->indexCount,
-                   GL_UNSIGNED_SHORT,
-                   nullptr);
+    input.draw(cachedIB->indexCount);
 }
 
 
@@ -720,8 +677,7 @@ LODSphereMesh::getOrCreateIndexBuffer(int nSlices)
         }
     }
 
-    it->second.buffer = celestia::gl::Buffer::create(celestia::gl::Buffer::TargetHint::ElementArray,
-                                                     std::as_bytes(std::span{indices}));
+    it->second.buffer = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
     it->second.indexCount = static_cast<int>(indices.size());
     return &it->second;
 }

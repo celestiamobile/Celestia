@@ -17,7 +17,7 @@
 #include <celengine/glsupport.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 
 namespace gl   = celestia::gl;
@@ -75,7 +75,7 @@ LargeStarRenderer::render()
 
     m_bo->setData(std::as_bytes(std::span(m_instances.get(),
                                           static_cast<std::size_t>(m_nStars))),
-                  gl::Buffer::BufferUsage::StreamDraw);
+                  gpu::Buffer::Usage::Stream);
 
     m_vo->drawInstances(static_cast<GLsizei>(m_nStars));
     m_nStars = 0;
@@ -119,18 +119,18 @@ LargeStarRenderer::setupVertexArrayObject()
 
     m_initialized = true;
 
-    auto vertexBuffer = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{kQuadCorners}));
+    auto vertexBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{kQuadCorners}));
 
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(StarInstance) * m_capacity),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_vo = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::TriangleStrip);
+    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                              sizeof(StarInstance) * m_capacity,
+                              gpu::Buffer::Usage::Stream);
+    m_vo = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::TriangleStrip);
 
     m_vo->addVertexBuffer(
         vertexBuffer,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
-        gl::VertexObject::DataType::Byte,
+        gpu::VertexObject::DataType::Byte,
         true,
         sizeof(Corner),
         offsetof(Corner, x));
@@ -139,7 +139,7 @@ LargeStarRenderer::setupVertexArrayObject()
         vertexBuffer,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
         2,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(Corner),
         offsetof(Corner, u));
@@ -150,7 +150,7 @@ LargeStarRenderer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::CenterAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarInstance),
         offsetof(StarInstance, center));
@@ -161,7 +161,7 @@ LargeStarRenderer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::ColorAttributeIndex,
         4,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(StarInstance),
         offsetof(StarInstance, color));
@@ -170,7 +170,7 @@ LargeStarRenderer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::IntensityAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarInstance),
         offsetof(StarInstance, scalar));
@@ -181,7 +181,7 @@ LargeStarRenderer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::AlphaAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarInstance),
         offsetof(StarInstance, alpha));
@@ -190,7 +190,7 @@ LargeStarRenderer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::LimbRadiusAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarInstance),
         offsetof(StarInstance, limbRadius));

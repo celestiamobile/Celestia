@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
+#include <celengine/framebuffer.h>
 #include <celengine/glsupport.h>
 
 #include <QtGlobal>
@@ -40,8 +42,6 @@ namespace cmod
 {
 class Model;
 }
-
-class FramebufferObject;
 
 namespace cmodview
 {
@@ -255,7 +255,7 @@ private:
 
     QList<LightSource> m_lightSources;
     Eigen::Quaterniond m_lightOrientation;
-    QList<FramebufferObject*> m_shadowBuffers;
+    std::vector<std::unique_ptr<FramebufferObject>> m_shadowBuffers;
 
     bool m_lightingEnabled;
     bool m_ambientLightEnabled;

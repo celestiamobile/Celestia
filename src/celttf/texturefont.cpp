@@ -29,8 +29,9 @@
 #include <celengine/render.h>
 #include <celengine/texture.h>
 #include <celimage/image.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/gl/binder.h>
+#include <celrender/vertexobject.h>
 #include <celutil/classops.h>
 #include <celutil/fsutils.h>
 #include <celutil/includeicu.h>
@@ -355,8 +356,8 @@ struct TextureFontPrivate
     std::array<FontInstance, MaxInstances> m_instances;
     unsigned int m_instanceCount{ 0 };
 
-    gl::VertexObject      m_vao{ gl::VertexObject::Primitive::TriangleStrip };
-    gl::Buffer::SharedPtr m_vbo;
+    gpu::VertexObject      m_vao{ gpu::VertexObject::Primitive::TriangleStrip };
+    gpu::Buffer::SharedPtr m_vbo;
 
     bool m_shaderInUse{ false };
 };
@@ -368,22 +369,22 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
 {
     constexpr std::array<std::uint8_t, 8> vertexData{ 0, 0, 255, 0, 0, 255, 255, 255 };
     m_vao.addVertexBuffer(
-        gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{vertexData})),
+        gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertexData})),
         VertexLocation,
         2,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true);
     m_vao.setCount(4);
 
-    m_vbo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                               static_cast<GLsizeiptr>(sizeof(FontInstance) * MaxInstances),
-                               gl::Buffer::BufferUsage::StreamDraw);
+    m_vbo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                               sizeof(FontInstance) * MaxInstances,
+                               gpu::Buffer::Usage::Stream);
 
     m_vao.addInstanceBuffer(
         m_vbo,
         PositionLocation,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(FontInstance),
         offsetof(FontInstance, position));
@@ -392,7 +393,7 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
         m_vbo,
         SizeLocation,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(FontInstance),
         offsetof(FontInstance, size));
@@ -401,7 +402,7 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
         m_vbo,
         TexCoordLocation,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(FontInstance),
         offsetof(FontInstance, texCoord));
@@ -410,7 +411,7 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
         m_vbo,
         TexSizeLocation,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(FontInstance),
         offsetof(FontInstance, texSize));
@@ -901,9 +902,9 @@ TextureFontPrivate::flush()
     if (m_instanceCount == 0)
         return;
 
-    m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gl::Buffer::BufferUsage::StreamDraw);
+    m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
     m_vao.drawInstances(m_instanceCount);
-    m_vbo->unbind();
+    gl::Binder::get().unbind(*m_vbo);
 
     m_instanceCount = 0;
 }

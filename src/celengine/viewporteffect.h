@@ -14,8 +14,8 @@
 #include <string>
 #include <string_view>
 
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 #include "framebuffer.h"
 #include "shadermanager.h"
 
@@ -29,7 +29,7 @@ public:
     virtual ~ViewportEffect() = default;
 
     virtual bool preprocess(Renderer*, FramebufferObject*);
-    virtual bool prerender(Renderer*, FramebufferObject* fbo, FramebufferObject* dst);
+    virtual bool prerender(Renderer*, FramebufferObject* fbo, celestia::gpu::TargetBinding dst);
     virtual bool render(Renderer*, FramebufferObject*, int width, int height) = 0;
     virtual bool distortXY(float& x, float& y);
     virtual bool isIdentity() const { return false; }
@@ -57,17 +57,17 @@ public:
     bool isIdentity() const override { return m_baseOptions == StaticShaderOptions::None; }
     void setPreserveDepth(bool enabled, bool multisample = false);
     void setMetering(bool enabled) { m_metering = enabled; }
-    void setBloomTexture(GLuint texture) { m_bloomTexture = texture; }
+    void setBloomSource(const FramebufferObject* source) { m_bloomSource = source; }
     FramebufferObject::Attachment sourceAttachments() const override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
 
 private:
     bool m_needsFloatSource;
     StaticShaderOptions m_baseOptions;
-    GLuint m_bloomTexture{ 0 };
+    const FramebufferObject* m_bloomSource{ nullptr };
     bool m_metering{ false };
 
-    celestia::gl::VertexObject vo;
+    celestia::gpu::VertexObject vo;
 
     void initialize();
 
@@ -80,12 +80,12 @@ public:
     explicit WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& mesh);
     ~WarpMeshViewportEffect() override;
 
-    bool prerender(Renderer*, FramebufferObject* fbo, FramebufferObject* dst) override;
+    bool prerender(Renderer*, FramebufferObject* fbo, celestia::gpu::TargetBinding dst) override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
     bool distortXY(float& x, float& y) override;
 
 private:
-    celestia::gl::VertexObject vo;
+    celestia::gpu::VertexObject vo;
 
     std::unique_ptr<WarpMesh> mesh;
 

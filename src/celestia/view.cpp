@@ -11,8 +11,6 @@
 
 #include <celengine/autoexposure.h>
 #include <celengine/bloom.h>
-#include <celengine/framebuffer.h>
-#include <celengine/glsupport.h>
 #include <celengine/overlay.h>
 #include <celengine/rectangle.h>
 #include <celengine/shadermanager.h>
@@ -268,18 +266,9 @@ View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, in
                 bool needsComposition, int sceneSamples)
 {
     int count = static_cast<int>(effects.size()) + (needsComposition ? 1 : 0);
-    auto newWidth = static_cast<GLuint>(width * gWidth);
-    auto newHeight = static_cast<GLuint>(height * gHeight);
-
-    // Query the output sample count for annotation composition.
-    // glGetIntegerv(GL_SAMPLES) returns 0
-    // on some drivers when multisampling is off, so clamp to at least 1.
-    GLint currentSamples = 0;
-    glGetIntegerv(GL_SAMPLES, &currentSamples);
-    if (currentSamples < 1)
-        currentSamples = 1;
-
-    int samplesToRequest = currentSamples;
+    auto newWidth = static_cast<unsigned int>(width * gWidth);
+    auto newHeight = static_cast<unsigned int>(height * gHeight);
+    int samplesToRequest = gpu::TargetBinding::currentSamples();
 
     if (static_cast<int>(fbos.size()) != count)
         fbos.resize(count);
@@ -311,7 +300,7 @@ View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, in
             && fbo->height()           == newHeight
             && fbo->requestedSamples() == samples
             && fbo->useFloatColor()    == useFloat
-            && (fbo->meterTexture() != 0) == needsMeter)
+            && fbo->hasMeter()         == needsMeter)
             continue;
 
         auto attachments = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
@@ -319,10 +308,7 @@ View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, in
             attachments |= FramebufferObject::Attachment::Stencil;
         if (needsMeter)
             attachments |= FramebufferObject::Attachment::Meter;
-        fbo = std::make_unique<FramebufferObject>(newWidth, newHeight,
-                                                  attachments,
-                                                  samples,
-                                                  useFloat);
+        fbo = FramebufferObject::create(newWidth, newHeight, attachments, samples, useFloat);
         if (!fbo->isValid())
         {
             GetLogger()->error("Error creating view FBO {}.\n", i);

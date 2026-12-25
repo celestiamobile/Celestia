@@ -18,8 +18,8 @@
 #include <Eigen/Geometry>
 
 #include <celutil/color.h>
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 
 struct Atmosphere;
 class Renderer;
@@ -95,11 +95,11 @@ private:
 
     Renderer                     &m_renderer;
     std::vector<SkyVertex>        m_skyVertices;
-    std::vector<GLushort>         m_skyIndices;
+    std::vector<std::uint16_t>    m_skyIndices;
     std::vector<SkyContourPoint>  m_skyContour;
-    gl::Buffer::SharedPtr         m_bo;
-    gl::Buffer::SharedPtr         m_ibo;
-    gl::VertexObject              m_vo;
+    gpu::Buffer::SharedPtr         m_bo;
+    gpu::Buffer::SharedPtr         m_ibo;
+    gpu::VertexObject              m_vo;
     bool                          m_initialized{ false };
 };
 

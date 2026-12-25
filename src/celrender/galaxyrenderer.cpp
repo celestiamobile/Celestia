@@ -26,8 +26,8 @@
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>
 #include <celmath/geomutil.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 
 using celestia::engine::GalacticFormManager;
 
@@ -65,12 +65,12 @@ colorTextureEval(float u, float /*v*/, std::byte *pixel)
 
 struct GalaxyRenderer::RenderData
 {
-    explicit RenderData(gl::VertexObject &&vo) :
+    explicit RenderData(gpu::VertexObject &&vo) :
         vo(std::move(vo))
     {
     }
 
-    gl::VertexObject vo;
+    gpu::VertexObject vo;
     std::vector<float> cumulativeWeight;
 };
 
@@ -342,7 +342,7 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
         0, 0, 255, 0, 0, 255, 255, 255,
     };
 
-    auto texCoordBuffer = gl::Buffer::create(gl::Buffer::TargetHint::Array,
+    auto texCoordBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
                                              std::as_bytes(std::span{texCoords}));
 
     auto sizeLoc = prog->attribIndex("in_Size");
@@ -357,7 +357,7 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
         const auto* form = gm->getForm(id);
         if (!form)
         {
-            m_renderData.emplace_back(gl::VertexObject{});
+            m_renderData.emplace_back(gpu::VertexObject{});
             continue;
         }
 
@@ -389,23 +389,23 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
             weights.push_back(static_cast<float>(sum));
         }
 
-        auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
+        auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
                                      std::as_bytes(std::span{glVertices}));
 
-        gl::VertexObject vo(gl::VertexObject::Primitive::TriangleStrip);
+        gpu::VertexObject vo(gpu::VertexObject::Primitive::TriangleStrip);
         vo.setCount(4);
 
         vo.addInstanceBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex,
-                             3, gl::VertexObject::DataType::Short,
+                             3, gpu::VertexObject::DataType::Short,
                              true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, position));
-        vo.addInstanceBuffer(bo, sizeLoc, 1, gl::VertexObject::DataType::UnsignedShort,
+        vo.addInstanceBuffer(bo, sizeLoc, 1, gpu::VertexObject::DataType::UnsignedShort,
                              true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, size));
-        vo.addInstanceBuffer(bo, colorLoc, 1, gl::VertexObject::DataType::UnsignedByte,
+        vo.addInstanceBuffer(bo, colorLoc, 1, gpu::VertexObject::DataType::UnsignedByte,
                              true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, colorIndex));
-        vo.addInstanceBuffer(bo, brightnessLoc, 1, gl::VertexObject::DataType::UnsignedByte,
+        vo.addInstanceBuffer(bo, brightnessLoc, 1, gpu::VertexObject::DataType::UnsignedByte,
                              true, sizeof(GalaxyInstance), offsetof(GalaxyInstance, brightness));
         vo.addVertexBuffer(texCoordBuffer, CelestiaGLProgram::TextureCoord0AttributeIndex,
-                           2, gl::VertexObject::DataType::UnsignedByte,
+                           2, gpu::VertexObject::DataType::UnsignedByte,
                            true);
 
         m_renderData.emplace_back(std::move(vo));

@@ -152,7 +152,7 @@ while i < len(result):
     i += 2
 print("};")
 
-print("\nvoid\nRenderFilledMarker(Renderer &r, gl::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)")
+print("\nvoid\nRenderFilledMarker(Renderer &r, gpu::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)")
 print("{")
 print("    ShaderProperties shadprop;")
 print("    shadprop.texUsage = TexUsage::VertexColors;")
@@ -168,15 +168,15 @@ print("    switch (symbol)")
 print("    {")
 for i in FilledMarkers:
     if not i.name in ['Disk', 'LargeDisk', 'SelPointer', 'Crosshair']:
-        prim = 'gl::VertexObject::Primitive::TriangleFan' if i.name  == 'FilledSquare' else 'gl::VertexObject::Primitive::Triangles'
+        prim = 'gpu::VertexObject::Primitive::TriangleFan' if i.name  == 'FilledSquare' else 'gpu::VertexObject::Primitive::Triangles'
         print("    case MarkerSymbol::{}:".format(i.name))
         print("        vo.draw({}, {}, {});".format(prim, counts[i.value], offsets[i.value]))
         print("        break;")
 print("    case MarkerSymbol::Disk:")
 print("        if (size <= 40.0f) // TODO: this should be configurable")
-print("            vo.draw(gl::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.Disk.value], offsets[FilledMarkers.Disk.value]))
+print("            vo.draw(gpu::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.Disk.value], offsets[FilledMarkers.Disk.value]))
 print("        else")
-print("            vo.draw(gl::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.LargeDisk.value], offsets[FilledMarkers.LargeDisk.value]))
+print("            vo.draw(gpu::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.LargeDisk.value], offsets[FilledMarkers.LargeDisk.value]))
 print("        break;")
 print("    default:")
 print("        break;")

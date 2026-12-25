@@ -22,8 +22,7 @@
 #include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celmodel/material.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include "atmosphere.h"
@@ -149,8 +148,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     if (prog == nullptr)
         return;
 
-    GLint oldFboId;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
+    auto previousTarget = celestia::gpu::TargetBinding::current();
     shadowFbo->bind();
     // Disable scissor test while rendering to shadow FBO to prevent
     // multi-view scissor rectangles from clipping the shadow map.
@@ -191,7 +189,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     glCullFace(GL_BACK);
     if (scissorEnabled)
         glEnable(GL_SCISSOR_TEST);
-    shadowFbo->unbind(oldFboId);
+    previousTarget.bind();
 }
 
 } // end unnamed namespace
@@ -516,7 +514,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
         glActiveTexture(GL_TEXTURE0);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, shadowBuffer->depthTexture());
+        shadowBuffer->bindDepth();
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
 
         glBegin(GL_QUADS);
@@ -551,7 +549,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
     if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
-        rc.setShadowMap(shadowBuffer->depthTexture(), shadowBuffer->width(), &lightMatrix);
+        rc.setShadowMap(shadowBuffer, &lightMatrix);
     }
 
     rc.setCameraOrientation(ri.orientation);

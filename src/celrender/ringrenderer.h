@@ -16,8 +16,8 @@
 
 #include <Eigen/Core>
 
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 
 class CelestiaGLProgram;
 class LightingState;
@@ -71,9 +71,9 @@ private:
     static constexpr unsigned int nLODs = 4;
 
     std::array<float, nLODs - 1> sectionScales;
-    std::array<gl::VertexObject, nLODs> vertexObjects;
-    gl::Buffer::SharedPtr sliceBuffer;
-    gl::VertexObject sliceObject;
+    std::array<gpu::VertexObject, nLODs> vertexObjects;
+    gpu::Buffer::SharedPtr sliceBuffer;
+    gpu::VertexObject sliceObject;
     struct Coverage
     {
         Eigen::Matrix4f mvp;

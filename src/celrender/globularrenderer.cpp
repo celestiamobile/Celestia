@@ -34,8 +34,8 @@
 #include <celimage/pixelformat.h>
 #include <celmath/geomutil.h>
 #include <celmath/randutils.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/logger.h>
 
@@ -78,8 +78,8 @@ struct GlobularForm
 {
     std::vector<Blob> gblobs;
     mutable std::vector<Eigen::Vector3f> cumulativeLight;
-    mutable std::optional<gl::VertexObject> legacyVO;
-    mutable std::unordered_map<float, gl::VertexObject> calibratedVOs;
+    mutable std::optional<gpu::VertexObject> legacyVO;
+    mutable std::unordered_map<float, gpu::VertexObject> calibratedVOs;
 };
 
 float
@@ -210,8 +210,8 @@ sampleKingRadius(std::mt19937& rng, float ratio)
 }
 
 void
-initGlobularData(gl::VertexObject& vo, const GlobularForm& form, float ratio,
-                 const gl::Buffer::SharedPtr& corners = {})
+initGlobularData(gpu::VertexObject& vo, const GlobularForm& form, float ratio,
+                 const gpu::Buffer::SharedPtr& corners = {})
 {
     const bool calibrated = corners != nullptr;
     const auto& points = form.gblobs;
@@ -296,8 +296,8 @@ initGlobularData(gl::VertexObject& vo, const GlobularForm& form, float ratio,
         globularVtx.push_back(vtx);
     }
 
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{globularVtx}));
-    using VO = gl::VertexObject;
+    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{globularVtx}));
+    using VO = gpu::VertexObject;
     vo = VO(calibrated ? VO::Primitive::TriangleFan : VO::Primitive::Points);
     if (calibrated)
         vo.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex, 2, VO::DataType::Float);
@@ -306,7 +306,7 @@ initGlobularData(gl::VertexObject& vo, const GlobularForm& form, float ratio,
         bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Short,
+        gpu::VertexObject::DataType::Short,
         true,
         sizeof(GlobularVtx),
         offsetof(GlobularVtx, position));
@@ -314,7 +314,7 @@ initGlobularData(gl::VertexObject& vo, const GlobularForm& form, float ratio,
         bo,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
         3,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(GlobularVtx),
         offsetof(GlobularVtx, texCoord));
@@ -474,9 +474,9 @@ public:
     FormManager()
     {
         constexpr std::array<float, 8> quad{ -1, -1, 1, -1, 1, 1, -1, 1 };
-        corners = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{quad}));
+        corners = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{quad}));
         tidalQuad.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex,
-                                  2, gl::VertexObject::DataType::Float);
+                                  2, gpu::VertexObject::DataType::Float);
         initializeForms();
     }
 
@@ -484,8 +484,8 @@ public:
     Texture* getCenterTex(int);
     Texture* getGlobularTex();
     Texture* getColorTex();
-    gl::Buffer::SharedPtr corners;
-    gl::VertexObject tidalQuad{gl::VertexObject::Primitive::TriangleFan};
+    gpu::Buffer::SharedPtr corners;
+    gpu::VertexObject tidalQuad{gpu::VertexObject::Primitive::TriangleFan};
 
 private:
     void initializeForms();
@@ -860,7 +860,7 @@ GlobularRenderer::renderForm(const Object &obj) const
     globProg->samplerParam("colorTex")  = 0;
     globProg->samplerParam("starTex")   = 2;
 
-    vo.draw(gl::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 0);
+    vo.draw(gpu::VertexObject::Primitive::Points, CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize), 0);
 }
 
 } // namespace celestia::render

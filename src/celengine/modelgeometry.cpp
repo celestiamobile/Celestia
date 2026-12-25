@@ -20,8 +20,8 @@
 
 #include <Eigen/Eigenvalues>
 
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "glsupport.h"
@@ -30,7 +30,7 @@
 #include "rendcontext.h"
 
 using celestia::util::GetLogger;
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 namespace
@@ -38,16 +38,16 @@ namespace
 
 constexpr auto FormatCount = static_cast<std::size_t>(cmod::VertexAttributeFormat::FormatMax);
 
-constexpr std::array<gl::VertexObject::DataType, FormatCount> GLComponentTypes
+constexpr std::array<gpu::VertexObject::DataType, FormatCount> ComponentTypes
 {
-     gl::VertexObject::DataType::Float,         // Float1
-     gl::VertexObject::DataType::Float,         // Float2
-     gl::VertexObject::DataType::Float,         // Float3
-     gl::VertexObject::DataType::Float,         // Float4,
-     gl::VertexObject::DataType::UnsignedByte,  // UByte4
+     gpu::VertexObject::DataType::Float,         // Float1
+     gpu::VertexObject::DataType::Float,         // Float2
+     gpu::VertexObject::DataType::Float,         // Float3
+     gpu::VertexObject::DataType::Float,         // Float4,
+     gpu::VertexObject::DataType::UnsignedByte,  // UByte4
 };
 
-constexpr std::array<int, FormatCount> GLComponentCounts
+constexpr std::array<int, FormatCount> ComponentCounts
 {
      1,  // Float1
      2,  // Float2
@@ -56,7 +56,7 @@ constexpr std::array<int, FormatCount> GLComponentCounts
      4,  // UByte4
 };
 
-constexpr std::array<bool, FormatCount> GLComponentNormalized
+constexpr std::array<bool, FormatCount> ComponentNormalized
 {
      false,  // Float1
      false,  // Float2
@@ -95,7 +95,7 @@ convert(cmod::VertexAttributeSemantic semantic)
 }
 
 void
-setVertexArrays(gl::VertexObject &vao, const gl::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc)
+setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc)
 {
     auto attributes = desc.attributes();
     for (const auto &attribute : attributes)
@@ -106,9 +106,9 @@ setVertexArrays(gl::VertexObject &vao, const gl::Buffer::SharedPtr &vbo, const c
         vao.addVertexBuffer(
             vbo,
             convert(attribute.semantic),
-            GLComponentCounts[static_cast<std::size_t>(attribute.format)],
-            GLComponentTypes[static_cast<std::size_t>(attribute.format)],
-            GLComponentNormalized[static_cast<std::size_t>(attribute.format)],
+            ComponentCounts[static_cast<std::size_t>(attribute.format)],
+            ComponentTypes[static_cast<std::size_t>(attribute.format)],
+            ComponentNormalized[static_cast<std::size_t>(attribute.format)],
             desc.strideBytes(),
             attribute.offsetWords * sizeof(cmod::VWord));
     }
@@ -130,7 +130,7 @@ public:
 
 private:
     std::shared_ptr<const cmod::Model> m_model;
-    std::vector<gl::VertexObject> m_vaos;
+    std::vector<gpu::VertexObject> m_vaos;
     celestia::engine::GltfDrawOrder m_blends;
     std::vector<Eigen::Affine3d> m_pose;
     std::vector<Eigen::AlignedBox3d> m_meshBounds;
@@ -164,7 +164,7 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
         const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
-        auto vbo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
+        auto vbo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
                                       std::span(reinterpret_cast<const std::byte*>(mesh->getVertexData()), vertexBytes));
         m_gpuBytes += vertexBytes;
 
@@ -179,7 +179,7 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
             indices.insert(indices.end(), model->lods[i].indices.begin(), model->lods[i].indices.end());
 
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
-        auto indexBuffer = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray, std::as_bytes(std::span{indices}));
+        auto indexBuffer = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
         if (mesh->getGroupCount() == 1)
         {
             auto* material = model->getMaterial(mesh->getGroup(0)->materialIndex);
@@ -188,9 +188,9 @@ ModelRenderGeometry::ModelRenderGeometry(std::shared_ptr<const cmod::Model> mode
         }
         indices.clear();
 
-        gl::VertexObject& vao = m_vaos.emplace_back(gl::VertexObject::Primitive::Triangles);
+        gpu::VertexObject& vao = m_vaos.emplace_back(gpu::VertexObject::Primitive::Triangles);
         setVertexArrays(vao, vbo, mesh->getVertexDescription());
-        vao.setIndexBuffer(indexBuffer, 0, gl::VertexObject::IndexType::UnsignedInt);
+        vao.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedInt);
         ++m_vboCount;
     }
 

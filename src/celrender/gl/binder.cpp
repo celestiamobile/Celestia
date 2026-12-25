@@ -10,6 +10,7 @@
 // of the License, or (at your option) any later version.
 //
 #include "binder.h"
+#include "buffer.h"
 
 namespace celestia::gl
 {
@@ -22,60 +23,24 @@ Binder::get()
 }
 
 Binder&
-Binder::bind(const Buffer &bo)
+Binder::bind(const gpu::Buffer &bo)
 {
-    return bindVBO(bo.targetHint(), bo.id());
+    return bindVBO(bo.type(), static_cast<const Buffer&>(bo).id());
 }
 
 Binder&
-Binder::unbind(const Buffer &bo)
+Binder::unbind(const gpu::Buffer &bo)
 {
-    switch (bo.targetHint())
-    {
-    case Buffer::TargetHint::Array:
-        if (m_boundVbo == bo.id())
-            return bindVBO(Buffer::TargetHint::Array, 0u);
-        break;
-    case Buffer::TargetHint::ElementArray:
-        if (m_boundIbo == bo.id())
-            return bindVBO(Buffer::TargetHint::ElementArray, 0u);
-        break;
-    default:
-        break;
-    }
+    const auto bound = bo.type() == gpu::Buffer::Type::Vertex ? m_boundVbo : m_boundIbo;
+    if (bound == static_cast<const Buffer&>(bo).id())
+        return unbind(bo.type());
     return *this;
-}
-
-template<> Binder&
-Binder::unbind<Buffer>()
-{
-    return bindVBO(Buffer::TargetHint::Array, 0u);
 }
 
 Binder &
-Binder::unbind(Buffer::TargetHint target)
+Binder::unbind(gpu::Buffer::Type target)
 {
     return bindVBO(target, 0u);
-}
-
-Binder&
-Binder::bind(const VertexObject &vo)
-{
-    return bindVAO(vo.id());
-}
-
-Binder&
-Binder::unbind(const VertexObject &vo)
-{
-    if (m_boundVao == vo.id())
-        return bindVAO(0u);
-    return *this;
-}
-
-template<> Binder&
-Binder::unbind<VertexObject>()
-{
-    return bindVAO(0u);
 }
 
 Binder&
@@ -92,19 +57,18 @@ Binder::bindVAO(GLuint id)
 }
 
 Binder&
-Binder::bindVBO(Buffer::TargetHint target, GLuint id)
+Binder::bindVBO(gpu::Buffer::Type target, GLuint id)
 {
     // Raw GL calls can change the binding without updating the tracked IDs.
-    glBindBuffer(static_cast<GLenum>(target), id);
     switch (target)
     {
-    case Buffer::TargetHint::Array:
+    case gpu::Buffer::Type::Vertex:
+        glBindBuffer(GL_ARRAY_BUFFER, id);
         m_boundVbo = id;
         break;
-    case Buffer::TargetHint::ElementArray:
+    case gpu::Buffer::Type::Index:
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
         m_boundIbo = id;
-        break;
-    default:
         break;
     }
     return *this;

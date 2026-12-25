@@ -124,18 +124,35 @@ struct Images
             return Handle::Invalid;
         const auto& image = *texture->image;
         TextureFlags flags = linear ? TextureFlags::LinearColorspace : TextureFlags::None;
-        MeshSampler sampler{ cgltf_wrap_mode_repeat, cgltf_wrap_mode_repeat,
-                             cgltf_filter_type_linear_mipmap_linear, cgltf_filter_type_linear };
+        MeshSampler sampler;
         if (const auto* s = texture->sampler)
         {
-            sampler.wrapS = s->wrap_s;
-            sampler.wrapT = s->wrap_t;
-            if (s->min_filter != cgltf_filter_type_undefined)
-                sampler.minFilter = s->min_filter;
-            if (s->mag_filter != cgltf_filter_type_undefined)
-                sampler.magFilter = s->mag_filter;
-            if (sampler.minFilter == cgltf_filter_type_linear || sampler.minFilter == cgltf_filter_type_nearest)
+            auto address = [](cgltf_wrap_mode mode)
+            {
+                if (mode == cgltf_wrap_mode_clamp_to_edge)
+                    return MeshSampler::AddressMode::EdgeClamp;
+                if (mode == cgltf_wrap_mode_mirrored_repeat)
+                    return MeshSampler::AddressMode::Mirror;
+                return MeshSampler::AddressMode::Wrap;
+            };
+            sampler.wrapS = address(s->wrap_s);
+            sampler.wrapT = address(s->wrap_t);
+            if (s->mag_filter == cgltf_filter_type_nearest)
+                sampler.magFilter = MeshSampler::Filter::Nearest;
+            if (s->min_filter == cgltf_filter_type_nearest ||
+                s->min_filter == cgltf_filter_type_nearest_mipmap_nearest ||
+                s->min_filter == cgltf_filter_type_nearest_mipmap_linear)
+                sampler.minFilter = MeshSampler::Filter::Nearest;
+            if (s->min_filter == cgltf_filter_type_linear || s->min_filter == cgltf_filter_type_nearest)
+            {
+                sampler.mipFilter = MeshSampler::MipFilter::None;
                 flags |= TextureFlags::NoMipMaps;
+            }
+            else if (s->min_filter == cgltf_filter_type_linear_mipmap_nearest ||
+                     s->min_filter == cgltf_filter_type_nearest_mipmap_nearest)
+            {
+                sampler.mipFilter = MeshSampler::MipFilter::Nearest;
+            }
         }
         if (image.uri && !std::string_view(image.uri).starts_with("data:"))
         {

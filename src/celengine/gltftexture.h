@@ -2,20 +2,14 @@
 
 #include <compare>
 #include <memory>
+#include <celrender/sampledtexture.h>
 #include <celutil/filetype.h>
 
 namespace celestia::engine
 {
 class Image;
 struct TextureInfo;
-struct MeshSampler
-{
-    int wrapS{};
-    int wrapT{};
-    int minFilter{};
-    int magFilter{};
-    auto operator<=>(const MeshSampler&) const = default;
-};
+using MeshSampler = gpu::Sampler;
 struct GltfTextureOptions
 {
     MeshSampler sampler;

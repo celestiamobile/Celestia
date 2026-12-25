@@ -17,7 +17,7 @@
 #include "render.h"
 #include "warpmesh.h"
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 static const Renderer::PipelineState ps;
@@ -27,7 +27,7 @@ bool ViewportEffect::preprocess(Renderer* renderer, FramebufferObject* fbo)
     return fbo->bind();
 }
 
-bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, FramebufferObject* dst)
+bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, celestia::gpu::TargetBinding dst)
 {
     auto attachments = sourceAttachments();
     // The MSAA scene already discarded unused depth/stencil before entering the effect chain.
@@ -43,7 +43,7 @@ bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, Frame
     if (!fbo->resolve(attachments))
         return false;
 
-    if (!dst->bind())
+    if (!dst.bind())
         return false;
 
     Renderer::PipelineState pipelineState;
@@ -97,7 +97,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
         else if (renderer->getToneMappingMode() == ToneMappingMode::Reinhard)
             options |= StaticShaderOptions::ToneMapReinhard;
     }
-    bool bloom = m_bloomTexture != 0 && util::is_set(options, StaticShaderOptions::ConvertToSRGB);
+    bool bloom = m_bloomSource != nullptr && util::is_set(options, StaticShaderOptions::ConvertToSRGB);
     if (bloom)
         options |= StaticShaderOptions::Bloom;
     auto *prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
@@ -105,7 +105,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     if (prog == nullptr && multisampleDepth)
     {
         // Older shader packs and drivers may need the resolved depth texture.
-        auto dst = FramebufferObject::wrapCurrentBinding();
+        auto dst = celestia::gpu::TargetBinding::current();
         if (!fbo->resolve(FramebufferObject::Attachment::Depth) || !dst.bind())
             return false;
         multisampleDepth = false;
@@ -125,7 +125,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
         prog->samplerParam("bloomTex") = 2;
         prog->floatParam("bloomStrength") = renderer->getBloomStrength();
         glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D, m_bloomTexture);
+        m_bloomSource->bindColor();
     }
     bool preserveDepth = util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth);
     Renderer::PipelineState pipelineState;
@@ -136,11 +136,13 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     prog->samplerParam("depthTex") = 1;
     glActiveTexture(GL_TEXTURE1);
     if (multisampleDepth)
-        glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, fbo->multisampleDepthTexture());
+        fbo->bindMultisampleDepth();
+    else if (preserveDepth)
+        fbo->bindDepth();
     else
-        glBindTexture(GL_TEXTURE_2D, preserveDepth ? fbo->depthTexture() : 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, fbo->colorTexture());
+    fbo->bindColor();
     vo.draw();
     glBindTexture(GL_TEXTURE_2D, 0);
     if (multisampleDepth)
@@ -176,17 +178,17 @@ void PassthroughViewportEffect::initialize()
          1.0f,  1.0f,  1.0f, 1.0f
     };
 
-    vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
+    vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
                                  std::as_bytes(std::span{quadVertices}),
-                                 gl::Buffer::BufferUsage::StaticDraw);
+                                 gpu::Buffer::Usage::Static);
 
     vo.setCount(6);
     vo.addVertexBuffer(
         bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         4 * sizeof(float),
         0);
@@ -194,7 +196,7 @@ void PassthroughViewportEffect::initialize()
         bo,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         4 * sizeof(float),
         2 * sizeof(float));
@@ -207,7 +209,7 @@ WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh
 
 WarpMeshViewportEffect::~WarpMeshViewportEffect() = default;
 
-bool WarpMeshViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, FramebufferObject* dst)
+bool WarpMeshViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, celestia::gpu::TargetBinding dst)
 {
     if (mesh == nullptr)
         return false;
@@ -226,7 +228,7 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     prog->use();
     prog->samplerParam("tex") = 0;
     prog->floatParam("screenRatio") = (float)height / width;
-    glBindTexture(GL_TEXTURE_2D, fbo->colorTexture());
+    fbo->bindColor();
     renderer->setPipelineState(ps);
     vo.draw();
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -240,7 +242,7 @@ void WarpMeshViewportEffect::initialize()
         return;
     initialized = true;
 
-    vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
+    vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
     mesh->setUpVertexObject(vo);
 }
 

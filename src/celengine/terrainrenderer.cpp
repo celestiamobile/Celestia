@@ -140,16 +140,6 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     return renderer.get();
 }
 
-TerrainRenderer::~TerrainRenderer()
-{
-    if (vao != 0)
-    {
-        glDeleteVertexArrays(1, &vao);
-        glDeleteBuffers(1, &indices);
-        glDeleteBuffers(1, &buffer);
-    }
-}
-
 void
 TerrainRenderer::init()
 {
@@ -165,14 +155,11 @@ TerrainRenderer::init()
                 *it++ = static_cast<std::uint16_t>(i);
         }
     }
-    glGenVertexArrays(1, &vao);
-    glBindVertexArray(vao);
-    glGenBuffers(1, &indices);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, indices);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(elements), elements.data(), GL_STATIC_DRAW);
-    glGenBuffers(1, &buffer);
-    glEnableVertexAttribArray(0);
-    glVertexAttribDivisor(0, 1);
+    vao = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto indices = gpu::Buffer::create(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
+    buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+    vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
+    vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
 }
 
 TerrainMaterialUsage
@@ -302,11 +289,9 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
 
     if (!instances.empty())
     {
-        if (!vao)
+        if (!vao.created())
             init();
-        glBindVertexArray(vao);
-        glBindBuffer(GL_ARRAY_BUFFER, buffer);
-        glBufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(Instance), instances.data(), GL_STREAM_DRAW);
+        buffer->setData(std::as_bytes(std::span{instances}), gpu::Buffer::Usage::Stream);
         glActiveTexture(GL_TEXTURE8);
         heightMap->bind();
         program.heightRange = Eigen::Vector2f(low, high - low);
@@ -358,29 +343,25 @@ TerrainRenderer::render(const math::Frustum& frustum, std::span<Texture* const> 
                 int y = tile.y / ((1 << tile.level) / rows);
                 glActiveTexture(GL_TEXTURE0 + (regional ? RegionMapUnits[i - textures.size()] : i));
                 auto t = selected->getTile(level, x, y);
-                if (level > 0 && t.texID == 0)
+                if (level > 0 && !t.texture)
                     selected->getTile(0, x >> level, y >> level);
                 else if (level > 0 && nearTransition[i] &&
                          (regional ? tileLevel(*selected, level) == view.regionalLevels[i - textures.size()] : level == levels[i]))
                     selected->getTile(level - 1, x >> 1, y >> 1);
-                glBindTexture(GL_TEXTURE_2D, t.texID);
+                t.bind();
                 // Zero scale signals missing coverage while a virtual albedo tile loads.
-                if (!t.texID && i == groundIndex)
+                if (!t.texture && i == groundIndex)
                     t.du = t.dv = 0.0f;
-                if (t.texID && regional)
+                if (t.texture && regional)
                     loaded[i - textures.size()] = 1.0f;
                 auto& transform = regional ? program.regionTransforms[i - textures.size()] : program.texCoordTransforms[i];
                 transform = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv, cols * t.du, rows * t.dv);
             }
             program.regionLoaded = loaded;
-            glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
-                                  reinterpret_cast<const void*>(start * sizeof(Instance)));
-            glDrawElementsInstanced(GL_TRIANGLES, IndexCount, GL_UNSIGNED_SHORT, nullptr,
-                                    static_cast<GLsizei>(end - start));
+            vao.draw({gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
+                      static_cast<int>(end - start), start});
             start = end;
         }
-        glBindVertexArray(0);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
     }
     for (auto* texture : maps)
         if (texture)

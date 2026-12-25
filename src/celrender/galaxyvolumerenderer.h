@@ -6,12 +6,13 @@
 #include <Eigen/Core>
 #include <array>
 #include <celengine/galaxylight.h>
-#include <celrender/gl/vertexobject.h>
+#include <celengine/framebuffer.h>
+#include <celengine/glsupport.h>
+#include <celrender/vertexobject.h>
 #include <map>
 #include <memory>
 #include <vector>
 
-class FramebufferObject;
 class CelestiaGLProgram;
 class Galaxy;
 enum class GalaxyType;
@@ -52,10 +53,10 @@ private:
     };
 
     Renderer                                                      &renderer;
-    gl::VertexObject                                               quad;
-    gl::VertexObject                                               pointQuad;
-    gl::Buffer::SharedPtr                                          quadBuffer;
-    gl::Buffer::SharedPtr                                          pointBuffer;
+    gpu::VertexObject                                               quad;
+    gpu::VertexObject                                               pointQuad;
+    gpu::Buffer::SharedPtr                                          quadBuffer;
+    gpu::Buffer::SharedPtr                                          pointBuffer;
     std::vector<std::array<float, 9>>                              points;
     using VolumeKey = std::pair<GalaxyType, engine::GalaxyProfile>;
     std::map<VolumeKey, std::unique_ptr<Volume>>                    volumes;
@@ -76,7 +77,7 @@ private:
         Eigen::Vector2f rayCenter{};
         float planeDistance{}, filterWidth{};
         float fieldScale{}, clusterWeight{}, area{};
-        GLint scene{ -1 };
+        gpu::TargetBinding scene;
         std::size_t lastUsed{};
     };
     std::array<HalfResTarget, 4> targets{};

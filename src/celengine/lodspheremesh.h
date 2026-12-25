@@ -18,8 +18,9 @@
 
 #include <Eigen/Core>
 
-#include <celengine/glsupport.h>
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
+#include <celrender/sampledtexture.h>
+#include <celrender/vertexobject.h>
 
 class Texture;
 
@@ -37,7 +38,6 @@ public:
     static constexpr std::size_t NUM_SPHERE_VERTEX_BUFFERS = 2;
 
     LODSphereMesh() = default;
-    ~LODSphereMesh();
 
     LODSphereMesh(const LODSphereMesh&) = delete;
     LODSphereMesh& operator=(const LODSphereMesh&) = delete;
@@ -83,9 +83,12 @@ public:
 
     struct CachedIndexBuffer
     {
-        celestia::gl::Buffer::SharedPtr buffer;
+        celestia::gpu::Buffer::SharedPtr buffer;
         int indexCount{ 0 };
-        std::array<celestia::gl::Buffer::SharedPtr, 4> fullSphereVertices;
+        std::array<celestia::gpu::Buffer::SharedPtr, 4> fullSphereVertices;
+        // Four packed layouts, each with or without a normal aliasing position.
+        // The last slot in each row uses the cached whole-sphere buffer.
+        std::array<std::array<celestia::gpu::VertexObject, NUM_SPHERE_VERTEX_BUFFERS + 1>, 8> inputs;
     };
 
     CachedIndexBuffer* getOrCreateIndexBuffer(int nSlices);
@@ -98,11 +101,10 @@ public:
 
     int nTexturesUsed{ 0 };
     std::array<Texture*, MAX_SPHERE_MESH_TEXTURES> textures{};
-    std::array<unsigned int, MAX_SPHERE_MESH_TEXTURES> subtextures{};
+    std::array<const celestia::gpu::SampledTexture*, MAX_SPHERE_MESH_TEXTURES> subtextures{};
 
-    GLuint currentVB{ 0 };
-    std::array<GLuint, NUM_SPHERE_VERTEX_BUFFERS> vertexBuffers{};
-    GLuint vao{ 0 };
+    std::size_t currentVB{ 0 };
+    std::array<celestia::gpu::Buffer::SharedPtr, NUM_SPHERE_VERTEX_BUFFERS> vertexBuffers;
 
     // Index buffer cache (key = nSlices)
     std::unordered_map<int, CachedIndexBuffer> indexBufferCache{};

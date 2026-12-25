@@ -10,12 +10,13 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 
 #include <Eigen/Core>
 
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 
 class Body;
 class Observer;
@@ -58,10 +59,10 @@ private:
     int                                m_brightnessLoc{ -1 };
     bool                               m_initialized{ false };
     std::unique_ptr<CometTailVertex[]> m_vertices;
-    std::unique_ptr<GLushort[]>        m_indices;
-    gl::Buffer::SharedPtr              m_bo;
-    gl::Buffer::SharedPtr              m_ibo;
-    gl::VertexObject                   m_vo;
+    std::unique_ptr<std::uint16_t[]>   m_indices;
+    gpu::Buffer::SharedPtr              m_bo;
+    gpu::Buffer::SharedPtr              m_ibo;
+    gpu::VertexObject                   m_vo;
 };
 
 } // namespace celestia::render

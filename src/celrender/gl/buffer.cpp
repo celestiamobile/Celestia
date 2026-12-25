@@ -1,13 +1,5 @@
-// buffer.cpp
-//
 // Copyright (C) 2023-present, Celestia Development Team.
-//
-// VBO wrapper.
-//
-// This program is free software; you can redistribute it and/or
-// modify it under the terms of the GNU General Public License
-// as published by the Free Software Foundation; either version 2
-// of the License, or (at your option) any later version.
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "buffer.h"
 
@@ -15,145 +7,110 @@
 
 namespace celestia::gl
 {
-
 namespace
 {
-GLenum bindForUpload(Buffer& buffer)
+GLenum usageHint(gpu::Buffer::Usage usage)
 {
-    // Element-array bindings belong to the current VAO, not the upload.
-    if (buffer.targetHint() == Buffer::TargetHint::ElementArray)
+    switch (usage)
     {
-        glBindBuffer(GL_COPY_WRITE_BUFFER, buffer.id());
-        return GL_COPY_WRITE_BUFFER;
+    case gpu::Buffer::Usage::Static:  return GL_STATIC_DRAW;
+    case gpu::Buffer::Usage::Dynamic: return GL_DYNAMIC_DRAW;
+    case gpu::Buffer::Usage::Stream:  return GL_STREAM_DRAW;
     }
-
-    buffer.bind();
-    return static_cast<GLenum>(buffer.targetHint());
+    return GL_STATIC_DRAW;
 }
 }
 
-Buffer::Buffer(GLuint id, Buffer::TargetHint targetHint) :
-    m_id(id),
-    m_targetHint(targetHint)
+Buffer::Buffer(Type type) : gpu::Buffer(type)
 {
+    glGenBuffers(1, &m_id);
+#ifdef __EMSCRIPTEN__
+    // WebGL 2 permanently classifies a new buffer by its first binding.
+    if (type == Type::Index)
+    {
+        GLint previous;
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_id);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(previous));
+    }
+#endif
 }
 
 Buffer::~Buffer()
 {
-    destroy();
-}
-
-void
-Buffer::destroy() noexcept
-{
     if (m_id != 0)
     {
-        unbind(); // bind operations for wrapped buffers are performed externally
+        Binder::get().unbind(*this);
         glDeleteBuffers(1, &m_id);
     }
-    m_id = 0;
 }
 
-void
-Buffer::clear()
+GLenum
+Buffer::bindForUpload() const
 {
-    m_bufferSize = 0;
-    m_id         = 0;
-    m_targetHint = TargetHint::Array;
-    m_usage      = BufferUsage::StaticDraw;
-}
+    // Element-array bindings belong to the current VAO, not the upload.
+    if (type() == Type::Index)
+    {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, m_id);
+        return GL_COPY_WRITE_BUFFER;
+    }
 
-Buffer&
-Buffer::bind()
-{
     Binder::get().bind(*this);
-    return *this;
+    return GL_ARRAY_BUFFER;
 }
 
 void
-Buffer::unbind() const
+Buffer::allocate(std::size_t size, Usage usage, const void* data)
 {
-    Binder::get().unbind(*this);
+    m_size = static_cast<GLsizeiptr>(size);
+    m_usage = usageHint(usage);
+    glBufferData(bindForUpload(), m_size, data, m_usage);
 }
 
 void
-Buffer::unbind(Buffer::TargetHint target)
+Buffer::setData(std::span<const std::byte> data, Usage usage)
 {
-    Binder::get().unbind(target);
-}
-
-Buffer&
-Buffer::setData(std::span<const std::byte> data, Buffer::BufferUsage usage)
-{
-    setData(data.data(), static_cast<GLsizeiptr>(data.size()), usage);
-    return *this;
+    allocate(data.size(), usage, data.data());
 }
 
 void
-Buffer::setData(const void* data, GLsizeiptr size, Buffer::BufferUsage usage) //NOSONAR
+Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
 {
-    m_bufferSize = size;
-    m_usage = usage;
-    glBufferData(bindForUpload(*this),
-                 size,
-                 data,
-                 static_cast<GLenum>(m_usage));
+    glBufferSubData(bindForUpload(), static_cast<GLintptr>(offset),
+                    static_cast<GLsizeiptr>(data.size()), data.data());
 }
 
-Buffer&
-Buffer::setSubData(GLintptr offset, std::span<const std::byte> data)
-{
-    glBufferSubData(bindForUpload(*this), offset, data.size(), data.data());
-    return *this;
-}
-
-Buffer&
+void
 Buffer::invalidateData()
 {
-    setData(nullptr, m_bufferSize, m_usage);
-    return *this;
-}
-
-Buffer::SharedPtr
-Buffer::create(TargetHint targetHint)
-{
-    GLuint id;
-    glGenBuffers(1, &id);
-#ifdef __EMSCRIPTEN__
-    // WebGL 2 permanently classifies a new buffer by its first binding.
-    if (targetHint == TargetHint::ElementArray)
-    {
-        GLint previous;
-        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, id);
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(previous));
-    }
-#endif
-    return Buffer::SharedPtr(new Buffer(id, targetHint), false);
-}
-
-Buffer::SharedPtr
-Buffer::create(TargetHint targetHint,
-               GLsizeiptr size,
-               BufferUsage usage)
-{
-    auto buffer = create(targetHint);
-    if (buffer)
-        buffer->setData(nullptr, size, usage);
-
-    return buffer;
-}
-
-Buffer::SharedPtr
-Buffer::create(TargetHint targetHint,
-               std::span<const std::byte> data,
-               BufferUsage usage)
-{
-    auto buffer = create(targetHint);
-    if (buffer)
-        buffer->setData(data, usage);
-
-    return buffer;
+    glBufferData(bindForUpload(), m_size, nullptr, m_usage);
 }
 
 } // namespace celestia::gl
+
+namespace celestia::gpu
+{
+
+Buffer::SharedPtr
+Buffer::create(Type type)
+{
+    return SharedPtr(new gl::Buffer(type), false);
+}
+
+Buffer::SharedPtr
+Buffer::create(Type type, std::size_t size, Usage usage)
+{
+    auto* buffer = new gl::Buffer(type);
+    buffer->allocate(size, usage, nullptr);
+    return SharedPtr(buffer, false);
+}
+
+Buffer::SharedPtr
+Buffer::create(Type type, std::span<const std::byte> data, Usage usage)
+{
+    auto buffer = create(type);
+    buffer->setData(data, usage);
+    return buffer;
+}
+
+} // namespace celestia::gpu

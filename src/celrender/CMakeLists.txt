@@ -5,6 +5,7 @@ set(CELRENDER_SOURCES
   atmosphererenderer.h
   boundariesrenderer.cpp
   boundariesrenderer.h
+  buffer.h
   cometrenderer.cpp
   cometrenderer.h
   eclipticlinerenderer.cpp
@@ -31,15 +32,20 @@ set(CELRENDER_SOURCES
   openclusterrenderer.h
   referencemarkrenderer.cpp
   referencemarkrenderer.h
+  rendertarget.h
   ringrenderer.cpp
   ringrenderer.h
   ringslice.h
+  sampledtexture.h
   skygridrenderer.cpp
   skygridrenderer.h
+  vertexobject.h
   gl/binder.cpp
   gl/binder.h
   gl/buffer.cpp
   gl/buffer.h
+  gl/rendertarget.h
+  gl/sampledtexture.h
   gl/vertexobject.cpp
   gl/vertexobject.h
 )

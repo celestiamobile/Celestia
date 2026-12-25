@@ -16,8 +16,9 @@
 
 #include <celmath/mathlib.h>
 #include <celmath/vecgl.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/gl/binder.h>
+#include <celrender/vertexobject.h>
 #include <celrender/linerenderer.h>
 #include "marker.h"
 #include "render.h"
@@ -25,6 +26,7 @@
 using celestia::render::LineRenderer;
 
 namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace math = celestia::math;
 
 using MarkerSymbol = celestia::engine::MarkerSymbol;
@@ -36,17 +38,17 @@ constexpr float pif = std::numbers::pi_v<float>;
 #include "markers.inc"
 
 void
-initialize(LineRenderer &lr, gl::VertexObject &vo)
+initialize(LineRenderer &lr, gpu::VertexObject &vo)
 {
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{FilledMarkersData}));
+    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
 
     vo.addVertexBuffer(
         bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float);
+        gpu::VertexObject::DataType::Float);
 
-    bo->unbind();
+    gl::Binder::get().unbind(*bo);
 
     lr.setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
 
@@ -155,7 +157,7 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
     prog->floatParam("y0") = y0;
     prog->vec3Param("u") = u;
     prog->vec3Param("v") = v;
-    m_markerVO->draw(gl::VertexObject::Primitive::Triangles, SelPointerCount, SelPointerOffset);
+    m_markerVO->draw(gpu::VertexObject::Primitive::Triangles, SelPointerCount, SelPointerOffset);
 }
 
 void
@@ -203,6 +205,6 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     {
         float theta = (pif / 4.0f) + (2.0f * pif) * static_cast<float>(i) / static_cast<float>(markCount);
         prog->floatParam("angle") = theta;
-        m_markerVO->draw(gl::VertexObject::Primitive::Triangles, CrosshairCount, CrosshairOffset);
+        m_markerVO->draw(gpu::VertexObject::Primitive::Triangles, CrosshairCount, CrosshairOffset);
     }
 }

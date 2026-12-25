@@ -19,8 +19,7 @@
 #include <celmath/vecgl.h>
 #include <celrender/linerenderer.h>
 #include <celrender/referencemarkrenderer.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include "axisarrow.h"
 #include "body.h"
 #include "frame.h"

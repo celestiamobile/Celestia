@@ -10,7 +10,8 @@
 #include <string_view>
 #include <vector>
 
-#include "glsupport.h"
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 #include "terrainlod.h"
 
 class Body;
@@ -44,7 +45,6 @@ class TerrainRenderer
 {
 public:
     TerrainRenderer() = default;
-    ~TerrainRenderer();
     TerrainRenderer(const TerrainRenderer&) = delete;
     TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
@@ -65,7 +65,8 @@ private:
     TerrainLOD lod;
     std::vector<Draw> draws;
     std::vector<Instance> instances;
-    GLuint vao{ 0 }, indices{ 0 }, buffer{ 0 };
+    gpu::VertexObject vao;
+    gpu::Buffer::SharedPtr buffer;
     TerrainTexture* heightMap{ nullptr };
     const Observer* historyObserver{ nullptr };
     const Surface* historySurface{ nullptr };

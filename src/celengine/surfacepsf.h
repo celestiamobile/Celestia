@@ -4,7 +4,7 @@
 
 #include <array>
 #include <Eigen/Core>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include "pointstarrenderer.h"
 #include "shadermanager.h"
 
@@ -32,7 +32,7 @@ public:
 private:
     std::array<float, MaxShaderLights> m_flux{};
     CelestiaGLProgram& m_shader;
-    gl::VertexObject m_quad{ gl::VertexObject::Primitive::TriangleStrip };
+    gpu::VertexObject m_quad{ gpu::VertexObject::Primitive::TriangleStrip };
 };
 
 } // namespace celestia::engine

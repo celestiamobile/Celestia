@@ -13,10 +13,11 @@
 #include <memory>
 #include <vector>
 
+#include <celengine/framebuffer.h>
+
 class AutoExposure;
 class Bloom;
 class Color;
-class FramebufferObject;
 class Observer;
 class Overlay;
 class ViewportEffect;

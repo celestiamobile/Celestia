@@ -10,11 +10,12 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 
 #include <Eigen/Core>
 
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celutil/classops.h>
 #include "starpipelineowner.h"
 
@@ -22,7 +23,7 @@ class Color;
 class Renderer;
 class CelestiaGLProgram;
 
-namespace celestia::gl
+namespace celestia::gpu
 {
 class VertexObject;
 }
@@ -71,7 +72,7 @@ private:
         Eigen::Vector2f        radiance;     // visual and unclipped metering peaks
         float                  limbRadius;   // resolved-body limb (px), 0 if none
         float                  alpha;        // glow fade, full float precision
-        std::array<GLubyte, 4> color;      // rgb only; alpha byte unused
+        std::array<std::uint8_t, 4> color; // rgb only; alpha byte unused
     };
 
     const Renderer                 &m_renderer;
@@ -86,8 +87,8 @@ private:
     std::unique_ptr<PsfPointLargeRenderer> m_largePointRenderer;
     bool m_useLargePoints{ false };
 
-    celestia::gl::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo;
+    celestia::gpu::Buffer::SharedPtr             m_bo;
+    std::unique_ptr<celestia::gpu::VertexObject> m_vo;
     bool m_initialized{ false };
 
     void makeCurrent();

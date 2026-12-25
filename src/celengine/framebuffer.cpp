@@ -1,4 +1,4 @@
-// frambuffer.cpp
+// framebuffer.cpp
 //
 // Copyright (C) 2010-2020, the Celestia Development Team
 // Original version by Chris Laurel <claurel@gmail.com>
@@ -8,10 +8,10 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
-#include "framebuffer.h"
+#include <celrender/gl/rendertarget.h>
 
+#include <algorithm>
 #include <array>
-#include <cassert>
 
 #include <celutil/logger.h>
 
@@ -51,132 +51,103 @@ invalidateAttachments(GLenum target, GLsizei count, const GLenum *tokens)
 
 } // namespace
 
-FramebufferObject::FramebufferObject(GLuint width, GLuint height, Attachment attachments, int samples, bool useFloatColor) :
-    m_width(width),
-    m_height(height),
-    m_colorTexId(0),
-    m_depthTexId(0),
-    m_fboId(0),
-    m_samples(samples > 1 ? samples : 1),
-    m_requestedSamples(m_samples),
-    m_useFloatColor(useFloatColor),
-    m_status(GL_FRAMEBUFFER_UNSUPPORTED),
-    m_owned(true)
+namespace celestia::gpu
 {
-    if (attachments != Attachment::None)
-    {
-        generateFbo(attachments);
-    }
+
+std::unique_ptr<RenderTarget>
+RenderTarget::create(unsigned int width, unsigned int height, Attachment attachments, int samples, bool useFloatColor)
+{
+    return std::make_unique<gl::RenderTarget>(width, height, attachments, samples, useFloatColor);
 }
 
-FramebufferObject::FramebufferObject(GLuint fboId) :
-    m_width(0),
-    m_height(0),
-    m_colorTexId(0),
-    m_depthTexId(0),
-    m_fboId(fboId),
-    m_samples(1),
-    m_requestedSamples(1),
-    m_useFloatColor(false),
-    m_status(GL_FRAMEBUFFER_COMPLETE),
-    m_owned(false)
-{
-}
-
-FramebufferObject FramebufferObject::wrapCurrentBinding()
+TargetBinding
+TargetBinding::current()
 {
     GLint id;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &id);
-    return FramebufferObject(static_cast<GLuint>(id));
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &id);
+    return TargetBinding(static_cast<GLuint>(id));
 }
 
-FramebufferObject::FramebufferObject(FramebufferObject &&other) noexcept:
-    m_width(other.m_width),
-    m_height(other.m_height),
-    m_colorTexId(other.m_colorTexId),
-    m_depthTexId(other.m_depthTexId),
-    m_meterTexId(other.m_meterTexId),
-    m_fboId(other.m_fboId),
-    m_msaaFboId(other.m_msaaFboId),
-    m_colorRboId(other.m_colorRboId),
-    m_depthRboId(other.m_depthRboId),
-    m_msaaDepthTexId(other.m_msaaDepthTexId),
-    m_meterRboId(other.m_meterRboId),
-    m_samples(other.m_samples),
-    m_requestedSamples(other.m_requestedSamples),
-    m_useFloatColor(other.m_useFloatColor),
-    m_status(other.m_status),
-    m_owned(other.m_owned)
+int
+TargetBinding::depthBitsWhileBound() const
 {
-    other.m_owned      = false;
-    other.m_fboId      = 0;
-    other.m_msaaFboId  = 0;
-    other.m_colorRboId = 0;
-    other.m_depthRboId = 0;
-    other.m_msaaDepthTexId = 0;
-    other.m_meterRboId = 0;
-    other.m_meterTexId = 0;
-    other.m_status     = GL_FRAMEBUFFER_UNSUPPORTED;
+    const GLenum attachment = m_value == 0 ? GL_DEPTH : GL_DEPTH_ATTACHMENT;
+    GLint type = GL_NONE;
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
+                                         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
+    if (type == GL_NONE)
+        return 0;
+    GLint bits = 0;
+    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
+                                         GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &bits);
+    return bits;
 }
 
-FramebufferObject& FramebufferObject::operator=(FramebufferObject &&other) noexcept
+int
+TargetBinding::currentSamples()
 {
-    m_width         = other.m_width;
-    m_height        = other.m_height;
-    m_colorTexId    = other.m_colorTexId;
-    m_depthTexId    = other.m_depthTexId;
-    m_meterTexId    = other.m_meterTexId;
-    m_fboId         = other.m_fboId;
-    m_msaaFboId     = other.m_msaaFboId;
-    m_colorRboId    = other.m_colorRboId;
-    m_depthRboId    = other.m_depthRboId;
-    m_msaaDepthTexId = other.m_msaaDepthTexId;
-    m_meterRboId    = other.m_meterRboId;
-    m_samples       = other.m_samples;
-    m_requestedSamples = other.m_requestedSamples;
-    m_useFloatColor = other.m_useFloatColor;
-    m_status        = other.m_status;
-    m_owned         = other.m_owned;
-
-    other.m_owned      = false;
-    other.m_fboId      = 0;
-    other.m_msaaFboId  = 0;
-    other.m_colorRboId = 0;
-    other.m_depthRboId = 0;
-    other.m_msaaDepthTexId = 0;
-    other.m_meterRboId = 0;
-    other.m_meterTexId = 0;
-    other.m_status     = GL_FRAMEBUFFER_UNSUPPORTED;
-    return *this;
+    GLint samples = 0;
+    glGetIntegerv(GL_SAMPLES, &samples);
+    return std::max(1, samples);
 }
 
-FramebufferObject::~FramebufferObject()
+bool
+TargetBinding::bind() const
+{
+    if (!m_value)
+        return false;
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(*m_value));
+    return true;
+}
+
+void
+TargetBinding::bindForDrawing() const
+{
+    if (m_value)
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(*m_value));
+}
+
+void
+TargetBinding::setMetering(bool enabled)
+{
+    constexpr std::array<GLenum, 2> buffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
+    glDrawBuffers(enabled ? buffers.size() : 1, buffers.data());
+}
+
+} // namespace celestia::gpu
+
+namespace celestia::gl
+{
+
+RenderTarget::RenderTarget(GLuint width, GLuint height, Attachment attachments, int samples, bool useFloatColor) :
+    gpu::RenderTarget(width, height, samples, useFloatColor)
+{
+    if (attachments == Attachment::None)
+        return;
+
+    // Auxiliary targets can be allocated while the read and draw bindings differ.
+    GLint read, draw;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    generateFbo(attachments);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+}
+
+RenderTarget::~RenderTarget()
 {
     cleanup();
 }
 
-bool
-FramebufferObject::isValid() const
+void
+RenderTarget::bindForReadback() const
 {
-    return m_status == GL_FRAMEBUFFER_COMPLETE;
-}
-
-GLuint
-FramebufferObject::colorTexture() const
-{
-    assert(m_owned && "colorTexture() called on non-owning FBO wrapper");
-    return m_colorTexId;
-}
-
-GLuint
-FramebufferObject::depthTexture() const
-{
-    assert(m_owned && "depthTexture() called on non-owning FBO wrapper");
-    return m_depthTexId;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, m_fboId);
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
 }
 
 void
-FramebufferObject::generateColorTexture(GLuint &texture)
+RenderTarget::generateColorTexture(GLuint &texture)
 {
     // Create and bind the texture
     glGenTextures(1, &texture);
@@ -208,7 +179,7 @@ FramebufferObject::generateColorTexture(GLuint &texture)
 
 
 GLenum
-FramebufferObject::attachDepthTexture(bool stencil)
+RenderTarget::attachDepthTexture(bool stencil)
 {
     // Create and bind the texture
     glGenTextures(1, &m_depthTexId);
@@ -243,15 +214,13 @@ FramebufferObject::attachDepthTexture(bool stencil)
 }
 
 void
-FramebufferObject::generateFbo(Attachment attachments)
+RenderTarget::generateFbo(Attachment attachments)
 {
     bool useRenderbufferMSAA = m_samples > 1 && celestia::util::is_set(attachments, Attachment::Color);
 
     // Create the texture-based FBO (resolve target for renderbuffer MSAA,
     // or the sole FBO for non-MSAA paths).
     glGenFramebuffers(1, &m_fboId);
-    GLint oldFboId;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
     glBindFramebuffer(GL_FRAMEBUFFER, m_fboId);
 
 #ifndef GL_ES
@@ -274,7 +243,6 @@ FramebufferObject::generateFbo(Attachment attachments)
         m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         if (m_status != GL_FRAMEBUFFER_COMPLETE)
         {
-            glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
             cleanup();
             return;
         }
@@ -296,17 +264,14 @@ FramebufferObject::generateFbo(Attachment attachments)
         m_status = attachDepthTexture(celestia::util::is_set(attachments, Attachment::Stencil));
         if (m_status != GL_FRAMEBUFFER_COMPLETE)
         {
-            glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
             cleanup();
             return;
         }
     }
-
-    glBindFramebuffer(GL_FRAMEBUFFER, oldFboId);
 }
 
 void
-FramebufferObject::generateMSAAFbo(Attachment attachments)
+RenderTarget::generateMSAAFbo(Attachment attachments)
 {
     // Create an MSAA FBO. The scene is rendered here;
     // resolve() blits the color buffer to the texture-based m_fboId afterward.
@@ -416,11 +381,8 @@ FramebufferObject::generateMSAAFbo(Attachment attachments)
 
 // Delete all GL objects associated with this framebuffer object
 void
-FramebufferObject::cleanup()
+RenderTarget::cleanup()
 {
-    if (!m_owned)
-        return;
-
     if (m_msaaFboId != 0)
     {
         glDeleteFramebuffers(1, &m_msaaFboId);
@@ -474,28 +436,8 @@ FramebufferObject::cleanup()
 }
 
 bool
-FramebufferObject::bind()
+RenderTarget::resolve(Attachment attachments)
 {
-    if (isValid())
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, id());
-        return true;
-    }
-
-    return false;
-}
-
-bool
-FramebufferObject::unbind(GLint oldfboId)
-{
-    glBindFramebuffer(GL_FRAMEBUFFER, oldfboId);
-    return true;
-}
-
-bool
-FramebufferObject::resolve(Attachment attachments)
-{
-    assert(m_owned && "resolve() called on non-owning FBO wrapper");
     // No explicit resolve needed for non-MSAA FBOs (m_msaaFboId == 0, m_samples == 1).
     if (m_msaaFboId == 0)
         return true;
@@ -579,7 +521,7 @@ FramebufferObject::resolve(Attachment attachments)
 }
 
 void
-FramebufferObject::discard(Attachment attachments) const
+RenderTarget::discard(Attachment attachments) const
 {
     std::array<GLenum, 4> tokens{};
     GLsizei count = 0;
@@ -593,3 +535,5 @@ FramebufferObject::discard(Attachment attachments) const
         tokens[count++] = GL_COLOR_ATTACHMENT1;
     invalidateAttachments(GL_FRAMEBUFFER, count, tokens.data());
 }
+
+} // namespace celestia::gl

@@ -34,7 +34,6 @@ extern "C"
 
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
-#include "glsupport.h"
 #include "rectangle.h"
 #include "render.h"
 #include "texture.h"
@@ -47,43 +46,31 @@ namespace
 class VideoFrameTexture : public Texture
 {
 public:
-    // Allocates a GL texture sized w×h with bilinear filtering, clamp-to-edge
-    // wrapping, and an initial RGBA upload from `initialPixels` (may be the
-    // pre-allocated upload buffer; its contents will be replaced on the next
-    // glTexSubImage2D call).  The GL handle is released by the destructor.
-    VideoFrameTexture(int w, int h, const std::uint8_t* initialPixels)
+    VideoFrameTexture(int w, int h)
         : Texture(w, h, /*alpha=*/true)
     {
-        glGenTextures(1, &m_glName);
-        glBindTexture(GL_TEXTURE_2D, m_glName);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h,
-                     0, GL_RGBA, GL_UNSIGNED_BYTE, initialPixels);
+        celestia::gpu::Sampler sampler{EdgeClamp, EdgeClamp};
+        sampler.mipFilter = celestia::gpu::Sampler::MipFilter::None;
+        m_texture = celestia::gpu::SampledTexture::create(celestia::gpu::SampledTexture::Type::Image2D, sampler);
     }
 
-    ~VideoFrameTexture() override
+    void upload(std::span<const std::uint8_t> pixels)
     {
-        if (m_glName != 0) glDeleteTextures(1, &m_glName);
+        m_texture->uploadRGBA8(getWidth(), getHeight(), pixels);
     }
-
-    VideoFrameTexture(const VideoFrameTexture&)            = delete;
-    VideoFrameTexture& operator=(const VideoFrameTexture&) = delete;
 
     TextureTile getTile(int /*lod*/, int /*u*/, int /*v*/) override
     {
-        return TextureTile(m_glName, 0.0f, 0.0f, 1.0f, 1.0f);
+        return {m_texture.get()};
     }
 
     void bind() override
     {
-        glBindTexture(GL_TEXTURE_2D, m_glName);
+        m_texture->bind();
     }
 
 private:
-    GLuint m_glName { 0 };
+    std::unique_ptr<celestia::gpu::SampledTexture> m_texture;
 };
 
 // Number of decoded RGBA frames kept in the ring buffer.  3 gives the decoder
@@ -194,8 +181,7 @@ struct VideoOverlay::Impl
                       const uint8_t* pixels);
 
     // Render thread helpers.
-    void ensureTexture();
-    void uploadToGL();   // uploads uploadBuffer into the GL texture
+    void uploadFrame();
 };
 
 // ---------------------------------------------------------------------------
@@ -467,23 +453,11 @@ void VideoOverlay::Impl::decoderLoop()
 // Render thread helpers
 // ---------------------------------------------------------------------------
 
-void VideoOverlay::Impl::ensureTexture()
-{
-    if (texture) return;
-    texture = std::make_unique<VideoFrameTexture>(ff.videoWidth, ff.videoHeight,
-                                                  uploadBuffer.data());
-}
-
-void VideoOverlay::Impl::uploadToGL()
+void VideoOverlay::Impl::uploadFrame()
 {
     if (!texture)
-    {
-        ensureTexture();
-        return;
-    }
-    texture->bind();
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, ff.videoWidth, ff.videoHeight,
-                    GL_RGBA, GL_UNSIGNED_BYTE, uploadBuffer.data());
+        texture = std::make_unique<VideoFrameTexture>(ff.videoWidth, ff.videoHeight);
+    texture->upload(uploadBuffer);
 }
 
 // ---------------------------------------------------------------------------
@@ -645,7 +619,7 @@ Texture* VideoOverlay::updateFrame(double currentTime)
     if (pickFrame(currentTime, elapsed, ringEmpty))
     {
         m_impl->slotFree.notify_all();
-        m_impl->uploadToGL();
+        m_impl->uploadFrame();
     }
 
     if (!m_finished && !m_paused && endStatus < 0 && ringEmpty &&

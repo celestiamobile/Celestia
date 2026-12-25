@@ -66,16 +66,16 @@ void AtmosphereRenderer::initGL()
     m_skyIndices.reserve(MaxIndices);
     m_skyContour.reserve(MaxSkySlices + 1);
 
-    m_vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(MaxVertices * sizeof(SkyVertex)),
-                              gl::Buffer::BufferUsage::StreamDraw);
+    m_vo = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
+    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                              MaxVertices * sizeof(SkyVertex),
+                              gpu::Buffer::Usage::Stream);
 
     m_vo.addVertexBuffer(
         m_bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(SkyVertex),
         offsetof(SkyVertex, position));
@@ -83,14 +83,14 @@ void AtmosphereRenderer::initGL()
         m_bo,
         CelestiaGLProgram::ColorAttributeIndex,
         4,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(SkyVertex),
         offsetof(SkyVertex, color));
-    m_ibo = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray,
-                               static_cast<GLsizeiptr>(MaxIndices * sizeof(GLushort)),
-                               gl::Buffer::BufferUsage::StreamDraw);
-    m_vo.setIndexBuffer(m_ibo, 0, gl::VertexObject::IndexType::UnsignedShort);
+    m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
+                               MaxIndices * sizeof(GLushort),
+                               gpu::Buffer::Usage::Stream);
+    m_vo.setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
 }
 
 void
@@ -336,13 +336,13 @@ AtmosphereRenderer::renderLegacy(
     ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
     m_renderer.setPipelineState(ps);
 
-    m_bo->setData(std::as_bytes(std::span{m_skyVertices}), gl::Buffer::BufferUsage::StreamDraw);
-    m_ibo->setData(std::as_bytes(std::span{m_skyIndices}), gl::Buffer::BufferUsage::StreamDraw);
+    m_bo->setData(std::as_bytes(std::span{m_skyVertices}), gpu::Buffer::Usage::Stream);
+    m_ibo->setData(std::as_bytes(std::span{m_skyIndices}), gpu::Buffer::Usage::Stream);
 
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->emissiveScale = ls.nLights > 0 ? ls.lights[0].irradiance * ls.radianceScale : 0.0f;
-    m_vo.draw(gl::VertexObject::Primitive::TriangleStrip, static_cast<int>(m_skyIndices.size()));
+    m_vo.draw(gpu::VertexObject::Primitive::TriangleStrip, static_cast<int>(m_skyIndices.size()));
 
     m_skyIndices.clear();
     m_skyVertices.clear();

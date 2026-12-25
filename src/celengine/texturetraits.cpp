@@ -16,7 +16,6 @@
 #include <celutil/flag.h>
 #include <celutil/logger.h>
 #include "gltftexture.h"
-#include "glsupport.h"
 
 namespace celestia::engine
 {
@@ -148,7 +147,7 @@ TextureTraits::decode(const Info& info) const
 
     if (mesh)
     {
-        img = fitMeshTexture(std::move(img), gl::maxTextureSize);
+        img = fitMeshTexture(std::move(img), gpu::SampledTexture::maxSize());
         if (!img)
             return std::nullopt;
     }
@@ -190,14 +189,7 @@ TextureTraits::upload(CpuData&& cpu) const
     // CreateTextureFromImage does the GL allocation — the only step that
     // must run on the render thread.
     if (cpu.meshSampler)
-    {
-        auto tex = std::make_unique<ImageTexture>(*cpu.image, cpu.addressMode, cpu.mipMode);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, cpu.meshSampler->wrapS);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, cpu.meshSampler->wrapT);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, cpu.meshSampler->minFilter);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, cpu.meshSampler->magFilter);
-        return tex;
-    }
+        return std::make_unique<ImageTexture>(*cpu.image, *cpu.meshSampler, cpu.mipMode);
     auto tex = CreateTextureFromImage(*cpu.image, cpu.addressMode, cpu.mipMode);
     if (tex != nullptr && cpu.dxt5NormalMap)
         tex->setFormatOptions(Texture::DXT5NormalMap);

@@ -14,7 +14,7 @@
 #include <numbers>
 #include <span>
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celrender/psfpointlargerenderer.h>
 #include <celastro/astro.h>
 #include <celutil/color.h>
@@ -116,7 +116,7 @@ PsfStarVertexBuffer::render()
 
     makeCurrent();
 
-    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gl::Buffer::BufferUsage::StreamDraw);
+    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gpu::Buffer::Usage::Stream);
 
 #ifndef GL_ES
     // makeCurrent() may flush another buffer, so enable only after it returns.
@@ -166,16 +166,16 @@ PsfStarVertexBuffer::setupVertexArrayObject()
 
     m_initialized = true;
 
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(StarVertex) * m_capacity),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_vo = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
+    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                              sizeof(StarVertex) * m_capacity,
+                              gpu::Buffer::Usage::Stream);
+    m_vo = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::Points);
 
     m_vo->addVertexBuffer(
         m_bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, position));
@@ -185,7 +185,7 @@ PsfStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::IntensityAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, radiance));
@@ -195,7 +195,7 @@ PsfStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::AlphaAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, alpha));
@@ -204,7 +204,7 @@ PsfStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::LimbRadiusAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, limbRadius));
@@ -213,7 +213,7 @@ PsfStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::ColorAttributeIndex,
         3,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(StarVertex),
         offsetof(StarVertex, color));

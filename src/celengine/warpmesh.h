@@ -15,11 +15,10 @@
 #include <memory>
 #include <vector>
 
-namespace celestia::gl
+namespace celestia::gpu
 {
-class Buffer;
 class VertexObject;
-} // end namespace gl
+} // end namespace gpu
 
 // File format for data used to warp an image, for
 // detail, see http://paulbourke.net/dataformats/meshwarp/
@@ -34,7 +33,7 @@ public:
     static std::unique_ptr<WarpMesh> load(const std::filesystem::path&);
 
     // Map data to triangle vertices used for drawing
-    void setUpVertexObject(celestia::gl::VertexObject& vo) const;
+    void setUpVertexObject(celestia::gpu::VertexObject& vo) const;
 
     // Convert a vertex coordinate to texture coordinate
     bool mapVertex(float x, float y, float& u, float& v) const;

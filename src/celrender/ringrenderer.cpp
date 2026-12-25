@@ -27,6 +27,7 @@
 #include <celengine/texmanager.h>
 #include <celengine/texture.h>
 #include <celmath/mathlib.h>
+#include "gl/binder.h"
 
 namespace celestia::render
 {
@@ -168,7 +169,7 @@ RingRenderer::renderRings(const RingSystem& rings,
 
     std::optional<Eigen::Matrix3d> screen;
     if (!inside && outer > inner && (*m.projection)(3, 2) == -1.0f &&
-        farPlaneDistance > 0.0f && renderer.getRingStencilTarget() != 0)
+        farPlaneDistance > 0.0f && renderer.isRingStencilEnabled())
         screen = detail::ringFromNdc(*m.projection, *m.modelview);
 
     // A tiny orbit near plane can round a finite perspective far plane away.
@@ -272,13 +273,13 @@ RingRenderer::uploadSlice(const Eigen::Matrix3d& fromNdc, const Matrices& m, flo
 
     if (!sliceBuffer)
     {
-        sliceBuffer = gl::Buffer::create(gl::Buffer::TargetHint::Array);
-        sliceObject = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
+        sliceBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+        sliceObject = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
         sliceObject.addVertexBuffer(sliceBuffer, CelestiaGLProgram::VertexCoordAttributeIndex, 3,
-                                    gl::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
+                                    gpu::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
     }
-    sliceBuffer->bind().setData(std::as_bytes(std::span{triangles}.first(count)),
-                                gl::Buffer::BufferUsage::StreamDraw).unbind();
+    sliceBuffer->setData(std::as_bytes(std::span{triangles}.first(count)), gpu::Buffer::Usage::Stream);
+    gl::Binder::get().unbind(*sliceBuffer);
     return static_cast<int>(count);
 }
 
@@ -381,31 +382,31 @@ RingRenderer::initializeLOD(unsigned int level, std::uint32_t nSections)
         ringCoord.push_back(vertex);
     }
 
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{ringCoord}));
+    auto bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{ringCoord}));
     auto& vo = vertexObjects[level];
-    vo = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
+    vo = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
     vo.setCount(static_cast<int>((nSections + 1) * 2))
       .addVertexBuffer(bo,
                        CelestiaGLProgram::TextureCoord0AttributeIndex,
                        2,
-                       gl::VertexObject::DataType::UnsignedShort,
+                       gpu::VertexObject::DataType::UnsignedShort,
                        false,
                        sizeof(RingVertex),
                        offsetof(RingVertex, tex))
       .addVertexBuffer(bo,
                        CelestiaGLProgram::VertexCoordAttributeIndex,
                        3,
-                       gl::VertexObject::DataType::Float,
+                       gpu::VertexObject::DataType::Float,
                        false,
                        sizeof(RingVertex),
                        offsetof(RingVertex, pos));
-    bo->unbind();
+    gl::Binder::get().unbind(*bo);
 }
 
 void
 RingRenderer::renderLOD(unsigned int level, std::uint32_t nSections)
 {
-    if (vertexObjects[level].id() == 0)
+    if (!vertexObjects[level].created())
         initializeLOD(level, nSections);
     glDisable(GL_CULL_FACE);
     vertexObjects[level].draw();

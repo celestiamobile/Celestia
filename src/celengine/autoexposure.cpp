@@ -14,13 +14,13 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celutil/logger.h>
 #include <cmath>
 #include <cstring>
 #include <span>
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 using celestia::util::GetLogger;
 
 namespace
@@ -65,25 +65,25 @@ AutoExposure::initialize()
     if (m_readback != 0)
         return true;
 
-    m_samples = std::make_unique<FramebufferObject>(
+    m_samples = FramebufferObject::create(
         SampleSize,
         SampleSize,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_histogramStrips = std::make_unique<FramebufferObject>(
+    m_histogramStrips = FramebufferObject::create(
         HistogramWidth,
         HistogramStrips,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_histogram = std::make_unique<FramebufferObject>(
+    m_histogram = FramebufferObject::create(
         HistogramWidth,
         1,
         FramebufferObject::Attachment::Color,
         1,
         true);
-    m_target = std::make_unique<FramebufferObject>(1, 1, FramebufferObject::Attachment::Color);
+    m_target = FramebufferObject::create(1, 1, FramebufferObject::Attachment::Color);
     if (!m_samples->isValid() || !m_histogramStrips->isValid() || !m_histogram->isValid()
         || !m_target->isValid())
     {
@@ -116,17 +116,17 @@ AutoExposure::initialize()
         -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
         -1.0f, 1.0f,  1.0f, -1.0f, 1.0f,  1.0f,
     };
-    m_quad      = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    auto buffer = gl::Buffer::create(
-        gl::Buffer::TargetHint::Array,
+    m_quad      = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
+    auto buffer = gpu::Buffer::create(
+        gpu::Buffer::Type::Vertex,
         std::as_bytes(std::span{ vertices }),
-        gl::Buffer::BufferUsage::StaticDraw);
+        gpu::Buffer::Usage::Static);
     m_quad.setCount(6);
     m_quad.addVertexBuffer(
         buffer,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         2 * sizeof(float),
         0);
@@ -159,8 +159,7 @@ AutoExposure::readMeasurement()
         glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousBuffer);
         glGetIntegerv(GL_PACK_SKIP_PIXELS, &skipPixels);
         glGetIntegerv(GL_PACK_SKIP_ROWS, &skipRows);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, m_target->id());
-        glReadBuffer(GL_COLOR_ATTACHMENT0);
+        m_target->bindForReadback();
         glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
         glPixelStorei(GL_PACK_SKIP_ROWS, 0);
         glBindBuffer(GL_PIXEL_PACK_BUFFER, m_readback);
@@ -276,7 +275,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
 {
     assert(needsMetering(renderer));
     assert(scene.useFloatColor());
-    if (scene.meterTexture() == 0)
+    if (!scene.hasMeter())
     {
         GetLogger()->error("Auto camera exposure requires a physical-light attachment.\n");
         return false;
@@ -307,7 +306,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     sample->use();
     sample->samplerParam("tex") = 0;
     sample->intParam("outputSize") = SampleSize;
-    glBindTexture(GL_TEXTURE_2D, scene.meterTexture());
+    scene.bindMeter();
     m_quad.draw();
 
     if (!m_histogramStrips->bind())
@@ -322,7 +321,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
         WhiteLuminance, renderer.getLogicalPixelAngularWidth());
     histogram->floatParam("whiteRadiance") = whiteRadiance;
-    glBindTexture(GL_TEXTURE_2D, m_samples->colorTexture());
+    m_samples->bindColor();
     m_quad.draw();
 
     if (!m_histogram->bind())
@@ -333,9 +332,9 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     glViewport(0, 0, HistogramWidth, 1);
     reduce->use();
     reduce->samplerParam("tex") = 0;
-    glBindTexture(GL_TEXTURE_2D, m_histogramStrips->colorTexture());
+    m_histogramStrips->bindColor();
     m_quad.draw();
-    glBindTexture(GL_TEXTURE_2D, m_histogram->colorTexture());
+    m_histogram->bindColor();
 
     if (!m_target->bind())
     {

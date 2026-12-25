@@ -24,9 +24,10 @@ class Color;
 class LightingState;
 class Renderer;
 
-namespace celestia::gl
+namespace celestia::gpu
 {
 class VertexObject;
+class RenderTarget;
 }
 
 class RenderContext
@@ -37,7 +38,7 @@ public:
 
     virtual void makeCurrent(const cmod::Material&) = 0;
     virtual void updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType, bool gltf = false);
-    virtual void drawGroup(celestia::gl::VertexObject &vao, const cmod::PrimitiveGroup& group);
+    virtual void drawGroup(celestia::gpu::VertexObject &vao, const cmod::PrimitiveGroup& group);
     virtual const Eigen::Matrix4f* getModelView() const { return nullptr; }
 
     enum class MaterialColorSpace
@@ -105,7 +106,7 @@ public:
     Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity());
     void setNodeTransform(const Eigen::Affine3f&, bool) override;
     void makeCurrent(const cmod::Material&) override;
-    void drawGroup(celestia::gl::VertexObject&, const cmod::PrimitiveGroup&) override;
+    void drawGroup(celestia::gpu::VertexObject&, const cmod::PrimitiveGroup&) override;
 
 private:
     CelestiaGLProgram& program;
@@ -136,7 +137,7 @@ public:
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
     void setEmissiveScale(float scale) { emissiveScale = scale; }
     void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
-    void setShadowMap(GLuint, GLuint, const Eigen::Matrix4f*);
+    void setShadowMap(const celestia::gpu::RenderTarget*, const Eigen::Matrix4f*);
 
 private:
     void initLightingEnvironment();
@@ -159,8 +160,7 @@ private:
     const Eigen::Matrix4f *modelViewMatrix;
     const Eigen::Matrix4f *projectionMatrix;
     const Eigen::Matrix4f *lightMatrix { nullptr };
-    GLuint shadowMap { 0 };
-    GLuint shadowMapWidth { 0 };
+    const celestia::gpu::RenderTarget* shadowMap{ nullptr };
 };
 
 class GLSLUnlit_RenderContext : public RenderContext

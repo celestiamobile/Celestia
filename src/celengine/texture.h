@@ -15,10 +15,12 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include <Eigen/Core>
 
 #include <celimage/image.h>
+#include <celrender/sampledtexture.h>
 #include <celutil/classops.h>
 #include <celutil/color.h>
 
@@ -29,18 +31,21 @@ void SetTextureAnisotropy(int);
 
 struct TextureTile
 {
-    TextureTile(unsigned int _texID) :
-        texID(_texID) {}
-    TextureTile(unsigned int _texID, float _u, float _v) :
-        u(_u), v(_v), texID(_texID) {}
-    TextureTile(unsigned int _texID, float _u, float _v, float _du, float _dv) :
-        u(_u), v(_v), du(_du), dv(_dv), texID(_texID) {}
+    // Borrowed from the owning texture for the current usage interval.
+    const celestia::gpu::SampledTexture* texture{ nullptr };
+
+    void bind() const
+    {
+        if (texture)
+            texture->bind();
+        else
+            celestia::gpu::SampledTexture::unbind(celestia::gpu::SampledTexture::Type::Image2D);
+    }
 
     float u{ 0.0f };
     float v{ 0.0f };
     float du{ 1.0f };
     float dv{ 1.0f };
-    unsigned int texID;
 };
 
 class Texture : private celestia::util::NoCopy
@@ -79,12 +84,8 @@ public:
     //! Set the format options.
     void setFormatOptions(unsigned int opts);
 
-    enum AddressMode
-    {
-        Wrap        = 0,
-        BorderClamp = 1,
-        EdgeClamp   = 2,
-    };
+    using AddressMode = celestia::gpu::Sampler::AddressMode;
+    using enum AddressMode;
 
     enum MipMapMode
     {
@@ -127,7 +128,7 @@ class ImageTexture : public Texture
 {
 public:
     ImageTexture(const celestia::engine::Image& img, AddressMode, MipMapMode);
-    ~ImageTexture();
+    ImageTexture(const celestia::engine::Image&, celestia::gpu::Sampler, MipMapMode);
 
     template<typename F>
     static std::unique_ptr<ImageTexture> createProcedural(int width, int height,
@@ -140,10 +141,8 @@ public:
     void bind() override;
     void setBorderColor(Color) override;
 
-    unsigned int getName() const;
-
 private:
-    unsigned int glName;
+    std::unique_ptr<celestia::gpu::SampledTexture> texture;
 };
 
 template<typename F>
@@ -176,7 +175,6 @@ class TiledTexture : public Texture
 {
 public:
     TiledTexture(const celestia::engine::Image& img, int _uSplit, int _vSplit, MipMapMode);
-    ~TiledTexture();
 
     TextureTile getTile(int lod, int u, int v) override;
     void bind() override;
@@ -188,14 +186,13 @@ public:
 private:
     int uSplit;
     int vSplit;
-    std::unique_ptr<unsigned int[]> glNames; //NOSONAR
+    std::vector<std::unique_ptr<celestia::gpu::SampledTexture>> tiles;
 };
 
 class CubeMap : public Texture
 {
 public:
     explicit CubeMap(std::span<const celestia::engine::Image, 6>);
-    ~CubeMap();
 
     template<typename F>
     static std::unique_ptr<CubeMap> createProcedural(int size,
@@ -209,7 +206,7 @@ public:
 private:
     static Eigen::Vector3f cubeVector(int face, float s, float t);
 
-    unsigned int glName;
+    std::unique_ptr<celestia::gpu::SampledTexture> texture;
 };
 
 template<typename F>

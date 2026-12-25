@@ -1,0 +1,87 @@
+// Copyright (C) 2026-present, Celestia Development Team
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+
+#include <celutil/classops.h>
+#include <celutil/flag.h>
+
+namespace celestia::gpu
+{
+
+// A borrowed destination, including the output supplied by the frontend.
+class TargetBinding
+{
+public:
+    TargetBinding() = default;
+    static TargetBinding current();
+    int depthBitsWhileBound() const;
+    static int currentSamples();
+    static void setMetering(bool);
+    bool bind() const;
+    void bindForDrawing() const;
+    bool operator==(const TargetBinding&) const = default;
+
+private:
+    friend class RenderTarget;
+    explicit TargetBinding(std::uintptr_t value) : m_value(value) {}
+    std::optional<std::uintptr_t> m_value;
+};
+
+class RenderTarget : private util::NoMove
+{
+public:
+    enum class Attachment : unsigned int
+    {
+        None    = 0,
+        Color   = 0x1,
+        Depth   = 0x2,
+        Stencil = 0x4,
+        Meter   = 0x8,
+    };
+
+    static std::unique_ptr<RenderTarget> create(unsigned int width, unsigned int height,
+                                                Attachment, int samples = 1, bool useFloatColor = false);
+    virtual ~RenderTarget() = default;
+    virtual bool isValid() const = 0;
+    unsigned int width() const { return m_width; }
+    unsigned int height() const { return m_height; }
+    int samples() const { return m_samples; }
+    int requestedSamples() const { return m_requestedSamples; }
+    bool useFloatColor() const { return m_useFloatColor; }
+    virtual bool isMultisample() const = 0;
+    virtual TargetBinding binding() const = 0;
+    bool bind() const { return binding().bind(); }
+
+    virtual bool hasMeter() const = 0;
+    virtual bool hasMultisampleDepth() const = 0;
+    virtual void bindColor() const = 0;
+    virtual void bindDepth() const = 0;
+    virtual void bindMultisampleDepth() const = 0;
+    virtual void bindMeter() const = 0;
+    virtual void bindForReadback() const = 0;
+    virtual bool resolve(Attachment = Attachment::Color) = 0;
+
+    // Discard from the currently bound draw target.
+    virtual void discard(Attachment) const = 0;
+
+protected:
+    RenderTarget(unsigned int width, unsigned int height, int samples, bool useFloatColor) :
+        m_width(width), m_height(height), m_samples(samples > 1 ? samples : 1),
+        m_requestedSamples(m_samples), m_useFloatColor(useFloatColor) {}
+
+    static TargetBinding makeBinding(std::uintptr_t value) { return TargetBinding(value); }
+    unsigned int m_width;
+    unsigned int m_height;
+    int m_samples;
+    int m_requestedSamples;
+    bool m_useFloatColor;
+};
+
+ENUM_CLASS_BITWISE_OPS(RenderTarget::Attachment)
+
+} // namespace celestia::gpu

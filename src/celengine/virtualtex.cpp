@@ -200,7 +200,7 @@ VirtualTexture::getTile(int lod, int u, int v)
         u < 0 || u >= (2 << lod) ||
         v < 0 || v >= (1 << lod))
     {
-        return TextureTile(0);
+        return {};
     }
 
     // Walk the quadtree toward (lod, u, v), tracking the deepest existing
@@ -238,7 +238,7 @@ VirtualTexture::getTile(int lod, int u, int v)
 
     // No tile exists here at all - transparent.
     if (deepestExisting == nullptr)
-        return TextureTile(0);
+        return {};
 
     // Kick off the async load if it hasn't been requested (or was evicted).
     if (deepestExisting->state == TileState::NotLoaded)
@@ -250,7 +250,7 @@ VirtualTexture::getTile(int lod, int u, int v)
 
     // While it decodes, fall back to the coarsest resident ancestor.
     if (bestResident == nullptr)
-        return TextureTile(0);
+        return {};
 
     bestResident->lastUsedFrame = m_system->currentFrame();
 
@@ -264,7 +264,7 @@ VirtualTexture::getTile(int lod, int u, int v)
     texU = (u & ((1 << lodDiff) - 1)) * texDU;
     texV = (v & ((1 << lodDiff) - 1)) * texDV;
 
-    return TextureTile(bestResident->tex->getName(), texU, texV, texDU, texDV);
+    return {bestResident->tex->getTile(0, 0, 0).texture, texU, texV, texDU, texDV};
 }
 
 
@@ -353,8 +353,8 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
         ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
                           : celestia::engine::Image::load(path);
         if (ready.image && (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()) ||
-                            ready.image->getWidth() > celestia::gl::maxTextureSize ||
-                            ready.image->getHeight() > celestia::gl::maxTextureSize))
+                            ready.image->getWidth() > celestia::gpu::SampledTexture::maxSize() ||
+                            ready.image->getHeight() > celestia::gpu::SampledTexture::maxSize()))
             ready.image.reset();
         if (ready.image)
         {

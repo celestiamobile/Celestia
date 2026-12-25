@@ -13,7 +13,7 @@
 #include <cassert>
 #include <cstddef>
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celutil/texhandle.h>
@@ -30,26 +30,27 @@
 
 namespace engine = celestia::engine;
 namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 namespace
 {
 
-constexpr gl::VertexObject::Primitive GLPrimitiveModes[static_cast<std::size_t>(cmod::PrimitiveGroupType::PrimitiveTypeMax)] =
+constexpr gpu::VertexObject::Primitive PrimitiveModes[static_cast<std::size_t>(cmod::PrimitiveGroupType::PrimitiveTypeMax)] =
 {
-    gl::VertexObject::Primitive::Triangles,
-    gl::VertexObject::Primitive::TriangleStrip,
-    gl::VertexObject::Primitive::TriangleFan,
-    gl::VertexObject::Primitive::Lines,
-    gl::VertexObject::Primitive::LineStrip,
-    gl::VertexObject::Primitive::Points,
-    gl::VertexObject::Primitive::Points
+    gpu::VertexObject::Primitive::Triangles,
+    gpu::VertexObject::Primitive::TriangleStrip,
+    gpu::VertexObject::Primitive::TriangleFan,
+    gpu::VertexObject::Primitive::Lines,
+    gpu::VertexObject::Primitive::LineStrip,
+    gpu::VertexObject::Primitive::Points,
+    gpu::VertexObject::Primitive::Points
 };
 
-constexpr gl::VertexObject::Primitive
+constexpr gpu::VertexObject::Primitive
 convert(cmod::PrimitiveGroupType prim)
 {
-    return GLPrimitiveModes[static_cast<std::size_t>(prim)];
+    return PrimitiveModes[static_cast<std::size_t>(prim)];
 }
 
 } // end unnamed namespace
@@ -201,7 +202,7 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
 }
 
 void
-RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& group)
+RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& group)
 {
     if (skipDraw)
         return;
@@ -326,7 +327,7 @@ Shadow_RenderContext::makeCurrent(const cmod::Material& m)
 }
 
 void
-Shadow_RenderContext::drawGroup(gl::VertexObject& vao, const cmod::PrimitiveGroup& group)
+Shadow_RenderContext::drawGroup(gpu::VertexObject& vao, const cmod::PrimitiveGroup& group)
 {
     const auto& pbr = getMaterial()->pbr;
     if (pbr && pbr->blend)
@@ -554,7 +555,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
 
-    bool hasShadowMap = shadowMap != 0 && shadowMapWidth != 0 && lightMatrix != nullptr;
+    bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
 
@@ -580,13 +581,13 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (hasShadowMap)
     {
         glActiveTexture(GL_TEXTURE0 + nTextures);
-        glBindTexture(GL_TEXTURE_2D, shadowMap);
+        shadowMap->bindDepth();
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());
         shadowBias.diagonal() = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         shadowBias.col(3) = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         prog->ShadowMatrix0 = shadowBias * (*lightMatrix);
-        prog->floatParam("shadowMapSize") = static_cast<float>(shadowMapWidth);
+        prog->floatParam("shadowMapSize") = static_cast<float>(shadowMap->width());
     }
 
     prog->materialEmissiveScale = emissiveScale;
@@ -737,11 +738,10 @@ GLSL_RenderContext::setLunarLambert(float l)
 }
 
 void
-GLSL_RenderContext::setShadowMap(GLuint _shadowMap, GLuint _width, const Eigen::Matrix4f *_lightMatrix)
+GLSL_RenderContext::setShadowMap(const celestia::gpu::RenderTarget* _shadowMap, const Eigen::Matrix4f *_lightMatrix)
 {
-    shadowMap      = _shadowMap;
-    shadowMapWidth = _width;
-    lightMatrix    = _lightMatrix;
+    shadowMap = _shadowMap;
+    lightMatrix = _lightMatrix;
 }
 
 /***** GLSL-Unlit render context ******/

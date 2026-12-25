@@ -5,7 +5,7 @@
 
 #include "framebuffer.h"
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <memory>
 #include <vector>
 
@@ -16,15 +16,15 @@ class Bloom
 {
 public:
     bool   render(Renderer &, const FramebufferObject &);
-    GLuint texture() const
+    const FramebufferObject* output() const
     {
-        return m_levels.front()->colorTexture();
+        return m_levels.front().get();
     }
 
 private:
-    bool initialize(GLuint width, GLuint height);
+    bool initialize(unsigned int width, unsigned int height);
 
     std::vector<std::unique_ptr<FramebufferObject>> m_levels;
-    celestia::gl::VertexObject                      m_quad;
+    celestia::gpu::VertexObject                      m_quad;
     bool                                            m_initialized{ false };
 };

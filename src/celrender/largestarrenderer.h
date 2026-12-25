@@ -17,7 +17,7 @@
 
 #include <celengine/starpipelineowner.h>
 #include <celutil/classops.h>
-#include "gl/buffer.h"
+#include "buffer.h"
 
 class Color;
 class Renderer;
@@ -25,10 +25,10 @@ class CelestiaGLProgram;
 enum class StaticShader;
 enum class StaticShaderOptions : std::uint16_t;
 
-namespace celestia::gl
+namespace celestia::gpu
 {
 class VertexObject;
-} // namespace celestia::gl
+} // namespace celestia::gpu
 
 namespace celestia::render
 {
@@ -89,8 +89,8 @@ private:
     std::unique_ptr<StarInstance[]>   m_instances; //NOSONAR
 
     CelestiaGLProgram                *m_prog        { nullptr };
-    gl::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<gl::VertexObject> m_vo;
+    gpu::Buffer::SharedPtr             m_bo;
+    std::unique_ptr<gpu::VertexObject> m_vo;
     bool                              m_initialized { false };
 };
 

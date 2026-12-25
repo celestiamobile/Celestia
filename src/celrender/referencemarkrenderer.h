@@ -12,8 +12,8 @@
 #include <memory>
 #include <vector>
 
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 #include "linerenderer.h"
 
 class CelestiaGLProgram;
@@ -28,12 +28,12 @@ public:
     ~ArrowRenderer();
 
     CelestiaGLProgram* program() const { return m_prog; }
-    gl::VertexObject& vertexObject() noexcept { return m_vo; }
+    gpu::VertexObject& vertexObject() noexcept { return m_vo; }
     LineRenderer& lineRenderer() { return m_lineRenderer; }
 
 private:
     CelestiaGLProgram* m_prog;
-    gl::VertexObject m_vo{ gl::VertexObject::Primitive::Triangles };
+    gpu::VertexObject m_vo{ gpu::VertexObject::Primitive::Triangles };
     LineRenderer m_lineRenderer;
 };
 

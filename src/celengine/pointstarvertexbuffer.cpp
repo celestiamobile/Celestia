@@ -8,7 +8,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include "glsupport.h"
 #include "objectrenderer.h"
@@ -18,7 +18,7 @@
 #include "pointstarvertexbuffer.h"
 #include "starpipelineowner.h"
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 PointStarVertexBuffer::PointStarVertexBuffer(const Renderer &renderer,
@@ -54,7 +54,7 @@ void PointStarVertexBuffer::render()
     if (m_texture != nullptr)
         m_texture->bind();
 
-    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gl::Buffer::BufferUsage::StreamDraw);
+    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), m_nStars)), gpu::Buffer::Usage::Stream);
 
 #ifndef GL_ES
     glEnable(GL_PROGRAM_POINT_SIZE);
@@ -99,17 +99,17 @@ void PointStarVertexBuffer::setupVertexArrayObject()
 
     m_initialized = true;
 
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(StarVertex) * m_capacity),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_vo1 = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
-    m_vo2 = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
+    m_bo = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
+                              sizeof(StarVertex) * m_capacity,
+                              gpu::Buffer::Usage::Stream);
+    m_vo1 = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::Points);
+    m_vo2 = std::make_unique<gpu::VertexObject>(gpu::VertexObject::Primitive::Points);
 
     m_vo1->addVertexBuffer(
         m_bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, position));
@@ -118,7 +118,7 @@ void PointStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::ColorAttributeIndex,
         4,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(StarVertex),
         offsetof(StarVertex, color));
@@ -127,7 +127,7 @@ void PointStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::PointSizeAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, size));
@@ -136,7 +136,7 @@ void PointStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(StarVertex),
         offsetof(StarVertex, position));
@@ -145,7 +145,7 @@ void PointStarVertexBuffer::setupVertexArrayObject()
         m_bo,
         CelestiaGLProgram::ColorAttributeIndex,
         4,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(StarVertex),
         offsetof(StarVertex, color));

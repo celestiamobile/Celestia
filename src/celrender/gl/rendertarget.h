@@ -1,0 +1,55 @@
+// Copyright (C) 2010-present, Celestia Development Team
+// Original version by Chris Laurel <claurel@gmail.com>
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <celengine/glsupport.h>
+#include <celrender/rendertarget.h>
+
+namespace celestia::gl
+{
+
+class RenderTarget final : public gpu::RenderTarget
+{
+public:
+    RenderTarget(GLuint width, GLuint height, Attachment, int samples, bool useFloatColor);
+    ~RenderTarget() override;
+
+    bool isValid() const override { return m_status == GL_FRAMEBUFFER_COMPLETE; }
+    bool isMultisample() const override { return m_msaaFboId != 0; }
+    gpu::TargetBinding binding() const override
+    {
+        return isValid() ? makeBinding(isMultisample() ? m_msaaFboId : m_fboId) : gpu::TargetBinding{};
+    }
+
+    bool hasMeter() const override { return m_meterTexId != 0; }
+    bool hasMultisampleDepth() const override { return m_msaaDepthTexId != 0; }
+    void bindColor() const override { glBindTexture(GL_TEXTURE_2D, m_colorTexId); }
+    void bindDepth() const override { glBindTexture(GL_TEXTURE_2D, m_depthTexId); }
+    void bindMultisampleDepth() const override { glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId); }
+    void bindMeter() const override { glBindTexture(GL_TEXTURE_2D, m_meterTexId); }
+    void bindForReadback() const override;
+    bool resolve(Attachment) override;
+    void discard(Attachment) const override;
+
+private:
+    void generateColorTexture(GLuint &texture);
+    GLenum attachDepthTexture(bool stencil);
+    void generateFbo(Attachment);
+    void generateMSAAFbo(Attachment);
+    void cleanup();
+
+    GLuint m_colorTexId{ 0 };
+    GLuint m_depthTexId{ 0 };
+    GLuint m_meterTexId{ 0 };
+    GLuint m_fboId{ 0 };
+    GLuint m_msaaFboId{ 0 };
+    GLuint m_colorRboId{ 0 };
+    GLuint m_depthRboId{ 0 };
+    GLuint m_msaaDepthTexId{ 0 };
+    GLuint m_meterRboId{ 0 };
+    GLenum m_status{ GL_FRAMEBUFFER_UNSUPPORTED };
+};
+
+} // namespace celestia::gl

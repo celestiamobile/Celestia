@@ -17,12 +17,10 @@
 #include <optional>
 #include <span>
 
-#include "glsupport.h"
-
+#include <celrender/gl/sampledtexture.h>
 #include <celutil/filetype.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
-#include "framebuffer.h"
 #include "texture.h"
 #include "virtualtex.h"
 
@@ -31,241 +29,37 @@ using namespace celestia;
 using celestia::util::GetLogger;
 using celestia::engine::Image;
 using celestia::engine::PixelFormat;
+using gpu::SampledTexture;
+using Mipmaps = SampledTexture::Mipmaps;
+
+std::unique_ptr<SampledTexture>
+gpu::SampledTexture::create(Type type, const Sampler& sampler)
+{
+    return std::make_unique<gl::SampledTexture>(type, sampler);
+}
+
+int
+gpu::SampledTexture::maxSize()
+{
+    return gl::maxTextureSize;
+}
+
+bool
+gpu::SampledTexture::needsRGBAExpansion(PixelFormat format, bool generateMipmaps)
+{
+    return gl::SampledTexture::needsRGBAExpansion(format, generateMipmaps);
+}
+
+void
+gpu::SampledTexture::unbind(Type type)
+{
+    gl::SampledTexture::unbind(type);
+}
 
 namespace
 {
 
-GLint PreferredTextureAnisotropy = 8; // NOSONAR
-
-// When sRGB rendering is disabled, strip sRGB pixel formats to their
-// non-sRGB equivalents so the GPU does not linearize on sample.
-PixelFormat
-effectiveFormat(PixelFormat format)
-{
-    if (gl::sRGBRendering)
-        return format;
-
-    switch (format)
-    {
-    case PixelFormat::sRGB:       return PixelFormat::RGB;
-    case PixelFormat::sRGB8:      return PixelFormat::RGB8;
-    case PixelFormat::sRGBA:      return PixelFormat::RGBA;
-    case PixelFormat::sRGBA8:     return PixelFormat::RGBA8;
-    case PixelFormat::sLuminance: return PixelFormat::Luminance;
-    case PixelFormat::sLumAlpha:  return PixelFormat::LumAlpha;
-    case PixelFormat::DXT1_sRGBA: return PixelFormat::DXT1;
-    case PixelFormat::DXT3_sRGBA: return PixelFormat::DXT3;
-    case PixelFormat::DXT5_sRGBA: return PixelFormat::DXT5;
-    case PixelFormat::BC7_sRGBA:  return PixelFormat::BC7;
-    default:                      return format;
-    }
-}
-
-struct TextureCaps
-{
-    GLint preferredAnisotropy;
-};
-
-TextureCaps
-GetTextureCaps()
-{
-    if (!gl::EXT_texture_filter_anisotropic)
-        return { 1 };
-
-    return { std::min(PreferredTextureAnisotropy, gl::maxTextureAnisotropy) };
-}
-
-bool
-needsRGBAExpansion(PixelFormat format, [[maybe_unused]] bool needsMipmap)
-{
-    format = effectiveFormat(format);
-    switch (format)
-    {
-    case PixelFormat::sRGB:
-#ifdef GL_ES
-        // GLES cannot generate mipmaps for three-channel sRGB.
-        if (needsMipmap)
-            return true;
-#endif
-        [[fallthrough]];
-    case PixelFormat::RGB:
-        return gl::expandRGB8ToRGBA8;
-    case PixelFormat::Luminance:
-    case PixelFormat::LumAlpha:
-        return gl::expandLuminanceToRGBA8;
-    case PixelFormat::sLuminance:
-#ifdef GL_ES
-        // GL_SR8 is filterable but not color-renderable.
-        return !gl::EXT_texture_sRGB_R8 || needsMipmap;
-#else
-        return false; // Desktop GL accepts GL_RED uploads to sRGBA storage.
-#endif
-    case PixelFormat::sLumAlpha:
-        return true; // GL_SRG8 would also decode the alpha channel.
-    default:
-        return false;
-    }
-}
-
-GLenum
-getInternalFormat(PixelFormat format, [[maybe_unused]] bool needsMipmap = false)
-{
-    format = effectiveFormat(format);
-    if (format == PixelFormat::R8)
-        return GL_R8;
-#ifdef GL_ES
-    switch (format)
-    {
-    case PixelFormat::RGBA:
-    case PixelFormat::RG8:
-    case PixelFormat::RGB:
-    case PixelFormat::LumAlpha:
-    case PixelFormat::Alpha:
-    case PixelFormat::Luminance:
-    case PixelFormat::DXT1:
-    case PixelFormat::DXT3:
-    case PixelFormat::DXT5:
-    case PixelFormat::DXT1_sRGBA:
-    case PixelFormat::DXT3_sRGBA:
-    case PixelFormat::DXT5_sRGBA:
-    case PixelFormat::BC7:
-    case PixelFormat::BC7_sRGBA:
-        return static_cast<GLenum>(format);
-    case PixelFormat::sRGB:
-        return static_cast<GLenum>(PixelFormat::sRGB8);
-    case PixelFormat::sRGBA:
-        return static_cast<GLenum>(PixelFormat::sRGBA8);
-    case PixelFormat::sLuminance:
-        return static_cast<GLenum>(PixelFormat::sR8);
-    default:
-        return GL_NONE;
-    }
-#else
-    switch (format)
-    {
-    case PixelFormat::RGBA:
-    case PixelFormat::RG8:
-    case PixelFormat::BGRA:
-    case PixelFormat::RGB:
-    case PixelFormat::BGR:
-    case PixelFormat::DXT1:
-    case PixelFormat::DXT3:
-    case PixelFormat::DXT5:
-    case PixelFormat::BC7:
-    case PixelFormat::sRGB:
-    case PixelFormat::sRGBA:
-    case PixelFormat::DXT1_sRGBA:
-    case PixelFormat::DXT3_sRGBA:
-    case PixelFormat::DXT5_sRGBA:
-    case PixelFormat::BC7_sRGBA:
-        return static_cast<GLenum>(format);
-    // GL_LUMINANCE/ALPHA/LUMINANCE_ALPHA were removed in 3.2 Core; map to
-    // R8/RG8 + ApplyLegacyFormatSwizzle to keep legacy shader visibility.
-    case PixelFormat::Luminance:
-    case PixelFormat::Alpha:
-        return GL_R8;
-    case PixelFormat::LumAlpha:
-        return GL_RG8;
-    case PixelFormat::sLuminance:
-        return gl::EXT_texture_sRGB_R8 && !needsMipmap ? static_cast<GLenum>(PixelFormat::sR8)
-                                                       : GL_SRGB8_ALPHA8;
-    default:
-        return GL_NONE;
-    }
-#endif
-}
-
-GLenum
-getExternalFormat(PixelFormat format)
-{
-    format = effectiveFormat(format);
-    if (format == PixelFormat::R8)
-        return GL_RED;
-    if (format == PixelFormat::RG8)
-        return GL_RG;
-#ifdef GL_ES
-    switch (format)
-    {
-    case PixelFormat::sRGB:
-    case PixelFormat::sRGB8:
-        return GL_RGB;
-    case PixelFormat::sRGBA:
-    case PixelFormat::sRGBA8:
-        return static_cast<GLenum>(PixelFormat::RGBA);
-    case PixelFormat::sLuminance:
-        return GL_RED;
-    default:
-        return getInternalFormat(format);
-    }
-#else
-    switch (format)
-    {
-    case PixelFormat::RGBA:
-    case PixelFormat::BGRA:
-    case PixelFormat::RGB:
-    case PixelFormat::BGR:
-    case PixelFormat::DXT1:
-    case PixelFormat::DXT3:
-    case PixelFormat::DXT5:
-    case PixelFormat::BC7:
-        return static_cast<GLenum>(format);
-    case PixelFormat::Luminance:
-    case PixelFormat::sLuminance:
-    case PixelFormat::Alpha:
-        return GL_RED;
-    case PixelFormat::LumAlpha:
-        return GL_RG;
-    case PixelFormat::sRGB:
-    case PixelFormat::sRGB8:
-        return static_cast<GLenum>(PixelFormat::RGB);
-    case PixelFormat::sRGBA:
-    case PixelFormat::sRGBA8:
-        return static_cast<GLenum>(PixelFormat::RGBA);
-    case PixelFormat::DXT1_sRGBA:
-        return static_cast<GLenum>(PixelFormat::DXT1);
-    case PixelFormat::DXT3_sRGBA:
-        return static_cast<GLenum>(PixelFormat::DXT3);
-    case PixelFormat::DXT5_sRGBA:
-        return static_cast<GLenum>(PixelFormat::DXT5);
-    case PixelFormat::BC7_sRGBA:
-        return static_cast<GLenum>(PixelFormat::BC7);
-    default:
-        return GL_NONE;
-    }
-#endif
-}
-
-#if 0
-// Required in order to support on-the-fly compression; currently, this
-// feature is disabled.
-int
-getCompressedInternalFormat(int format)
-{
-    switch (format)
-    {
-    case GL_RGB:
-    case GL_BGR:
-        return GL_COMPRESSED_RGB;
-    case GL_RGBA:
-    case GL_BGRA:
-        return GL_COMPRESSED_RGBA;
-    case GL_ALPHA:
-        return GL_COMPRESSED_ALPHA;
-    case GL_LUMINANCE:
-        return GL_COMPRESSED_LUMINANCE;
-    case GL_LUMINANCE_ALPHA:
-        return GL_COMPRESSED_LUMINANCE_ALPHA;
-    case GL_INTENSITY:
-        return GL_COMPRESSED_INTENSITY;
-    case GL_COMPRESSED_RGBA_S3TC_DXT1_EXT:
-    case GL_COMPRESSED_RGBA_S3TC_DXT3_EXT:
-    case GL_COMPRESSED_RGBA_S3TC_DXT5_EXT:
-        return format;
-    default:
-        return 0;
-    }
-}
-#endif
+int PreferredTextureAnisotropy = 8; // NOSONAR
 
 int
 getCompressedBlockSize(PixelFormat format)
@@ -277,145 +71,6 @@ getCompressedBlockSize(PixelFormat format)
         return 8;
     default:
         return 16;
-    }
-}
-
-GLenum
-GetGLTexAddressMode(Texture::AddressMode addressMode)
-{
-    switch (addressMode)
-    {
-    case Texture::Wrap:
-        return GL_REPEAT;
-
-    case Texture::EdgeClamp:
-        return GL_CLAMP_TO_EDGE;
-
-    case Texture::BorderClamp:
-#ifndef GL_ES
-        return GL_CLAMP_TO_BORDER;
-#else
-        return GL_CLAMP_TO_BORDER_OES;
-#endif
-    }
-
-    return 0;
-}
-
-void
-SetBorderColor(Color borderColor, GLenum target)
-{
-    float bc[4] = { borderColor.red(), borderColor.green(),
-                    borderColor.blue(), borderColor.alpha() };
-#ifndef GL_ES
-    glTexParameterfv(target, GL_TEXTURE_BORDER_COLOR, bc);
-#else
-    glTexParameterfv(target, GL_TEXTURE_BORDER_COLOR_OES, bc);
-#endif
-}
-
-// Restore legacy GL_LUMINANCE/ALPHA/LUMINANCE_ALPHA shader visibility via
-// texture swizzle, since those formats are gone in 3.2 Core. On GLES this is
-// also used for the GL_SR8 sLuminance fast path (single-channel sRGB).
-void
-ApplyLegacyFormatSwizzle(PixelFormat format, GLenum target)
-{
-    format = effectiveFormat(format);
-    std::array<GLint, 4> swizzle{};
-#ifndef GL_ES
-    if (format == PixelFormat::Luminance)
-    {
-        swizzle = { GL_RED, GL_RED, GL_RED, GL_ONE };
-    }
-    else if (format == PixelFormat::Alpha)
-    {
-        swizzle = { GL_ZERO, GL_ZERO, GL_ZERO, GL_RED };
-    }
-    else if (format == PixelFormat::LumAlpha)
-    {
-        swizzle = { GL_RED, GL_RED, GL_RED, GL_GREEN };
-    }
-    else
-#endif
-    if (format == PixelFormat::sLuminance)
-    {
-#ifdef GL_ES
-        if (!gl::EXT_texture_sRGB_R8)
-            return;
-#endif
-        swizzle = { GL_RED, GL_RED, GL_RED, GL_ONE };
-    }
-    else
-    {
-        // sLumAlpha is pre-expanded into the right slots; no swizzle needed.
-        return;
-    }
-#ifndef GL_ES
-    glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, swizzle.data());
-#else
-    // GLES 3.0 lacks the vector form; set each channel individually.
-    glTexParameteri(target, GL_TEXTURE_SWIZZLE_R, swizzle[0]);
-    glTexParameteri(target, GL_TEXTURE_SWIZZLE_G, swizzle[1]);
-    glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, swizzle[2]);
-    glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, swizzle[3]);
-#endif
-}
-
-// Load a prebuilt set of mipmaps; assumes that the image contains
-// a complete set of mipmap levels.
-void
-LoadMipmapSet(const Image& img, GLenum target)
-{
-    int internalFormat = getInternalFormat(img.getFormat());
-#ifndef GL_ES
-    glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, img.getMipLevelCount()-1);
-#endif
-    ApplyLegacyFormatSwizzle(img.getFormat(), target);
-
-    for (int mip = 0; mip < img.getMipLevelCount(); mip++)
-    {
-        int mipWidth  = std::max(img.getWidth() >> mip, 1);
-        int mipHeight = std::max(img.getHeight() >> mip, 1);
-
-        if (img.isCompressed())
-        {
-            glCompressedTexImage2D(target,
-                                   mip,
-                                   internalFormat,
-                                   mipWidth, mipHeight,
-                                   0,
-                                   img.getMipLevelSize(mip),
-                                   img.getMipLevel(mip));
-        }
-        else
-        {
-            glTexImage2D(target, mip, internalFormat, mipWidth, mipHeight, 0,
-                         getExternalFormat(img.getFormat()), GL_UNSIGNED_BYTE, img.getMipLevel(mip));
-        }
-    }
-}
-
-// Load a texture without any mipmaps
-void
-LoadMiplessTexture(const Image& img, GLenum target, bool needsMipmap = false)
-{
-    int internalFormat = getInternalFormat(img.getFormat(), needsMipmap);
-    ApplyLegacyFormatSwizzle(img.getFormat(), target);
-
-    if (img.isCompressed())
-    {
-        glCompressedTexImage2D(target,
-                               0,
-                               internalFormat,
-                               img.getWidth(), img.getHeight(),
-                               0,
-                               img.getMipLevelSize(0),
-                               img.getMipLevel(0));
-    }
-    else
-    {
-        glTexImage2D(target, 0, internalFormat, img.getWidth(), img.getHeight(), 0,
-                     getExternalFormat(img.getFormat()), GL_UNSIGNED_BYTE, img.getMipLevel(0));
     }
 }
 
@@ -442,18 +97,27 @@ CalcMipLevelCount(int w, int h)
 bool
 needsTiling(const Image& img)
 {
-    return gl::maxTextureSize > 0 &&
-           (img.getWidth() > gl::maxTextureSize || img.getHeight() > gl::maxTextureSize);
+    const auto limit = SampledTexture::maxSize();
+    return limit > 0 && (img.getWidth() > limit || img.getHeight() > limit);
+}
+
+Mipmaps
+mipmapsFor(const Image& image, Texture::MipMapMode mode)
+{
+    if (mode == Texture::NoMipMaps)
+        return Mipmaps::None;
+    if (image.getMipLevelCount() == CalcMipLevelCount(image.getWidth(), image.getHeight()))
+        return Mipmaps::Supplied;
+    return image.isCompressed() ? Mipmaps::None : Mipmaps::Generate;
 }
 
 int
 expansionLevels(const Image& img, Texture::MipMapMode mode)
 {
-    const bool precomputed = mode != Texture::NoMipMaps &&
-                             img.getMipLevelCount() == CalcMipLevelCount(img.getWidth(), img.getHeight());
-    if (!needsRGBAExpansion(img.getFormat(), mode != Texture::NoMipMaps && !precomputed))
+    const auto mipmaps = mipmapsFor(img, mode);
+    if (!SampledTexture::needsRGBAExpansion(img.getFormat(), mipmaps == Mipmaps::Generate))
         return 0;
-    return precomputed ? img.getMipLevelCount() : 1;
+    return mipmaps == Mipmaps::Supplied ? img.getMipLevelCount() : 1;
 }
 
 // Direct callers (e.g. procedural images) have no decode job. Start the
@@ -496,7 +160,7 @@ CreateTextureFromImage(const Image& img,
 {
     std::unique_ptr<Texture> tex = nullptr;
 
-    const int maxDim = gl::maxTextureSize;
+    const int maxDim = SampledTexture::maxSize();
     if (needsTiling(img))
     {
         // The texture is too large; we need to split it.
@@ -520,7 +184,7 @@ namespace
 {
 
 void
-LoadPrecomputedTileMipMaps(const Image& img, Image& tile,
+CopyPrecomputedTileMipMaps(const Image& img, Image& tile,
                            int u, int v,
                            int mipLevelCount, int tileMipLevelCount)
 {
@@ -551,8 +215,6 @@ LoadPrecomputedTileMipMaps(const Image& img, Image& tile,
             }
         }
     }
-
-    LoadMipmapSet(tile, GL_TEXTURE_2D);
 }
 
 void
@@ -664,102 +326,43 @@ Texture::setFormatOptions(unsigned int opts)
 ImageTexture::ImageTexture(const Image& img,
                            AddressMode addressMode,
                            MipMapMode mipMapMode) :
-    Texture(img.getWidth(), img.getHeight(), img.hasSourceAlpha()),
-    glName(0)
+    ImageTexture(img, gpu::Sampler{addressMode, addressMode}, mipMapMode)
 {
-    auto expansion = prepareDirectUpload(img, mipMapMode);
-    glGenTextures(1, &glName);
-    glBindTexture(GL_TEXTURE_2D, glName);
-
-    bool mipmap = mipMapMode != NoMipMaps;
-    bool precomputedMipMaps = false;
-
-    // Use precomputed mipmaps only if a complete set is supplied
-    int mipLevelCount = img.getMipLevelCount();
-    int expectedCount = CalcMipLevelCount(img.getWidth(), img.getHeight());
-    if (mipmap && mipLevelCount == expectedCount)
-    {
-        precomputedMipMaps = true;
-    }
-
-    // We can't automatically generate mipmaps for compressed textures.
-    // If a precomputed mipmap set isn't provided, turn off mipmapping entirely.
-    if (!precomputedMipMaps && img.isCompressed())
-    {
-        mipmap = false;
-    }
-
-    GLenum texAddress = GetGLTexAddressMode(addressMode);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texAddress);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texAddress);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                    mipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-
-    if (gl::EXT_texture_filter_anisotropic && GetTextureCaps().preferredAnisotropy > 1)
-    {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, GetTextureCaps().preferredAnisotropy);
-    }
-
-    bool genMipmaps = mipmap && !precomputedMipMaps;
-
-    const Image& pixels = expansion.valid() ? expansion.get() : img;
-    if (mipmap)
-    {
-        if (precomputedMipMaps)
-        {
-            LoadMipmapSet(pixels, GL_TEXTURE_2D);
-        }
-        else if (mipMapMode == DefaultMipMaps)
-        {
-            LoadMiplessTexture(pixels, GL_TEXTURE_2D, true);
-#ifndef GL_ES
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, expectedCount-1);
-#endif
-        }
-    }
-    else
-    {
-        LoadMiplessTexture(pixels, GL_TEXTURE_2D);
-#ifndef GL_ES
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-#endif
-    }
-    if (genMipmaps)
-        glGenerateMipmap(GL_TEXTURE_2D);
 }
 
-ImageTexture::~ImageTexture()
+ImageTexture::ImageTexture(const Image& img, gpu::Sampler sampler, MipMapMode mipMapMode) :
+    Texture(img.getWidth(), img.getHeight(), img.hasSourceAlpha())
 {
-    glDeleteTextures(1, &glName);
+    auto expansion = prepareDirectUpload(img, mipMapMode);
+    const auto mipmaps = mipmapsFor(img, mipMapMode);
+    if (mipmaps == Mipmaps::None)
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+    sampler.anisotropy = PreferredTextureAnisotropy;
+    texture = SampledTexture::create(SampledTexture::Type::Image2D, sampler);
+    texture->upload(expansion.valid() ? expansion.get() : img, mipmaps);
+    if (mipmaps == Mipmaps::Generate)
+        texture->generateMipmaps();
 }
 
 void
 ImageTexture::bind()
 {
-    glBindTexture(GL_TEXTURE_2D, glName);
+    texture->bind();
 }
 
 TextureTile
 ImageTexture::getTile(int lod, int u, int v)
 {
     if (lod != 0 || u != 0 || v != 0)
-        return TextureTile(0);
+        return {};
 
-    return TextureTile(glName);
-}
-
-unsigned int
-ImageTexture::getName() const
-{
-    return glName;
+    return {texture.get()};
 }
 
 void
 ImageTexture::setBorderColor(Color borderColor)
 {
-    bind();
-    SetBorderColor(borderColor, GL_TEXTURE_2D);
+    texture->setBorderColor(borderColor);
 }
 
 TiledTexture::TiledTexture(const Image& img,
@@ -769,9 +372,6 @@ TiledTexture::TiledTexture(const Image& img,
     uSplit(std::max(1, _uSplit)),
     vSplit(std::max(1, _vSplit))
 {
-    // make_unique performs value-initialization -> sets to 0
-    glNames = std::make_unique<unsigned int[]>(uSplit * vSplit);
-
     bool mipmap = mipMapMode != NoMipMaps;
     bool precomputedMipMaps = false;
 
@@ -789,7 +389,11 @@ TiledTexture::TiledTexture(const Image& img,
     if (!precomputedMipMaps && img.isCompressed())
         mipmap = false;
 
-    GLenum texAddress = GetGLTexAddressMode(EdgeClamp);
+    gpu::Sampler sampler{EdgeClamp, EdgeClamp};
+    sampler.anisotropy = PreferredTextureAnisotropy;
+    if (!mipmap)
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+    const auto mipmaps = mipmap ? Mipmaps::Generate : Mipmaps::None;
 
     // Create a temporary image which we'll use for the tile texels
     int tileWidth = img.getWidth() / uSplit;
@@ -802,38 +406,28 @@ TiledTexture::TiledTexture(const Image& img,
                                     tileWidth, tileHeight);
     };
     std::future<Image> next;
-    if (needsRGBAExpansion(img.getFormat(), mipmap))
+    if (SampledTexture::needsRGBAExpansion(img.getFormat(), mipmap))
         next = std::async(std::launch::async, expandTile, 0);
     else
         tile.emplace(img.getFormat(), tileWidth, tileHeight, tileMipLevelCount);
 
-    glGenTextures(uSplit * vSplit, glNames.get());
+    tiles.reserve(uSplit * vSplit);
     for (int v = 0; v < vSplit; ++v)
     {
         for (int u = 0; u < uSplit; ++u)
         {
-            // Set up sampling and addressing
-            glBindTexture(GL_TEXTURE_2D, glNames[v * uSplit + u]);
-
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, texAddress);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, texAddress);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                            mipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-
-            if (gl::EXT_texture_filter_anisotropic && GetTextureCaps().preferredAnisotropy > 1)
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, GetTextureCaps().preferredAnisotropy);
-
+            auto& texture = tiles.emplace_back(SampledTexture::create(SampledTexture::Type::Image2D, sampler));
             if (precomputedMipMaps)
             {
-                LoadPrecomputedTileMipMaps(img, *tile, u, v, mipLevelCount, tileMipLevelCount);
+                CopyPrecomputedTileMipMaps(img, *tile, u, v, mipLevelCount, tileMipLevelCount);
+                texture->upload(*tile, Mipmaps::Supplied);
                 continue;
             }
 
             if (next.valid())
             {
                 // Release this tile before preparing the next during mip generation.
-                LoadMiplessTexture(next.get(), GL_TEXTURE_2D);
+                texture->upload(next.get(), mipmaps);
                 const int index = v * uSplit + u + 1;
                 if (index < uSplit * vSplit)
                     next = std::async(std::launch::async, expandTile, index);
@@ -841,18 +435,12 @@ TiledTexture::TiledTexture(const Image& img,
             else
             {
                 CopyTile(img, *tile, u, v);
-                LoadMiplessTexture(*tile, GL_TEXTURE_2D, mipmap);
+                texture->upload(*tile, mipmaps);
             }
             if (mipmap)
-                glGenerateMipmap(GL_TEXTURE_2D);
+                texture->generateMipmaps();
         }
     }
-}
-
-TiledTexture::~TiledTexture()
-{
-    if (glNames)
-        glDeleteTextures(uSplit * vSplit, glNames.get());
 }
 
 void
@@ -864,14 +452,8 @@ TiledTexture::bind()
 void
 TiledTexture::setBorderColor(Color borderColor)
 {
-    for (int i = 0; i < vSplit; ++i)
-    {
-        for (int j = 0; j < uSplit; ++j)
-        {
-            glBindTexture(GL_TEXTURE_2D, glNames[i * uSplit + j]);
-            SetBorderColor(borderColor, GL_TEXTURE_2D);
-        }
-    }
+    for (auto& tile : tiles)
+        tile->setBorderColor(borderColor);
 }
 
 int
@@ -890,14 +472,13 @@ TextureTile
 TiledTexture::getTile(int lod, int u, int v)
 {
     if (lod != 0 || u >= uSplit || u < 0 || v >= vSplit || v < 0)
-        return TextureTile(0);
+        return {};
 
-    return TextureTile(glNames[v * uSplit + u]);
+    return {tiles[v * uSplit + u].get()};
 }
 
 CubeMap::CubeMap(std::span<const Image, 6> faces) :
-    Texture(faces[0].getWidth(), faces[0].getHeight()),
-    glName(0)
+    Texture(faces[0].getWidth(), faces[0].getHeight())
 {
     // Verify that all the faces are square and have the same size
     const Image& firstFace = faces[0];
@@ -916,70 +497,41 @@ CubeMap::CubeMap(std::span<const Image, 6> faces) :
         return;
     }
 
-    // For now, always enable mipmaps; in the future, it should be possible to
-    // override this.
-    bool mipmap = true;
-    bool precomputedMipMaps = false;
-
-    // Require a complete set of mipmaps
-    int mipLevelCount = firstFace.getMipLevelCount();
-    if (mipmap && mipLevelCount == CalcMipLevelCount(width, width))
-        precomputedMipMaps = true;
-
-    // We can't automatically generate mipmaps for compressed textures.
-    // If a precomputed mipmap set isn't provided, turn of mipmapping entirely.
-    if (!precomputedMipMaps && firstFace.isCompressed())
-        mipmap = false;
-
-    glGenTextures(1, &glName);
-    glBindTexture(GL_TEXTURE_CUBE_MAP, glName);
-
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER,
-                    mipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-
-    bool genMipmaps = mipmap && !precomputedMipMaps;
-
+    auto mipmaps = mipmapsFor(firstFace, DefaultMipMaps);
+    gpu::Sampler sampler{EdgeClamp, EdgeClamp};
+    if (mipmaps == Mipmaps::None)
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+    texture = SampledTexture::create(SampledTexture::Type::Cube, sampler);
     for (int i = 0; i < 6; ++i)
     {
-        auto targetFace = static_cast<GLenum>(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i);
         auto expansion = prepareDirectUpload(faces[i], DefaultMipMaps);
-        const Image& face = expansion.valid() ? expansion.get() : faces[i];
-
-        if (mipmap && precomputedMipMaps)
-            LoadMipmapSet(face, targetFace);
-        else
-            LoadMiplessTexture(face, targetFace, genMipmaps);
+        texture->upload(expansion.valid() ? expansion.get() : faces[i], mipmaps, i);
     }
-    if (genMipmaps)
-        glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
-}
-
-CubeMap::~CubeMap()
-{
-    glDeleteTextures(1, &glName);
+    if (mipmaps == Mipmaps::Generate)
+        texture->generateMipmaps();
 }
 
 void
 CubeMap::bind()
 {
-    glBindTexture(GL_TEXTURE_CUBE_MAP, glName);
+    if (texture)
+        texture->bind();
+    else
+        SampledTexture::unbind(SampledTexture::Type::Cube);
 }
 
 TextureTile CubeMap::getTile(int lod, int u, int v)
 {
     if (lod != 0 || u != 0 || v != 0)
-        return TextureTile(0);
+        return {};
 
-    return TextureTile(glName);
+    return {texture.get()};
 }
 
 void CubeMap::setBorderColor(Color borderColor)
 {
-    bind();
-    SetBorderColor(borderColor, GL_TEXTURE_CUBE_MAP);
+    if (texture)
+        texture->setBorderColor(borderColor);
 }
 
 // Helper function for createProcedural; return the normalized

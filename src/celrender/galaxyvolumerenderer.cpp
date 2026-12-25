@@ -16,7 +16,7 @@
 #include <celengine/render.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/shadermanager.h>
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celutil/logger.h>
 #include <chrono>
 #include <cmath>
@@ -251,20 +251,20 @@ struct GalaxyVolumeRenderer::Volume
         return pending.valid() && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     }
 
-    void drawClusters(const gl::Buffer::SharedPtr &quadBuf)
+    void drawClusters(const gpu::Buffer::SharedPtr &quadBuf)
     {
         const auto& clusters = data->clusters;
         if (!clusterBuffer)
         {
-            clusterBuffer = gl::Buffer::create(
-                gl::Buffer::TargetHint::Array,
+            clusterBuffer = gpu::Buffer::create(
+                gpu::Buffer::Type::Vertex,
                 std::as_bytes(std::span{ clusters }));
-            clusterQuad = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
+            clusterQuad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
             clusterQuad.addVertexBuffer(
                            quadBuf,
                            CelestiaGLProgram::VertexCoordAttributeIndex,
                            2,
-                           gl::VertexObject::DataType::Float,
+                           gpu::VertexObject::DataType::Float,
                            false)
                 .setCount(4);
             constexpr int stride = sizeof(std::array<float, 8>);
@@ -272,7 +272,7 @@ struct GalaxyVolumeRenderer::Volume
                 clusterBuffer,
                 4,
                 4,
-                gl::VertexObject::DataType::Float,
+                gpu::VertexObject::DataType::Float,
                 false,
                 stride,
                 0);
@@ -280,7 +280,7 @@ struct GalaxyVolumeRenderer::Volume
                 clusterBuffer,
                 5,
                 4,
-                gl::VertexObject::DataType::Float,
+                gpu::VertexObject::DataType::Float,
                 false,
                 stride,
                 4 * sizeof(float));
@@ -347,8 +347,8 @@ struct GalaxyVolumeRenderer::Volume
     bool                              pointReady{ false };
     bool                              discardRaster{ false };
     GLuint                            texture{ 0 };
-    gl::Buffer::SharedPtr             clusterBuffer;
-    gl::VertexObject                  clusterQuad;
+    gpu::Buffer::SharedPtr             clusterBuffer;
+    gpu::VertexObject                  clusterQuad;
 };
 
 namespace
@@ -554,15 +554,15 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (quad.count() == 0)
     {
         constexpr std::array vertices{ -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f };
-        quadBuffer = gl::Buffer::create(
-            gl::Buffer::TargetHint::Array,
+        quadBuffer = gpu::Buffer::create(
+            gpu::Buffer::Type::Vertex,
             std::as_bytes(std::span{ vertices }));
-        quad = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
+        quad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
         quad.addVertexBuffer(
                 quadBuffer,
                 CelestiaGLProgram::VertexCoordAttributeIndex,
                 2,
-                gl::VertexObject::DataType::Float,
+                gpu::VertexObject::DataType::Float,
                 false)
             .setCount(4);
     }
@@ -907,11 +907,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
           && (rectPxW * rectPxH) >= 128.0f * 128.0f;
     // Split views have independent scene framebuffers. Keep a bounded
     // working set, reusing the same target as the observer moves.
-    GLint scene = 0;
+    gpu::TargetBinding scene;
     auto* target = &targets.front();
     if (useHalfRes)
     {
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &scene);
+        scene = gpu::TargetBinding::current();
         // Give split views two passes to revisit a slot. On overflow, reuse
         // the smallest recent field rather than cycling through every view.
         auto retention = [this, scene](const HalfResTarget& slot)
@@ -1132,11 +1132,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             lastView.galaxy = nullptr;
             refine = false;
             reuseZoom = false;
-            GLint readFbo;
-            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
             glActiveTexture(GL_TEXTURE1);
-            buffer = std::make_unique<FramebufferObject>(width, height, FramebufferObject::Attachment::Color, 1, true);
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(readFbo));
+            buffer = FramebufferObject::create(width, height, FramebufferObject::Attachment::Color, 1, true);
             // Restore the galaxy surface before ray marching.
             if (model.isSeparableDisk())
                 volume->bind();
@@ -1215,7 +1212,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
             if (scissorEnabled)
                 glDisable(GL_SCISSOR_TEST);
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (drawPreview ? target->preview : target->field)->id());
+            (drawPreview ? target->preview : target->field)->binding().bindForDrawing();
             int row = refine ? target->completedRows : 0;
             if (refineAtAnchor)
             {
@@ -1289,7 +1286,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 target->clusterWeight = clusterWeight;
             }
 
-            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(scene));
+            scene.bindForDrawing();
             if (scissorEnabled)
                 glEnable(GL_SCISSOR_TEST);
             glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -1303,7 +1300,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         float halfResWidth = static_cast<float>(cached->width());
         float halfResHeight = static_cast<float>(cached->height());
         glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, cached->colorTexture());
+        cached->bindColor();
         glActiveTexture(GL_TEXTURE0);
         program->intParam("renderMode")         = 3;
         program->mat3Param("reprojection") = reprojection;
@@ -1375,13 +1372,13 @@ GalaxyVolumeRenderer::flush()
     }
     if (!pointBuffer)
     {
-        pointBuffer = gl::Buffer::create(gl::Buffer::TargetHint::Array);
-        pointQuad = gl::VertexObject(gl::VertexObject::Primitive::TriangleStrip);
+        pointBuffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
+        pointQuad = gpu::VertexObject(gpu::VertexObject::Primitive::TriangleStrip);
         pointQuad.addVertexBuffer(
                      quadBuffer,
                      CelestiaGLProgram::VertexCoordAttributeIndex,
                      2,
-                     gl::VertexObject::DataType::Float,
+                     gpu::VertexObject::DataType::Float,
                      false)
             .setCount(4);
         constexpr int stride = sizeof(std::array<float, 9>);
@@ -1389,7 +1386,7 @@ GalaxyVolumeRenderer::flush()
             pointBuffer,
             1,
             4,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             stride,
             0);
@@ -1397,7 +1394,7 @@ GalaxyVolumeRenderer::flush()
             pointBuffer,
             2,
             2,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             stride,
             4 * sizeof(float));
@@ -1405,12 +1402,12 @@ GalaxyVolumeRenderer::flush()
             pointBuffer,
             3,
             3,
-            gl::VertexObject::DataType::Float,
+            gpu::VertexObject::DataType::Float,
             false,
             stride,
             6 * sizeof(float));
     }
-    pointBuffer->setData(std::as_bytes(std::span{ points }), gl::Buffer::BufferUsage::StreamDraw);
+    pointBuffer->setData(std::as_bytes(std::span{ points }), gpu::Buffer::Usage::Stream);
     preparePoints(program, 1.2f * std::max(1.0f, renderer.getScaleFactor()));
     program->intParam("renderMode") = 1;
     pointQuad.drawInstances(static_cast<GLsizei>(points.size()));

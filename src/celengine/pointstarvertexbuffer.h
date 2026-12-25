@@ -14,7 +14,7 @@
 #include <memory>
 #include <Eigen/Core>
 
-#include <celrender/gl/buffer.h>
+#include <celrender/buffer.h>
 #include <celutil/classops.h>
 #include "starpipelineowner.h"
 
@@ -23,7 +23,7 @@ class Renderer;
 class Texture;
 class CelestiaGLProgram;
 
-namespace celestia::gl
+namespace celestia::gpu
 {
 class VertexObject;
 }
@@ -64,9 +64,9 @@ private:
     float                           m_pointScale            { 1.0f };
     CelestiaGLProgram              *m_prog                  { nullptr };
 
-    celestia::gl::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo1;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo2;
+    celestia::gpu::Buffer::SharedPtr             m_bo;
+    std::unique_ptr<celestia::gpu::VertexObject> m_vo1;
+    std::unique_ptr<celestia::gpu::VertexObject> m_vo2;
     bool m_initialized{ false };
 
     void makeCurrent();

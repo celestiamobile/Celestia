@@ -23,8 +23,8 @@
 #include <utility>
 
 #include <celmath/mathlib.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
 #include "shadermanager.h"
@@ -32,7 +32,7 @@
 using namespace std::string_view_literals;
 using celestia::util::GetLogger;
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace math = celestia::math;
 namespace util = celestia::util;
 
@@ -103,9 +103,9 @@ readVertex(std::istream& in, WarpMesh::WarpVertex* vertex,
     return true;
 }
 
-template<typename T, gl::VertexObject::IndexType IndexType>
+template<typename T, gpu::VertexObject::IndexType IndexType>
 void
-setIndices(gl::VertexObject& vo,
+setIndices(gpu::VertexObject& vo,
            std::uint32_t nx, std::uint32_t ny)
 {
     const std::uint32_t indexCount = (nx - 1U) * (ny - 1U) * 6U;
@@ -133,10 +133,10 @@ setIndices(gl::VertexObject& vo,
         ++idx;
     }
 
-    vo.setIndexBuffer(gl::Buffer::create(gl::Buffer::TargetHint::ElementArray,
+    vo.setIndexBuffer(gpu::Buffer::create(gpu::Buffer::Type::Index,
                                          std::as_bytes(std::span{indices})),
                       0, IndexType);
-    vo.setCount(static_cast<GLsizei>(indices.size()));
+    vo.setCount(static_cast<int>(indices.size()));
 }
 
 inline void
@@ -209,21 +209,21 @@ WarpMesh::WarpMesh(std::uint32_t nx, std::uint32_t ny,
 WarpMesh::~WarpMesh() = default;
 
 void
-WarpMesh::setUpVertexObject(gl::VertexObject& vo) const
+WarpMesh::setUpVertexObject(gpu::VertexObject& vo) const
 {
     static_assert(sizeof(WarpMesh::WarpVertex) == 5 * sizeof(float));
     static_assert(std::is_standard_layout_v<WarpMesh::WarpVertex>);
 
     const std::uint32_t vertexCount = m_nx * m_ny;
-    auto buf = gl::Buffer::create(gl::Buffer::TargetHint::Array,
+    auto buf = gpu::Buffer::create(gpu::Buffer::Type::Vertex,
                                   std::as_bytes(std::span{m_data}),
-                                  gl::Buffer::BufferUsage::StaticDraw);
+                                  gpu::Buffer::Usage::Static);
 
     vo.addVertexBuffer(
         buf,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(WarpMesh::WarpVertex),
         offsetof(WarpMesh::WarpVertex, x));
@@ -231,7 +231,7 @@ WarpMesh::setUpVertexObject(gl::VertexObject& vo) const
         buf,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
         2,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(WarpMesh::WarpVertex),
         offsetof(WarpMesh::WarpVertex, u));
@@ -239,15 +239,15 @@ WarpMesh::setUpVertexObject(gl::VertexObject& vo) const
         buf,
         CelestiaGLProgram::IntensityAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(WarpMesh::WarpVertex),
         offsetof(WarpMesh::WarpVertex, i));
 
     if (vertexCount <= MaxUShortVertices)
-        setIndices<GLushort, gl::VertexObject::IndexType::UnsignedShort>(vo, m_nx, m_ny);
+        setIndices<std::uint16_t, gpu::VertexObject::IndexType::UnsignedShort>(vo, m_nx, m_ny);
     else
-        setIndices<GLuint, gl::VertexObject::IndexType::UnsignedInt>(vo, m_nx, m_ny);
+        setIndices<std::uint32_t, gpu::VertexObject::IndexType::UnsignedInt>(vo, m_nx, m_ny);
 }
 
 bool WarpMesh::mapVertex(float x, float y, float& u, float& v) const

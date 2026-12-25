@@ -512,7 +512,7 @@ private:
     void charEnteredAutoComplete(const char*);
     void updateSelectionFromInput();
     void renderOverlay();
-    bool hasAnnotationDepthBuffer(GLuint framebuffer);
+    bool hasAnnotationDepthBuffer(celestia::gpu::TargetBinding framebuffer);
     Eigen::Vector3f getPickRay(float x, float y, const celestia::View *view) const;
     void dragUpdate(const Eigen::Vector2f &delta, const std::optional<Eigen::Vector2f> &from,
                     bool orbit, std::optional<bool> &startFromSurface);
@@ -638,7 +638,7 @@ private:
     PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
-    std::optional<GLuint> annotationDepthFramebuffer{ std::nullopt };
+    celestia::gpu::TargetBinding annotationDepthFramebuffer;
     bool annotationDepthAvailable{ false };
     std::unique_ptr<ViewportEffect> presentationEffect;
     bool isViewportEffectUsed { false };

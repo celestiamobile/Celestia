@@ -2552,7 +2552,7 @@ void CelestiaCore::draw()
 void CelestiaCore::resize(GLsizei w, GLsizei h)
 {
     dragInertia.reset();
-    annotationDepthFramebuffer.reset();
+    annotationDepthFramebuffer = {};
     if (h == 0)
         h = 1;
 
@@ -2571,24 +2571,14 @@ void CelestiaCore::resize(GLsizei w, GLsizei h)
         return;
 }
 
-bool CelestiaCore::hasAnnotationDepthBuffer(GLuint framebuffer)
+bool CelestiaCore::hasAnnotationDepthBuffer(gpu::TargetBinding framebuffer)
 {
     if (annotationDepthFramebuffer == framebuffer)
         return annotationDepthAvailable;
 
     annotationDepthFramebuffer = framebuffer;
-    annotationDepthAvailable = false;
-    GLenum attachment = framebuffer == 0 ? GL_DEPTH : GL_DEPTH_ATTACHMENT;
-    GLint type = GL_NONE;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
-                                         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
-    if (type == GL_NONE)
-        return false;
-    GLint bits = 0;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
-                                         GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &bits);
     // Require at least the precision requested for the scene framebuffer.
-    annotationDepthAvailable = bits >= 24;
+    annotationDepthAvailable = framebuffer.depthBitsWhileBound() >= 24;
     return annotationDepthAvailable;
 }
 
@@ -2605,10 +2595,10 @@ void CelestiaCore::draw(View* view)
         return;
     }
 
-    auto screenFbo = FramebufferObject::wrapCurrentBinding();
+    auto screenFbo = gpu::TargetBinding::current();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
     sceneDisplayEffect->setMetering(autoExposure);
-    bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo.id());
+    bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo);
     if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
     {
         if (!autoExposure)
@@ -2654,20 +2644,19 @@ void CelestiaCore::draw(View* view)
         return;
     }
     // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
-    constexpr std::array<GLenum, 2> sceneBuffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
-    glDrawBuffers(meterScene ? sceneBuffers.size() : 1, sceneBuffers.data());
+    gpu::TargetBinding::setMetering(meterScene);
     sceneDisplayEffect->setMetering(meterScene);
     renderer->getShaderManager().setPhysicalLightScale(
         meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f);
 
-    renderer->setRingStencilTarget(sceneFbo->id());
+    renderer->setRingStencilEnabled(true);
     renderer->setMeteringScene(meterScene);
     if (view->isRootView())
         sim->renderScene(*renderer);
     else
         sim->renderScene(*renderer, *view->observer);
     renderer->setMeteringScene(false);
-    renderer->setRingStencilTarget(0);
+    renderer->setRingStencilEnabled(false);
     renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
     bool preserveDepth = renderer->annotationsRequireDepth();
@@ -2677,14 +2666,14 @@ void CelestiaCore::draw(View* view)
         using Attachment = FramebufferObject::Attachment;
         sceneFbo->discard(preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth);
     }
-    GLuint msDepth = sceneFbo->multisampleDepthTexture();
-    bool sampleDepth = preserveDepth && msDepth != 0 && renderer->canSampleAnnotationDepth();
-    sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth != 0);
+    bool msDepth = sceneFbo->hasMultisampleDepth();
+    bool sampleDepth = preserveDepth && msDepth && renderer->canSampleAnnotationDepth();
+    sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 
     bool ok = true;
-    sceneDisplayEffect->setBloomTexture(0);
+    sceneDisplayEffect->setBloomSource(nullptr);
     if (renderer->getBloomStrength() <= 0.0f)
         view->bloom.reset();
     for (int i = 0; i < nEffects; i++)
@@ -2692,7 +2681,7 @@ void CelestiaCore::draw(View* view)
         bool toScreen = !needsComposition && i == nEffects - 1;
         if (toScreen)
             renderer->setRenderRegion(x, y, viewWidth, viewHeight);
-        FramebufferObject* dst = toScreen ? &screenFbo : view->getFBO(i + 1);
+        auto dst = toScreen ? screenFbo : view->getFBO(i + 1)->binding();
         FramebufferObject* src = view->getFBO(i);
         bool prepared = viewportEffects[i]->prerender(renderer, src, dst);
         if (prepared && i == 0 && meterScene)
@@ -2704,7 +2693,7 @@ void CelestiaCore::draw(View* view)
                 renderer->setExposureMode(ExposureMode::Legacy);
                 view->autoExposure.reset();
             }
-            prepared = dst->bind();
+            prepared = dst.bind();
             renderer->setViewport(viewport);
             if (toScreen)
                 renderer->setScissor(x, y, viewWidth, viewHeight);
@@ -2716,13 +2705,13 @@ void CelestiaCore::draw(View* view)
             if (view->bloom == nullptr)
                 view->bloom = std::make_unique<Bloom>();
             if (view->bloom->render(*renderer, *src))
-                sceneDisplayEffect->setBloomTexture(view->bloom->texture());
+                sceneDisplayEffect->setBloomSource(view->bloom->output());
             else
             {
                 renderer->setBloomStrength(0.0f);
                 view->bloom.reset();
             }
-            prepared = dst->bind();
+            prepared = dst.bind();
             renderer->setViewport(viewport);
             if (toScreen)
                 renderer->setScissor(x, y, viewWidth, viewHeight);
@@ -2741,13 +2730,13 @@ void CelestiaCore::draw(View* view)
         return;
     }
 
-    renderer->renderAnnotations(sampleDepth ? msDepth : 0);
+    renderer->renderAnnotations(sampleDepth ? sceneFbo : nullptr);
     if (needsComposition)
     {
         auto* composition = view->getFBO(nEffects);
         screenFbo.bind();
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
-        ok = presentationEffect->prerender(renderer, composition, &screenFbo) &&
+        ok = presentationEffect->prerender(renderer, composition, screenFbo) &&
              presentationEffect->render(renderer, composition, viewWidth, viewHeight);
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");
@@ -3500,7 +3489,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 std::optional<unsigned int> aaSamples,
                                 [[maybe_unused]] bool useMesaPackInvert)
 {
-    annotationDepthFramebuffer.reset();
+    annotationDepthFramebuffer = {};
     GLint maxSamples = 1;
     glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
     maxSceneSamples = static_cast<unsigned int>(std::max(1, maxSamples));
