@@ -5111,7 +5111,10 @@ void Renderer::clearSceneIfNeeded()
     // The galaxy composite disables depth writes, which also masks glClear.
     const bool depthMask = m_pipelineState.depthMask();
     m_pipelineState.setDepthMask(true);
-    gpu::TargetBinding::clearColorAndDepth({ 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f }, true);
+    auto clear = gpu::Attachment::Color | gpu::Attachment::Depth | gpu::Attachment::Stencil;
+    if (m_meteringScene)
+        clear |= gpu::Attachment::Meter;
+    gpu::TargetBinding::clearAttachments(clear, { 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f });
     m_pipelineState.setDepthMask(depthMask);
     m_sceneClearPending = false;
 }

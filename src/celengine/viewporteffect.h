@@ -28,8 +28,7 @@ class ViewportEffect
 public:
     virtual ~ViewportEffect() = default;
 
-    virtual bool preprocess(Renderer*, FramebufferObject*);
-    virtual bool prerender(Renderer*, FramebufferObject* fbo, celestia::gpu::TargetBinding dst);
+    virtual bool beginPass(Renderer*, celestia::gpu::TargetBinding dst);
     virtual bool render(Renderer*, FramebufferObject*, int width, int height) = 0;
     virtual bool distortXY(float& x, float& y);
     virtual bool isIdentity() const { return false; }
@@ -80,7 +79,7 @@ public:
     explicit WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& mesh);
     ~WarpMeshViewportEffect() override;
 
-    bool prerender(Renderer*, FramebufferObject* fbo, celestia::gpu::TargetBinding dst) override;
+    bool beginPass(Renderer*, celestia::gpu::TargetBinding dst) override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
     bool distortXY(float& x, float& y) override;
 

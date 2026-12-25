@@ -2638,7 +2638,8 @@ void CelestiaCore::draw(View* view)
 
     const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
     auto* sceneFbo = view->getFBO(0);
-    if (!presentationEffect->preprocess(renderer, sceneFbo))
+    // The first scene draw performs the clear, after any auxiliary galaxy pass.
+    if (!sceneFbo->binding().beginPass({}))
     {
         GetLogger()->error("Unable to prepare scene framebuffer.\n");
         screenFbo.bind();
@@ -2661,71 +2662,68 @@ void CelestiaCore::draw(View* view)
     renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
     bool preserveDepth = renderer->annotationsRequireDepth();
-    if (sceneFbo->isMultisample())
-    {
-        // Discard before the first blit so tile GPUs can skip storing unused depth/stencil.
-        using Attachment = FramebufferObject::Attachment;
-        sceneFbo->discard(preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth);
-    }
     bool msDepth = sceneFbo->hasMultisampleDepth();
     bool sampleDepth = preserveDepth && msDepth && renderer->canSampleAnnotationDepth();
     sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 
-    bool ok = true;
+    using gpu::Attachment;
+    // Direct multisample depth reads need the original samples, not a resolve.
+    bool ok = sceneFbo->endPass({
+        .resolve = sceneDisplayEffect->sourceAttachments(),
+        .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
+    });
     sceneDisplayEffect->setBloomSource(nullptr);
-    if (renderer->getBloomStrength() <= 0.0f)
-        view->bloom.reset();
-    for (int i = 0; i < nEffects; i++)
+    if (ok && meterScene && !view->autoExposure->meter(*renderer, *sceneFbo))
     {
+        renderer->setExposureMode(ExposureMode::Legacy);
+        view->autoExposure.reset();
+    }
+    const bool bloom = renderer->getBloomStrength() > 0.0f;
+    if (!bloom)
+    {
+        view->bloom.reset();
+    }
+    else if (ok)
+    {
+        if (view->bloom == nullptr)
+            view->bloom = std::make_unique<Bloom>();
+        if (view->bloom->render(*renderer, *sceneFbo))
+        {
+            sceneDisplayEffect->setBloomSource(view->bloom->output());
+        }
+        else
+        {
+            renderer->setBloomStrength(0.0f);
+            view->bloom.reset();
+        }
+    }
+
+    for (int i = 0; ok && i < nEffects; i++)
+    {
+        auto* src = view->getFBO(i);
+        auto& effect = *viewportEffects[i];
+        if (i != 0)
+        {
+            auto inputs = effect.sourceAttachments();
+            if (!src->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs }))
+            {
+                ok = false;
+                break;
+            }
+        }
         bool toScreen = !needsComposition && i == nEffects - 1;
         if (toScreen)
             renderer->setRenderRegion(x, y, viewWidth, viewHeight);
+        else if (i == 0 && (meterScene || bloom))
+            renderer->setViewport(0, 0, viewWidth, viewHeight);
         auto dst = toScreen ? screenFbo : view->getFBO(i + 1)->binding();
-        FramebufferObject* src = view->getFBO(i);
-        bool prepared = viewportEffects[i]->prerender(renderer, src, dst);
-        if (prepared && i == 0 && meterScene)
-        {
-            std::array<int, 4> viewport;
-            renderer->getViewport(viewport);
-            if (!view->autoExposure->meter(*renderer, *src))
-            {
-                renderer->setExposureMode(ExposureMode::Legacy);
-                view->autoExposure.reset();
-            }
-            prepared = dst.bind();
-            renderer->setViewport(viewport);
-            if (toScreen)
-                renderer->setScissor(x, y, viewWidth, viewHeight);
-        }
-        if (prepared && i == 0 && renderer->getBloomStrength() > 0.0f)
-        {
-            std::array<int, 4> viewport;
-            renderer->getViewport(viewport);
-            if (view->bloom == nullptr)
-                view->bloom = std::make_unique<Bloom>();
-            if (view->bloom->render(*renderer, *src))
-                sceneDisplayEffect->setBloomSource(view->bloom->output());
-            else
-            {
-                renderer->setBloomStrength(0.0f);
-                view->bloom.reset();
-            }
-            prepared = dst.bind();
-            renderer->setViewport(viewport);
-            if (toScreen)
-                renderer->setScissor(x, y, viewWidth, viewHeight);
-        }
-        if (!prepared || !viewportEffects[i]->render(renderer, src, viewWidth, viewHeight))
-        {
-            GetLogger()->error("Unable to render viewport effect.\n");
-            ok = false;
-            break;
-        }
+        ok = effect.beginPass(renderer, dst) && effect.render(renderer, src, viewWidth, viewHeight);
     }
     if (!ok)
     {
+        GetLogger()->error("Unable to render viewport effect.\n");
         renderer->discardAnnotations();
         screenFbo.bind();
         return;
@@ -2735,9 +2733,10 @@ void CelestiaCore::draw(View* view)
     if (needsComposition)
     {
         auto* composition = view->getFBO(nEffects);
-        screenFbo.bind();
+        auto inputs = presentationEffect->sourceAttachments();
+        ok = composition->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs });
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
-        ok = presentationEffect->prerender(renderer, composition, screenFbo) &&
+        ok = ok && presentationEffect->beginPass(renderer, screenFbo) &&
              presentationEffect->render(renderer, composition, viewWidth, viewHeight);
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");

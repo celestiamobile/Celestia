@@ -126,13 +126,11 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             activeDown                   = program;
         }
         auto &target = *m_levels[i];
-        if (!target.bind())
+        if (!target.beginPass({ .discard = gpu::Attachment::Color }))
         {
             GetLogger()->error("Unable to bind HDR bloom downsample buffer.\n");
             return false;
         }
-        target.discard(FramebufferObject::Attachment::Color);
-        target.setFullViewport();
         source->bindColor(0);
         m_quad.draw();
         source = &target;
@@ -153,12 +151,11 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
             activeUp                        = program;
         }
         auto &target = *m_levels[i - 1];
-        if (!target.bind())
+        if (!target.beginPass({}))
         {
             GetLogger()->error("Unable to bind HDR bloom upsample buffer.\n");
             return false;
         }
-        target.setFullViewport();
         m_levels[i]->bindColor(0);
         program->floatParam("zeroBorder") = i + 1 == m_levels.size() ? 1.0f : 0.0f;
         m_quad.draw();

@@ -15,6 +15,31 @@
 namespace celestia::gpu
 {
 
+enum class Attachment : unsigned int
+{
+    None    = 0,
+    Color   = 0x1,
+    Depth   = 0x2,
+    Stencil = 0x4,
+    Meter   = 0x8,
+};
+
+ENUM_CLASS_BITWISE_OPS(Attachment)
+
+// Unlisted attachments retain their contents. Clear/resolve and discard are disjoint.
+struct PassLoad
+{
+    Attachment clear{ Attachment::None };
+    Attachment discard{ Attachment::None };
+    std::array<float, 4> color{};
+};
+
+struct PassStore
+{
+    Attachment resolve{ Attachment::None };
+    Attachment discard{ Attachment::None };
+};
+
 // A borrowed destination, including the output supplied by the frontend.
 class TargetBinding
 {
@@ -29,9 +54,10 @@ public:
     static void setViewport(int x, int y, int width, int height);
     static std::array<float, 2> depthRange();
     static void setDepthRange(float nearDepth, float farDepth);
-    static void clearDepth();
-    static void clearColorAndDepth(const std::array<float, 4>& color, bool clearStencil = false);
-    static void clearColorAttachment(int index, const std::array<float, 4>& color);
+    static void clearAttachments(Attachment, const std::array<float, 4>& color = {});
+
+    // Borrowed destinations keep the caller's viewport and scissor.
+    bool beginPass(const PassLoad&) const;
 
     bool bind() const;
     void bindForDrawing() const;
@@ -46,14 +72,7 @@ private:
 class RenderTarget : private util::NoMove
 {
 public:
-    enum class Attachment : unsigned int
-    {
-        None    = 0,
-        Color   = 0x1,
-        Depth   = 0x2,
-        Stencil = 0x4,
-        Meter   = 0x8,
-    };
+    using Attachment = gpu::Attachment;
 
     static std::unique_ptr<RenderTarget> create(unsigned int width, unsigned int height,
                                                 Attachment, int samples = 1, bool useFloatColor = false);
@@ -67,7 +86,10 @@ public:
     virtual bool isMultisample() const = 0;
     virtual TargetBinding binding() const = 0;
     bool bind() const { return binding().bind(); }
-    void setFullViewport() const { TargetBinding::setViewport(0, 0, m_width, m_height); }
+    // Owned passes use the full viewport. Switching targets stores by default;
+    // request resolves or discards before switching away from the draw target.
+    bool beginPass(const PassLoad&) const;
+    bool endPass(const PassStore&);
 
     virtual bool hasMeter() const = 0;
     virtual bool hasMultisampleDepth() const = 0;
@@ -78,9 +100,6 @@ public:
     virtual void bindMeter(TextureSlot = {}) const = 0;
     virtual void bindForReadback() const = 0;
     virtual bool resolve(Attachment = Attachment::Color) = 0;
-
-    // Discard from the currently bound draw target.
-    virtual void discard(Attachment) const = 0;
 
 protected:
     RenderTarget(unsigned int width, unsigned int height, int samples, bool useFloatColor) :
@@ -94,7 +113,5 @@ protected:
     int m_requestedSamples;
     bool m_useFloatColor;
 };
-
-ENUM_CLASS_BITWISE_OPS(RenderTarget::Attachment)
 
 } // namespace celestia::gpu

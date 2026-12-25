@@ -1200,7 +1200,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             Renderer::PipelineState halfState;
             renderer.setPipelineState(halfState);
             if (!staged)
-                gpu::TargetBinding::clearColorAttachment(0, {});
+                gpu::TargetBinding::clearAttachments(gpu::Attachment::Color);
 
             float areaRatio = static_cast<float>(halfW * halfH)
                               / static_cast<float>(viewport[2] * viewport[3]);

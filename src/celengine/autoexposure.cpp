@@ -222,24 +222,22 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     renderer.removeScissor();
     renderer.setPipelineState({});
     float cameraEV = std::log2(m_meterExposure);
-    if (!m_samples->bind())
+    if (!m_samples->beginPass({}))
     {
         GetLogger()->error("Unable to bind auto camera exposure samples.\n");
         return false;
     }
-    m_samples->setFullViewport();
     sample->use();
     sample->samplerParam("tex") = 0;
     sample->intParam("outputSize") = SampleSize;
     scene.bindMeter(0);
     m_quad.draw();
 
-    if (!m_histogramStrips->bind())
+    if (!m_histogramStrips->beginPass({}))
     {
         GetLogger()->error("Unable to bind auto camera exposure histogram strips.\n");
         return false;
     }
-    m_histogramStrips->setFullViewport();
     histogram->use();
     histogram->samplerParam("tex") = 0;
     histogram->floatParam("cameraEV") = cameraEV;
@@ -249,26 +247,22 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     m_samples->bindColor(0);
     m_quad.draw();
 
-    if (!m_histogram->bind())
+    if (!m_histogram->beginPass({}))
     {
         GetLogger()->error("Unable to bind auto camera exposure histogram.\n");
         return false;
     }
-    m_histogram->setFullViewport();
     reduce->use();
     reduce->samplerParam("tex") = 0;
     m_histogramStrips->bindColor(0);
     m_quad.draw();
     m_histogram->bindColor(0);
 
-    if (!m_target->bind())
+    if (!m_target->beginPass({ .clear = gpu::Attachment::Color }))
     {
         GetLogger()->error("Unable to bind auto camera exposure target.\n");
         return false;
     }
-    m_target->setFullViewport();
-    constexpr std::array invalidMeasurement{ 0.0f, 0.0f, 0.0f, 0.0f };
-    gpu::TargetBinding::clearColorAttachment(0, invalidMeasurement);
     const float compensationEV = renderer.getAutoExposureCompensation();
     target->use();
     target->samplerParam("meterTex") = 0;

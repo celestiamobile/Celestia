@@ -150,25 +150,27 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
         return;
 
     auto previousTarget = celestia::gpu::TargetBinding::current();
-    shadowFbo->bind();
     // Disable scissor test while rendering to shadow FBO to prevent
     // multi-view scissor rectangles from clipping the shadow map.
     const bool scissorEnabled = gpu::scissorEnabled();
     if (scissorEnabled)
         gpu::setScissorEnabled(false);
-    shadowFbo->setFullViewport();
-
-    // Write only to the depth buffer
-    gpu::setColorMask({});
-    // Render backfaces only in order to reduce self-shadowing artifacts
-    gpu::setCullFace(gpu::CullFace::Front);
 
     Renderer::PipelineState ps;
     ps.depthMask = true;
     ps.depthTest = true;
     renderer->setPipelineState(ps);
     // Depth clears obey the depth write mask.
-    gpu::TargetBinding::clearDepth();
+    if (!shadowFbo->beginPass({ .clear = gpu::Attachment::Depth }))
+    {
+        if (scissorEnabled)
+            gpu::setScissorEnabled(true);
+        return;
+    }
+
+    // Write only backfaces to the depth buffer to reduce self-shadowing.
+    gpu::setColorMask({});
+    gpu::setCullFace(gpu::CullFace::Front);
 
     prog->use();
 

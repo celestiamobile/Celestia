@@ -22,35 +22,13 @@ namespace util = celestia::util;
 
 static const Renderer::PipelineState ps;
 
-bool ViewportEffect::preprocess(Renderer* renderer, FramebufferObject* fbo)
+bool ViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
 {
-    return fbo->bind();
-}
-
-bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, celestia::gpu::TargetBinding dst)
-{
-    auto attachments = sourceAttachments();
-    // The MSAA scene already discarded unused depth/stencil before entering the effect chain.
-    if (!fbo->isMultisample())
-    {
-        constexpr auto allAttachments =
-            FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
-        fbo->discard(allAttachments & ~attachments);
-    }
-
-    // For renderbuffer MSAA (desktop GL / GLES3), blit the MSAA color buffer into
-    // the resolve texture before switching to the destination framebuffer
-    if (!fbo->resolve(attachments))
-        return false;
-
-    if (!dst.bind())
-        return false;
-
     Renderer::PipelineState pipelineState;
     pipelineState.depthMask = true;
     renderer->setPipelineState(pipelineState);
-    gpu::TargetBinding::clearColorAndDepth({ 0.0f, 0.0f, 0.0f, renderer->getTransparentBackground() ? 0.0f : 1.0f });
-    return true;
+    return dst.beginPass({ .clear = gpu::Attachment::Color | gpu::Attachment::Depth,
+                           .color = { 0.0f, 0.0f, 0.0f, renderer->getTransparentBackground() ? 0.0f : 1.0f } });
 }
 
 bool ViewportEffect::distortXY(float &x, float &y)
@@ -199,12 +177,12 @@ WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh
 
 WarpMeshViewportEffect::~WarpMeshViewportEffect() = default;
 
-bool WarpMeshViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, celestia::gpu::TargetBinding dst)
+bool WarpMeshViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
 {
     if (mesh == nullptr)
         return false;
 
-    return ViewportEffect::prerender(renderer, fbo, dst);
+    return ViewportEffect::beginPass(renderer, dst);
 }
 
 bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)

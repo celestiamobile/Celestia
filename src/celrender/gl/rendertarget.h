@@ -37,7 +37,6 @@ public:
     void bindMeter(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_meterTexId); }
     void bindForReadback() const override;
     bool resolve(Attachment) override;
-    void discard(Attachment) const override;
 
 private:
     void generateColorTexture(GLuint &texture);

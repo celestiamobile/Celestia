@@ -50,6 +50,24 @@ invalidateAttachments(GLenum target, GLsizei count, const GLenum *tokens)
     glInvalidateFramebuffer(target, count, tokens);
 }
 
+void
+discardAttachments(celestia::gpu::Attachment attachments)
+{
+    using celestia::gpu::Attachment;
+    using celestia::util::is_set;
+    std::array<GLenum, 4> tokens{};
+    GLsizei count = 0;
+    if (is_set(attachments, Attachment::Color))
+        tokens[count++] = GL_COLOR_ATTACHMENT0;
+    if (is_set(attachments, Attachment::Depth))
+        tokens[count++] = GL_DEPTH_ATTACHMENT;
+    if (is_set(attachments, Attachment::Stencil))
+        tokens[count++] = GL_STENCIL_ATTACHMENT;
+    if (is_set(attachments, Attachment::Meter))
+        tokens[count++] = GL_COLOR_ATTACHMENT1;
+    invalidateAttachments(GL_DRAW_FRAMEBUFFER, count, tokens.data());
+}
+
 } // namespace
 
 namespace celestia::gpu
@@ -135,23 +153,50 @@ TargetBinding::setDepthRange(float nearDepth, float farDepth)
     glDepthRange(nearDepth, farDepth);
 }
 
-void
-TargetBinding::clearDepth()
+bool
+TargetBinding::beginPass(const PassLoad& load) const
 {
-    glClear(GL_DEPTH_BUFFER_BIT);
+    if (!bind())
+        return false;
+    // Attachment tokens are invalid on the default framebuffer. Discard is a hint.
+    if (load.discard != Attachment::None && *m_value != 0)
+        discardAttachments(load.discard);
+    clearAttachments(load.clear, load.color);
+    return true;
 }
 
 void
-TargetBinding::clearColorAndDepth(const std::array<float, 4>& color, bool clearStencil)
+TargetBinding::clearAttachments(Attachment clear, const std::array<float, 4>& color)
 {
-    glClearColor(color[0], color[1], color[2], color[3]);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | (clearStencil ? GL_STENCIL_BUFFER_BIT : 0));
+    if (util::is_set(clear, Attachment::Color))
+        glClearBufferfv(GL_COLOR, 0, color.data());
+    if (util::is_set(clear, Attachment::Meter))
+        glClearBufferfv(GL_COLOR, 1, color.data());
+    GLbitfield mask = 0;
+    if (util::is_set(clear, Attachment::Depth))
+        mask |= GL_DEPTH_BUFFER_BIT;
+    if (util::is_set(clear, Attachment::Stencil))
+        mask |= GL_STENCIL_BUFFER_BIT;
+    if (mask != 0)
+        glClear(mask);
 }
 
-void
-TargetBinding::clearColorAttachment(int index, const std::array<float, 4>& color)
+bool
+RenderTarget::beginPass(const PassLoad& load) const
 {
-    glClearBufferfv(GL_COLOR, index, color.data());
+    if (!binding().beginPass(load))
+        return false;
+    TargetBinding::setViewport(0, 0, m_width, m_height);
+    return true;
+}
+
+bool
+RenderTarget::endPass(const PassStore& store)
+{
+    // Tile GPUs can skip storing unused depth/stencil only before the first blit.
+    if (store.discard != Attachment::None)
+        discardAttachments(store.discard);
+    return store.resolve == Attachment::None || resolve(store.resolve);
 }
 
 } // namespace celestia::gpu
@@ -547,33 +592,17 @@ RenderTarget::resolve(Attachment attachments)
     // Keep multisample depth textures alive for direct sampling in the display pass.
     std::array<GLenum, 3> msaaAttachments{};
     GLsizei count = 0;
-    if (m_colorRboId != 0)
+    if (m_colorRboId != 0 && celestia::util::is_set(attachments, Attachment::Color))
         msaaAttachments[count++] = GL_COLOR_ATTACHMENT0;
-    if (m_depthRboId != 0)
+    if (m_depthRboId != 0 && celestia::util::is_set(attachments, Attachment::Depth))
         msaaAttachments[count++] = GL_DEPTH_ATTACHMENT;
-    if (m_meterRboId != 0)
+    if (m_meterRboId != 0 && celestia::util::is_set(attachments, Attachment::Meter))
         msaaAttachments[count++] = GL_COLOR_ATTACHMENT1;
     invalidateAttachments(GL_READ_FRAMEBUFFER, count, msaaAttachments.data());
 
     if (scissorEnabled)
         glEnable(GL_SCISSOR_TEST);
     return true;
-}
-
-void
-RenderTarget::discard(Attachment attachments) const
-{
-    std::array<GLenum, 4> tokens{};
-    GLsizei count = 0;
-    if (celestia::util::is_set(attachments, Attachment::Color))
-        tokens[count++] = GL_COLOR_ATTACHMENT0;
-    if (celestia::util::is_set(attachments, Attachment::Depth))
-        tokens[count++] = GL_DEPTH_ATTACHMENT;
-    if (celestia::util::is_set(attachments, Attachment::Stencil))
-        tokens[count++] = GL_STENCIL_ATTACHMENT;
-    if (celestia::util::is_set(attachments, Attachment::Meter))
-        tokens[count++] = GL_COLOR_ATTACHMENT1;
-    invalidateAttachments(GL_FRAMEBUFFER, count, tokens.data());
 }
 
 } // namespace celestia::gl
