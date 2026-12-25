@@ -160,7 +160,7 @@ print("    shadprop.lightModel = LightingModel::UnlitModel;")
 print("    shadprop.fishEyeOverride = FisheyeOverrideMode::Disabled;")
 print("    auto* prog = r.getShaderManager().getShader(shadprop);")
 print("    if (prog == nullptr) return;")
-print("    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, color);")
+print("    r.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);")
 print("    prog->use();")
 print("    prog->setMVPMatrices(*m.projection, *m.modelview);")
 

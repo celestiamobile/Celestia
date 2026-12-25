@@ -32,6 +32,7 @@
 #include <celmath/mathlib.h>
 #include <celmodel/model.h>
 #include <celrender/gl/device.h>
+#include <celrender/gl/rendertarget.h>
 #include <celutil/texhandle.h>
 
 #include "modelio.h"
@@ -1398,7 +1399,7 @@ ModelViewWidget::renderShadow(unsigned int lightIndex)
     auto* shadowBuffer = m_shadowBuffers[lightIndex].get();
     Eigen::Vector3f lightDirection = (m_lightOrientation * m_lightSources[lightIndex].direction).cast<float>();
 
-    auto previousTarget = celestia::gpu::TargetBinding::current();
+    auto previousTarget = celestia::gl::targetOperations().current();
 
     shadowBuffer->bind();
     glViewport(0, 0, shadowBuffer->width(), shadowBuffer->height());

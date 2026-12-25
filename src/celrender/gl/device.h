@@ -13,6 +13,14 @@ namespace celestia::gl
 class Device : public gpu::Device
 {
 public:
+    void initializeRasterState() override;
+    gpu::TargetOperations& targets() override;
+    bool enableInvertedReadback() override;
+    int maxTextureSize() const noexcept override { return gpu::SampledTexture::maxSize(); }
+    bool needsRGBAExpansion(engine::PixelFormat format, bool generateMipmaps) const override
+    {
+        return gpu::SampledTexture::needsRGBAExpansion(format, generateMipmaps);
+    }
     unsigned int maxSamples() const noexcept override { return gpu::maxSamples(); }
     bool colorBufferHalfFloat() const noexcept override { return gpu::colorBufferHalfFloat(); }
     bool prefersUniformBuffers() const noexcept override { return false; }
@@ -26,6 +34,8 @@ public:
     gpu::Buffer::SharedPtr createBuffer(gpu::Buffer::Type) override;
     gpu::Buffer::SharedPtr createBuffer(gpu::Buffer::Type, std::size_t, gpu::Buffer::Usage) override;
     gpu::VertexObject createVertexObject(gpu::VertexObject::Primitive) override;
+    void setVertexConstant(unsigned int, float, float, float, float) override;
+    void setVertexConstant(unsigned int, const Color&) override;
     std::unique_ptr<gpu::RenderPipeline> createRenderPipeline(const gpu::PipelineDescriptor&) override;
     std::unique_ptr<gpu::SamplerState> createSampler(const gpu::Sampler&) override;
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type, const gpu::Sampler&) override;

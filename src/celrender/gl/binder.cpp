@@ -14,18 +14,18 @@
 #include "texturebinding.h"
 #include "pipelinestate.inc"
 #include "rasterstate.inc"
-#include <celrender/vertexobject.h>
+#include "device.h"
 #include <celutil/color.h>
 
-namespace celestia::gpu
+namespace celestia::gl
 {
 
-void VertexObject::setConstant(unsigned int location, float x, float y, float z, float w)
+void Device::setVertexConstant(unsigned int location, float x, float y, float z, float w)
 {
     glVertexAttrib4f(location, x, y, z, w);
 }
 
-void VertexObject::setConstant(unsigned int location, const Color& color)
+void Device::setVertexConstant(unsigned int location, const Color& color)
 {
 #ifdef GL_ES
     glVertexAttrib4fv(location, color.toVector4().data());
@@ -33,6 +33,11 @@ void VertexObject::setConstant(unsigned int location, const Color& color)
     glVertexAttrib4Nubv(location, color.data());
 #endif
 }
+
+} // namespace celestia::gl
+
+namespace celestia::gpu
+{
 
 TextureSlot TextureSlot::current()
 {

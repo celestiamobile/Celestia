@@ -15,7 +15,6 @@ namespace celestia::gpu
 class RenderTarget;
 
 engine::PixelFormat preferredCaptureFormat() noexcept;
-bool enableInvertedReadback();
 bool captureFrame(int x, int y, int width, int height, engine::PixelFormat, std::byte*, bool inverted);
 
 // Temporarily read the color output just drawn, not a frontend-selected source.

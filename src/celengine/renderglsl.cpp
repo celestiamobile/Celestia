@@ -149,7 +149,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     if (prog == nullptr)
         return;
 
-    auto previousTarget = celestia::gpu::TargetBinding::current();
+    auto previousTarget = renderer->device().targets().current();
     // Disable scissor test while rendering to shadow FBO to prevent
     // multi-view scissor rectangles from clipping the shadow map.
     const bool scissorEnabled = gpu::scissorEnabled();
@@ -483,8 +483,9 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         std::array<int, 4> viewport;
         renderer->getViewport(viewport);
 
-        const auto savedRange = gpu::TargetBinding::depthRange();
-        gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
+        auto& targets = renderer->device().targets();
+        const auto savedRange = targets.depthRange();
+        targets.setDepthRange(0.0f, 1.0f);
 
 #ifdef DEPTH_STATE_DEBUG
         gpu::logDepthState();
@@ -496,7 +497,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 #ifdef DEPTH_BUFFER_DEBUG
         gpu::showDepthBuffer(*shadowBuffer, viewport[2], viewport[3]);
 #endif
-        gpu::TargetBinding::setDepthRange(savedRange[0], savedRange[1]);
+        targets.setDepthRange(savedRange[0], savedRange[1]);
     }
 
     GLSL_RenderContext rc(renderer, ls, geometryScale, planetOrientation, m.modelview, m.projection);

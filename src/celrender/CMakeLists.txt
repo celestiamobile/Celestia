@@ -46,6 +46,7 @@ set(CELRENDER_SOURCES
   texturebinding.h
   skygridrenderer.cpp
   skygridrenderer.h
+  vertexobject.cpp
   vertexobject.h
   gl/binder.cpp
   gl/binder.h

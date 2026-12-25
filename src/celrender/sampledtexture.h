@@ -81,6 +81,8 @@ public:
     virtual void setBorderColor(Color) = 0;
     virtual void upload(const engine::Image&, Mipmaps, int face = 0) = 0;
     virtual void generateMipmaps() = 0;
+    // Replace a level-zero rectangle of an R8 image with tightly packed rows.
+    virtual void updateR8(int x, int y, int width, int height, std::span<const std::uint8_t>) = 0;
     virtual void uploadRGBA8(int width, int height, std::span<const std::uint8_t>) = 0;
     virtual void uploadR8Volume(int width, int height, int depth, std::span<const std::uint8_t>) = 0;
     // RGBA float32 source, stored as half floats. Image2D requires depth 1.

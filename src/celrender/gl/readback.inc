@@ -110,12 +110,7 @@ std::unique_ptr<gpu::PixelReadback> Device::createPixelReadback()
     return result;
 }
 
-} // namespace celestia::gl
-
-namespace celestia::gpu
-{
-
-bool enableInvertedReadback()
+bool Device::enableInvertedReadback()
 {
 #ifndef GL_ES
     if (gl::MESA_pack_invert)
@@ -126,6 +121,11 @@ bool enableInvertedReadback()
 #endif
     return false;
 }
+
+} // namespace celestia::gl
+
+namespace celestia::gpu
+{
 
 using engine::PixelFormat;
 

@@ -80,7 +80,7 @@ void PointStarVertexBuffer::makeCurrent()
     if (!m_pointSizeFromVertex)
     {
         m_prog->pointScale = m_pointScale;
-        gpu::VertexObject::setConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
+        m_renderer.device().setVertexConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
     }
 }
 

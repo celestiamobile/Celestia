@@ -7,12 +7,10 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "buffer.h"
-
-class Color;
-
-namespace celestia::gl { class Device; }
 
 namespace celestia::gpu
 {
@@ -20,9 +18,6 @@ namespace celestia::gpu
 class VertexObject
 {
 public:
-    static void setConstant(unsigned int location, float x, float y = 0, float z = 0, float w = 1);
-    static void setConstant(unsigned int location, const Color&);
-
     enum class DataType { Byte, UnsignedByte, Short, UnsignedShort, Int, UnsignedInt, Half, Float };
     enum class IndexType { UnsignedShort, UnsignedInt };
     enum class Primitive { Points, Lines, LineStrip, LineLoop, Triangles, TriangleStrip, TriangleFan };
@@ -59,15 +54,32 @@ public:
         std::span<const Attribute> attributes;
         Primitive primitive;
         std::optional<IndexType> indexType;
+        const Buffer* indexBuffer;
+        std::size_t indexOffset;
+    };
+
+    // Encoders consume the bindings directly. Immediate backends can extend
+    // them with cached native state for legacy draws.
+    struct Bindings
+    {
+        virtual ~Bindings() = default;
+        virtual bool draw(const Draw&) { return false; }
+
+        std::vector<Attribute> attributes;
+        Buffer::SharedPtr indices;
+        IndexType indexType{ IndexType::UnsignedShort };
+        std::size_t indexOffset{ 0 };
+        bool dirty{ true };
     };
 
     // Default construction reserves an empty slot without creating a GPU resource.
-    VertexObject();
-    VertexObject(VertexObject&&) noexcept;
-    VertexObject& operator=(VertexObject&&) noexcept;
-    ~VertexObject();
+    VertexObject() = default;
+    explicit VertexObject(Primitive primitive, std::unique_ptr<Bindings> bindings = std::make_unique<Bindings>()) :
+        m_bindings(std::move(bindings)), m_primitive(primitive)
+    {
+    }
 
-    bool created() const { return m_impl != nullptr; }
+    bool created() const { return m_bindings != nullptr; }
     Layout layout() const;
     int count() const { return m_count; }
     VertexObject& setCount(int count)
@@ -90,18 +102,15 @@ public:
     }
     VertexObject& setIndexBuffer(const Buffer::SharedPtr&, std::size_t byteOffset, IndexType);
 
-    void draw(const Draw&);
-    void draw() { draw(m_count); }
-    void draw(int count, int first = 0) { draw({m_primitive, count, first}); }
-    void draw(Primitive primitive, int count, int first = 0) { draw({primitive, count, first}); }
-    void drawInstances(int instances) { drawInstances(instances, m_count); }
-    void drawInstances(int instances, int count) { draw({m_primitive, count, 0, instances}); }
+    bool draw(const Draw&);
+    bool draw() { return draw(m_count); }
+    bool draw(int count, int first = 0) { return draw({m_primitive, count, first}); }
+    bool draw(Primitive primitive, int count, int first = 0) { return draw({primitive, count, first}); }
+    bool drawInstances(int instances) { return drawInstances(instances, m_count); }
+    bool drawInstances(int instances, int count) { return draw({m_primitive, count, 0, instances}); }
 
 private:
-    friend class gl::Device;
-    explicit VertexObject(Primitive);
-    struct Impl;
-    std::unique_ptr<Impl> m_impl;
+    std::unique_ptr<Bindings> m_bindings;
     Primitive m_primitive{ Primitive::Triangles };
     int m_count{ 0 };
 };

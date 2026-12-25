@@ -873,7 +873,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     auto* target = &targets.front();
     if (useHalfRes)
     {
-        scene = gpu::TargetBinding::current();
+        scene = renderer.device().targets().current();
         // Give split views two passes to revisit a slot. On overflow, reuse
         // the smallest recent field rather than cycling through every view.
         auto retention = [this, scene](const HalfResTarget& slot)
@@ -1193,11 +1193,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 reprojection.setIdentity();
             }
             int rows = refine ? std::min(fieldH - row, rowsPerFrame(fieldW)) : fieldH;
-            gpu::TargetBinding::setViewport(0, row, fieldW, rows);
+            renderer.device().targets().setViewport(0, row, fieldW, rows);
             Renderer::PipelineState halfState;
             renderer.setPipelineState(halfState);
             if (!staged)
-                gpu::TargetBinding::clearAttachments(gpu::Attachment::Color);
+                renderer.device().targets().clearAttachments(gpu::Attachment::Color);
 
             float areaRatio = static_cast<float>(halfW * halfH)
                               / static_cast<float>(viewport[2] * viewport[3]);
@@ -1250,7 +1250,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             scene.bindForDrawing();
             if (scissorEnabled)
                 gpu::setScissorEnabled(true);
-            gpu::TargetBinding::setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+            renderer.device().targets().setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             renderer.setPipelineState(state);
         }
         // Composite only the last complete field, even while drawing new strips.

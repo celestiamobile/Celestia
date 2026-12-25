@@ -142,6 +142,11 @@ public:
     TextureTile getTile(int lod, int u, int v) override;
     void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
+    void updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> pixels)
+    {
+        if (x >= 0 && y >= 0 && w > 0 && h > 0 && x <= getWidth() - w && y <= getHeight() - h)
+            texture->updateR8(x, y, w, h, pixels);
+    }
 
 private:
     std::unique_ptr<celestia::gpu::SampledTexture> texture;

@@ -82,7 +82,7 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     if (prog == nullptr && multisampleDepth)
     {
         // Older shader packs and drivers may need the resolved depth texture.
-        auto dst = celestia::gpu::TargetBinding::current();
+        auto dst = renderer->device().targets().current();
         if (!fbo->resolve(FramebufferObject::Attachment::Depth) || !dst.bind())
             return false;
         multisampleDepth = false;

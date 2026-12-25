@@ -2,6 +2,7 @@
 
 #include "device.h"
 #include "buffer.h"
+#include "rendertarget.h"
 #include "sampler.h"
 
 #include <algorithm>
@@ -37,7 +38,7 @@ void clearAttachments(const gpu::PassLoad& load, gpu::PipelineStateCache& cache)
         glGetIntegerv(GL_DRAW_BUFFER0, &first);
         glGetIntegerv(GL_DRAW_BUFFER1, &second);
         drawBuffers = { static_cast<GLenum>(first), static_cast<GLenum>(second) };
-        gpu::TargetBinding::setMetering(util::is_set(clear, Attachment::Meter));
+        targetOperations().setMetering(util::is_set(clear, Attachment::Meter));
         colorMask = gpu::colorMask();
         gpu::setColorMask({ true, true, true, true });
     }
@@ -50,7 +51,7 @@ void clearAttachments(const gpu::PassLoad& load, gpu::PipelineStateCache& cache)
     if (util::is_set(clear, Attachment::Depth))
         cache.setDepthMask(true);
 
-    gpu::TargetBinding::clearAttachments(clear, load.color);
+    targetOperations().clearAttachments(clear, load.color);
     cache.setDepthMask(depthMask);
     if (stencil)
         glStencilMaskSeparate(GL_FRONT, static_cast<GLuint>(stencilMask));
@@ -80,7 +81,8 @@ public:
 
     gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& pass) override
     {
-        if (m_finished || m_passActive || util::is_set(pass.store.resolve, gpu::Attachment::Stencil))
+        if (m_finished || m_passActive || !pass.target.binding().belongsTo(targetOperations()) ||
+            util::is_set(pass.store.resolve, gpu::Attachment::Stencil))
             return nullptr;
 
         m_cache.removeScissor();
@@ -146,7 +148,7 @@ private:
                          const gpu::SamplerState& sampler) override
     {
         if (m_target == &source || source.layout().color == gpu::RenderTarget::ColorFormat::None
-            || !bindSampler(slot, sampler))
+            || !source.binding().belongsTo(targetOperations()) || !bindSampler(slot, sampler))
             return false;
         source.bindColor(slot);
         return true;
@@ -176,8 +178,7 @@ private:
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
             || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
             return false;
-        vertices.draw();
-        return true;
+        return vertices.draw();
     }
 
     bool end() override

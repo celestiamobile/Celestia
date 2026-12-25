@@ -3,28 +3,24 @@
 
 #pragma once
 
-#include <vector>
-
 #include <celengine/glsupport.h>
 #include <celrender/vertexobject.h>
 
-namespace celestia::gpu
+namespace celestia::gl
 {
 
-struct VertexObject::Impl
+class VertexArray final : public gpu::VertexObject::Bindings
 {
-    Impl();
-    ~Impl();
+public:
+    VertexArray();
+    ~VertexArray() override;
+    bool draw(const gpu::VertexObject::Draw&) override;
 
+private:
     void bind(std::size_t firstInstance);
 
     GLuint id{ 0 };
-    std::vector<Attribute> attributes;
-    Buffer::SharedPtr indices;
-    IndexType indexType{ IndexType::UnsignedShort };
-    std::size_t indexOffset{ 0 };
     std::size_t instanceBase{ 0 };
-    bool initialized{ false };
 };
 
-} // namespace celestia::gpu
+} // namespace celestia::gl

@@ -25,7 +25,6 @@
 
 #include <boost/container_hash/hash.hpp>
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
 #include <celengine/texture.h>
 #include <celimage/image.h>
@@ -282,11 +281,11 @@ struct TextureFontPrivate
 {
     static constexpr std::size_t MaxInstances = 128;
 
-    static constexpr GLuint VertexLocation = 0;
-    static constexpr GLuint PositionLocation = 1;
-    static constexpr GLuint SizeLocation = 2;
-    static constexpr GLuint TexCoordLocation = 3;
-    static constexpr GLuint TexSizeLocation = 4;
+    static constexpr int VertexLocation = 0;
+    static constexpr int PositionLocation = 1;
+    static constexpr int SizeLocation = 2;
+    static constexpr int TexCoordLocation = 3;
+    static constexpr int TexSizeLocation = 4;
 
     struct FontInstance
     {
@@ -479,12 +478,13 @@ TextureFontPrivate::computeTextureSize()
     int w    = 0;
     int h    = 0;
 
+    const auto maxSize = m_renderer->device().maxTextureSize();
     // Find minimum size for a texture holding all visible ASCII characters
     for (const auto &c : m_glyphs)
     {
         if (c.ch == 0) continue; // skip bad glyphs
 
-        if (roww + static_cast<int>(c.bw) + 1 >= celestia::gl::maxTextureSize)
+        if (roww + static_cast<int>(c.bw) + 1 >= maxSize)
         {
             w = std::max(w, roww);
             h += rowh;
@@ -534,10 +534,10 @@ TextureFontPrivate::loadFont(const std::filesystem::path &filename, unsigned int
         m_platform = std::make_unique<PlatformFontData>(std::move(provider), std::move(session));
         m_descriptor = {size, scale, screenDpi, filename, index, bold};
         m_metrics = {static_cast<int>(std::ceil(metrics.ascent)), static_cast<int>(std::ceil(metrics.descent))};
-        m_texWidth = m_texHeight = std::min(2048, celestia::gl::maxTextureSize);
+        m_texWidth = m_texHeight = std::min(2048, m_renderer->device().maxTextureSize());
         if (m_texWidth < 4)
         {
-            GetLogger()->error("Platform font atlas requires a current GL context\n");
+            GetLogger()->error("Device texture limit is too small for the platform font atlas\n");
             return false;
         }
         resetPlatformAtlas();
@@ -838,7 +838,6 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                 return {x, y};
             }
         }
-        m_tex->bind(0);
     }
 
     for (std::size_t i = 0; i < layout->glyphs.size(); ++i)
@@ -860,10 +859,7 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                     platform.atlasRowHeight = 0;
                 }
                 if (platform.atlasY + bitmap.height + 1 > m_texHeight || platform.glyphs.size() >= 16384)
-                {
                     resetPlatformAtlas();
-                    m_tex->bind(0);
-                }
 
                 Glyph glyph{};
                 glyph.bw = bitmap.width;
@@ -874,12 +870,7 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
                 glyph.ty = static_cast<float>(platform.atlasY) / m_texHeight;
                 if (bitmap.width != 0 && bitmap.height != 0)
                 {
-                    GLint alignment;
-                    glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
-                    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, platform.atlasX, platform.atlasY, bitmap.width, bitmap.height,
-                                    GL_RED, GL_UNSIGNED_BYTE, bitmap.alpha.data());
-                    glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+                    m_tex->updateR8(platform.atlasX, platform.atlasY, bitmap.width, bitmap.height, bitmap.alpha);
                     platform.atlasX += bitmap.width + 2;
                     platform.atlasRowHeight = std::max(platform.atlasRowHeight, bitmap.height + 2);
                 }
@@ -1056,7 +1047,7 @@ TextureFont::unbind()
     if (m_impl->m_useInstanceColor)
     {
         const auto& c = m_impl->m_color;
-        gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c.x(), c.y(), c.z(), c.w());
+        m_impl->m_renderer->device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, c.x(), c.y(), c.z(), c.w());
         m_impl->m_useInstanceColor = false;
     }
     m_impl->m_shaderInUse = false;

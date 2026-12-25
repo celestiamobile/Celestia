@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <celrender/capabilities.h>
-#include <celrender/rendertarget.h>
+#include <celrender/gl/rendertarget.h>
 
 namespace celestia::gpu
 {
@@ -40,7 +40,7 @@ void logDepthState()
     glGetFloatv(GL_POLYGON_OFFSET_UNITS, &bias);
     glGetFloatv(GL_POLYGON_OFFSET_FACTOR, &scale);
     fmt::print("Depth offset: {} bits: {} clear: {} range: {} - {} slope: {}\n",
-               bias, TargetBinding::current().depthBitsWhileBound(), clear, range[0], range[1], scale);
+               bias, gl::targetOperations().current().depthBitsWhileBound(), clear, range[0], range[1], scale);
 }
 #endif
 

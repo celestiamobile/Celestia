@@ -4,18 +4,19 @@
 #include "vertexobject.h"
 #include "device.h"
 
-#include <utility>
-
 #include "binder.h"
 
-celestia::gpu::VertexObject
-celestia::gl::Device::createVertexObject(gpu::VertexObject::Primitive primitive)
+namespace celestia::gl
 {
-    return gpu::VertexObject(primitive);
+
+using gpu::VertexObject;
+
+VertexObject
+Device::createVertexObject(VertexObject::Primitive primitive)
+{
+    return VertexObject(primitive, std::make_unique<VertexArray>());
 }
 
-namespace celestia::gpu
-{
 namespace
 {
 GLenum primitiveMode(VertexObject::Primitive primitive)
@@ -58,67 +59,26 @@ Format format(VertexObject::DataType type)
 }
 }
 
-VertexObject::Impl::Impl()
+VertexArray::VertexArray()
 {
     glGenVertexArrays(1, &id);
 }
 
-VertexObject::Impl::~Impl()
+VertexArray::~VertexArray()
 {
     glDeleteVertexArrays(1, &id);
 }
 
-VertexObject::VertexObject() = default;
-VertexObject::VertexObject(Primitive primitive) :
-    m_impl(std::make_unique<Impl>()), m_primitive(primitive)
-{
-}
-VertexObject::VertexObject(VertexObject&&) noexcept = default;
-VertexObject& VertexObject::operator=(VertexObject&&) noexcept = default;
-VertexObject::~VertexObject() = default;
-
-VertexObject::Layout
-VertexObject::layout() const
-{
-    if (!m_impl)
-        return { {}, m_primitive, std::nullopt };
-    return { m_impl->attributes, m_primitive, m_impl->indices ? std::optional{ m_impl->indexType } : std::nullopt };
-}
-
-VertexObject&
-VertexObject::addAttribute(Attribute attribute)
-{
-    if (attribute.buffer->type() == Buffer::Type::Vertex)
-    {
-        m_impl->attributes.push_back(std::move(attribute));
-        m_impl->initialized = false;
-    }
-    return *this;
-}
-
-VertexObject&
-VertexObject::setIndexBuffer(const Buffer::SharedPtr& buffer, std::size_t byteOffset, IndexType type)
-{
-    if (buffer->type() == Buffer::Type::Index)
-    {
-        m_impl->indices = buffer;
-        m_impl->indexType = type;
-        m_impl->indexOffset = byteOffset;
-        m_impl->initialized = false;
-    }
-    return *this;
-}
-
 void
-VertexObject::Impl::bind(std::size_t firstInstance)
+VertexArray::bind(std::size_t firstInstance)
 {
-    auto& binder = gl::Binder::get().bindVAO(id);
-    if (initialized && instanceBase == firstInstance)
+    auto& binder = Binder::get().bindVAO(id);
+    if (!dirty && instanceBase == firstInstance)
         return;
 
     for (const auto& attr : attributes)
     {
-        if (initialized && !attr.perInstance)
+        if (!dirty && !attr.perInstance)
             continue;
         binder.bind(*attr.buffer);
         auto [type, bytes] = format(attr.type);
@@ -128,31 +88,28 @@ VertexObject::Impl::bind(std::size_t firstInstance)
             offset += firstInstance * (attr.stride == 0 ? bytes * attr.components : attr.stride);
         glVertexAttribPointer(attr.location, attr.components, type, attr.normalized, attr.stride,
                               reinterpret_cast<const void*>(offset));
-        if (!initialized)
+        if (dirty)
         {
             glEnableVertexAttribArray(attr.location);
             glVertexAttribDivisor(attr.location, attr.perInstance ? 1 : 0);
         }
     }
-    if (!initialized && indices)
+    if (dirty && indices)
         binder.bind(*indices);
     instanceBase = firstInstance;
-    initialized = true;
+    dirty = false;
 }
 
-void
-VertexObject::draw(const Draw& args)
+bool
+VertexArray::draw(const VertexObject::Draw& args)
 {
-    if (args.count == 0 || args.instances == 0)
-        return;
-
-    m_impl->bind(args.firstInstance);
+    bind(args.firstInstance);
     auto mode = primitiveMode(args.primitive);
-    if (m_impl->indices)
+    if (indices)
     {
-        bool narrow = m_impl->indexType == IndexType::UnsignedShort;
+        bool narrow = indexType == VertexObject::IndexType::UnsignedShort;
         GLenum type = narrow ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
-        auto offset = m_impl->indexOffset + args.first * (narrow ? sizeof(GLushort) : sizeof(GLuint));
+        auto offset = indexOffset + args.first * (narrow ? sizeof(GLushort) : sizeof(GLuint));
         auto ptr = reinterpret_cast<const void*>(offset);
         if (args.instances == 1)
             glDrawElements(mode, args.count, type, ptr);
@@ -168,7 +125,8 @@ VertexObject::draw(const Draw& args)
         glDrawArraysInstanced(mode, args.first, args.count, args.instances);
     }
 
-    gl::Binder::get().bindVAO(0);
+    Binder::get().bindVAO(0);
+    return true;
 }
 
-} // namespace celestia::gpu
+} // namespace celestia::gl

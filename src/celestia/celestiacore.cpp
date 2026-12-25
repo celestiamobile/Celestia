@@ -2499,7 +2499,11 @@ void CelestiaCore::tick(double dt)
 void CelestiaCore::draw()
 {
     if (viewUpdateRequired())
-        drawFrame(currentFrameTarget());
+    {
+        auto output = currentFrameTarget();
+        if (output.binding.belongsTo(renderer->device().targets()))
+            drawFrame(output);
+    }
 }
 
 void CelestiaCore::draw(const gpu::FrameTarget& output)
@@ -2601,18 +2605,20 @@ void CelestiaCore::resize(int w, int h)
 
 gpu::FrameTarget CelestiaCore::currentFrameTarget()
 {
-    auto framebuffer = gpu::TargetBinding::current();
+    auto& targets = renderer->device().targets();
+    auto framebuffer = targets.current();
     if (annotationDepthFramebuffer != framebuffer)
     {
         annotationDepthFramebuffer = framebuffer;
         annotationDepthBits = framebuffer.depthBitsWhileBound();
     }
-    return { framebuffer, metrics.width, metrics.height, annotationDepthBits, gpu::TargetBinding::currentSamples() };
+    return { framebuffer, metrics.width, metrics.height, annotationDepthBits, targets.currentSamples() };
 }
 
 bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View* view)
 {
-    if (output.width <= 0 || output.height <= 0 || output.samples < 1 || !output.binding.bind())
+    if (output.width <= 0 || output.height <= 0 || output.samples < 1 ||
+        !output.binding.belongsTo(renderer->device().targets()) || !output.binding.bind())
         return false;
     annotationDepthFramebuffer = {};
     if (output.width != metrics.width || output.height != metrics.height)
@@ -2630,7 +2636,11 @@ bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View
 void CelestiaCore::draw(View* view)
 {
     if (view->type == View::ViewWindow)
-        drawView(view, currentFrameTarget());
+    {
+        auto output = currentFrameTarget();
+        if (output.binding.belongsTo(renderer->device().targets()))
+            drawView(view, output);
+    }
 }
 
 void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
@@ -2707,7 +2717,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         return;
     }
     // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
-    gpu::TargetBinding::setMetering(meterScene);
+    renderer->device().targets().setMetering(meterScene);
     sceneDisplayEffect->setMetering(meterScene);
     renderer->getShaderManager().setPhysicalLightScale(
         meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f);

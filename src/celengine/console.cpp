@@ -190,7 +190,7 @@ void Console::setColor(float r, float g, float b, float a) const
 {
     if (font != nullptr)
         font->flush();
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 
@@ -198,7 +198,7 @@ void Console::setColor(const Color& c) const
 {
     if (font != nullptr)
         font->flush();
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, c);
 
 }
 

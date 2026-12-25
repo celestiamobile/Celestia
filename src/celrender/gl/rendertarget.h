@@ -11,6 +11,8 @@
 namespace celestia::gl
 {
 
+gpu::TargetOperations& targetOperations();
+
 class RenderTarget final : public gpu::RenderTarget
 {
 public:
@@ -18,14 +20,16 @@ public:
     ~RenderTarget() override;
 
     // Zero names the default framebuffer, not an empty binding.
-    static gpu::TargetBinding framebuffer(GLuint id) { return makeBinding(id); }
+    static gpu::TargetBinding framebuffer(GLuint id);
+    bool beginPass(const gpu::PassLoad&) const override;
+    bool endPass(const gpu::PassStore&) override;
 
     Layout layout() const override;
     bool isValid() const override { return m_status == GL_FRAMEBUFFER_COMPLETE; }
     bool isMultisample() const override { return m_msaaFboId != 0; }
     gpu::TargetBinding binding() const override
     {
-        return isValid() ? makeBinding(isMultisample() ? m_msaaFboId : m_fboId) : gpu::TargetBinding{};
+        return isValid() ? framebuffer(isMultisample() ? m_msaaFboId : m_fboId) : gpu::TargetBinding{};
     }
 
     bool hasMeter() const override { return m_meterTexId != 0; }

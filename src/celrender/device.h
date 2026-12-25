@@ -11,6 +11,7 @@
 #include "shaderprogram.h"
 #include "vertexobject.h"
 
+class Color;
 class ShaderSourceProvider;
 
 namespace celestia::gpu
@@ -21,6 +22,11 @@ class Device : private util::NoMove
 public:
     virtual ~Device() = default;
 
+    virtual void initializeRasterState() {}
+    virtual TargetOperations& targets() = 0;
+    virtual bool enableInvertedReadback() { return false; }
+    virtual int maxTextureSize() const noexcept = 0;
+    virtual bool needsRGBAExpansion(engine::PixelFormat, bool /*generateMipmaps*/) const { return false; }
     virtual unsigned int maxSamples() const noexcept = 0;
     virtual bool colorBufferHalfFloat() const noexcept = 0;
     // Fixed for the device lifetime so cached shaders and their bindings agree.
@@ -42,7 +48,9 @@ public:
         return buffer;
     }
 
-    virtual VertexObject createVertexObject(VertexObject::Primitive) = 0;
+    virtual VertexObject createVertexObject(VertexObject::Primitive primitive) { return VertexObject(primitive); }
+    virtual void setVertexConstant(unsigned int location, float x, float y = 0, float z = 0, float w = 1) = 0;
+    virtual void setVertexConstant(unsigned int location, const Color&) = 0;
     virtual std::unique_ptr<RenderPipeline> createRenderPipeline(const PipelineDescriptor&) = 0;
     virtual std::unique_ptr<SamplerState> createSampler(const Sampler&) = 0;
     virtual std::unique_ptr<SampledTexture> createSampledTexture(SampledTexture::Type, const Sampler&) = 0;

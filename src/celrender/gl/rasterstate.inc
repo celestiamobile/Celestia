@@ -1,5 +1,19 @@
 #include <celrender/rasterstate.h>
 #include <celrender/rendertarget.h>
+#include "device.h"
+
+namespace celestia::gl
+{
+
+void Device::initializeRasterState()
+{
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
+    // Multipass rendering needs equal-depth fragments to pass.
+    glDepthFunc(GL_LEQUAL);
+}
+
+} // namespace celestia::gl
 
 namespace celestia::gpu
 {
@@ -24,14 +38,6 @@ bool supportsLegacyRaster()
 #endif
 
 } // namespace
-
-void initializeRasterState()
-{
-    glEnable(GL_CULL_FACE);
-    glCullFace(GL_BACK);
-    // Multipass rendering needs equal-depth fragments to pass.
-    glDepthFunc(GL_LEQUAL);
-}
 
 void setCulling(bool enabled)
 {

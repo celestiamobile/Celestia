@@ -94,8 +94,8 @@ ArrowReferenceMark::render(render::ReferenceMarkRenderer* refMarkRenderer,
     prog->use();
     prog->setMVPMatrices(*m.projection, mv);
 
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex,
-                                            color.red(), color.green(), color.blue(), 1.0f);
+    refMarkRenderer->renderer().device().setVertexConstant(
+        CelestiaGLProgram::ColorAttributeIndex, color.red(), color.green(), color.blue(), 1.0f);
 
     arrowRenderer.vertexObject().draw();
 }
@@ -158,21 +158,23 @@ AxesReferenceMark::render(render::ReferenceMarkRenderer* refMarkRenderer,
     Eigen::Affine3f labelTransform = Eigen::Translation3f(Eigen::Vector3f(0.1f, 0.0f, 0.75f)) * Eigen::Scaling(labelScale);
     Eigen::Matrix4f labelTransformMatrix = labelTransform.matrix();
 
+    auto& device = refMarkRenderer->renderer().device();
+
     // x-axis
     Eigen::Matrix4f xModelView = modelView * math::YRot90Matrix<float>;
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, 1.0f, 0.0f, 0.0f, opacity);
+    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 1.0f, 0.0f, 0.0f, opacity);
     prog->setMVPMatrices(projection, xModelView);
     arrowRenderer.vertexObject().draw();
 
     // y-axis
     Eigen::Matrix4f yModelView = modelView * math::YRot180Matrix<float>;
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 1.0f, 0.0f, opacity);
+    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 1.0f, 0.0f, opacity);
     prog->setMVPMatrices(projection, yModelView);
     arrowRenderer.vertexObject().draw();
 
     // z-axis
     Eigen::Matrix4f zModelView = modelView * math::XRot270Matrix<float>;
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 0.0f, 1.0f, opacity);
+    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 0.0f, 1.0f, opacity);
     prog->setMVPMatrices(projection, zModelView);
     arrowRenderer.vertexObject().draw();
 

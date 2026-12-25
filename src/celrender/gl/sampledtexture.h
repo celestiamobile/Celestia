@@ -85,6 +85,19 @@ public:
         glGenerateMipmap(target);
     }
 
+    void updateR8(int x, int y, int width, int height, std::span<const std::uint8_t> pixels) override
+    {
+        if (target != GL_TEXTURE_2D || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            pixels.size() / height < static_cast<std::size_t>(width))
+            return;
+        bind(0);
+        GLint alignment;
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexSubImage2D(target, 0, x, y, width, height, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    }
+
     void uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels) override
     {
         if (width <= 0 || height <= 0 || pixels.size() != static_cast<std::size_t>(width) * height * 4)

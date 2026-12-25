@@ -528,7 +528,7 @@ LineRenderer::render(const Matrices &mvp, int count, int offset)
 void
 LineRenderer::render(const Matrices &mvp, const Color &color, int count, int offset)
 {
-    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, color);
+    m_renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);
     render(mvp, count, offset);
 }
 

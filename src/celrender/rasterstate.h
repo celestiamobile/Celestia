@@ -11,7 +11,6 @@ enum class PolygonMode { Fill, Line, Point };
 using ColorMask = std::array<bool, 4>;
 
 // Pass and geometry overrides are independent of the per-draw blend/depth cache.
-void initializeRasterState();
 void setCulling(bool enabled);
 bool cullingEnabled();
 void setCullFace(CullFace);

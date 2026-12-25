@@ -496,9 +496,9 @@ bool Renderer::init(int winWidth, int winHeight,
     m_legacyLargeStarRenderer->setTexture(m_gaussianDiscTex.get());
     m_legacyLargeGlareRenderer->setTexture(m_gaussianGlareTex.get());
 
-    gpu::initializeRasterState();
+    device().initializeRasterState();
 
-    m_invertedReadback = detailOptions.useMesaPackInvert && gpu::enableInvertedReadback();
+    m_invertedReadback = detailOptions.useMesaPackInvert && device().enableInvertedReadback();
 
     resize(winWidth, winHeight);
 
@@ -1728,7 +1728,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     // Background annotations belong behind all scene geometry, not at the
     // midpoint of the depth buffer used by their orthographic projection.
     // This preserves opaque occlusion, but not attenuation by transparent objects.
-    gpu::TargetBinding::setDepthRange(1.0f, 1.0f);
+    device().targets().setDepthRange(1.0f, 1.0f);
     for (const auto& batch : backgroundAnnotationBatches)
         renderAnnotations(std::span(backgroundAnnotations.cbegin() + batch.start,
                                     backgroundAnnotations.cbegin() + batch.end),
@@ -1739,7 +1739,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     float intervalSize = 1.0f / static_cast<float>(std::max(1, nIntervals));
     for (int interval = 0; interval < nIntervals; ++interval)
     {
-        gpu::TargetBinding::setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
+        device().targets().setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
                                           1.0f - static_cast<float>(interval) * intervalSize);
         const auto& partition = depthPartitions[interval];
         annotations = renderSortedAnnotations(annotations,
@@ -1761,7 +1761,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
         gpu::TextureSlot(1).clearMultisample();
         gpu::TextureSlot::restoreDefault();
     }
-    gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
+    device().targets().setDepthRange(0.0f, 1.0f);
     renderForegroundAnnotations(FontStyle::Normal);
     if (selectionPointerPosition)
         renderSelectionPointer(*selectionPointerPosition);
@@ -5133,7 +5133,7 @@ void Renderer::clearSceneIfNeeded()
     auto clear = gpu::Attachment::Color | gpu::Attachment::Depth | gpu::Attachment::Stencil;
     if (m_meteringScene)
         clear |= gpu::Attachment::Meter;
-    gpu::TargetBinding::clearAttachments(clear, { 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f });
+    device().targets().clearAttachments(clear, { 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f });
     m_pipelineState.setDepthMask(depthMask);
     m_sceneClearPending = false;
 }
@@ -5359,7 +5359,7 @@ Renderer::renderAnnotationMarker(const Annotation &a,
     const celestia::engine::MarkerRepresentation& markerRep = *a.markerRep;
     float size = a.size > 0.0f ? a.size : markerRep.size();
 
-    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
 
     Matrix4f mv = math::translate(*m.modelview, (float)(int)a.position.x(), (float)(int)a.position.y(), depth);
     Matrices mm = { m.projection, &mv };
@@ -5392,7 +5392,7 @@ Renderer::renderAnnotationLabel(const Annotation &a,
                                 float depth,
                                 const Matrices &m)
 {
-    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
 
     Matrix4f mv = math::translate(*m.modelview,
                                      std::trunc(a.position.x()) + hOffset + PixelOffset,
@@ -6072,7 +6072,7 @@ void Renderer::getViewport(std::span<int, 4> viewport) const
 void Renderer::setViewport(int x, int y, int w, int h)
 {
     m_viewport = {x, y, w, h};
-    gpu::TargetBinding::setViewport(x, y, w, h);
+    device().targets().setViewport(x, y, w, h);
 }
 
 void Renderer::setViewport(std::span<const int, 4> viewport)
@@ -6745,7 +6745,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 
         // Set the depth range for this interval--each interval is allocated an
         // equal section of the depth buffer.
-        gpu::TargetBinding::setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
+        device().targets().setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
                                           1.0f - static_cast<float>(interval) * intervalSize);
 
         // Set up a perspective projection using the current interval's near and
@@ -6857,7 +6857,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
     m_legacyLargeGlareRenderer->finish();
 
     // reset the depth range
-    gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
+    device().targets().setDepthRange(0.0f, 1.0f);
     setDefaultProjectionMatrix();
 }
 
@@ -7364,12 +7364,12 @@ Renderer::renderDynamicModel(DynamicModelId id,
     // Keep the existing meter samples behind an excluded model, even for blended meshes.
     const bool skipMeter = m_meteringScene && !model->exposureMetering;
     if (skipMeter)
-        celestia::gpu::TargetBinding::setMetering(false);
+        device().targets().setMetering(false);
 
     renderObject(pos, distance, observer,
                  nearPlaneDistance, farPlaneDistance,
                  rp, lights, m);
 
     if (skipMeter)
-        celestia::gpu::TargetBinding::setMetering(true);
+        device().targets().setMetering(true);
 }

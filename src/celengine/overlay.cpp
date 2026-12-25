@@ -90,20 +90,19 @@ void Overlay::drawRectangle(const celestia::Rect& r) const
 void Overlay::setColor(float r, float g, float b, float a)
 {
     layout->flush();
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 void Overlay::setColor(const Color& c)
 {
     layout->flush();
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, c);
 }
 
 void Overlay::setColor(const Color& c, float a)
 {
     layout->flush();
-    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex,
-                     c.red(), c.green(), c.blue(), a);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, c.red(), c.green(), c.blue(), a);
 }
 
 void Overlay::moveBy(float dx, float dy)

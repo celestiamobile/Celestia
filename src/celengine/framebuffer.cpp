@@ -80,23 +80,44 @@ Device::createRenderTarget(unsigned int width, unsigned int height, gpu::Attachm
     return std::make_unique<gl::RenderTarget>(width, height, attachments, samples, useFloatColor);
 }
 
-} // namespace celestia::gl
-
-namespace celestia::gpu
+namespace
 {
 
+using gpu::Attachment;
+using gpu::PassLoad;
+using gpu::TargetBinding;
+
+class Framebuffers final : public gpu::TargetOperations
+{
+public:
+    using TargetOperations::makeBinding;
+    TargetBinding current() override;
+    int depthBits(std::uintptr_t) const override;
+    int currentSamples() const override;
+    bool supportsDirectReadback(std::uintptr_t) const override;
+    bool bind(std::uintptr_t, bool drawOnly) override;
+    bool beginPass(std::uintptr_t, const PassLoad&) override;
+    void setMetering(bool) override;
+    void setViewport(int, int, int, int) override;
+    std::array<float, 2> depthRange() const override;
+    void setDepthRange(float, float) override;
+    void clearAttachments(Attachment, const std::array<float, 4>&) override;
+};
+
+Framebuffers framebuffers;
+
 TargetBinding
-TargetBinding::current()
+Framebuffers::current()
 {
     GLint id;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &id);
-    return TargetBinding(static_cast<GLuint>(id));
+    return makeBinding(static_cast<GLuint>(id));
 }
 
 int
-TargetBinding::depthBitsWhileBound() const
+Framebuffers::depthBits(std::uintptr_t id) const
 {
-    const GLenum attachment = m_value == 0 ? GL_DEPTH : GL_DEPTH_ATTACHMENT;
+    const GLenum attachment = id == 0 ? GL_DEPTH : GL_DEPTH_ATTACHMENT;
     GLint type = GL_NONE;
     glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
                                          GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
@@ -109,7 +130,7 @@ TargetBinding::depthBitsWhileBound() const
 }
 
 int
-TargetBinding::currentSamples()
+Framebuffers::currentSamples() const
 {
     GLint samples = 0;
     glGetIntegerv(GL_SAMPLES, &samples);
@@ -117,11 +138,9 @@ TargetBinding::currentSamples()
 }
 
 bool
-TargetBinding::supportsDirectReadbackWhileBound() const
+Framebuffers::supportsDirectReadback(std::uintptr_t id) const
 {
-    if (!m_value)
-        return false;
-    if (*m_value == 0)
+    if (id == 0)
         return true;
 
     // Multisample storage requires a resolve even with a single sample.
@@ -131,36 +150,27 @@ TargetBinding::supportsDirectReadbackWhileBound() const
 }
 
 bool
-TargetBinding::bind() const
+Framebuffers::bind(std::uintptr_t id, bool drawOnly)
 {
-    if (!m_value)
-        return false;
-    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(*m_value));
+    glBindFramebuffer(drawOnly ? GL_DRAW_FRAMEBUFFER : GL_FRAMEBUFFER, static_cast<GLuint>(id));
     return true;
 }
 
 void
-TargetBinding::bindForDrawing() const
-{
-    if (m_value)
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(*m_value));
-}
-
-void
-TargetBinding::setMetering(bool enabled)
+Framebuffers::setMetering(bool enabled)
 {
     constexpr std::array<GLenum, 2> buffers{ GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1 };
     glDrawBuffers(enabled ? buffers.size() : 1, buffers.data());
 }
 
 void
-TargetBinding::setViewport(int x, int y, int width, int height)
+Framebuffers::setViewport(int x, int y, int width, int height)
 {
     glViewport(x, y, width, height);
 }
 
 std::array<float, 2>
-TargetBinding::depthRange()
+Framebuffers::depthRange() const
 {
     std::array<float, 2> range;
     glGetFloatv(GL_DEPTH_RANGE, range.data());
@@ -168,25 +178,24 @@ TargetBinding::depthRange()
 }
 
 void
-TargetBinding::setDepthRange(float nearDepth, float farDepth)
+Framebuffers::setDepthRange(float nearDepth, float farDepth)
 {
     glDepthRange(nearDepth, farDepth);
 }
 
 bool
-TargetBinding::beginPass(const PassLoad& load) const
+Framebuffers::beginPass(std::uintptr_t id, const PassLoad& load)
 {
-    if (!bind())
-        return false;
+    bind(id, false);
     // Attachment tokens are invalid on the default framebuffer. Discard is a hint.
-    if (load.discard != Attachment::None && *m_value != 0)
+    if (load.discard != Attachment::None && id != 0)
         discardAttachments(load.discard);
     clearAttachments(load.clear, load.color);
     return true;
 }
 
 void
-TargetBinding::clearAttachments(Attachment clear, const std::array<float, 4>& color)
+Framebuffers::clearAttachments(Attachment clear, const std::array<float, 4>& color)
 {
     if (util::is_set(clear, Attachment::Color))
         glClearBufferfv(GL_COLOR, 0, color.data());
@@ -201,28 +210,29 @@ TargetBinding::clearAttachments(Attachment clear, const std::array<float, 4>& co
         glClear(mask);
 }
 
+} // namespace
+
+gpu::TargetOperations& targetOperations() { return framebuffers; }
+gpu::TargetOperations& Device::targets() { return framebuffers; }
+gpu::TargetBinding RenderTarget::framebuffer(GLuint id) { return framebuffers.makeBinding(id); }
+
 bool
-RenderTarget::beginPass(const PassLoad& load) const
+RenderTarget::beginPass(const gpu::PassLoad& load) const
 {
     if (!binding().beginPass(load))
         return false;
-    TargetBinding::setViewport(0, 0, m_width, m_height);
+    framebuffers.setViewport(0, 0, m_width, m_height);
     return true;
 }
 
 bool
-RenderTarget::endPass(const PassStore& store)
+RenderTarget::endPass(const gpu::PassStore& store)
 {
     // Tile GPUs can skip storing unused depth/stencil only before the first blit.
     if (store.discard != Attachment::None)
         discardAttachments(store.discard);
     return store.resolve == Attachment::None || resolve(store.resolve);
 }
-
-} // namespace celestia::gpu
-
-namespace celestia::gl
-{
 
 RenderTarget::RenderTarget(GLuint width, GLuint height, Attachment attachments, int samples, bool useFloatColor) :
     gpu::RenderTarget(width, height, samples, useFloatColor)
@@ -462,7 +472,7 @@ RenderTarget::generateMSAAFbo(Attachment attachments)
     m_status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     // Drivers may round up to the next supported sample count.
     if (m_status == GL_FRAMEBUFFER_COMPLETE)
-        m_samples = gpu::TargetBinding::currentSamples();
+        m_samples = framebuffers.currentSamples();
     glBindFramebuffer(GL_FRAMEBUFFER, m_fboId);
 
     if (m_status != GL_FRAMEBUFFER_COMPLETE)

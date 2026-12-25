@@ -6,7 +6,6 @@
 #include <array>
 #include <cstdint>
 #include <memory>
-#include <optional>
 
 #include <celrender/texturebinding.h>
 #include <celutil/classops.h>
@@ -40,35 +39,72 @@ struct PassStore
     Attachment discard{ Attachment::None };
 };
 
-// A borrowed destination, including the output supplied by the frontend.
+class TargetOperations;
+
+// The backend and the destination it identifies must outlive the binding.
 class TargetBinding
 {
 public:
     TargetBinding() = default;
-    static TargetBinding current();
-    int depthBitsWhileBound() const;
-    bool supportsDirectReadbackWhileBound() const;
-    static int currentSamples();
-    static void setMetering(bool);
-
-    // These operations affect the current draw target, including frontend output.
-    static void setViewport(int x, int y, int width, int height);
-    static std::array<float, 2> depthRange();
-    static void setDepthRange(float nearDepth, float farDepth);
-    static void clearAttachments(Attachment, const std::array<float, 4>& color = {});
-
-    // Borrowed destinations keep the caller's viewport and scissor.
-    bool beginPass(const PassLoad&) const;
-
+    bool belongsTo(const TargetOperations& ops) const { return m_ops == &ops; }
     bool bind() const;
     void bindForDrawing() const;
+    bool beginPass(const PassLoad&) const;
+    int depthBitsWhileBound() const;
+    bool supportsDirectReadbackWhileBound() const;
     bool operator==(const TargetBinding&) const = default;
 
 private:
-    friend class RenderTarget;
-    explicit TargetBinding(std::uintptr_t value) : m_value(value) {}
-    std::optional<std::uintptr_t> m_value;
+    friend class TargetOperations;
+    TargetBinding(TargetOperations& ops, std::uintptr_t value) : m_ops(&ops), m_value(value) {}
+    TargetOperations* m_ops{};
+    std::uintptr_t m_value{};
 };
+
+// Backends with implicit draw state can supply a current destination. Others
+// receive a borrowed frame target explicitly from the frontend.
+class TargetOperations : private util::NoMove
+{
+public:
+    virtual ~TargetOperations() = default;
+    virtual TargetBinding current() { return {}; }
+    virtual int currentSamples() const { return 1; }
+    virtual void setMetering(bool) = 0;
+    virtual void setViewport(int x, int y, int width, int height) = 0;
+    virtual std::array<float, 2> depthRange() const = 0;
+    virtual void setDepthRange(float nearDepth, float farDepth) = 0;
+    virtual void clearAttachments(Attachment, const std::array<float, 4>& color = {}) = 0;
+
+protected:
+    TargetBinding makeBinding(std::uintptr_t value) { return TargetBinding(*this, value); }
+
+private:
+    friend class TargetBinding;
+    virtual bool bind(std::uintptr_t, bool drawOnly) = 0;
+    // Borrowed destinations keep the caller's viewport and scissor.
+    virtual bool beginPass(std::uintptr_t, const PassLoad&) = 0;
+    virtual int depthBits(std::uintptr_t) const { return 0; }
+    virtual bool supportsDirectReadback(std::uintptr_t) const { return false; }
+};
+
+inline bool TargetBinding::bind() const { return m_ops && m_ops->bind(m_value, false); }
+inline void TargetBinding::bindForDrawing() const
+{
+    if (m_ops)
+        m_ops->bind(m_value, true);
+}
+inline bool TargetBinding::beginPass(const PassLoad& load) const
+{
+    return m_ops && m_ops->beginPass(m_value, load);
+}
+inline int TargetBinding::depthBitsWhileBound() const
+{
+    return m_ops ? m_ops->depthBits(m_value) : 0;
+}
+inline bool TargetBinding::supportsDirectReadbackWhileBound() const
+{
+    return m_ops && m_ops->supportsDirectReadback(m_value);
+}
 
 // Borrowed for one draw. The frontend owns the attachments, synchronization
 // and presentation. Output samples are independent of scene MSAA.
@@ -111,8 +147,8 @@ public:
     bool bind() const { return binding().bind(); }
     // Owned passes use the full viewport. Switching targets stores by default;
     // request resolves or discards before switching away from the draw target.
-    bool beginPass(const PassLoad&) const;
-    bool endPass(const PassStore&);
+    virtual bool beginPass(const PassLoad&) const = 0;
+    virtual bool endPass(const PassStore&) = 0;
 
     virtual bool hasMeter() const = 0;
     virtual bool hasMultisampleDepth() const = 0;
@@ -129,7 +165,6 @@ protected:
         m_width(width), m_height(height), m_samples(samples > 1 ? samples : 1),
         m_requestedSamples(m_samples), m_useFloatColor(useFloatColor) {}
 
-    static TargetBinding makeBinding(std::uintptr_t value) { return TargetBinding(value); }
     unsigned int m_width;
     unsigned int m_height;
     int m_samples;

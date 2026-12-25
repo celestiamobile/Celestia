@@ -14,7 +14,6 @@
 #include <cassert>
 #include <limits>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -301,6 +300,32 @@ private:
                 return -1;
         return location;
     }
+    void setParameter(int slot, float value) const override { glUniform1f(slot, value); }
+    void setParameter(int slot, int value) const override { glUniform1i(slot, value); }
+    void setParameter(int slot, const Eigen::Vector2f& value) const override { glUniform2fv(slot, 1, value.data()); }
+    void setParameter(int slot, const Eigen::Vector3f& value) const override { glUniform3fv(slot, 1, value.data()); }
+    void setParameter(int slot, const Eigen::Vector4f& value) const override { glUniform4fv(slot, 1, value.data()); }
+    void setParameter(int slot, const Eigen::Matrix3f& value) const override
+    {
+        glUniformMatrix3fv(slot, 1, GL_FALSE, value.data());
+    }
+    void setParameter(int slot, const Eigen::Matrix4f& value) const override
+    {
+        glUniformMatrix4fv(slot, 1, GL_FALSE, value.data());
+    }
+    void setParameter(int slot, std::span<const int> values) const override
+    {
+        glUniform1iv(slot, static_cast<GLsizei>(values.size()), values.data());
+    }
+    void setParameter(int slot, std::span<const Eigen::Vector3f> values) const override
+    {
+        glUniform3fv(slot, static_cast<GLsizei>(values.size()), values.front().data());
+    }
+    void setParameter(int slot, std::span<const Eigen::Matrix4f> values) const override
+    {
+        glUniformMatrix4fv(slot, static_cast<GLsizei>(values.size()), GL_FALSE, values.front().data());
+    }
+
     GLuint m_id;
 };
 
@@ -421,50 +446,5 @@ void ShaderProgram::unbind()
 {
     glUseProgram(0);
 }
-
-template<ShaderValue T>
-void ShaderParameter<T>::set(const T& value) const
-{
-    if (!isValid())
-        return;
-
-    if constexpr (requires { value.empty(); })
-    {
-        if (value.empty())
-            return;
-    }
-
-    if constexpr (std::is_same_v<T, float>)
-        glUniform1f(m_slot, value);
-    else if constexpr (std::is_same_v<T, int>)
-        glUniform1i(m_slot, value);
-    else if constexpr (std::is_same_v<T, Eigen::Vector2f>)
-        glUniform2fv(m_slot, 1, value.data());
-    else if constexpr (std::is_same_v<T, Eigen::Vector3f>)
-        glUniform3fv(m_slot, 1, value.data());
-    else if constexpr (std::is_same_v<T, Eigen::Vector4f>)
-        glUniform4fv(m_slot, 1, value.data());
-    else if constexpr (std::is_same_v<T, Eigen::Matrix3f>)
-        glUniformMatrix3fv(m_slot, 1, GL_FALSE, value.data());
-    else if constexpr (std::is_same_v<T, Eigen::Matrix4f>)
-        glUniformMatrix4fv(m_slot, 1, GL_FALSE, value.data());
-    else if constexpr (std::is_same_v<T, std::span<const int>>)
-        glUniform1iv(m_slot, static_cast<GLsizei>(value.size()), value.data());
-    else if constexpr (std::is_same_v<T, std::span<const Eigen::Vector3f>>)
-        glUniform3fv(m_slot, static_cast<GLsizei>(value.size()), value.front().data());
-    else if constexpr (std::is_same_v<T, std::span<const Eigen::Matrix4f>>)
-        glUniformMatrix4fv(m_slot, static_cast<GLsizei>(value.size()), GL_FALSE, value.front().data());
-}
-
-template class ShaderParameter<float>;
-template class ShaderParameter<int>;
-template class ShaderParameter<Eigen::Vector2f>;
-template class ShaderParameter<Eigen::Vector3f>;
-template class ShaderParameter<Eigen::Vector4f>;
-template class ShaderParameter<Eigen::Matrix3f>;
-template class ShaderParameter<Eigen::Matrix4f>;
-template class ShaderParameter<std::span<const int>>;
-template class ShaderParameter<std::span<const Eigen::Vector3f>>;
-template class ShaderParameter<std::span<const Eigen::Matrix4f>>;
 
 } // namespace celestia::gpu

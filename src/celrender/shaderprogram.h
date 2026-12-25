@@ -25,7 +25,9 @@ concept ShaderValue = std::same_as<T, float> || std::same_as<T, int> ||
                       std::same_as<T, std::span<const Eigen::Vector3f>> ||
                       std::same_as<T, std::span<const Eigen::Matrix4f>>;
 
-// Slots are relative to the bound program. Bind the supplying program before writing.
+class ShaderProgram;
+
+// Parameters borrow their program. Bind it before writing on immediate backends.
 template<ShaderValue T>
 class ShaderParameter
 {
@@ -41,7 +43,8 @@ public:
 
 private:
     friend class ShaderProgram;
-    explicit ShaderParameter(int slot) : m_slot(slot) {}
+    ShaderParameter(const ShaderProgram& program, int slot) : m_program(&program), m_slot(slot) {}
+    const ShaderProgram* m_program{};
     int m_slot{ -1 };
 };
 
@@ -102,11 +105,35 @@ public:
     template<ShaderValue T>
     ShaderParameter<T> parameter(const char* name) const
     {
-        return ShaderParameter<T>(parameterSlot(name));
+        return ShaderParameter<T>(*this, parameterSlot(name));
     }
 
 private:
+    template<ShaderValue T> friend class ShaderParameter;
     virtual int parameterSlot(const char* name) const = 0;
+    virtual void setParameter(int slot, float) const = 0;
+    virtual void setParameter(int slot, int) const = 0;
+    virtual void setParameter(int slot, const Eigen::Vector2f&) const = 0;
+    virtual void setParameter(int slot, const Eigen::Vector3f&) const = 0;
+    virtual void setParameter(int slot, const Eigen::Vector4f&) const = 0;
+    virtual void setParameter(int slot, const Eigen::Matrix3f&) const = 0;
+    virtual void setParameter(int slot, const Eigen::Matrix4f&) const = 0;
+    virtual void setParameter(int slot, std::span<const int>) const = 0;
+    virtual void setParameter(int slot, std::span<const Eigen::Vector3f>) const = 0;
+    virtual void setParameter(int slot, std::span<const Eigen::Matrix4f>) const = 0;
 };
+
+template<ShaderValue T>
+void ShaderParameter<T>::set(const T& value) const
+{
+    if (!isValid())
+        return;
+    if constexpr (requires { value.empty(); })
+    {
+        if (value.empty())
+            return;
+    }
+    m_program->setParameter(m_slot, value);
+}
 
 } // namespace celestia::gpu

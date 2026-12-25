@@ -229,7 +229,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     if (drawPoints)
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
-            gpu::VertexObject::setConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
+            renderer->device().setVertexConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
         gpu::setProgramPointSize(true);
         gpu::TextureSlot::restoreDefault();
     }
