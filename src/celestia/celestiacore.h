@@ -277,7 +277,8 @@ public:
     void resize(int w, int h);
     void draw();
     void draw(celestia::View*);
-    // Resize to the target's pixel extent if needed and leave it bound on return.
+    // Resize to the target's pixel extent. Immediate backends leave it bound;
+    // explicit backends currently submit only the per-view scene pass.
     void draw(const celestia::gpu::FrameTarget&);
     void draw(celestia::View*, const celestia::gpu::FrameTarget&);
     void tick();

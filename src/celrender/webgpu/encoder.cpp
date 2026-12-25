@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "resources.h"
+
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+#include <tuple>
+
+namespace celestia::webgpu
+{
+
+void Commands::recordRead(const Buffer& buffer, std::size_t begin, std::size_t end)
+{
+    // Each recording owns its intervals until submission or abandonment.
+    auto& ranges = reads[buffer.handle.Get()];
+    if (!ranges)
+    {
+        ranges = std::make_shared<Buffer::Ranges>();
+        if (buffer.pending.size() == buffer.pending.capacity())
+        {
+            std::erase_if(buffer.pending, [](const auto& entry) { return entry.expired(); });
+            if (buffer.pending.size() > buffer.pending.capacity() / 2)
+                buffer.pending.reserve(buffer.pending.size() * 2);
+        }
+        buffer.pending.emplace_back(ranges);
+    }
+    auto it = ranges->lower_bound(begin);
+    if (it != ranges->begin() && std::prev(it)->second >= begin)
+        --it;
+    if (it != ranges->end() && it->first <= begin)
+    {
+        auto next = std::next(it);
+        if (next == ranges->end() || next->first > end)
+        {
+            it->second = std::max(it->second, end);
+            return;
+        }
+    }
+    while (it != ranges->end() && it->first <= end)
+    {
+        begin = std::min(begin, it->first);
+        end = std::max(end, it->second);
+        it = ranges->erase(it);
+    }
+    ranges->emplace_hint(it, begin, end);
+}
+
+namespace
+{
+
+template<typename T>
+Buffer::IndexBounds indexBounds(const Buffer& buffer, std::size_t offset, std::size_t count)
+{
+    constexpr auto block = Buffer::BlockSize;
+    auto& cache = sizeof(T) == 2 ? buffer.bounds16 : buffer.bounds32;
+    const auto end = offset + count * sizeof(T);
+    Buffer::IndexBounds bounds;
+    while (offset < end)
+    {
+        const auto next = std::min(end, offset + block - offset % block);
+        auto scan = [&]()
+        {
+            Buffer::IndexBounds result;
+            for (auto i = offset; i < next; i += sizeof(T))
+            {
+                T value;
+                std::memcpy(&value, buffer.indexData.get() + i, sizeof(T));
+                result.first = std::min<std::uint32_t>(result.first, value);
+                result.last = std::max<std::uint32_t>(result.last, value);
+            }
+            return result;
+        };
+        Buffer::IndexBounds part;
+        if (next - offset == block)
+        {
+            if (cache.empty())
+                cache.resize((buffer.size - 1) / block + 1);
+            auto& cached = cache[offset / block];
+            if (cached.first > cached.last)
+                cached = scan();
+            part = cached;
+        }
+        else
+        {
+            part = scan();
+        }
+        bounds.first = std::min(bounds.first, part.first);
+        bounds.last = std::max(bounds.last, part.last);
+        offset = next;
+    }
+    return bounds;
+}
+
+class Encoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
+{
+public:
+    Encoder(gpu::Device& device, const wgpu::Device& native, bool transparent) :
+        m_device(device), m_native(native), m_encoder(native.CreateCommandEncoder()), m_transparent(transparent) {}
+
+    gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& desc) override
+    {
+        using A = gpu::Attachment;
+        auto* target = dynamic_cast<Target*>(&desc.target);
+        if (!m_encoder || m_pass || !target || !target->binding().belongsTo(m_device.targets()) ||
+            desc.store.resolve != A::None || (desc.load.clear & desc.load.discard) != A::None)
+            return nullptr;
+        const auto load = desc.load.clear | desc.load.discard;
+        if (((load | desc.store.discard) & ~target->attachments) != A::None)
+            return nullptr;
+        wgpu::RenderPassColorAttachment color;
+        color.view = target->view;
+        color.loadOp = util::is_set(load, A::Color) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+        color.storeOp = util::is_set(desc.store.discard, A::Color) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+        const auto& c = desc.load.color;
+        color.clearValue = { c[0], c[1], c[2], c[3] };
+        wgpu::RenderPassDescriptor pass;
+        pass.colorAttachmentCount = 1;
+        pass.colorAttachments = &color;
+        wgpu::RenderPassDepthStencilAttachment depth;
+        if (target->depth)
+        {
+            depth.view = target->depth;
+            depth.depthLoadOp = util::is_set(load, A::Depth) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+            depth.depthStoreOp = util::is_set(desc.store.discard, A::Depth) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+            depth.depthClearValue = 1.f;
+            if (util::is_set(target->attachments, A::Stencil))
+            {
+                depth.stencilLoadOp = util::is_set(load, A::Stencil) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+                depth.stencilStoreOp = util::is_set(desc.store.discard, A::Stencil) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+            }
+            pass.depthStencilAttachment = &depth;
+        }
+        m_pass = m_encoder.BeginRenderPass(&pass);
+        m_target = target;
+        return this;
+    }
+
+    std::unique_ptr<gpu::CommandBuffer> finish() override
+    {
+        if (!m_encoder || m_pass)
+            return nullptr;
+        m_commands->owner = m_native;
+        m_commands->handle = m_encoder.Finish();
+        m_encoder = nullptr;
+        return std::move(m_commands);
+    }
+
+private:
+    bool setRenderRegion(int x, int y, int width, int height) override
+    {
+        if (!m_pass || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+            x > static_cast<int>(m_target->width()) - width || y > static_cast<int>(m_target->height()) - height)
+            return false;
+        const auto top = m_target->height() - y - height;
+        m_pass.SetViewport(x, top, width, height, 0.f, 1.f);
+        m_pass.SetScissorRect(x, top, width, height);
+        return true;
+    }
+
+    bool setPipeline(const gpu::RenderPipeline& pipeline) override
+    {
+        auto* native = dynamic_cast<const Pipeline*>(&pipeline);
+        if (!m_pass || !native || native->shader.owner.Get() != m_native.Get() ||
+            pipeline.target != m_target->layout() || pipeline.transparentBackground != m_transparent)
+            return false;
+        m_pipeline = native;
+        m_pass.SetPipeline(native->handle);
+        m_uniform = nullptr;
+        m_textures.assign(native->shader.pairs.size(), nullptr);
+        m_entries.clear();
+        m_entries.resize(native->shader.pairs.size() * 2 + (native->shader.uniformSize != 0));
+        return true;
+    }
+
+    bool setColorTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source,
+                         const gpu::SamplerState& sampler) override
+    {
+        auto* texture = dynamic_cast<const Target*>(&source);
+        if (!m_target || !texture || texture->texture.Get() == m_target->texture.Get() ||
+            !(texture->texture.GetUsage() & wgpu::TextureUsage::TextureBinding) ||
+            !texture->binding().belongsTo(m_device.targets()))
+            return false;
+        return bindTexture(slot, texture->view, sampler);
+    }
+
+    bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& sampler) override
+    {
+        const auto* texture = dynamic_cast<const Texture2D*>(&source);
+        return texture && texture->owner.Get() == m_native.Get() && bindTexture(slot, texture->view, sampler, texture);
+    }
+
+    bool bindTexture(gpu::TextureSlot slot, const wgpu::TextureView& view, const gpu::SamplerState& sampler,
+                     const Texture2D* source = nullptr)
+    {
+        auto* state = dynamic_cast<const Sampler*>(&sampler);
+        if (!m_pipeline || !slot.specified() || !view || !state || state->owner.Get() != m_native.Get())
+            return false;
+        const auto& pairs = m_pipeline->shader.pairs;
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+        {
+            if (slot.index() != pairs[i].texture)
+                continue;
+            m_entries[2 * i].binding = slot.index();
+            m_textures[i] = source;
+            m_entries[2 * i].textureView = source ? nullptr : view;
+            m_entries[2 * i + 1].binding = pairs[i].sampler;
+            m_entries[2 * i + 1].sampler = state->handle;
+            return true;
+        }
+        return false;
+    }
+
+    bool setUniformBuffer(unsigned int slot, const gpu::Buffer& buffer, std::size_t offset) override
+    {
+        auto* native = dynamic_cast<const Buffer*>(&buffer);
+        if (!m_pipeline || !native || native->owner.Get() != m_native.Get() || !native->handle ||
+            buffer.type() != gpu::Buffer::Type::Uniform || offset % m_device.uniformBufferOffsetAlignment())
+            return false;
+        const auto& shader = m_pipeline->shader;
+        if (!shader.uniformSize || slot != shader.uniform || offset > native->size ||
+            shader.uniformSize > native->size - offset)
+            return false;
+        auto& entry = m_entries.back();
+        entry.binding = slot;
+        m_uniform = native;
+        entry.offset = offset;
+        entry.size = shader.uniformSize;
+        return true;
+    }
+
+    bool draw(gpu::VertexObject& vertices, int instances) override
+    {
+        const auto layout = vertices.layout();
+        if (!m_pipeline || !vertices.created() || !m_pipeline->accepts(layout) || vertices.count() <= 0 || instances <= 0)
+            return false;
+        const auto& shader = m_pipeline->shader;
+        if (shader.uniformSize)
+        {
+            auto& entry = m_entries.back();
+            if (!m_uniform || !m_uniform->handle || entry.offset > m_uniform->size ||
+                entry.size > m_uniform->size - entry.offset)
+                return false;
+            entry.buffer = m_uniform->handle;
+        }
+        for (std::size_t i = 0; i < m_textures.size(); ++i)
+            if (!(m_textures[i] ? m_textures[i]->view : m_entries[2 * i].textureView))
+                return false;
+        Buffer::IndexBounds verticesRead{ 0, static_cast<std::uint32_t>(vertices.count() - 1) };
+        const Buffer* indices = nullptr;
+        const bool shortIndices = layout.indexType == gpu::VertexObject::IndexType::UnsignedShort;
+        const auto indexWidth = shortIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+        if (layout.indexType)
+        {
+            indices = dynamic_cast<const Buffer*>(layout.indexBuffer);
+            if (!indices || !indices->handle || !indices->indexData || indices->owner.Get() != m_native.Get() ||
+                layout.indexOffset % indexWidth || layout.indexOffset > indices->size ||
+                static_cast<std::size_t>(vertices.count()) > (indices->size - layout.indexOffset) / indexWidth)
+                return false;
+            verticesRead = shortIndices ? indexBounds<std::uint16_t>(*indices, layout.indexOffset, vertices.count())
+                                        : indexBounds<std::uint32_t>(*indices, layout.indexOffset, vertices.count());
+            // WebGPU reserves the largest strip index for restart; our layout does not.
+            if (layout.primitive == gpu::VertexObject::Primitive::TriangleStrip &&
+                verticesRead.last == (shortIndices ? UINT16_MAX : UINT32_MAX))
+                return false;
+        }
+        auto vertexRange = [instances, verticesRead](const auto& attr)
+        {
+            const auto width = attr.components * sizeof(float);
+            const auto last = attr.perInstance ? static_cast<std::size_t>(instances - 1) : verticesRead.last;
+            const auto stride = attr.stride ? attr.stride : width;
+            return std::tuple{ width, last, stride };
+        };
+        for (const auto& attr : layout.attributes)
+        {
+            auto* buffer = dynamic_cast<const Buffer*>(attr.buffer.get());
+            const auto [width, last, stride] = vertexRange(attr);
+            if (!buffer || !buffer->handle || buffer->owner.Get() != m_native.Get() ||
+                attr.offset > buffer->size || buffer->size - attr.offset < width ||
+                last > (buffer->size - attr.offset - width) / stride)
+                return false;
+        }
+        unsigned int slot = 0;
+        for (const auto& attr : layout.attributes)
+        {
+            const auto& buffer = static_cast<const Buffer&>(*attr.buffer);
+            const auto [width, last, stride] = vertexRange(attr);
+            const auto first = attr.perInstance ? 0 : verticesRead.first;
+            m_commands->recordRead(buffer, attr.offset + first * stride, attr.offset + last * stride + width);
+            m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
+        }
+        if (!m_entries.empty())
+        {
+            for (std::size_t i = 0; i < m_textures.size(); ++i)
+            {
+                auto& view = m_entries[2 * i].textureView;
+                const auto* source = m_textures[i];
+                if (!source || view.Get() == source->view.Get())
+                    continue;
+                view = source->view;
+                if (source->version)
+                    m_commands->textures.push_back(source->version);
+            }
+            if (shader.uniformSize)
+            {
+                const auto& entry = m_entries.back();
+                m_commands->recordRead(*m_uniform, entry.offset, entry.offset + entry.size);
+            }
+            wgpu::BindGroupDescriptor group;
+            group.layout = shader.bindings;
+            group.entryCount = m_entries.size();
+            group.entries = m_entries.data();
+            m_pass.SetBindGroup(0, m_native.CreateBindGroup(&group));
+        }
+        if (indices)
+        {
+            m_commands->recordRead(*indices, layout.indexOffset, layout.indexOffset + vertices.count() * indexWidth);
+            m_pass.SetIndexBuffer(indices->handle, shortIndices ? wgpu::IndexFormat::Uint16 : wgpu::IndexFormat::Uint32,
+                                  layout.indexOffset);
+            m_pass.DrawIndexed(vertices.count(), instances);
+        }
+        else
+        {
+            m_pass.Draw(vertices.count(), instances);
+        }
+        return true;
+    }
+
+    bool end() override
+    {
+        if (!m_pass)
+            return false;
+        m_pass.End();
+        m_pass = nullptr;
+        m_target = nullptr;
+        m_pipeline = nullptr;
+        m_entries.clear();
+        return true;
+    }
+
+    gpu::Device& m_device;
+    wgpu::Device m_native;
+    wgpu::CommandEncoder m_encoder;
+    wgpu::RenderPassEncoder m_pass;
+    bool m_transparent;
+    const Target* m_target{};
+    const Pipeline* m_pipeline{};
+    const Buffer* m_uniform{};
+    std::vector<const Texture2D*> m_textures;
+    std::vector<wgpu::BindGroupEntry> m_entries;
+    std::unique_ptr<Commands> m_commands = std::make_unique<Commands>();
+};
+
+} // namespace
+
+std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device& device, const wgpu::Device& native, bool transparent)
+{
+    return std::make_unique<Encoder>(device, native, transparent);
+}
+
+} // namespace celestia::webgpu

@@ -5,6 +5,7 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -61,7 +62,8 @@ public:
         int residentLod{};
     };
     MaterialSelection selectMaterial(int depth, int x, int y, int requested) const;
-    static std::unique_ptr<Image> loadMaterial(const std::filesystem::path&, RegionMap, int size, bool srgb);
+    static std::unique_ptr<Image> loadMaterial(const std::filesystem::path&, RegionMap, int size, bool srgb,
+                                               std::function<bool(std::size_t)> reserve = {});
     TerrainWindow fixedParent(const TerrainWindow&) const;
     // Effective source precision for gradient filtering and shadow bias.
     float levels() const;

@@ -47,12 +47,13 @@ void Simulation::renderScene(Renderer& renderer)
 }
 
 
-void Simulation::renderScene(Renderer& renderer, Observer& observer)
+void Simulation::renderScene(Renderer& renderer, Observer& observer, celestia::gpu::RenderPassEncoder* pass)
 {
     renderer.renderScene(observer,
                          *universe,
                          faintestVisible,
-                         selection);
+                         selection,
+                         pass);
 }
 
 

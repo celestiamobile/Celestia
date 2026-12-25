@@ -6,7 +6,17 @@
 namespace celestia::gpu
 {
 
-bool sRGBRendering() noexcept { return gl::sRGBRendering; }
+namespace
+{
+thread_local std::optional<bool> linearOverride;
+}
+
+ScopedLinearRendering::ScopedLinearRendering(bool enabled) noexcept : previous(linearOverride)
+{
+    linearOverride = enabled;
+}
+ScopedLinearRendering::~ScopedLinearRendering() { linearOverride = previous; }
+bool sRGBRendering() noexcept { return linearOverride ? *linearOverride : gl::sRGBRendering; }
 void setSRGBRendering(bool enabled) noexcept { gl::sRGBRendering = enabled; }
 bool colorBufferHalfFloat() noexcept { return gl::colorBufferHalfFloat; }
 bool dualSourceBlending() noexcept { return gl::dualSourceBlending; }

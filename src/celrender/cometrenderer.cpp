@@ -49,25 +49,13 @@ constexpr float CometTailAttenDistSol = astro::AUtoKilometers(5.0f);
 } // end unnamed namespace
 
 CometRenderer::CometRenderer(Renderer &renderer) :
-    m_renderer(renderer),
-    m_vertices(std::make_unique<CometTailVertex[]>(MaxVertices)),
-    m_indices(std::make_unique<std::uint16_t[]>(MaxIndices))
+    m_renderer(renderer)
 {
-}
-
-CometRenderer::~CometRenderer() = default;
-
-bool
-CometRenderer::initGL()
-{
-    if (m_initialized)
-        return true;
-
-    m_prog = m_renderer.getShaderManager().getShader(StaticShader::Comet);
-    if (m_prog == nullptr)
-        return false;
-
-    m_brightnessLoc = m_prog->attribIndex("in_Brightness");
+    auto* program = renderer.getShaderManager().getShader(StaticShader::Comet);
+    // The fallback error shader has no tail brightness attribute.
+    const int brightnessLoc = program ? program->attribIndex("in_Brightness") : -1;
+    if (brightnessLoc < 0)
+        return;
 
     m_vo = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
     m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
@@ -76,7 +64,12 @@ CometRenderer::initGL()
     m_ibo = m_renderer.device().createBuffer(gpu::Buffer::Type::Index,
                                              sizeof(std::uint16_t) * MaxIndices,
                                              gpu::Buffer::Usage::Stream);
+    if (!m_vo.created() || !m_bo || !m_ibo)
+        return;
 
+    m_prog = program;
+    m_vertices = std::make_unique<CometTailVertex[]>(MaxVertices);
+    m_indices = std::make_unique<std::uint16_t[]>(MaxIndices);
     m_vo
         .addVertexBuffer(
             m_bo,
@@ -88,17 +81,16 @@ CometRenderer::initGL()
             offsetof(CometTailVertex, point))
         .addVertexBuffer(
             m_bo,
-            m_brightnessLoc,
+            brightnessLoc,
             1,
             gpu::VertexObject::DataType::Float,
             false,
             sizeof(CometTailVertex),
             offsetof(CometTailVertex, brightness))
         .setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
-
-    m_initialized = true;
-    return true;
 }
+
+CometRenderer::~CometRenderer() = default;
 
 void
 CometRenderer::render(const Body &body,

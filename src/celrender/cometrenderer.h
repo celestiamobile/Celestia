@@ -44,8 +44,6 @@ public:
                 float discSizeInPixels,
                 const Matrices &m);
 
-    bool initGL();
-
 private:
 
     struct CometTailVertex
@@ -56,8 +54,6 @@ private:
 
     Renderer                          &m_renderer;
     CelestiaGLProgram                 *m_prog{ nullptr };
-    int                                m_brightnessLoc{ -1 };
-    bool                               m_initialized{ false };
     std::unique_ptr<CometTailVertex[]> m_vertices;
     std::unique_ptr<std::uint16_t[]>   m_indices;
     gpu::Buffer::SharedPtr              m_bo;

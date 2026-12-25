@@ -173,12 +173,12 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices) override
+    bool draw(gpu::VertexObject& vertices, int instances) override
     {
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
             || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
             return false;
-        return vertices.draw();
+        return instances > 0 && vertices.drawInstances(instances);
     }
 
     bool end() override

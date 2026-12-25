@@ -16,6 +16,28 @@ namespace gpu = celestia::gpu;
 using celestia::util::GetLogger;
 
 bool
+celestia::engine::initializeFullscreenQuad(gpu::Device& device, gpu::VertexObject& quad)
+{
+    using V = gpu::VertexObject;
+    constexpr std::array vertices{
+        -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
+        -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f,
+    };
+    auto buffer = device.createBuffer(gpu::Buffer::Type::Vertex, sizeof(vertices), gpu::Buffer::Usage::Static);
+    if (!buffer)
+        return false;
+    buffer->setSubData(0, std::as_bytes(std::span{ vertices }));
+    quad = device.createVertexObject(V::Primitive::TriangleStrip);
+    if (!quad.created())
+        return false;
+    quad.setCount(4);
+    quad.addVertexBuffer(buffer, CelestiaGLProgram::VertexCoordAttributeIndex, 2, V::DataType::Float, false, 4 * sizeof(float));
+    quad.addVertexBuffer(buffer, CelestiaGLProgram::TextureCoord0AttributeIndex, 2, V::DataType::Float, false,
+                         4 * sizeof(float), 2 * sizeof(float));
+    return true;
+}
+
+bool
 Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sceneHeight)
 {
     const int levels = std::max(1, static_cast<int>(std::bit_width(std::min(sceneWidth, sceneHeight))) - 4);
@@ -35,7 +57,7 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
                 FramebufferObject::Attachment::Color,
                 1,
                 true);
-            if (!fbo->isValid())
+            if (!fbo || !fbo->isValid())
             {
                 GetLogger()->error("Unable to allocate HDR bloom buffers.\n");
                 m_levels.clear();
@@ -67,32 +89,8 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
                 return false;
         }
 
-        constexpr std::array vertices{
-            -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
-            -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f,
-        };
-        m_quad      = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
-        auto buffer = device.createBuffer(
-            gpu::Buffer::Type::Vertex,
-            std::as_bytes(std::span{ vertices }),
-            gpu::Buffer::Usage::Static);
-        m_quad.setCount(4);
-        m_quad.addVertexBuffer(
-            buffer,
-            CelestiaGLProgram::VertexCoordAttributeIndex,
-            2,
-            gpu::VertexObject::DataType::Float,
-            false,
-            4 * sizeof(float),
-            0);
-        m_quad.addVertexBuffer(
-            buffer,
-            CelestiaGLProgram::TextureCoord0AttributeIndex,
-            2,
-            gpu::VertexObject::DataType::Float,
-            false,
-            4 * sizeof(float),
-            2 * sizeof(float));
+        if (!celestia::engine::initializeFullscreenQuad(device, m_quad))
+            return false;
     }
     // Adjacent scene sizes can share the same half-resolution bloom targets.
     if (m_params && (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight))
@@ -156,18 +154,13 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
     const auto* source = &scene;
     for (std::size_t i = 0; i < m_levels.size(); ++i)
     {
-        auto *program = i == 0 ? prefilter : i + 3 >= m_levels.size() ? coarseDown : down;
         auto &target = *m_levels[i];
-        auto* pass = encoder->beginRenderPass({ target, { .discard = gpu::Attachment::Color } });
-        if (!pass)
+        const auto& pipeline = i == 0 ? m_prefilter : i + 3 >= m_levels.size() ? m_coarseDown : m_down;
+        if (!downsample(*encoder, target, *source, *pipeline, *m_sampler, m_quad))
         {
-            GetLogger()->error("Unable to bind HDR bloom downsample buffer.\n");
+            GetLogger()->error("Unable to encode HDR bloom downsample pass.\n");
             return false;
         }
-        const auto& pipeline = i == 0 ? m_prefilter : i + 3 >= m_levels.size() ? m_coarseDown : m_down;
-        if (!program->bindPipeline(*pass, *pipeline)
-            || !pass->setColorTexture(0, *source, *m_sampler) || !pass->draw(m_quad) || !pass->end())
-            return false;
         source = &target;
     }
 

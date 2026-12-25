@@ -35,8 +35,10 @@ ResourceSystem::~ResourceSystem()
 
 bool ResourceSystem::bindDevice(const std::shared_ptr<gpu::Device>& device)
 {
-    if (!device || (m_device && m_device != device))
+    if (!device)
         return false;
+    if (m_device)
+        return m_device == device;
 
     m_device = device;
     return true;

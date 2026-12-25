@@ -12,6 +12,8 @@
 #include <atomic>
 #include <utility>
 
+#include <celrender/capabilities.h>
+#include <celrender/device.h>
 #include <celutil/filetype.h>
 #include <celutil/flag.h>
 #include <celutil/logger.h>
@@ -56,34 +58,50 @@ DecodedTexture::Expansion::~Expansion()
     stagedBytes.fetch_sub(bytes, std::memory_order_relaxed);
 }
 
-void DecodedTexture::prepare(Image& pixels, Texture::MipMapMode mode)
+bool DecodedTexture::reserveExpansion(std::size_t bytes)
 {
-    const auto bytes = TextureExpansionBytes(pixels, mode);
-    if (!bytes)
-        return;
-
-    // Allow one oversized image. Under pressure keep the compact source and
-    // let the direct upload worker expand it just in time instead of queueing it.
+    // Allow one oversized image to make progress.
     const auto previous = stagedBytes.fetch_add(bytes, std::memory_order_relaxed);
     if (previous && previous + bytes > 32 * 1024 * 1024)
     {
         stagedBytes.fetch_sub(bytes, std::memory_order_relaxed);
-        return;
+        return false;
     }
     expansion = std::make_unique<Expansion>(bytes);
-    PrepareTextureForUpload(pixels, mode);
+    return true;
+}
+
+void DecodedTexture::prepare(Image& pixels, Texture::MipMapMode mode, const gpu::Device* device)
+{
+    // Under pressure leave compact RGB sources for just-in-time expansion.
+    const auto bytes = TextureExpansionBytes(pixels, mode, device);
+    if (bytes && reserveExpansion(bytes))
+        PrepareTextureForUpload(pixels, mode, device);
+}
+
+bool TextureTraits::getInfo(Handle handle, Info& out) const
+{
+    if (!m_paths->getInfo(handle, effectiveResolution(), out))
+        return false;
+    out.linearRendering = gpu::sRGBRendering();
+    out.device = m_system ? m_system->deviceIfBound() : nullptr;
+    return true;
 }
 
 std::optional<DecodedTexture>
 TextureTraits::decode(const Info& info) const
 {
+    std::optional<gpu::ScopedLinearRendering> rendering;
+    if (info.linearRendering)
+        rendering.emplace(*info.linearRendering);
+
     if (util::is_set(info.flags, TextureFlags::HeightMap))
     {
         DecodedTexture out;
         out.terrain = TerrainData::load(info.path, info.regions);
-        if (!out.terrain || !out.terrain->fitsTextureLimit())
+        if (!out.terrain || !out.terrain->fitsTextureLimit(info.device))
             return std::nullopt;
-        out.prepare(*out.terrain->image, Texture::NoMipMaps);
+        out.prepare(*out.terrain->image, Texture::NoMipMaps, info.device);
         return out;
     }
 
@@ -116,7 +134,7 @@ TextureTraits::decode(const Info& info) const
     // Bump map: load image and compute the normal map, both on the worker.
     if (info.bumpHeight != 0.0f)
     {
-        auto img = Image::load(info.path);
+        auto img = Image::loadPixels(info.path);
         if (img == nullptr)
             return std::nullopt;
 
@@ -135,29 +153,33 @@ TextureTraits::decode(const Info& info) const
     }
 
     // Ordinary raster texture.
-    auto img = gltf ? decodeGltfImage(info) : Image::load(info.path);
+    const auto* device = info.device;
+    DecodedTexture out;
+    auto img = gltf ? decodeGltfImage(info) : LoadTextureImage(info.path, device, mipMode, {
+        .oversize = mesh ? DDSOversize::Resize : DDSOversize::Tile,
+    });
     if (img == nullptr)
         return std::nullopt;
 
     // glTF assigns the transfer function by material slot, not PNG metadata.
-    if (colorspace == Texture::LinearColorspace)
+    const bool dxt5NormalMap = contentType == ContentType::DXT5NormalMap;
+    if (dxt5NormalMap || colorspace == Texture::LinearColorspace)
         img->forceLinear();
     else if (gltf)
         img->forceSRGB();
 
     if (mesh)
     {
-        img = fitMeshTexture(std::move(img), gpu::SampledTexture::maxSize());
+        img = fitMeshTexture(std::move(img), device ? device->maxTextureSize() : gpu::SampledTexture::maxSize());
         if (!img)
             return std::nullopt;
     }
 
-    DecodedTexture out;
-    out.prepare(*img, mipMode);
+    out.prepare(*img, mipMode, device);
     if (gltf)
         out.meshSampler = info.gltf.sampler;
-    out.dxt5NormalMap = (contentType == ContentType::DXT5NormalMap &&
-                         img->getFormat() == PixelFormat::DXT5);
+    // The alpha/green encoding survives software decompression and resizing.
+    out.dxt5NormalMap = dxt5NormalMap;
     out.image        = std::move(img);
     out.addressMode  = addressMode;
     out.mipMode      = mipMode;
@@ -186,11 +208,18 @@ TextureTraits::upload(CpuData&& cpu) const
     if (cpu.image == nullptr)
         return nullptr;
 
-    // CreateTextureFromImage does the GL allocation — the only step that
-    // must run on the render thread.
+    std::unique_ptr<Texture> tex;
     if (cpu.meshSampler)
-        return std::make_unique<ImageTexture>(m_system->device(), *cpu.image, *cpu.meshSampler, cpu.mipMode);
-    auto tex = CreateTextureFromImage(m_system->device(), *cpu.image, cpu.addressMode, cpu.mipMode);
+    {
+        tex = std::make_unique<ImageTexture>(m_system->device(), *cpu.image, *cpu.meshSampler, cpu.mipMode);
+        const auto* texture = tex->getTile(0, 0, 0).texture;
+        if (!texture || !texture->isSampleable())
+            return nullptr;
+    }
+    else
+    {
+        tex = CreateTextureFromImage(m_system->device(), *cpu.image, cpu.addressMode, cpu.mipMode);
+    }
     if (tex != nullptr && cpu.dxt5NormalMap)
         tex->setFormatOptions(Texture::DXT5NormalMap);
     return tex;

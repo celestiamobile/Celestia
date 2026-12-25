@@ -24,8 +24,11 @@ public:
 
     virtual void initializeRasterState() {}
     virtual TargetOperations& targets() = 0;
+    virtual bool requiresExplicitPasses() const noexcept { return false; }
     virtual bool enableInvertedReadback() { return false; }
+    // Texture decode workers query these capabilities without a graphics context.
     virtual int maxTextureSize() const noexcept = 0;
+    virtual bool requiresUncompressedTextures() const noexcept { return false; }
     virtual bool needsRGBAExpansion(engine::PixelFormat, bool /*generateMipmaps*/) const { return false; }
     virtual unsigned int maxSamples() const noexcept = 0;
     virtual bool colorBufferHalfFloat() const noexcept = 0;

@@ -6,6 +6,7 @@
 #include "framebuffer.h"
 
 #include <celrender/buffer.h>
+#include <celrender/commandencoder.h>
 #include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
@@ -13,6 +14,11 @@
 #include <vector>
 
 class Renderer;
+
+namespace celestia::engine
+{
+bool initializeFullscreenQuad(gpu::Device&, gpu::VertexObject&);
+}
 
 struct alignas(16) BloomUpsampleParams
 {
@@ -28,6 +34,15 @@ class Bloom
 {
 public:
     bool   render(Renderer &, const FramebufferObject &);
+    static bool downsample(celestia::gpu::CommandEncoder& encoder, FramebufferObject& target,
+                           const FramebufferObject& source, const celestia::gpu::RenderPipeline& pipeline,
+                           const celestia::gpu::SamplerState& sampler, celestia::gpu::VertexObject& quad)
+    {
+        auto* pass = encoder.beginRenderPass({ target, { .discard = celestia::gpu::Attachment::Color } });
+        return pass && pass->setPipeline(pipeline) && pass->setColorTexture(0, source, sampler)
+            && pass->draw(quad) && pass->end();
+    }
+
     const FramebufferObject* output() const
     {
         return m_levels.front().get();

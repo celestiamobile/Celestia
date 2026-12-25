@@ -122,7 +122,7 @@ CalcMipLevelCount(int w, int h)
 }
 
 bool
-needsTiling(const Image& img, int limit = SampledTexture::maxSize())
+needsTiling(const Image& img, int limit)
 {
     return limit > 0 && (img.getWidth() > limit || img.getHeight() > limit);
 }
@@ -138,7 +138,7 @@ mipmapsFor(const Image& image, Texture::MipMapMode mode)
 }
 
 int
-expansionLevels(const Image& img, Texture::MipMapMode mode, const gpu::Device* device = nullptr)
+expansionLevels(const Image& img, Texture::MipMapMode mode, const gpu::Device* device)
 {
     const auto mipmaps = mipmapsFor(img, mode);
     const bool generate = mipmaps == Mipmaps::Generate;
@@ -163,23 +163,60 @@ prepareDirectUpload(const gpu::Device& device, const Image& img, Texture::MipMap
 } // end unnamed namespace
 
 std::size_t
-celestia::engine::TextureExpansionBytes(const Image& image, Texture::MipMapMode mode)
+celestia::engine::TextureExpansionBytes(const Image& image, Texture::MipMapMode mode, const gpu::Device* device)
 {
-    if (needsTiling(image))
+    if (needsTiling(image, device ? device->maxTextureSize() : SampledTexture::maxSize()))
         return 0;
     std::size_t bytes = 0;
-    for (int mip = expansionLevels(image, mode) - 1; mip >= 0; --mip)
+    for (int mip = expansionLevels(image, mode, device) - 1; mip >= 0; --mip)
         bytes += 4u * std::max(1, image.getWidth() >> mip) * std::max(1, image.getHeight() >> mip);
     return bytes;
 }
 
 void
-celestia::engine::PrepareTextureForUpload(Image& image, Texture::MipMapMode mode)
+celestia::engine::PrepareTextureForUpload(Image& image, Texture::MipMapMode mode, const gpu::Device* device)
 {
-    if (needsTiling(image))
+    if (needsTiling(image, device ? device->maxTextureSize() : SampledTexture::maxSize()))
         return;
-    if (int levels = expansionLevels(image, mode); levels != 0)
+    if (int levels = expansionLevels(image, mode, device); levels != 0)
         image = image.expandedRGBA(levels);
+}
+
+namespace
+{
+struct TileSpan
+{
+    int start;
+    int length;
+    float offset;
+    float scale;
+};
+
+TileSpan tileSpan(int size, int count, int index)
+{
+    if (size % count == 0)
+        return { index * (size / count), size / count, 0.0f, 1.0f };
+
+    // Sphere patches have equal angular widths. Include both linear-filter
+    // taps at fractional boundaries and map the patch into that texel range.
+    const double step = static_cast<double>(size) / count;
+    const double origin = index * step;
+    const int start = std::max(0, static_cast<int>(std::floor(origin - 0.5)));
+    const int end = std::min(size, static_cast<int>(std::ceil(origin + step + 0.5)));
+    const int length = end - start;
+    return { start, length, static_cast<float>((origin - start) / length), static_cast<float>(step / length) };
+}
+
+int tileCount(int size, int limit)
+{
+    const int count = engine::TextureTileCount(size, limit);
+    if (size % count == 0)
+        return count;
+    for (int i = 0; i < count; ++i)
+        if (tileSpan(size, count, i).length > limit)
+            return count * 2;
+    return count;
+}
 }
 
 std::unique_ptr<Texture>
@@ -192,9 +229,11 @@ CreateTextureFromImage(gpu::Device& device, const Image& img,
     const int maxDim = device.maxTextureSize();
     if (needsTiling(img, maxDim))
     {
-        // The texture is too large; we need to split it.
-        int uSplit = std::max(1, img.getWidth() / maxDim);
-        int vSplit = std::max(1, img.getHeight() / maxDim);
+        const int uSplit = tileCount(img.getWidth(), maxDim);
+        const int vSplit = tileCount(img.getHeight(), maxDim);
+        if (img.isCompressed() && (!engine::CanTileCompressed(img.getWidth(), maxDim) ||
+                                   !engine::CanTileCompressed(img.getHeight(), maxDim)))
+            return nullptr;
         GetLogger()->info(_("Creating tiled texture. Width={}, max={}\n"),
                           img.getWidth(), maxDim);
         tex = std::make_unique<TiledTexture>(device, img, uSplit, vSplit, mipMode);
@@ -206,6 +245,15 @@ CreateTextureFromImage(gpu::Device& device, const Image& img,
         tex = std::make_unique<ImageTexture>(device, img, addressMode, mipMode);
     }
 
+    for (int v = 0; v < tex->getVTileCount(0); ++v)
+    {
+        for (int u = 0; u < tex->getUTileCount(0); ++u)
+        {
+            const auto* tile = tex->getTile(0, u, v).texture;
+            if (!tile || !tile->isSampleable())
+                return nullptr;
+        }
+    }
     return tex;
 }
 
@@ -213,27 +261,25 @@ namespace
 {
 
 void
-CopyPrecomputedTileMipMaps(const Image& img, Image& tile,
-                           int u, int v,
-                           int mipLevelCount, int tileMipLevelCount)
+CopyTile(const Image& img, Image& tile, int x, int y0)
 {
     if (img.isCompressed())
     {
-        for (int mip = 0; mip < tileMipLevelCount; mip++)
+        for (int mip = 0; mip < tile.getMipLevelCount(); mip++)
         {
             int blockSize = getCompressedBlockSize(img.getFormat());
             int mipWidth  = std::max(img.getWidth() >> mip, 1);
             int tileMipWidth  = std::max(tile.getWidth() >> mip, 1);
             int tileMipHeight = std::max(tile.getHeight() >> mip, 1);
-            int uBlocks = std::max(tileMipWidth / 4, 1);
-            int vBlocks = std::max(tileMipHeight / 4, 1);
+            int uBlocks = (tileMipWidth + 3) / 4;
+            int vBlocks = (tileMipHeight + 3) / 4;
             int destBytesPerRow = uBlocks * blockSize;
-            int srcBytesPerRow = std::max(mipWidth / 4, 1) * blockSize;
-            int srcU = u * tileMipWidth / 4;
-            int srcV = v * tileMipHeight / 4;
+            int srcBytesPerRow = (mipWidth + 3) / 4 * blockSize;
+            int srcU = (x >> mip) / 4;
+            int srcV = (y0 >> mip) / 4;
             int tileOffset = srcV * srcBytesPerRow + srcU * blockSize;
 
-            const std::byte *imgMip = img.getMipLevel(std::min(mip, mipLevelCount));
+            const std::byte *imgMip = img.getMipLevel(mip);
             std::byte *tileMip = tile.getMipLevel(mip);
 
             for (int y = 0; y < vBlocks; y++)
@@ -244,35 +290,12 @@ CopyPrecomputedTileMipMaps(const Image& img, Image& tile,
             }
         }
     }
-}
-
-void
-CopyTile(const Image& img, Image& tile, int u, int v)
-{
-    const auto tileWidth = tile.getWidth();
-    const auto tileHeight = tile.getHeight();
-    if (img.isCompressed())
-    {
-        int blockSize = getCompressedBlockSize(img.getFormat());
-        int uBlocks = std::max(tileWidth / 4, 1);
-        int vBlocks = std::max(tileHeight / 4, 1);
-        int destBytesPerRow = uBlocks * blockSize;
-        int srcBytesPerRow = std::max(img.getWidth() / 4, 1) * blockSize;
-        int srcU = u * tileWidth / 4;
-        int srcV = v * tileHeight / 4;
-        int tileOffset = srcV * srcBytesPerRow + srcU * blockSize;
-
-        for (int y = 0; y < vBlocks; y++)
-        {
-            std::memcpy(tile.getPixels() + y * destBytesPerRow,
-                        img.getPixels() + tileOffset + y * srcBytesPerRow,
-                        destBytesPerRow);
-        }
-    }
     else
     {
+        const auto tileWidth = tile.getWidth();
+        const auto tileHeight = tile.getHeight();
         const int components = img.getComponents();
-        const std::byte* tilePixels = img.getPixels() + v * tileHeight * img.getPitch() + u * tileWidth * components;
+        const std::byte* tilePixels = img.getPixels() + y0 * img.getPitch() + x * components;
         for (int y = 0; y < tileHeight; y++)
         {
             std::memcpy(tile.getPixelRow(y),
@@ -368,6 +391,8 @@ ImageTexture::ImageTexture(gpu::Device& device, const Image& img, gpu::Sampler s
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
     sampler.anisotropy = PreferredTextureAnisotropy;
     texture = device.createSampledTexture(SampledTexture::Type::Image2D, sampler);
+    if (!texture)
+        return;
     texture->upload(expansion.valid() ? expansion.get() : img, mipmaps);
     if (mipmaps == Mipmaps::Generate)
         texture->generateMipmaps();
@@ -401,44 +426,38 @@ TiledTexture::TiledTexture(gpu::Device& device, const Image& img,
     uSplit(std::max(1, _uSplit)),
     vSplit(std::max(1, _vSplit))
 {
-    bool mipmap = mipMapMode != NoMipMaps;
-    bool precomputedMipMaps = false;
-
-    // Require a complete set of mipmaps
-    int mipLevelCount = img.getMipLevelCount();
-    int completeMipCount = CalcMipLevelCount(img.getWidth(), img.getHeight());
-    // Allow a bit of slack here--it turns out that some tools don't want to
-    // calculate the 1x1 mip level.  Rather than turn off mipmaps, we'll just
-    // point the 1x1 mip to the 2x1.
-    if (mipmap && img.isCompressed() && mipLevelCount >= completeMipCount - 1)
-        precomputedMipMaps = true;
-
-    // We can't automatically generate mipmaps for compressed textures.
-    // If a precomputed mipmap set isn't provided, turn of mipmapping entirely.
-    if (!precomputedMipMaps && img.isCompressed())
-        mipmap = false;
+    const int tileWidth = img.getWidth() / uSplit;
+    const int tileHeight = img.getHeight() / vSplit;
+    int tileMipLevelCount = 1;
+    auto mipmaps = mipMapMode == NoMipMaps ? Mipmaps::None : Mipmaps::Generate;
+    if (img.isCompressed() && mipmaps != Mipmaps::None)
+    {
+        // A compressed tile must start on a whole 4x4 block at every copied level.
+        while (tileMipLevelCount < img.getMipLevelCount() &&
+               (uSplit == 1 || tileWidth % (4 << tileMipLevelCount) == 0) &&
+               (vSplit == 1 || tileHeight % (4 << tileMipLevelCount) == 0))
+            ++tileMipLevelCount;
+        mipmaps = tileMipLevelCount > 1 ? Mipmaps::Supplied : Mipmaps::None;
+    }
 
     gpu::Sampler sampler{EdgeClamp, EdgeClamp};
     sampler.anisotropy = PreferredTextureAnisotropy;
-    if (!mipmap)
+    if (mipmaps == Mipmaps::None)
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
-    const auto mipmaps = mipmap ? Mipmaps::Generate : Mipmaps::None;
 
     // Create a temporary image which we'll use for the tile texels
-    int tileWidth = img.getWidth() / uSplit;
-    int tileHeight = img.getHeight() / vSplit;
-    int tileMipLevelCount = precomputedMipMaps ? CalcMipLevelCount(tileWidth, tileHeight) : 1;
     std::optional<Image> tile;
-    auto expandTile = [&img, tileWidth, tileHeight, this](int index)
+    auto x = [&](int u) { return tileSpan(img.getWidth(), uSplit, u); };
+    auto y = [&](int v) { return tileSpan(img.getHeight(), vSplit, v); };
+    auto expandTile = [&](int index)
     {
-        return img.expandedTileRGBA(index % uSplit * tileWidth, index / uSplit * tileHeight,
-                                    tileWidth, tileHeight);
+        const auto horizontal = x(index % uSplit);
+        const auto vertical = y(index / uSplit);
+        return img.expandedTileRGBA(horizontal.start, vertical.start, horizontal.length, vertical.length);
     };
     std::future<Image> next;
-    if (device.needsRGBAExpansion(img.getFormat(), mipmap))
+    if (device.needsRGBAExpansion(img.getFormat(), mipmaps == Mipmaps::Generate))
         next = std::async(std::launch::async, expandTile, 0);
-    else
-        tile.emplace(img.getFormat(), tileWidth, tileHeight, tileMipLevelCount);
 
     tiles.reserve(uSplit * vSplit);
     for (int v = 0; v < vSplit; ++v)
@@ -446,13 +465,8 @@ TiledTexture::TiledTexture(gpu::Device& device, const Image& img,
         for (int u = 0; u < uSplit; ++u)
         {
             auto& texture = tiles.emplace_back(device.createSampledTexture(SampledTexture::Type::Image2D, sampler));
-            if (precomputedMipMaps)
-            {
-                CopyPrecomputedTileMipMaps(img, *tile, u, v, mipLevelCount, tileMipLevelCount);
-                texture->upload(*tile, Mipmaps::Supplied);
-                continue;
-            }
-
+            if (!texture)
+                return;
             if (next.valid())
             {
                 // Release this tile before preparing the next during mip generation.
@@ -463,10 +477,14 @@ TiledTexture::TiledTexture(gpu::Device& device, const Image& img,
             }
             else
             {
-                CopyTile(img, *tile, u, v);
+                const auto horizontal = x(u);
+                const auto vertical = y(v);
+                if (!tile || tile->getWidth() != horizontal.length || tile->getHeight() != vertical.length)
+                    tile.emplace(img.getFormat(), horizontal.length, vertical.length, tileMipLevelCount);
+                CopyTile(img, *tile, horizontal.start, vertical.start);
                 texture->upload(*tile, mipmaps);
             }
-            if (mipmap)
+            if (mipmaps == Mipmaps::Generate)
                 texture->generateMipmaps();
         }
     }
@@ -504,7 +522,9 @@ TiledTexture::getTile(int lod, int u, int v)
     if (lod != 0 || u >= uSplit || u < 0 || v >= vSplit || v < 0)
         return {};
 
-    return {tiles[v * uSplit + u].get()};
+    const auto horizontal = tileSpan(getWidth(), uSplit, u);
+    const auto vertical = tileSpan(getHeight(), vSplit, v);
+    return { tiles[v * uSplit + u].get(), horizontal.offset, vertical.offset, horizontal.scale, vertical.scale };
 }
 
 CubeMap::CubeMap(gpu::Device& device, std::span<const Image, 6> faces) :
@@ -598,6 +618,21 @@ CubeMap::cubeVector(int face, float s, float t)
     return v.normalized();
 }
 
+std::unique_ptr<Image>
+celestia::engine::LoadTextureImage(const std::filesystem::path& filename, const gpu::Device* device,
+                                   Texture::MipMapMode mipMode, DDSOptions options)
+{
+    const auto type = DetermineFileType(filename);
+    if (type == ContentType::DDS || type == ContentType::DXT5NormalMap)
+    {
+        options.requireUncompressed |= device && device->requiresUncompressedTextures();
+        options.maxTextureSize = device ? device->maxTextureSize() : SampledTexture::maxSize();
+        options.mipmaps = mipMode != Texture::NoMipMaps;
+        return LoadDDSImage(filename, std::move(options));
+    }
+    return Image::load(filename);
+}
+
 std::unique_ptr<Texture>
 LoadTextureFromFile(gpu::Device& device, const std::filesystem::path& filename,
                     Texture::AddressMode addressMode,
@@ -612,26 +647,18 @@ LoadTextureFromFile(gpu::Device& device, const std::filesystem::path& filename,
 
     // All other texture types are handled by first loading an image, then
     // creating a texture from that image.
-    std::unique_ptr<Image> img = Image::load(filename);
+    auto img = engine::LoadTextureImage(filename, &device, mipMode);
     if (img == nullptr)
         return nullptr;
 
-    if (colorspace == Texture::LinearColorspace)
+    const bool dxt5NormalMap = contentType == ContentType::DXT5NormalMap;
+    if (dxt5NormalMap || colorspace == Texture::LinearColorspace)
         img->forceLinear();
 
     std::unique_ptr<Texture> tex = CreateTextureFromImage(device, *img, addressMode, mipMode);
 
-    if (contentType == ContentType::DXT5NormalMap)
-    {
-        // If the texture came from a .dxt5nm file then mark it as a dxt5
-        // compressed normal map. There's no separate OpenGL format for dxt5
-        // normal maps, so the file extension is the only thing that
-        // distinguishes it from a plain old dxt5 texture.
-        if (img->getFormat() == PixelFormat::DXT5)
-        {
-            tex->setFormatOptions(Texture::DXT5NormalMap);
-        }
-    }
+    if (tex && dxt5NormalMap)
+        tex->setFormatOptions(Texture::DXT5NormalMap);
 
     return tex;
 }
@@ -642,7 +669,7 @@ LoadHeightMapFromFile(gpu::Device& device, const std::filesystem::path& filename
                       float height,
                       Texture::AddressMode addressMode)
 {
-    auto img = Image::load(filename);
+    auto img = Image::loadPixels(filename);
     if (img == nullptr)
         return nullptr;
 

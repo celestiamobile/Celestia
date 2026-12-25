@@ -11,11 +11,7 @@
     {
 #ifdef COMPRESSED_NORMAL_TEXTURE
         n.xy = texture(normTex, normTexCoord.st).ag * 2.0 - vec2(1.0);
-#ifdef REGION_NORMAL
         n.z = sqrt(max(0.0, 1.0 - n.x * n.x - n.y * n.y));
-#else
-        n.z = sqrt(1.0 - n.x * n.x - n.y * n.y);
-#endif
 #else
         n = texture(normTex, normTexCoord.st).xyz * 2.0 - vec3(1.0);
 #endif

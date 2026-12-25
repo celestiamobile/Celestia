@@ -62,8 +62,10 @@ public:
     explicit ResourceSystem(unsigned numWorkers = 0);
     ~ResourceSystem();
 
-    // CPU-only systems need no device. Bind it before the first render-thread upload.
+    // CPU-only systems need no device. Bind before texture lookup so workers
+    // decode for the upload device. Earlier TextureManager lookups return null.
     bool bindDevice(const std::shared_ptr<gpu::Device>&);
+    const gpu::Device* deviceIfBound() const noexcept { return m_device.get(); }
     gpu::Device& device() const { return *m_device; }
 
     // Stop and join all worker threads. Idempotent. Must be called (directly

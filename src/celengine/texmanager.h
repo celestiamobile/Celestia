@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +62,8 @@ struct TextureInfo
     EncodedImage encoded;
     GltfTextureOptions gltf;
     std::shared_ptr<const SurfaceRegion> regions;
+    std::optional<bool> linearRendering;
+    const gpu::Device* device{ nullptr };
 };
 
 class TexturePaths : private util::NoCopy
@@ -148,6 +151,7 @@ public:
 private:
     std::shared_ptr<const TexturePaths> m_paths;
     TextureResolution m_resolution;
+    ResourceSystem& m_system;
     std::unique_ptr<AsyncResourceCache<TextureTraits>> m_cache;
     std::unique_ptr<AsyncResourceCache<TextureTraits>> m_shadowCache;
 };

@@ -40,7 +40,8 @@ void main(void)
     // Keep the blend finite even at strength one when the HDR scene overflows.
     color.rgb = mix(color.rgb, vec3(0.0), isnan(color.rgb));
     color.rgb = clamp(color.rgb, vec3(0.0), vec3(65504.0));
-    color.rgb = mix(color.rgb, texture(bloomTex, texCoord).rgb, bloomStrength);
+    if (bloomStrength > 0.0)
+        color.rgb = mix(color.rgb, texture(bloomTex, texCoord).rgb, bloomStrength);
 #endif
 #ifdef TONE_MAP
     vec3 x = exposure * clamp(color.rgb, vec3(0.0), vec3(65504.0));

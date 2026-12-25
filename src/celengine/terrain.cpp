@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include <celrender/device.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/associativearray.h>
 #include <celutil/filetype.h>
@@ -214,9 +215,9 @@ TerrainBounds::clearance(const Eigen::Vector3f& direction, float distance, const
 }
 
 std::unique_ptr<Image>
-loadHeightImage(const std::filesystem::path& path)
+loadHeightImage(const std::filesystem::path& path, int expectedSide)
 {
-    auto image = Image::load(path);
+    auto image = Image::loadPixels(path, expectedSide);
     if (!image || !image->isValid() || image->isCompressed())
         return nullptr;
     image->forceLinear();
@@ -226,7 +227,7 @@ loadHeightImage(const std::filesystem::path& path)
     auto channel = std::make_unique<Image>(PixelFormat::Luminance, image->getWidth(), image->getHeight());
     for (int y = 0; y < image->getHeight(); ++y)
     {
-        const auto* row = image->getPixelRow(y);
+        const auto* row = image->getPixelRow(y) + image->redOffset();
         auto* dst = channel->getPixelRow(y);
         for (int x = 0; x < image->getWidth(); ++x)
             dst[x] = row[x * stride];
@@ -305,18 +306,19 @@ TerrainData::load(const std::filesystem::path& path, std::shared_ptr<const Surfa
 }
 
 bool
-TerrainData::fitsTextureLimit() const
+TerrainData::fitsTextureLimit(const gpu::Device* device) const
 {
-    if (image->getWidth() <= gpu::SampledTexture::maxSize() && image->getHeight() <= gpu::SampledTexture::maxSize())
+    const auto limit = device ? device->maxTextureSize() : gpu::SampledTexture::maxSize();
+    if (image->getWidth() <= limit && image->getHeight() <= limit)
         return true;
-    util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gpu::SampledTexture::maxSize());
+    util::GetLogger()->error("HeightMap exceeds texture size limit {}; use a virtual texture.\n", limit);
     return false;
 }
 
 std::unique_ptr<Texture>
 TerrainData::upload(ResourceSystem& system)
 {
-    if (!fitsTextureLimit())
+    if (!fitsTextureLimit(&system.device()))
         return nullptr;
     if (tiles && !tiles->attach(system))
         tiles.reset();
@@ -325,13 +327,17 @@ TerrainData::upload(ResourceSystem& system)
         if (map)
             map->attachToResourceSystem(system);
     }
-    return std::make_unique<TerrainTexture>(system.device(), std::move(*this));
+    auto terrain = std::make_unique<TerrainTexture>(system.device(), std::move(*this));
+    const auto* texture = terrain->getTile(0, 0, 0).texture;
+    if (!texture || !texture->isSampleable())
+        return nullptr;
+    return terrain;
 }
 
 TerrainTexture::TerrainTexture(gpu::Device& device, TerrainData&& data) :
     ImageTexture(device, *data.image, Texture::Wrap, Texture::NoMipMaps),
     wide(!data.bounds.wideLevels.empty()),
-    uploadComponents(TextureExpansionBytes(*data.image, Texture::NoMipMaps) ? 4 : data.image->getComponents()),
+    uploadComponents(TextureExpansionBytes(*data.image, Texture::NoMipMaps, &device) ? 4 : data.image->getComponents()),
     levels(data.levels),
     bounds(std::move(data.bounds)),
     tiles(std::move(data.tiles)),

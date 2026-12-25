@@ -326,7 +326,7 @@ View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<Viewport
             samples = outputSamples;
 
         auto& fbo = fbos[i];
-        bool needsMeter = i == 0
+        bool needsMeter = i == 0 && !effects.empty()
                           && celestia::util::is_set(effects[0]->sourceAttachments(),
                                                     FramebufferObject::Attachment::Meter);
 
@@ -335,7 +335,8 @@ View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<Viewport
             && fbo->height()           == newHeight
             && fbo->requestedSamples() == samples
             && fbo->useFloatColor()    == useFloat
-            && fbo->hasMeter()         == needsMeter)
+            && fbo->hasMeter()         == needsMeter
+            && fbo->binding().belongsTo(device.targets()))
             continue;
 
         auto attachments = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
@@ -344,6 +345,8 @@ View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<Viewport
         if (needsMeter)
             attachments |= FramebufferObject::Attachment::Meter;
         fbo = device.createRenderTarget(newWidth, newHeight, attachments, samples, useFloat);
+        if (!fbo)
+            return false;
         if (!fbo->isValid())
         {
             GetLogger()->error("Error creating view FBO {}.\n", i);

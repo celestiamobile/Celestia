@@ -34,8 +34,10 @@ public:
     [[nodiscard]] virtual bool setTexture(TextureSlot, const SampledTexture&, const SamplerState&) = 0;
     // After setPipeline, bind the block's declared byte range at a device-aligned offset.
     [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;
-    [[nodiscard]] virtual bool draw(VertexObject&) = 0;
+    [[nodiscard]] virtual bool draw(VertexObject&, int instances = 1) = 0;
     [[nodiscard]] virtual bool end() = 0;
+    // Clip draws to this viewport, in bottom-left framebuffer coordinates.
+    [[nodiscard]] virtual bool setRenderRegion(int, int, int, int) { return false; }
 
 protected:
     ~RenderPassEncoder() = default;

@@ -9,6 +9,7 @@
 // of the License, or (at your option) any later version.
 
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstring>
@@ -16,11 +17,12 @@
 #include <algorithm>
 #include <memory>
 
+#include <celcompat/byteswap.h>
 #include <celengine/glsupport.h>
 #include <celutil/logger.h>
 #include <celutil/bytes.h>
 #include "dds_decompress.h"
-#include "image.h"
+#include "imageformats.h"
 
 namespace celestia::engine
 {
@@ -151,8 +153,7 @@ GetUncompressedFormat(const DDSurfaceDesc& ddsd)
             return PixelFormat::sRGB;
         }
 
-        if (gl::SupportsBGR &&
-            ddsd.format.redMask   == UINT32_C(0x00ff0000) &&
+        if (ddsd.format.redMask   == UINT32_C(0x00ff0000) &&
             ddsd.format.greenMask == UINT32_C(0x0000ff00) &&
             ddsd.format.blueMask  == UINT32_C(0x000000ff))
         {
@@ -234,125 +235,73 @@ GetFormat(const DDSurfaceDesc& ddsd)
     }
 }
 
-// decompress a DXTc texture to a RGBA texture, taken from https://github.com/ptitSeb/gl4es
-std::unique_ptr<std::uint32_t[]>
-DecompressDXTc(std::uint32_t width, std::uint32_t height, PixelFormat format, bool transparent0, std::istream& in)
+constexpr int
+DXTBlockSize(PixelFormat format)
 {
-    // TODO: check with the size of the input data stream if the stream is in fact decompressed
-    // alloc memory
-    int blocksize = 0;
-    switch (format)
-    {
-    case PixelFormat::DXT1:
-    case PixelFormat::DXT1_sRGBA:
-        blocksize = 8;
-        break;
-    case PixelFormat::DXT3:
-    case PixelFormat::DXT5:
-    case PixelFormat::DXT3_sRGBA:
-    case PixelFormat::DXT5_sRGBA:
-        blocksize = 16;
-        break;
-    default:
-        assert(0);
-        return nullptr;
-    }
-    auto pixels = std::make_unique<std::uint32_t[]>(((width + 3) & ~3) * ((height + 3) & ~3));
+    return format == PixelFormat::DXT1 || format == PixelFormat::DXT1_sRGBA ? 8 : 16;
+}
+
+bool
+DecompressLevel(Image& img, int mip, PixelFormat format, std::istream& in)
+{
+    const auto width = static_cast<std::uint32_t>(std::max(1, img.getWidth() >> mip));
+    const auto height = static_cast<std::uint32_t>(std::max(1, img.getHeight() >> mip));
+    const int blocksize = DXTBlockSize(format);
+    auto* base = img.getMipLevel(mip);
+    const auto stride = img.getMipLevelSize(mip) / height;
+    std::array<std::uint32_t, 16> pixels;
     std::array<std::uint8_t, DDS_MAX_BLOCK_SIZE> block; // enough to hold DXT1/3/5 blocks
     for (std::uint32_t y = 0; y < height; y += 4)
     {
         for (std::uint32_t x = 0; x < width; x += 4)
         {
             if (!in.read(reinterpret_cast<char*>(block.data()), blocksize)) /* Flawfinder: ignore */
-                return nullptr;
+                return false;
             switch (format)
             {
             case PixelFormat::DXT1:
             case PixelFormat::DXT1_sRGBA:
-                DecompressBlockDXT1(x, y, width, block.data(), transparent0, pixels.get());
+                DecompressBlockDXT1(0, 0, 4, block.data(), true, pixels.data());
                 break;
             case PixelFormat::DXT3:
             case PixelFormat::DXT3_sRGBA:
-                DecompressBlockDXT3(x, y, width, block.data(), transparent0, pixels.get());
+                DecompressBlockDXT3(0, 0, 4, block.data(), false, pixels.data());
                 break;
             case PixelFormat::DXT5:
             case PixelFormat::DXT5_sRGBA:
-                DecompressBlockDXT5(x, y, width, block.data(), transparent0, pixels.get());
+                DecompressBlockDXT5(0, 0, 4, block.data(), false, pixels.data());
                 break;
             default:
                 assert(0);
-                return nullptr;
+                return false;
+            }
+            if constexpr (std::endian::native == std::endian::big)
+            {
+                for (auto& pixel : pixels)
+                    pixel = compat::byteswap(pixel);
+            }
+            const auto columns = std::min(4u, width - x);
+            for (std::uint32_t row = 0; row < std::min(4u, height - y); ++row)
+            {
+                const auto* src = pixels.data() + 4 * row;
+                auto* dst = base + (y + row) * stride;
+                std::memcpy(dst + 4 * x, src, columns * 4);
             }
         }
     }
-    return pixels;
+    return true;
 }
 
-std::unique_ptr<Image>
-CreateDecompressedImage(const DDSurfaceDesc& ddsd, PixelFormat format, std::istream& in, const std::filesystem::path& filename)
+bool
+CanUploadDXT(bool srgb)
 {
-    // DXTc texture not supported, decompress DXTc to RGB/RGBA
-    std::unique_ptr<std::uint32_t[]> pixels; //NOSONAR
-    bool transparent0 = format == PixelFormat::DXT1 || format == PixelFormat::DXT1_sRGBA;
-    const auto ddsdWidth = ddsd.width.get();
-    const auto ddsdHeight = ddsd.height.get();
-    if ((ddsdWidth & 3) != 0 || (ddsdHeight & 3) != 0)
-    {
-        std::uint32_t nw = std::max(ddsdWidth, UINT32_C(4));
-        std::uint32_t nh = std::max(ddsdHeight, UINT32_C(4));
-        auto tmp = DecompressDXTc(nw, nh, format, transparent0, in);
-        if (tmp != nullptr)
-        {
-            pixels = std::make_unique<std::uint32_t[]>(ddsdWidth * ddsdHeight);
-            // crop
-            for (std::uint32_t y = 0; y < ddsdHeight; ++y)
-            {
-                std::memcpy(pixels.get() + y * ddsdWidth, tmp.get() + y * nw, ddsdWidth * 4);
-            }
-        }
-    }
-    else
-    {
-        pixels = DecompressDXTc(ddsdWidth, ddsdHeight, format, transparent0, in);
-    }
-
-    if (!pixels)
-    {
-        util::GetLogger()->error("Failed to decompress DDS texture file {}.\n", filename);
-        return nullptr;
-    }
-
-    if (transparent0)
-    {
-        // Remove the alpha channel for DXT1 since DXT1 textures
-        // are deemed not to contain alpha values in Celestia
-        // https://github.com/CelestiaProject/Celestia/pull/1086
-        char *ptr = reinterpret_cast<char*>(pixels.get());
-        std::uint32_t numberOfPixels = ddsdWidth * ddsdHeight;
-        for (std::uint32_t index = 0; index < numberOfPixels; ++index)
-        {
-            std::memmove(&ptr[3 * index], &ptr[4 * index], sizeof(char) * 3);
-        }
-    }
-
-    const bool isSRGB = format == PixelFormat::DXT1_sRGBA ||
-                        format == PixelFormat::DXT3_sRGBA ||
-                        format == PixelFormat::DXT5_sRGBA ||
-                        format == PixelFormat::BC7_sRGBA;
-    PixelFormat outFormat;
-    if (transparent0)
-        outFormat = isSRGB ? PixelFormat::sRGB : PixelFormat::RGB;
-    else
-        outFormat = isSRGB ? PixelFormat::sRGBA : PixelFormat::RGBA;
-    auto img = std::make_unique<Image>(outFormat, ddsdWidth, ddsdHeight);
-    std::memcpy(img->getPixels(), pixels.get(), (transparent0 ? 3 : 4) * ddsdWidth * ddsdHeight);
-    return img;
+    return gl::EXT_texture_compression_s3tc && (!srgb || gl::EXT_texture_compression_s3tc_srgb);
 }
 
 } // anonymous namespace
 
 std::unique_ptr<Image>
-LoadDDSImage(const std::filesystem::path& filename)
+LoadDDSImage(const std::filesystem::path& filename, DDSOptions options)
 {
     std::ifstream in(filename, std::ios::in | std::ios::binary);
     if (!in.good())
@@ -377,8 +326,8 @@ LoadDDSImage(const std::filesystem::path& filename)
         return nullptr;
     }
 
-    const auto ddsdWidth = ddsd.width.get();
-    const auto ddsdHeight = ddsd.height.get();
+    auto ddsdWidth = ddsd.width.get();
+    auto ddsdHeight = ddsd.height.get();
     if (ddsdWidth == 0 || ddsdWidth > Image::MAX_DIMENSION ||
         ddsdHeight == 0 || ddsdHeight > Image::MAX_DIMENSION)
     {
@@ -419,29 +368,108 @@ LoadDDSImage(const std::filesystem::path& filename)
         return nullptr;
     }
 
+    // Determine the on-disk row layout before selecting a subset of the levels.
+    bool packed = false;
+    if (format == PixelFormat::BGR || format == PixelFormat::sRGB)
+    {
+        if ((ddsd.flags.get() & 0x8u) != 0 && ddsdWidth % 4 != 0)
+        {
+            packed = ddsd.pitch.get() == 3 * ddsdWidth;
+        }
+        else if (ddsdWidth % 4 != 0 || mipMapLevels > 1)
+        {
+            std::streamoff packedSize = 0;
+            for (std::uint32_t mip = 0; mip < mipMapLevels; ++mip)
+                packedSize += 3 * std::max(1u, ddsdWidth >> mip) * std::max(1u, ddsdHeight >> mip);
+            const auto start = in.tellg();
+            in.seekg(0, std::ios::end);
+            packed = in.tellg() - start == packedSize;
+            in.seekg(start);
+        }
+    }
+
+    // Select the first usable authored level before applying the mipmap policy.
+    const auto limit = static_cast<std::uint32_t>(std::max(0, options.maxTextureSize));
+    if (options.oversize == DDSOversize::ExactSquare && (ddsdWidth != limit || ddsdHeight != limit))
+        return nullptr;
+    const bool regional = options.oversize == DDSOversize::Regional;
+    if (regional && (ddsdWidth > limit || ddsdWidth != ddsdHeight || !std::has_single_bit(ddsdWidth)))
+        return nullptr;
+    if (options.oversize != DDSOversize::Tile && limit > 0)
+    {
+        while (std::max(ddsdWidth, ddsdHeight) > limit && mipMapLevels > 1)
+        {
+            const auto bytes = packed ? 3 * ddsdWidth * ddsdHeight
+                                      : Image::dataSize(format, ddsdWidth, ddsdHeight, 1);
+            in.seekg(bytes, std::ios::cur);
+            ddsdWidth = std::max(1u, ddsdWidth / 2);
+            ddsdHeight = std::max(1u, ddsdHeight / 2);
+            --mipMapLevels;
+            --maxMipMapLevels;
+        }
+    }
+    const bool oversized = limit && std::max(ddsdWidth, ddsdHeight) > limit;
+    if (oversized)
+    {
+        if (options.oversize == DDSOversize::Reject)
+            return nullptr;
+        options.requireUncompressed |= options.oversize == DDSOversize::Resize;
+    }
+    if (!CanTileCompressed(ddsdWidth, options.maxTextureSize) ||
+        !CanTileCompressed(ddsdHeight, options.maxTextureSize))
+        options.requireUncompressed = true;
+
     // BC7 must be uploaded as-is to the GPU; there is no software fallback.
-    if (IsBPTCFormat(format) && !gl::ARB_texture_compression_bptc)
+    if (IsBPTCFormat(format) && (options.requireUncompressed || !gl::ARB_texture_compression_bptc))
     {
         util::GetLogger()->error("DDS texture {} is BC7 but BPTC texture compression is not supported (requires GL_ARB_texture_compression_bptc on desktop GL, or ES 3.0 with GL_EXT_texture_compression_bptc on GLES).\n", filename);
         return nullptr;
     }
+    const bool decompress = IsCompressedFormat(format) && !IsBPTCFormat(format) &&
+                            (options.requireUncompressed || !CanUploadDXT(IsSRGBS3TCFormat(format)));
+    const auto output = decompress ? (IsSRGBS3TCFormat(format) ? PixelFormat::sRGBA : PixelFormat::RGBA) : format;
+    // Ordinary uploads use complete chains. Raw decodes and regional tiles
+    // retain authored prefixes; uncompressed oversized tiles regenerate theirs.
+    if (!options.mipmaps || (oversized && !IsCompressedFormat(output)) ||
+        (!regional && !oversized && limit && mipMapLevels != maxMipMapLevels))
+        mipMapLevels = 1;
 
-    // Decompress in software when the platform doesn't support the compressed format.
-    if (IsCompressedFormat(format) && !IsBPTCFormat(format)
-        && (!gl::EXT_texture_compression_s3tc
-            || (IsSRGBS3TCFormat(format) && !gl::EXT_texture_compression_s3tc_srgb)))
-        return CreateDecompressedImage(ddsd, format, in, filename);
-
-    // TODO: Verify that the reported texture size matches the amount of
-    // data expected.
-    auto img = std::make_unique<Image>(format,
-                                       static_cast<std::int32_t>(ddsdWidth),
-                                       static_cast<std::int32_t>(ddsdHeight),
-                                       static_cast<std::int32_t>(mipMapLevels));
-    std::int32_t dataSize = 0;
-    for (std::int32_t mip = 0; mip < img->getMipLevelCount(); ++mip)
-        dataSize += img->getMipLevelSize(mip);
-    if (!in.read(reinterpret_cast<char*>(img->getPixels()), dataSize)) /* Flawfinder: ignore */
+    const auto storage = IsCompressedFormat(output) ? output : PixelFormat::RGBA;
+    const auto reservedLevels = options.completeMipChain || (regional && mipMapLevels > 1) ? maxMipMapLevels : mipMapLevels;
+    if (options.reserve && !options.reserve(Image::dataSize(storage, ddsdWidth, ddsdHeight, reservedLevels) + 1))
+        return nullptr;
+    auto img = std::make_unique<Image>(output, ddsdWidth, ddsdHeight, mipMapLevels);
+    if (decompress)
+    {
+        // BC1's transparent selector is sampled, but native BC1 does not enable material blending.
+        img->setSourceAlpha(DXTBlockSize(format) != 8);
+        for (int mip = 0; mip < img->getMipLevelCount(); ++mip)
+        {
+            if (!DecompressLevel(*img, mip, format, in))
+            {
+                util::GetLogger()->error("Failed to decompress DDS texture file {}.\n", filename);
+                return nullptr;
+            }
+        }
+    }
+    else if (packed)
+    {
+        for (int mip = 0; mip < img->getMipLevelCount() && in; ++mip)
+        {
+            const int rows = std::max(1, img->getHeight() >> mip);
+            const int bytes = 3 * std::max(1, img->getWidth() >> mip);
+            const int stride = img->getMipLevelSize(mip) / rows;
+            auto* dst = reinterpret_cast<char*>(img->getMipLevel(mip));
+            for (int y = 0; y < rows && in; ++y)
+                in.read(dst + y * stride, bytes);
+        }
+    }
+    else
+    {
+        const auto bytes = Image::dataSize(format, ddsdWidth, ddsdHeight, mipMapLevels);
+        in.read(reinterpret_cast<char*>(img->getPixels()), bytes); /* Flawfinder: ignore */
+    }
+    if (!in)
     {
         util::GetLogger()->error("Failed reading data from DDS texture file {}.\n", filename);
         return nullptr;

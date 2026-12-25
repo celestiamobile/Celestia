@@ -81,6 +81,7 @@ private:
     {
         Tile() = default;
         TileState                     state{ TileState::NotLoaded };
+        std::uint32_t                 requiredBytes{ 0 };
         std::uint64_t                 lastUsedFrame{ 0 };
         std::unique_ptr<ImageTexture> tex{ nullptr };
     };
@@ -100,6 +101,7 @@ private:
         unsigned int                                  u{ 0 };
         unsigned int                                  v{ 0 };
         std::unique_ptr<celestia::engine::Image>      image;
+        std::uint32_t                                 retryBytes{ 0 };
     };
 
     // Shared cross-thread queue, captured by worker lambdas via shared_ptr so
@@ -109,6 +111,7 @@ private:
         std::mutex             mutex;
         std::deque<ReadyTile>  ready;
         std::size_t            bytes{ 0 };
+        std::size_t            pendingBytes{ 0 };
     };
 
     void populateTileTree(TileLayout);

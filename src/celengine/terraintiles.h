@@ -21,7 +21,7 @@ struct Surface;
 
 namespace celestia::engine
 {
-std::unique_ptr<Image> loadHeightImage(const std::filesystem::path&);
+std::unique_ptr<Image> loadHeightImage(const std::filesystem::path&, int expectedSide = 0);
 
 inline unsigned packedHeight(const std::byte* pixel)
 {

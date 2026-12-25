@@ -2534,6 +2534,10 @@ void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
     if (viewManager->views().size() > 1)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
 
+    // Overlay and capture still use the current framebuffer.
+    if (renderer->device().requiresExplicitPasses())
+        return;
+
     bool toggleAA = renderer->isMSAAEnabled();
     if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
         renderer->disableMSAA();
@@ -2617,9 +2621,17 @@ gpu::FrameTarget CelestiaCore::currentFrameTarget()
 
 bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View* view)
 {
+    auto& device = renderer->device();
     if (output.width <= 0 || output.height <= 0 || output.samples < 1 ||
-        !output.binding.belongsTo(renderer->device().targets()) || !output.binding.bind())
+        !output.binding.belongsTo(device.targets()) || (!device.requiresExplicitPasses() && !output.binding.bind()))
         return false;
+    if (device.requiresExplicitPasses())
+    {
+        auto* target = output.binding.renderTarget();
+        if (!target || target->width() != static_cast<unsigned int>(output.width) ||
+            target->height() != static_cast<unsigned int>(output.height) || target->samples() != output.samples)
+            return false;
+    }
     annotationDepthFramebuffer = {};
     if (output.width != metrics.width || output.height != metrics.height)
     {
@@ -2667,9 +2679,11 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         return;
 
     auto screenFbo = output.binding;
-    bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
+    const bool explicitPasses = renderer->device().requiresExplicitPasses();
+    // Metering and composition both belong to the immediate display path.
+    bool autoExposure = !explicitPasses && renderer->getExposureMode() == ExposureMode::Auto;
+    bool needsComposition = !explicitPasses && (!presentationEffect->isIdentity() || output.depthBits < 24);
     sceneDisplayEffect->setMetering(autoExposure);
-    bool needsComposition = !presentationEffect->isIdentity() || output.depthBits < 24;
     auto updateFBOs = [&]()
     {
         return view->updateFBOs(renderer->device(), viewportEffects, viewWidth, viewHeight,
@@ -2709,8 +2723,28 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 
     const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
     auto* sceneFbo = view->getFBO(0);
-    // The first scene draw performs the clear, after any auxiliary galaxy pass.
-    if (!sceneFbo->binding().beginPass({}))
+    using gpu::Attachment;
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+    gpu::RenderPassEncoder* pass = nullptr;
+    if (explicitPasses)
+    {
+        encoder = renderer->createCommandEncoder();
+        if (encoder)
+        {
+            pass = encoder->beginRenderPass({
+                .target = *sceneFbo,
+                .load = renderer->scenePassLoad(meterScene),
+                .store = { .discard = Attachment::Stencil },
+            });
+        }
+        if (!pass)
+        {
+            GetLogger()->error("Unable to begin scene render pass.\n");
+            return;
+        }
+    }
+    // Immediate draws defer the clear until after any auxiliary galaxy pass.
+    else if (!sceneFbo->binding().beginPass({}))
     {
         GetLogger()->error("Unable to prepare scene framebuffer.\n");
         screenFbo.bind();
@@ -2724,13 +2758,24 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 
     renderer->setRingStencilEnabled(true);
     renderer->setMeteringScene(meterScene);
-    if (view->observer == nullptr || (view->isRootView() && view == viewManager->activeView()))
-        sim->renderScene(*renderer);
-    else
-        sim->renderScene(*renderer, *view->observer);
+    auto* observer = view->observer;
+    if (observer == nullptr || (view->isRootView() && view == viewManager->activeView()))
+        observer = &sim->getObserver();
+    sim->renderScene(*renderer, *observer, pass);
     renderer->setMeteringScene(false);
     renderer->setRingStencilEnabled(false);
     renderer->getShaderManager().setPhysicalLightScale(1.0f);
+
+    if (pass)
+    {
+        auto* target = screenFbo.renderTarget();
+        auto* display = pass->end() ? encoder->beginRenderPass({ *target }) : nullptr;
+        if (!display || !display->setRenderRegion(x, y, viewWidth, viewHeight) ||
+            !sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout()) ||
+            !display->end() || !renderer->device().submit(encoder->finish()))
+            GetLogger()->error("Unable to present scene render pass.\n");
+        return;
+    }
 
     bool preserveDepth = renderer->annotationsRequireDepth();
     bool msDepth = sceneFbo->hasMultisampleDepth();
@@ -2739,7 +2784,6 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     if (!preserveDepth && presentationEffect->isIdentity())
         needsComposition = false;
 
-    using gpu::Attachment;
     // Direct multisample depth reads need the original samples, not a resolve.
     bool ok = sceneFbo->endPass({
         .resolve = sceneDisplayEffect->sourceAttachments(),
@@ -3915,8 +3959,8 @@ void CelestiaCore::recordBegin()
 {
     if (movieCapture != nullptr)
     {
-        recording = true;
-        movieCapture->recordingStatus(true);
+        recording = !renderer->device().requiresExplicitPasses();
+        movieCapture->recordingStatus(recording);
     }
 }
 

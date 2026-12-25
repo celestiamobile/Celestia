@@ -290,6 +290,7 @@ TextureManager::TextureManager(std::shared_ptr<const TexturePaths> paths,
                                ResourceSystem& system) :
     m_paths(paths),
     m_resolution(resolution),
+    m_system(system),
     m_cache(std::make_unique<AsyncResourceCache<TextureTraits>>(
         system, TextureTraits(paths, &m_resolution, resolution, &system))),
     m_shadowCache(std::make_unique<AsyncResourceCache<TextureTraits>>(
@@ -302,7 +303,7 @@ TextureManager::~TextureManager() = default;
 Texture*
 TextureManager::find(util::TextureHandle handle)
 {
-    return m_cache->find(handle);
+    return m_system.deviceIfBound() ? m_cache->find(handle) : nullptr;
 }
 
 bool
@@ -314,6 +315,9 @@ TextureManager::isLoading(util::TextureHandle handle) const
 Texture*
 TextureManager::findShadow(util::TextureHandle handle)
 {
+    if (!m_system.deviceIfBound())
+        return nullptr;
+
     // If the shadow resolution matches the active one (already at lores/medres,
     // or the handle resolves to the same file at both), route through the main
     // cache to avoid loading the same texture into GPU memory twice.

@@ -37,7 +37,10 @@ const std::array<float, 256>& linearColors()
 // GLES cannot generate mipmaps for three-channel sRGB, and would need a fourth channel in every page.
 std::unique_ptr<Image> addMipmaps(std::unique_ptr<Image> image)
 {
-    if (image->getFormat() != PixelFormat::sRGB)
+    const int size = image->getWidth();
+    const int levels = std::bit_width(static_cast<unsigned>(size));
+    const bool srgb = image->getFormat() == PixelFormat::sRGB;
+    if (image->getMipLevelCount() == levels || (!srgb && image->getMipLevelCount() == 1))
         return image;
     static const auto encoded = []
     {
@@ -47,41 +50,66 @@ std::unique_ptr<Image> addMipmaps(std::unique_ptr<Image> image)
         return values;
     }();
     const auto& linear = linearColors();
-    const int size = image->getWidth();
-    auto result = std::make_unique<Image>(PixelFormat::sRGB, size, size, std::bit_width(static_cast<unsigned>(size)));
+    const int components = image->getComponents();
+    auto result = std::make_unique<Image>(image->getFormat(), size, size, levels);
+    result->setSourceAlpha(image->hasSourceAlpha());
     std::copy_n(image->getPixels(), image->getSize(), result->getPixels());
-    const auto pitch = [](int width) { return (width * 3 + 3) & ~3; };
-    for (int level = 1; level < result->getMipLevelCount(); ++level)
+    for (int level = image->getMipLevelCount(); level < levels; ++level)
     {
         const int side = size >> level;
         for (int j = 0; j < side; ++j)
         {
-            const auto* a = result->getMipLevel(level - 1) + 2 * j * pitch(2 * side);
-            const auto* b = a + pitch(2 * side);
-            auto* dst = result->getMipLevel(level) + j * pitch(side);
-            for (int i = 0; i < 3 * side; ++i)
+            const auto* a = result->getPixelRow(level - 1, 2 * j);
+            const auto* b = result->getPixelRow(level - 1, 2 * j + 1);
+            auto* dst = result->getPixelRow(level, j);
+            for (int x = 0; x < side; ++x)
             {
-                const int k = i + i / 3 * 3;
-                float sum = linear[std::to_integer<unsigned>(a[k])] + linear[std::to_integer<unsigned>(a[k + 3])] +
-                            linear[std::to_integer<unsigned>(b[k])] + linear[std::to_integer<unsigned>(b[k + 3])];
-                dst[i] = encoded[static_cast<unsigned>(sum * (4095.0f / 4) + 0.5f)];
+                for (int c = 0; c < components; ++c)
+                {
+                    const int k = 2 * x * components + c;
+                    const auto p = std::to_integer<unsigned>(a[k]);
+                    const auto q = std::to_integer<unsigned>(a[k + components]);
+                    const auto r = std::to_integer<unsigned>(b[k]);
+                    const auto s = std::to_integer<unsigned>(b[k + components]);
+                    if (srgb)
+                    {
+                        float sum = linear[p] + linear[q] + linear[r] + linear[s];
+                        *dst++ = encoded[static_cast<unsigned>(sum * (4095.0f / 4) + 0.5f)];
+                    }
+                    else
+                    {
+                        *dst++ = static_cast<std::byte>((p + q + r + s + 2) / 4);
+                    }
+                }
             }
         }
     }
     return result;
 }
 
-std::unique_ptr<Image> firstChannels(Image& image, PixelFormat format)
+std::unique_ptr<Image> firstChannels(Image& image, PixelFormat format, bool alphaX = false)
 {
-    auto packed = std::make_unique<Image>(format, image.getWidth(), image.getHeight());
+    auto packed = std::make_unique<Image>(format, image.getWidth(), image.getHeight(), image.getMipLevelCount());
     const int components = packed->getComponents();
     const int stride = image.getComponents();
-    for (int j = 0; j < image.getHeight(); ++j)
+    const int red = image.redOffset();
+    for (int level = 0; level < image.getMipLevelCount(); ++level)
     {
-        const auto* src = image.getPixelRow(j);
-        auto* dst = packed->getPixelRow(j);
-        for (int i = 0; i < image.getWidth(); ++i)
-            std::copy_n(src + stride * i, components, dst + components * i);
+        const int side = image.getWidth() >> level;
+        for (int j = 0; j < side; ++j)
+        {
+            const auto* src = image.getPixelRow(level, j);
+            auto* dst = packed->getPixelRow(level, j);
+            for (int i = 0; i < side; ++i)
+            {
+                const auto* pixel = src + stride * i;
+                auto* out = dst + components * i;
+                out[0] = pixel[alphaX ? 3 : red];
+                out[1] = pixel[1];
+                if (components == 3)
+                    out[2] = pixel[2 - red];
+            }
+        }
     }
     return packed;
 }
@@ -513,26 +541,32 @@ SurfaceRegions::separatePage(int depth, int x, int y) const
 }
 
 std::unique_ptr<Image>
-SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, int side, bool srgb)
+SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, int side, bool srgb,
+                             std::function<bool(std::size_t)> reserve)
 {
-    auto tile = Image::load(path);
-    if (!tile || tile->getWidth() > side || tile->getHeight() != tile->getWidth() || tile->isCompressed() ||
+    const auto type = DetermineFileType(path);
+    auto tile = type == ContentType::DDS || type == ContentType::DXT5NormalMap
+        ? LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = side,
+                               .oversize = DDSOversize::Regional, .completeMipChain = map == RegionMap::Surface && srgb,
+                               .reserve = std::move(reserve) })
+        : Image::load(path);
+    if (!tile)
+        return nullptr;
+    if (tile->getWidth() > side || tile->getHeight() != tile->getWidth() || tile->isCompressed() ||
         !std::has_single_bit(static_cast<unsigned>(tile->getWidth())) || tile->getComponents() < 3)
     {
         util::GetLogger()->error("Invalid regional tile {}\n", path);
         return nullptr;
     }
     if (map == RegionMap::Normal)
-        return firstChannels(*tile, PixelFormat::RG8);
-    if (map == RegionMap::Surface && tile->hasAlpha())
+        tile = firstChannels(*tile, PixelFormat::RG8, type == ContentType::DXT5NormalMap && tile->getComponents() == 4);
+    if (map == RegionMap::Surface && (tile->hasAlpha() || tile->getFormat() == PixelFormat::BGR))
         tile = firstChannels(*tile, PixelFormat::RGB);
     if (map == RegionMap::Surface && srgb)
-    {
         tile->forceSRGB();
-        return addMipmaps(std::move(tile));
-    }
-    tile->forceLinear();
-    return tile;
+    else
+        tile->forceLinear();
+    return addMipmaps(std::move(tile));
 }
 
 std::unique_ptr<Image>
@@ -556,8 +590,8 @@ SurfaceRegions::composePage(int depth, int x, int y, bool rawParent, DecodeCache
         if (!entry)
             continue;
         auto path = vt.tileFile(depth - vt.baseSplit, x, y);
-        auto tile = loadHeightImage(path);
-        if (!tile || tile->getWidth() != size || tile->getHeight() != size)
+        auto tile = loadHeightImage(path, size);
+        if (!tile)
         {
             util::GetLogger()->error("Invalid regional height tile {}\n", path);
             continue;
@@ -597,8 +631,8 @@ SurfaceRegions::composePage(int depth, int x, int y, bool rawParent, DecodeCache
                 if (key == path && image)
                     return image;
         }
-        auto tile = loadHeightImage(path);
-        if (!tile || tile->getWidth() != size || tile->getHeight() != size)
+        auto tile = loadHeightImage(path, size);
+        if (!tile)
         {
             util::GetLogger()->error("Invalid regional height tile {}\n", path);
             return nullptr;

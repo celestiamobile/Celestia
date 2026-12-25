@@ -98,15 +98,6 @@ calcMipLevelSize(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t m
     }
 }
 
-int
-calcTotalMipSize(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t mipLevels)
-{
-    std::int32_t size = 1;
-    for (std::int32_t i = 0; i < mipLevels; i++)
-        size += calcMipLevelSize(fmt, w, h, i);
-    return size;
-}
-
 PixelFormat
 getLinearFormat(PixelFormat format)
 {
@@ -141,6 +132,8 @@ inline std::tuple<std::int32_t, std::int32_t>
 handleEdge(std::int32_t i, std::int32_t size, bool wrap)
 {
     assert(i >= 0 && size > 0);
+    if (size == 1)
+        return {0, 0};
     if (i > 0)
         return {i, i - 1};
     if (wrap)
@@ -149,6 +142,15 @@ handleEdge(std::int32_t i, std::int32_t size, bool wrap)
 }
 
 } // anonymous namespace
+
+int
+Image::dataSize(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t mipLevels)
+{
+    std::int32_t size = 0;
+    for (std::int32_t i = 0; i < mipLevels; i++)
+        size += calcMipLevelSize(fmt, w, h, i);
+    return size;
+}
 
 Image::Image(PixelFormat fmt, std::int32_t w, std::int32_t h, std::int32_t mip) :
     Image(fmt, w, h, mip, true)
@@ -161,7 +163,7 @@ Image::Image(PixelFormat fmt, int w, int h, int mip, bool clear) :
     mipLevels(mip),
     components(formatComponents(fmt)),
     format(fmt),
-    size(calcTotalMipSize(fmt, w, h, mip))
+    size(dataSize(fmt, w, h, mip) + 1)
 {
     assert(components != 0);
     assert(width > 0 && width <= MAX_DIMENSION);
@@ -234,6 +236,9 @@ Image::getPixels() const
 std::byte*
 Image::getPixelRow(std::int32_t mip, std::int32_t row)
 {
+    if (mip == 0)
+        return getPixelRow(row);
+
     if (mip >= mipLevels || row >= std::max(height >> mip, 1))
         return nullptr;
 
@@ -241,13 +246,16 @@ Image::getPixelRow(std::int32_t mip, std::int32_t row)
     if (isCompressed())
         return nullptr;
 
-    return getMipLevel(mip) + row * pitch;
+    return getMipLevel(mip) + row * pad(std::max(width >> mip, 1) * components);
 }
 
 std::byte*
 Image::getPixelRow(std::int32_t row)
 {
-    return getPixelRow(0, row);
+    if (mipLevels <= 0 || row >= height || isCompressed())
+        return nullptr;
+
+    return pixels.get() + row * pitch;
 }
 
 std::byte*
@@ -346,6 +354,7 @@ Image::computeNormalMap(float scale, bool wrap) const
 
     std::byte* nmPixels = normalMap->getPixels();
     std::int32_t nmPitch = normalMap->getPitch();
+    const auto* heights = pixels.get() + redOffset();
 
     // Compute normals using differences between adjacent texels.
     for (std::int32_t i = 0; i < height; i++)
@@ -356,9 +365,9 @@ Image::computeNormalMap(float scale, bool wrap) const
         {
             const auto [j0, j1] = handleEdge(j, width, wrap);
 
-            auto h00 = static_cast<int>(pixels[i0 * pitch + j0 * components]);
-            auto h10 = static_cast<int>(pixels[i0 * pitch + j1 * components]);
-            auto h01 = static_cast<int>(pixels[i1 * pitch + j0 * components]);
+            auto h00 = static_cast<int>(heights[i0 * pitch + j0 * components]);
+            auto h10 = static_cast<int>(heights[i0 * pitch + j1 * components]);
+            auto h01 = static_cast<int>(heights[i1 * pitch + j0 * components]);
 
             auto dx = static_cast<float>(h10 - h00) * (1.0f / 255.0f) * scale;
             auto dy = static_cast<float>(h01 - h00) * (1.0f / 255.0f) * scale;
@@ -395,7 +404,7 @@ void Image::forceSRGB()
     }
 }
 
-template<int Components>
+template<int Components, bool BGR = false>
 static void
 expandRows(const std::byte* src, std::byte* out, int width, int height, int pitch)
 {
@@ -404,10 +413,10 @@ expandRows(const std::byte* src, std::byte* out, int width, int height, int pitc
         auto* pixel = src + y * pitch;
         for (std::int32_t x = 0; x < width; ++x, pixel += Components, out += 4)
         {
-            out[0] = pixel[0];
-            out[1] = Components == 3 ? pixel[1] : pixel[0];
-            out[2] = Components == 3 ? pixel[2] : pixel[0];
-            out[3] = Components == 2 ? pixel[1] : std::byte{255};
+            out[0] = pixel[BGR ? 2 : 0];
+            out[1] = pixel[Components >= 3 ? 1 : 0];
+            out[2] = pixel[Components >= 3 && !BGR ? 2 : 0];
+            out[3] = Components % 2 == 0 ? pixel[Components - 1] : std::byte{255};
         }
     }
 }
@@ -430,20 +439,25 @@ Image::expandRegion(int x, int y, int w, int h, int levels) const
 {
     assert(levels > 0 && levels <= mipLevels);
     assert(format == PixelFormat::RGB || format == PixelFormat::sRGB ||
+           format == PixelFormat::BGR || format == PixelFormat::BGRA ||
            format == PixelFormat::Luminance || format == PixelFormat::sLuminance ||
            format == PixelFormat::LumAlpha || format == PixelFormat::sLumAlpha);
     const bool srgb = format == PixelFormat::sRGB || format == PixelFormat::sLuminance || format == PixelFormat::sLumAlpha;
     Image result(srgb ? PixelFormat::sRGBA : PixelFormat::RGBA, w, h, levels, false);
     // Material blending must not change just because the backend needs four channels.
-    result.alphaIsPadding = !hasAlpha();
-    const auto expand = components == 3 ? expandRows<3> : components == 2 ? expandRows<2> : expandRows<1>;
+    result.setSourceAlpha(hasSourceAlpha());
+    auto expand = components == 3 ? expandRows<3> : components == 2 ? expandRows<2> : expandRows<1>;
+    if (format == PixelFormat::BGR)
+        expand = expandRows<3, true>;
+    else if (format == PixelFormat::BGRA)
+        expand = expandRows<4, true>;
     for (int mip = 0; mip < levels; ++mip)
     {
         const auto stride = pad(std::max(width >> mip, 1) * components);
         const auto* src = getMipLevel(mip) + y * stride + x * components;
         expand(src, result.getMipLevel(mip), std::max(w >> mip, 1), std::max(h >> mip, 1), stride);
     }
-    result.pixels[result.size - 1] = std::byte{}; // Extra byte reserved by calcTotalMipSize.
+    result.pixels[result.size - 1] = std::byte{}; // Extra byte after the image data.
     return result;
 }
 
@@ -483,6 +497,19 @@ bool Image::save(const std::filesystem::path &path, ContentType type) const
     default:
         return false;
     }
+}
+
+std::unique_ptr<Image> Image::loadPixels(const std::filesystem::path& filename, int expectedSide)
+{
+    const auto type = DetermineFileType(filename);
+    if (type == ContentType::DDS || type == ContentType::DXT5NormalMap)
+        return LoadDDSImage(filename, { .requireUncompressed = true, .maxTextureSize = expectedSide,
+                                        .oversize = expectedSide ? DDSOversize::ExactSquare : DDSOversize::Tile,
+                                        .mipmaps = false });
+    auto image = load(filename);
+    if (image && expectedSide && (image->getWidth() != expectedSide || image->getHeight() != expectedSide))
+        return nullptr;
+    return image;
 }
 
 std::unique_ptr<Image> Image::load(const std::filesystem::path& filename)

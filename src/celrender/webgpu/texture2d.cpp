@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include "resources.h"
+
+#include <algorithm>
+#include <bit>
+#include <celimage/image.h>
+#include <celrender/capabilities.h>
+#include <celutil/color.h>
+
+namespace celestia::webgpu
+{
+
+void Texture2D::setBorderColor(Color) {}
+
+bool Texture2D::allocate(unsigned int width, unsigned int height, unsigned int levels,
+                         wgpu::TextureFormat format, bool generate)
+{
+    if (!width || !height || width > maxSize || height > maxSize || !levels ||
+        levels > static_cast<unsigned int>(std::bit_width(std::max(width, height))))
+        return false;
+    wgpu::TextureDescriptor desc;
+    desc.size = { width, height, 1 };
+    desc.format = format;
+    desc.mipLevelCount = levels;
+    desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+    if (generate)
+        desc.usage |= wgpu::TextureUsage::RenderAttachment;
+    owner.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+    texture = owner.CreateTexture(&desc);
+    if (!endErrorScope(instance, owner) || !texture)
+    {
+        texture = nullptr;
+        return false;
+    }
+    if (format == wgpu::TextureFormat::RGBA8Unorm && levels == 1)
+        version = std::make_shared<Version>();
+    return true;
+}
+
+void Texture2D::write(unsigned int level, const void* data, std::size_t size)
+{
+    wgpu::TexelCopyTextureInfo dest;
+    dest.texture = texture;
+    dest.mipLevel = level;
+    wgpu::Extent3D extent{ std::max(1u, texture.GetWidth() >> level), std::max(1u, texture.GetHeight() >> level), 1 };
+    wgpu::TexelCopyBufferLayout layout;
+    layout.bytesPerRow = texture.GetFormat() == wgpu::TextureFormat::RG8Unorm
+        ? (extent.width * 2 + 3) & ~3u : extent.width * 4;
+    owner.GetQueue().WriteTexture(&dest, data, size, &layout, &extent);
+}
+
+void Texture2D::uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels)
+{
+    if (width <= 0 || height <= 0 || pixels.size() / 4 / width < static_cast<std::size_t>(height))
+    {
+        reset();
+        return;
+    }
+    if (!view || version.use_count() > 1 || texture.GetWidth() != static_cast<unsigned>(width) ||
+        texture.GetHeight() != static_cast<unsigned>(height) || texture.GetMipLevelCount() != 1 ||
+        texture.GetFormat() != wgpu::TextureFormat::RGBA8Unorm)
+    {
+        reset();
+        if (!allocate(width, height, 1, wgpu::TextureFormat::RGBA8Unorm, false))
+            return;
+        view = texture.CreateView();
+    }
+    write(0, pixels.data(), pixels.size());
+}
+
+void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
+{
+    using F = engine::PixelFormat;
+    reset();
+    if (!image.isValid() || image.getMipLevelCount() <= 0 || face != 0)
+        return;
+    wgpu::TextureFormat format;
+    switch (image.getFormat())
+    {
+    case F::RGBA:  format = wgpu::TextureFormat::RGBA8Unorm; break;
+    case F::sRGBA: format = gpu::sRGBRendering() ? wgpu::TextureFormat::RGBA8UnormSrgb
+                                                : wgpu::TextureFormat::RGBA8Unorm; break;
+    case F::RG8:   format = wgpu::TextureFormat::RG8Unorm; break;
+    case F::BGRA:  format = wgpu::TextureFormat::BGRA8Unorm; break;
+    default: return;
+    }
+    const auto levels = mode == Mipmaps::Supplied ? image.getMipLevelCount() : 1;
+    const bool generate = mode == Mipmaps::Generate;
+    const int count = generate ? std::bit_width(static_cast<unsigned>(std::max(image.getWidth(), image.getHeight()))) : levels;
+    if (!allocate(image.getWidth(), image.getHeight(), count, format, generate))
+        return;
+    for (int i = 0; i < levels; ++i)
+        write(i, image.getMipLevel(i), image.getMipLevelSize(i));
+    if (!generate || count == 1)
+        view = texture.CreateView();
+}
+
+bool Texture2D::prepareMipmaps(wgpu::RenderPipeline& pipeline)
+{
+    auto shader = mipmaps->shader;
+    if (!shader)
+    {
+        const auto code = readShader("shaders/mipmap.wgsl");
+        if (code.empty())
+            return false;
+        wgpu::ShaderSourceWGSL source;
+        source.code = std::string_view(code);
+        wgpu::ShaderModuleDescriptor module;
+        module.nextInChain = &source;
+        owner.PushErrorScope(wgpu::ErrorFilter::Validation);
+        shader = owner.CreateShaderModule(&module);
+        if (!endErrorScope(instance, owner) || !shader)
+            return false;
+        mipmaps->shader = shader;
+        wgpu::SamplerDescriptor linear;
+        linear.minFilter = linear.magFilter = wgpu::FilterMode::Linear;
+        mipmaps->sampler = owner.CreateSampler(&linear);
+    }
+    owner.PushErrorScope(wgpu::ErrorFilter::Validation);
+    wgpu::RenderPipelineDescriptor desc;
+    desc.vertex.module = shader;
+    wgpu::ColorTargetState target;
+    target.format = texture.GetFormat();
+    wgpu::FragmentState fragment;
+    fragment.module = desc.vertex.module;
+    fragment.targetCount = 1;
+    fragment.targets = &target;
+    desc.fragment = &fragment;
+    auto result = owner.CreateRenderPipeline(&desc);
+    if (!endErrorScope(instance, owner) || !result)
+        return false;
+    pipeline = std::move(result);
+    return true;
+}
+
+void Texture2D::generateMipmaps()
+{
+    if (!texture || texture.GetMipLevelCount() <= 1 || !(texture.GetUsage() & wgpu::TextureUsage::RenderAttachment))
+        return;
+    auto& pipeline = mipmaps->pipelines[texture.GetFormat()];
+    if (!pipeline && !prepareMipmaps(pipeline))
+        return;
+
+    wgpu::BindGroupEntry entries[2];
+    entries[0].binding = 0;
+    entries[1].binding = 1;
+    entries[1].sampler = mipmaps->sampler;
+    wgpu::BindGroupDescriptor group;
+    group.layout = pipeline.GetBindGroupLayout(0);
+    group.entryCount = 2;
+    group.entries = entries;
+    wgpu::TextureViewDescriptor level;
+    level.mipLevelCount = 1;
+    wgpu::RenderPassColorAttachment color;
+    color.loadOp = wgpu::LoadOp::Clear;
+    color.storeOp = wgpu::StoreOp::Store;
+    color.view = texture.CreateView(&level);
+    wgpu::RenderPassDescriptor pass;
+    pass.colorAttachmentCount = 1;
+    pass.colorAttachments = &color;
+    auto encoder = owner.CreateCommandEncoder();
+    for (unsigned int i = 1; i < texture.GetMipLevelCount(); ++i)
+    {
+        entries[0].textureView = color.view;
+        level.baseMipLevel = i;
+        color.view = texture.CreateView(&level);
+        auto render = encoder.BeginRenderPass(&pass);
+        render.SetPipeline(pipeline);
+        render.SetBindGroup(0, owner.CreateBindGroup(&group));
+        render.Draw(3);
+        render.End();
+    }
+    auto commands = encoder.Finish();
+    owner.GetQueue().Submit(1, &commands);
+    view = texture.CreateView();
+}
+
+} // namespace celestia::webgpu

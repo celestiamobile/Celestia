@@ -34,6 +34,7 @@ public:
     static constexpr std::int32_t MAX_DIMENSION = INT32_C(16384);
 
     Image(PixelFormat format, std::int32_t w, std::int32_t h, std::int32_t mip = 1);
+    static int dataSize(PixelFormat, std::int32_t w, std::int32_t h, std::int32_t mipLevels);
 
     bool isValid() const noexcept;
     std::int32_t getWidth() const;
@@ -42,6 +43,7 @@ public:
     std::int32_t getMipLevelCount() const;
     PixelFormat getFormat() const;
     std::int32_t getComponents() const;
+    int redOffset() const { return format == PixelFormat::BGR || format == PixelFormat::BGRA ? 2 : 0; }
     std::byte* getPixels();
     const std::byte* getPixels() const;
     std::byte* getPixelRow(std::int32_t row);
@@ -53,7 +55,8 @@ public:
 
     bool isCompressed() const;
     bool hasAlpha() const;
-    bool hasSourceAlpha() const { return !alphaIsPadding && hasAlpha(); }
+    bool hasSourceAlpha() const { return !ignoreMaterialAlpha && hasAlpha(); }
+    void setSourceAlpha(bool alpha) { ignoreMaterialAlpha = !alpha; }
 
     std::unique_ptr<Image> computeNormalMap(float scale, bool wrap) const;
     Image expandedRGBA(int levels) const;
@@ -66,6 +69,7 @@ public:
     bool save(const std::filesystem::path &path, ContentType type) const;
 
     static std::unique_ptr<Image> load(const std::filesystem::path& filename);
+    static std::unique_ptr<Image> loadPixels(const std::filesystem::path& filename, int expectedSide = 0);
 
 private:
     Image(PixelFormat, int w, int h, int mip, bool clear);
@@ -77,7 +81,7 @@ private:
     std::int32_t components;
     PixelFormat format;
     std::int32_t size;
-    bool alphaIsPadding{ false };
+    bool ignoreMaterialAlpha{ false };
     std::unique_ptr<std::byte[]> pixels;
 };
 

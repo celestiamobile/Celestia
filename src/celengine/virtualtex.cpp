@@ -23,6 +23,7 @@
 #include <fmt/format.h>
 
 #include <celrender/capabilities.h>
+#include <celrender/device.h>
 #include <celrender/texturebinding.h>
 #include <celutil/filetype.h>
 #include <celutil/fsutils.h>
@@ -39,6 +40,7 @@ namespace
 {
 
 constexpr int MaxResolutionLevels = 13;
+constexpr std::size_t QueueBudget = 32 * 1024 * 1024;
 constexpr unsigned int MaxBaseSplit =
     std::numeric_limits<int>::digits - MaxResolutionLevels - 1;
 
@@ -327,14 +329,32 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     assert(tile->state == TileState::NotLoaded);
     assert(m_system != nullptr);
 
-    // Reserve space before dispatch, then charge the actual decoded size.
+    // Bound pending work without reading files on the render thread.
     const int side = getWidth() / getUTileCount(0);
-    const std::size_t estimate = static_cast<std::size_t>(side) * side * (tileExt == ".dds" ? 1 : 4);
+    const auto* device = m_system->deviceIfBound();
+    const auto type = DetermineFileType(tileExt, true);
+    const bool normalMap = type == ContentType::DXT5NormalMap;
+    const auto pixels = static_cast<std::size_t>(side) * side;
+    const bool dds = type == ContentType::DDS || normalMap;
+    std::size_t estimate = pixels * 4;
+    if (dds)
+    {
+        if (tile->requiredBytes)
+            estimate = tile->requiredBytes;
+        else if (channel || (device && device->requiresUncompressedTextures()))
+            estimate += estimate / 3 + 1;
+        else
+            estimate = pixels;
+    }
     {
         std::scoped_lock lock(m_queue->mutex);
-        if (m_queue->bytes != 0 && m_queue->bytes + estimate > 32 * 1024 * 1024)
+        const auto total = m_queue->bytes + m_queue->pendingBytes;
+        if (total != 0 && total + estimate > QueueBudget)
             return;
-        m_queue->bytes += estimate;
+        if (dds)
+            m_queue->pendingBytes += estimate;
+        else
+            m_queue->bytes += estimate;
     }
     tile->state = TileState::Loading;
 
@@ -343,29 +363,66 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     // Capture the queue by shared_ptr so an in-flight worker can outlive this
     // VirtualTexture; no raw VirtualTexture* is captured.
     auto queue = m_queue;
-    Colorspace cs = colorspace;
+    const auto cs = normalMap ? LinearColorspace : colorspace;
     m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side, estimate,
+                      device, dds,
                       srgb = celestia::gpu::sRGBRendering()]()
     {
         ReadyTile ready;
         ready.lod = lod;
         ready.u = u;
         ready.v = v;
-        ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
-                          : celestia::engine::Image::load(path);
+        const celestia::gpu::ScopedLinearRendering rendering(srgb);
+        const auto limit = device ? device->maxTextureSize() : celestia::gpu::SampledTexture::maxSize();
+        std::size_t reserved = dds ? 0 : estimate;
+        std::size_t pending = dds ? estimate : 0;
+        if (dds)
+        {
+            // Only the decoder knows the retained levels and whether DXT needs expansion.
+            auto reserve = [&](std::size_t bytes)
+            {
+                std::scoped_lock lock(queue->mutex);
+                queue->pendingBytes -= pending;
+                pending = 0;
+                if (queue->bytes != 0 && queue->bytes + bytes > QueueBudget)
+                {
+                    ready.retryBytes = static_cast<std::uint32_t>(bytes);
+                    return false;
+                }
+                queue->bytes += bytes;
+                reserved = bytes;
+                return true;
+            };
+            if (map)
+            {
+                ready.image = celestia::engine::SurfaceRegions::loadMaterial(path, *map, std::min(side, limit), srgb, reserve);
+            }
+            else
+            {
+                ready.image = celestia::engine::LoadTextureImage(path, device, DefaultMipMaps, {
+                    .oversize = celestia::engine::DDSOversize::Reject,
+                    .reserve = reserve,
+                });
+            }
+        }
+        else
+        {
+            ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
+                              : Image::load(path);
+        }
         if (ready.image && (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()) ||
-                            ready.image->getWidth() > celestia::gpu::SampledTexture::maxSize() ||
-                            ready.image->getHeight() > celestia::gpu::SampledTexture::maxSize()))
+                            ready.image->getWidth() > limit || ready.image->getHeight() > limit))
             ready.image.reset();
         if (ready.image)
         {
             if (!map && cs == Texture::Colorspace::LinearColorspace)
                 ready.image->forceLinear();
-            celestia::engine::PrepareTextureForUpload(*ready.image, DefaultMipMaps);
+            celestia::engine::PrepareTextureForUpload(*ready.image, DefaultMipMaps, device);
         }
 
         std::scoped_lock lock(queue->mutex);
-        queue->bytes -= estimate;
+        queue->pendingBytes -= pending;
+        queue->bytes -= reserved;
         if (ready.image)
             queue->bytes += ready.image->getSize();
         queue->ready.push_back(std::move(ready));
@@ -417,14 +474,22 @@ VirtualTexture::drainReady(std::size_t byteBudget)
 
         if (!ready.image)
         {
-            tile->state = TileState::Failed;
+            tile->requiredBytes = ready.retryBytes;
+            tile->state = ready.retryBytes ? TileState::NotLoaded : TileState::Failed;
             continue;
         }
 
+        bytes += static_cast<std::size_t>(ready.image->getSize());
         tile->tex = std::make_unique<ImageTexture>(m_system->device(), *ready.image, EdgeClamp, DefaultMipMaps);
+        const auto* texture = tile->tex->getTile(0, 0, 0).texture;
+        if (!texture || !texture->isSampleable())
+        {
+            tile->tex.reset();
+            tile->state = TileState::Failed;
+            continue;
+        }
         tile->state = TileState::Loaded;
         tile->lastUsedFrame = m_system->currentFrame();
-        bytes += static_cast<std::size_t>(ready.image->getSize());
     }
     return bytes;
 }

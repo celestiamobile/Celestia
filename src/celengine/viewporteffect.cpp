@@ -10,9 +10,9 @@
 
 #include "viewporteffect.h"
 
-#include <array>
 #include <span>
 
+#include "bloom.h"
 #include "framebuffer.h"
 #include "render.h"
 #include "warpmesh.h"
@@ -59,6 +59,40 @@ FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() con
     return m_metering ? attachments | FramebufferObject::Attachment::Meter : attachments;
 }
 
+bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                       const FramebufferObject& source, const FramebufferObject::Layout& destination)
+{
+    auto& device = renderer.device();
+    auto* shader = renderer.getShaderManager().getShader(StaticShader::sRGB,
+        StaticShaderOptions::Bloom | StaticShaderOptions::ConvertToSRGB);
+    if (!shader || (!vo.created() && !celestia::engine::initializeFullscreenQuad(device, vo)))
+        return false;
+    if (!m_sampler)
+        m_sampler = device.createSampler({ .wrapS = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .wrapT = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .mipFilter = gpu::Sampler::MipFilter::None });
+    if (!m_params)
+        m_params = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(DisplayParams), gpu::Buffer::Usage::Dynamic);
+    const bool transparent = renderer.getTransparentBackground();
+    if (!m_pipeline || m_pipeline->target != destination || m_pipeline->transparentBackground != transparent ||
+        &m_pipeline->program != &shader->shaderProgram())
+        m_pipeline = device.createRenderPipeline({ shader->shaderProgram(), vo.layout(), destination, {}, transparent });
+    if (!m_sampler || !m_params || !m_pipeline)
+        return false;
+
+    const bool convert = util::is_set(m_baseOptions, StaticShaderOptions::ConvertToSRGB);
+    const DisplayParams params{
+        renderer.getToneMappingExposure(), convert && m_bloomSource ? renderer.getBloomStrength() : 0.f,
+        convert ? static_cast<std::uint32_t>(renderer.getToneMappingMode()) : 0u,
+        (transparent ? DisplayParams::Transparent : 0u) | (convert ? 0u : DisplayParams::SkipSRGB),
+    };
+    m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
+    // The display shader requires both bindings even when bloom strength is zero.
+    return pass.setPipeline(*m_pipeline) && pass.setColorTexture(0, source, *m_sampler)
+        && pass.setColorTexture(2, m_bloomSource ? *m_bloomSource : source, *m_sampler)
+        && pass.setUniformBuffer(DisplayParams::Slot, *m_params) && pass.draw(vo);
+}
+
 bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
 {
     auto options = m_baseOptions;
@@ -92,7 +126,8 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
     if (prog == nullptr)
         return false;
 
-    initialize(renderer->device());
+    if (!vo.created() && !celestia::engine::initializeFullscreenQuad(renderer->device(), vo))
+        return false;
 
     prog->use();
     if (toneMap)
@@ -124,47 +159,6 @@ bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fb
         gpu::TextureSlot::restoreDefault();
 
     return true;
-}
-
-void PassthroughViewportEffect::initialize(gpu::Device& device)
-{
-    if (initialized)
-        return;
-    initialized = true;
-
-    static constexpr std::array quadVertices = {
-        // positions   // texCoords
-        -1.0f,  1.0f,  0.0f, 1.0f,
-        -1.0f, -1.0f,  0.0f, 0.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-
-        -1.0f,  1.0f,  0.0f, 1.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-         1.0f,  1.0f,  1.0f, 1.0f
-    };
-
-    vo = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto bo = device.createBuffer(gpu::Buffer::Type::Vertex,
-                                  std::as_bytes(std::span{quadVertices}),
-                                  gpu::Buffer::Usage::Static);
-
-    vo.setCount(6);
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        4 * sizeof(float),
-        0);
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::TextureCoord0AttributeIndex,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        4 * sizeof(float),
-        2 * sizeof(float));
 }
 
 WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh) :

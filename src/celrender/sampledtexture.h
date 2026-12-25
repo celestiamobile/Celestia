@@ -77,6 +77,7 @@ public:
 
     virtual ~SampledTexture() = default;
     virtual Type type() const = 0;
+    virtual bool isSampleable() const { return true; }
     virtual void bind(TextureSlot = {}) const = 0;
     virtual void setBorderColor(Color) = 0;
     virtual void upload(const engine::Image&, Mipmaps, int face = 0) = 0;

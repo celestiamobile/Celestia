@@ -37,7 +37,8 @@ struct DecodedTexture
         ~Expansion();
     };
     std::unique_ptr<Expansion> expansion;
-    void prepare(Image&, Texture::MipMapMode);
+    bool reserveExpansion(std::size_t);
+    void prepare(Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
 
     std::unique_ptr<TerrainData> terrain;
     // Raster path: a CPU-side Image plus the params to build an
@@ -78,10 +79,7 @@ public:
     {
     }
 
-    bool getInfo(Handle handle, Info& out) const
-    {
-        return m_paths->getInfo(handle, effectiveResolution(), out);
-    }
+    bool getInfo(Handle handle, Info& out) const;
 
     // Runs on a worker thread. Must not touch GL.
     std::optional<CpuData> decode(const Info& info) const;

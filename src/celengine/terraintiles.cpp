@@ -136,7 +136,7 @@ TerrainTiles::loadBase()
         {
             bool regional = false;
             auto tile = regions ? regions->composePage(texture->baseSplit, u, v, false, &cache, &regional)
-                                : loadHeightImage(texture->tileFile(0, u, v));
+                                : loadHeightImage(texture->tileFile(0, u, v), size);
             const int cell = v * columns + u;
             if (regional)
                 baseCoverage[cell / 32] |= 1u << (cell % 32);
@@ -505,7 +505,7 @@ TerrainTiles::request(int index, int level, int x, int y, const std::shared_ptr<
     {
         Page page;
         auto image = sources ? sources->composePage(level, u, v, separate.has_value(), cache.get(), &page.regional)
-                             : loadHeightImage(path);
+                             : loadHeightImage(path, side);
         if (!image || image->getWidth() != side || image->getHeight() != side)
         {
             util::GetLogger()->error("Expected a {}x{} height tile: {}\n", side, side, path);

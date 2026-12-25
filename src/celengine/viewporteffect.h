@@ -10,11 +10,14 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
 
 #include <celrender/buffer.h>
+#include <celrender/pipeline.h>
+#include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
 #include "framebuffer.h"
 #include "shadermanager.h"
@@ -45,6 +48,17 @@ public:
     virtual bool needsFloatSource() const { return false; }
 };
 
+struct DisplayParams
+{
+    static constexpr unsigned int Slot = 1;
+    static constexpr std::uint32_t Transparent = 1;
+    static constexpr std::uint32_t SkipSRGB = 2;
+    float exposure;
+    float bloomStrength;
+    std::uint32_t curve;
+    std::uint32_t flags;
+};
+
 class PassthroughViewportEffect : public ViewportEffect
 {
 public:
@@ -59,6 +73,8 @@ public:
     void setBloomSource(const FramebufferObject* source) { m_bloomSource = source; }
     FramebufferObject::Attachment sourceAttachments() const override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
+    bool encode(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject& source,
+                const FramebufferObject::Layout& destination);
 
 private:
     bool m_needsFloatSource;
@@ -67,10 +83,9 @@ private:
     bool m_metering{ false };
 
     celestia::gpu::VertexObject vo;
-
-    void initialize(celestia::gpu::Device&);
-
-    bool initialized{ false };
+    std::unique_ptr<celestia::gpu::SamplerState> m_sampler;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_pipeline;
+    celestia::gpu::Buffer::SharedPtr m_params;
 };
 
 class WarpMeshViewportEffect : public ViewportEffect //NOSONAR

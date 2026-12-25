@@ -31,10 +31,9 @@ buildGalacticForm(const std::filesystem::path& filename)
     GalacticForm::Blob b;
     GalacticForm::BlobVector galacticPoints;
 
-    // Load templates in standard .png format
     int kmin = 9;
     float h = 0.75f;
-    std::unique_ptr<Image> img = Image::load(filename);
+    std::unique_ptr<Image> img = Image::loadPixels(filename);
     if (img == nullptr)
     {
         celestia::util::GetLogger()->error("The galaxy template *** {} *** could not be loaded!\n", filename);
@@ -42,21 +41,22 @@ buildGalacticForm(const std::filesystem::path& filename)
     }
     int width  = img->getWidth();
     int height = img->getHeight();
-    int rgb    = img->getComponents();
+    const int components = img->getComponents();
+    const int red = img->redOffset();
 
     auto& rng = math::getRNG();
     rng.seed(1312);
     for (int i = 0; i < width * height; i++)
     {
-        auto value = static_cast<std::uint8_t>(img->getPixels()[rgb * i]);
+        const int row = i / width;
+        const int column = i % width;
+        auto value = static_cast<std::uint8_t>(img->getPixelRow(row)[components * column + red]);
         if (value > 10)
         {
-            auto idxf = static_cast<float>(i);
             auto wf = static_cast<float>(width);
             auto hf = static_cast<float>(height);
-            float z = std::floor(idxf / wf);
-            float x = (idxf - wf * z - 0.5f * (wf - 1.0f)) / wf;
-            z  = (0.5f * (hf - 1.0f) - z) / hf;
+            float x = (column - 0.5f * (wf - 1.0f)) / wf;
+            float z = (0.5f * (hf - 1.0f) - row) / hf;
             x  += math::RealDists<float>::SignedUnit(rng) * 0.008f;
             z  += math::RealDists<float>::SignedUnit(rng) * 0.008f;
             float r2 = x * x + z * z;

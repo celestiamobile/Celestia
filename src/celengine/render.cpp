@@ -229,7 +229,6 @@ Renderer::Renderer() :
     m_starPipelineOwner(std::make_unique<celestia::render::StarPipelineOwner>()),
     curvePlotVertexBuffer(std::make_unique<CurvePlotVertexBuffer>(*this)),
     m_atmosphereRenderer(std::make_unique<AtmosphereRenderer>(*this)),
-    m_cometRenderer(std::make_unique<CometRenderer>(*this)),
     m_eclipticLineRenderer(std::make_unique<EclipticLineRenderer>(*this)),
     m_galaxyRenderer(std::make_unique<GalaxyRenderer>(*this)),
     m_globularRenderer(std::make_unique<GlobularRenderer>(*this)),
@@ -480,8 +479,6 @@ bool Renderer::init(int winWidth, int winHeight,
     separateRayleighMieScaleHeights = detailOptions.separateRayleighMieScaleHeights;
 
     m_atmosphereRenderer->initGL();
-    if (!m_cometRenderer->initGL())
-        return false;
 
     m_markerVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::Triangles));
 
@@ -1457,7 +1454,8 @@ void Renderer::renderItem(const RenderListEntry& rle,
 void Renderer::renderScene(const Observer& observer,
                            const Universe& universe,
                            float faintestMagNight,
-                           const Selection& sel)
+                           const Selection& sel,
+                           gpu::RenderPassEncoder* pass)
 {
     assert(!annotationsPending);
     shaderManager->setCameraExposure(getEffectiveCameraExposure());
@@ -1584,6 +1582,13 @@ void Renderer::renderScene(const Observer& observer,
     legacyLogExposure = faintestMag / astro::LN_MAG;
 
     ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gpu::sRGBRendering());
+
+    // Scene preparation is shared. The draws below still require immediate state.
+    if (pass != nullptr)
+    {
+        shaderManager->setCameraExposure(1.0f);
+        return;
+    }
 
     PipelineState clearPs;
     clearPs.depthMask = true;
@@ -4092,6 +4097,8 @@ void Renderer::renderCometTail(const Body& body,
                                float discSizeInPixels,
                                const Matrices &m)
 {
+    if (!m_cometRenderer)
+        m_cometRenderer = std::make_unique<CometRenderer>(*this);
     m_cometRenderer->render(body, observer, pos, dustTailLength, discSizeInPixels, m);
 }
 
@@ -5122,6 +5129,14 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         enableMSAA();
 }
 
+gpu::PassLoad Renderer::scenePassLoad(bool meterScene) const
+{
+    auto clear = gpu::Attachment::Color | gpu::Attachment::Depth | gpu::Attachment::Stencil;
+    if (meterScene)
+        clear |= gpu::Attachment::Meter;
+    return { .clear = clear, .color = { 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f } };
+}
+
 void Renderer::clearSceneIfNeeded()
 {
     if (!m_sceneClearPending)
@@ -5130,10 +5145,8 @@ void Renderer::clearSceneIfNeeded()
     // The galaxy composite disables depth writes, which also masks glClear.
     const bool depthMask = m_pipelineState.depthMask();
     m_pipelineState.setDepthMask(true);
-    auto clear = gpu::Attachment::Color | gpu::Attachment::Depth | gpu::Attachment::Stencil;
-    if (m_meteringScene)
-        clear |= gpu::Attachment::Meter;
-    device().targets().clearAttachments(clear, { 0.0f, 0.0f, 0.0f, transparentBackground ? 0.0f : 1.0f });
+    auto load = scenePassLoad(m_meteringScene);
+    device().targets().clearAttachments(load.clear, load.color);
     m_pipelineState.setDepthMask(depthMask);
     m_sceneClearPending = false;
 }

@@ -109,6 +109,7 @@ fitMeshTexture(std::unique_ptr<Image> image, int maxSize)
     if (level < image->getMipLevelCount())
     {
         auto result = std::make_unique<Image>(image->getFormat(), width, height, image->getMipLevelCount() - level);
+        result->setSourceAlpha(image->hasSourceAlpha());
         if (!result->isValid())
             return nullptr;
         for (int i = 0; i < result->getMipLevelCount(); ++i)
@@ -121,6 +122,7 @@ fitMeshTexture(std::unique_ptr<Image> image, int maxSize)
         return nullptr;
     }
     auto result = std::make_unique<Image>(image->getFormat(), width, height);
+    result->setSourceAlpha(image->hasSourceAlpha());
     if (!result->isValid())
         return nullptr;
     const int channels = image->getComponents();

@@ -19,7 +19,7 @@
 
 #include <Eigen/Core>
 
-#include <celimage/image.h>
+#include <celimage/imageformats.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/classops.h>
 #include <celutil/color.h>
@@ -121,9 +121,11 @@ private:
 
 namespace celestia::engine
 {
+std::unique_ptr<Image> LoadTextureImage(const std::filesystem::path&, const gpu::Device*,
+                                        Texture::MipMapMode, DDSOptions = {});
 // Run after decoding and colorspace selection, before queuing the upload.
-std::size_t TextureExpansionBytes(const Image&, Texture::MipMapMode);
-void PrepareTextureForUpload(Image&, Texture::MipMapMode);
+std::size_t TextureExpansionBytes(const Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
+void PrepareTextureForUpload(Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
 }
 
 class ImageTexture : public Texture

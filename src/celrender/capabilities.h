@@ -3,6 +3,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 
 namespace celestia::gpu
@@ -10,6 +11,18 @@ namespace celestia::gpu
 
 bool sRGBRendering() noexcept;
 void setSRGBRendering(bool) noexcept;
+// Linear scene passes must not change another renderer's output policy.
+class ScopedLinearRendering
+{
+public:
+    explicit ScopedLinearRendering(bool enabled = true) noexcept;
+    ~ScopedLinearRendering();
+    ScopedLinearRendering(const ScopedLinearRendering&) = delete;
+    ScopedLinearRendering& operator=(const ScopedLinearRendering&) = delete;
+
+private:
+    std::optional<bool> previous;
+};
 unsigned int maxSamples() noexcept;
 bool colorBufferHalfFloat() noexcept;
 bool dualSourceBlending() noexcept;

@@ -28,12 +28,15 @@
 #include <celengine/body.h>
 #include <celengine/eclipse.h>
 #include <celengine/galaxy.h>
+#include <celengine/galaxyform.h>
 #include <celengine/glsupport.h>
+#include <celengine/resourcesystem.h>
 #include <celengine/selection.h>
 #include <celengine/simulation.h>
 #include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
+#include <celengine/terraintiles.h>
 #include <celengine/surfaceregions.h>
 #include <celengine/texture.h>
 #include <celengine/texturetraits.h>
@@ -107,7 +110,9 @@ writeDDS(const std::filesystem::path& path,
          std::uint32_t height,
          std::uint32_t mipLevels,
          std::uint32_t fourCC,
-         std::size_t payloadSize)
+         std::size_t payloadSize,
+         celestia::engine::PixelFormat format = celestia::engine::PixelFormat::RGBA,
+         std::uint32_t bgrPitch = 0)
 {
     std::ofstream out(path, std::ios::binary);
     out.write("DDS ", 4);
@@ -127,6 +132,15 @@ writeDDS(const std::filesystem::path& path,
         header[23] = 0x0000ff00;
         header[24] = 0x00ff0000;
         header[25] = 0xff000000;
+        if (format == celestia::engine::PixelFormat::BGRA || format == celestia::engine::PixelFormat::BGR)
+            std::swap(header[22], header[24]);
+        if (format == celestia::engine::PixelFormat::BGR)
+        {
+            header[1] = 0x8;
+            header[4] = bgrPitch ? bgrPitch : (width * 3 + 3) & ~3u;
+            header[21] = 24;
+            header[25] = 0;
+        }
     }
     for (std::uint32_t value : header)
         writeLE32(out, value);
@@ -177,7 +191,8 @@ TEST_CASE("Texture decode prepares upload pixels without changing material alpha
         row[2] = std::byte{67};
         row[3] = std::byte{89};
         REQUIRE(source.save(info.path, ContentType::PNG));
-        TextureTraits traits(nullptr, nullptr, TextureResolution::medres);
+        ResourceSystem cpuOnly(1);
+        TextureTraits traits(nullptr, nullptr, TextureResolution::medres, &cpuOnly);
         auto decoded = traits.decode(info);
         REQUIRE(decoded);
         REQUIRE(decoded->image);
@@ -309,6 +324,463 @@ TEST_CASE("DDS loader accepts complete pixel data")
     REQUIRE(image != nullptr);
     CHECK(image->getWidth() == 1);
     CHECK(image->getHeight() == 1);
+}
+
+TEST_CASE("Image mip rows use their own padded width")
+{
+    using namespace celestia::engine;
+    Image image(PixelFormat::BGR, 6, 8, 4);
+    CHECK(image.getPixelRow(1, 2) - image.getMipLevel(1) == 24);
+    CHECK(image.getPixelRow(2, 1) - image.getMipLevel(2) == 4);
+
+    Image empty(PixelFormat::RGBA, 4, 4, 0);
+    CHECK(empty.getPixelRow(0) == nullptr);
+    CHECK(empty.getPixelRow(0, 0) == nullptr);
+}
+
+TEST_CASE("BGRA terrain and regional maps use logical channel order")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("channels.dds");
+    writeDDS(path, 1, 1, 1, 0, 0, PixelFormat::BGRA);
+    std::ofstream(path, std::ios::binary | std::ios::app).write("abcd", 4);
+    auto height = loadHeightImage(path);
+    REQUIRE(height != nullptr);
+    CHECK(height->getPixels()[0] == std::byte{'c'});
+    for (auto map : { RegionMap::Normal, RegionMap::Surface })
+    {
+        auto tile = SurfaceRegions::loadMaterial(path, map, 1, false);
+        REQUIRE(tile != nullptr);
+        CHECK(tile->getPixels()[0] == std::byte{'c'});
+        CHECK(tile->getPixels()[1] == std::byte{'b'});
+        if (map == RegionMap::Surface)
+            CHECK(tile->getPixels()[2] == std::byte{'a'});
+    }
+}
+
+TEST_CASE("Regional surface conversion preserves authored mip colors")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("mips.dds");
+    for (auto format : { PixelFormat::BGRA, PixelFormat::BGR })
+    {
+        writeDDS(path, 2, 2, 2, 0, 16, format);
+        std::ofstream(path, std::ios::binary | std::ios::app).write("abcd", 4);
+        for (bool srgb : { false, true })
+        {
+            auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, srgb);
+            REQUIRE(tile != nullptr);
+            REQUIRE(tile->getMipLevelCount() == 2);
+            CHECK(tile->getMipLevel(1)[0] == std::byte{'c'});
+            CHECK(tile->getMipLevel(1)[2] == std::byte{'a'});
+        }
+    }
+
+    writeDDS(path, 4, 4, 2, 0, 0, PixelFormat::BGRA);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        std::array<char, 64> base{};
+        out.write(base.data(), base.size());
+        out.write("abcdabcdabcdabcd", 16);
+    }
+    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4, true);
+    REQUIRE(tile != nullptr);
+    REQUIRE(tile->getMipLevelCount() == 3);
+    CHECK(tile->getMipLevel(1)[0] == std::byte{'c'});
+    CHECK(tile->getMipLevel(2)[0] == std::byte{'c'});
+}
+
+TEST_CASE("BGR height maps use the same red channel as RGB")
+{
+    using namespace celestia::engine;
+    Image rgb(PixelFormat::RGB, 3, 2);
+    for (auto format : { PixelFormat::BGR, PixelFormat::BGRA })
+    {
+        Image bgr(format, 3, 2);
+        for (int y = 0; y < 2; ++y)
+        {
+            for (int x = 0; x < 3; ++x)
+            {
+                const auto height = static_cast<std::byte>(x * 50 + y * 100);
+                rgb.getPixelRow(y)[x * 3] = height;
+                bgr.getPixelRow(y)[x * bgr.getComponents() + 2] = height;
+            }
+        }
+        for (bool wrap : { false, true })
+        {
+            auto expected = rgb.computeNormalMap(1.0f, wrap);
+            auto actual = bgr.computeNormalMap(1.0f, wrap);
+            CHECK(std::equal(expected->getPixels(), expected->getPixels() + expected->getSize(), actual->getPixels()));
+        }
+    }
+}
+
+TEST_CASE("Single-pixel BGR maps expand in RGB order and have a flat normal")
+{
+    using namespace celestia::engine;
+    for (auto format : { PixelFormat::BGR, PixelFormat::BGRA })
+    {
+        Image image(format, 1, 1);
+        const std::array pixel{ std::byte{10}, std::byte{20}, std::byte{30}, std::byte{40} };
+        std::copy_n(pixel.begin(), image.getComponents(), image.getPixels());
+        const auto expanded = image.expandedRGBA(1);
+        CHECK(expanded.getPixels()[0] == pixel[2]);
+        CHECK(expanded.getPixels()[1] == pixel[1]);
+        CHECK(expanded.getPixels()[2] == pixel[0]);
+        CHECK(expanded.getPixels()[3] == (format == PixelFormat::BGRA ? pixel[3] : std::byte{255}));
+        auto normal = image.computeNormalMap(1.0f, false);
+        REQUIRE(normal != nullptr);
+        CHECK(normal->getPixels()[2] == std::byte{255});
+    }
+}
+
+TEST_CASE("Fitting expanded mesh textures preserves material alpha")
+{
+    using namespace celestia::engine;
+    for (int levels : { 1, 2 })
+    {
+        Image rgb(PixelFormat::RGB, 4, 4, levels);
+        auto fitted = fitMeshTexture(std::make_unique<Image>(rgb.expandedRGBA(levels)), 2);
+        REQUIRE(fitted != nullptr);
+        CHECK_FALSE(fitted->hasSourceAlpha());
+    }
+}
+
+TEST_CASE("BGR DDS decoding does not require native BGR uploads")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("bgr.dds");
+    int width = 6;
+    bool padded = false;
+    SUBCASE("Packed rows") { width = 6; }
+    SUBCASE("DWORD-aligned rows") { padded = true; }
+    SUBCASE("Aligned base with packed mip levels") { width = 4; }
+    SUBCASE("Aligned base with padded mip levels")
+    {
+        width = 4;
+        padded = true;
+    }
+    writeDDS(path, width, 3, 3, 0, 0, PixelFormat::BGR, 3 * width + (padded ? width % 4 : 0));
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        for (int pixels : { width, width, width, width / 2, 1 })
+        {
+            for (int x = 0; x < pixels; ++x)
+                out.write("abc", 3);
+            if (padded)
+                out.write("\0\0\0", pixels % 4);
+        }
+    }
+    auto image = LoadDDSImage(path);
+    REQUIRE(image != nullptr);
+    REQUIRE(image->getFormat() == PixelFormat::BGR);
+    auto fitted = LoadDDSImage(path, { .maxTextureSize = 3, .oversize = DDSOversize::Resize, .mipmaps = false });
+    REQUIRE(fitted != nullptr);
+    CHECK(fitted->getWidth() == width / 2);
+    CHECK(fitted->getMipLevelCount() == 1);
+    CHECK(fitted->getPixels()[0] == std::byte{'a'});
+    const auto expanded = image->expandedRGBA(3);
+    for (int mip = 0; mip < 3; ++mip)
+    {
+        const auto* pixel = expanded.getMipLevel(mip) + expanded.getMipLevelSize(mip) - 4;
+        CHECK(pixel[0] == std::byte{'c'});
+        CHECK(pixel[1] == std::byte{'b'});
+        CHECK(pixel[2] == std::byte{'a'});
+        CHECK(pixel[3] == std::byte{255});
+    }
+}
+
+TEST_CASE("Packed DDS galaxy templates read the logical red channel across padded rows")
+{
+    using namespace celestia::engine;
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    auto path = directory.getPath("galaxy.dds");
+    writeDDS(path, 6, 3, 1, 0, 0, PixelFormat::BGR, 18);
+    std::array<char, 54> pixels{};
+    pixels[0] = 100;
+    pixels.back() = 100;
+    std::ofstream(path, std::ios::binary | std::ios::app).write(pixels.data(), pixels.size());
+    GalacticFormManager forms;
+    auto* form = forms.getForm(forms.getCustomForm(path));
+    REQUIRE(form);
+    REQUIRE(form->blobs.size() == 1);
+    CHECK(form->blobs.front().position.x() > 0.4f);
+    CHECK(form->blobs.front().position.z() < -0.3f);
+}
+
+TEST_CASE("Regional DDS normals use red and green from BGR data")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("normal.dds");
+    writeDDS(path, 1, 1, 1, 0, 0, PixelFormat::BGR, 3);
+    std::ofstream(path, std::ios::binary | std::ios::app).write("abc", 3);
+    auto normal = SurfaceRegions::loadMaterial(path, RegionMap::Normal, 1, false);
+    REQUIRE(normal != nullptr);
+    CHECK(normal->getPixels()[0] == std::byte{'c'});
+    CHECK(normal->getPixels()[1] == std::byte{'b'});
+}
+
+TEST_CASE("DDS base-only loading skips uncompressed lower levels")
+{
+    TemporaryDirectory directory;
+    auto path = directory.getPath("base.dds");
+    writeDDS(path, 2, 2, 2, 0, 20);
+    auto image = celestia::engine::LoadDDSImage(path, { .mipmaps = false });
+    REQUIRE(image != nullptr);
+    CHECK(image->getMipLevelCount() == 1);
+    auto tiled = celestia::engine::LoadDDSImage(path, { .maxTextureSize = 1 });
+    REQUIRE(tiled != nullptr);
+    CHECK(tiled->getWidth() == 2);
+    CHECK(tiled->getMipLevelCount() == 1);
+}
+
+TEST_CASE("Software DDS decoding makes progress while RGB expansion storage is occupied")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    TextureInfo info{};
+    info.path = directory.getPath("staged.dds");
+    writeDDS(info.path, 4, 4, 1, 0x35545844, 16);
+    ResourceSystem system(1);
+    TextureTraits traits(nullptr, nullptr, TextureResolution::medres, &system);
+    {
+        DecodedTexture pending;
+        REQUIRE(pending.reserveExpansion(32 * 1024 * 1024));
+        auto decoded = traits.decode(info);
+        REQUIRE(decoded);
+        CHECK(decoded->image);
+    }
+    auto decoded = traits.decode(info);
+    REQUIRE(decoded);
+    CHECK(decoded->image);
+}
+
+TEST_CASE("Software DXT1 distinguishes opaque black from the transparent selector")
+{
+    TemporaryDirectory directory;
+    auto path = directory.getPath("black.dds");
+    writeDDS(path, 4, 4, 1, 0x31545844, 0);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        writeLE32(out, 0xffff0000u);
+        writeLE32(out, 3u << 2);
+    }
+    auto image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true });
+    REQUIRE(image != nullptr);
+    CHECK_FALSE(image->hasSourceAlpha());
+    REQUIRE(image->getComponents() == 4);
+    CHECK(image->getPixels()[3] == std::byte{255});
+    CHECK(image->getPixels()[7] == std::byte{0});
+}
+
+TEST_CASE("Software DXT1 decoding respects partial blocks and RGBA rows")
+{
+    TemporaryDirectory directory;
+    auto path = directory.getPath("partial.dds");
+    writeDDS(path, 6, 3, 1, 0x31545844, 0);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        for (auto color : { 0xf800u, 0x07e0u })
+        {
+            writeLE32(out, color);
+            writeLE32(out, 0);
+        }
+    }
+    auto image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true });
+    REQUIRE(image != nullptr);
+    REQUIRE(image->getComponents() == 4);
+    for (int y = 0; y < 3; ++y)
+    {
+        const auto* row = image->getPixelRow(y);
+        CHECK(row[0] == std::byte{255});
+        CHECK(row[4 * 3] == std::byte{255});
+        CHECK(row[4 * 4 + 1] == std::byte{255});
+        CHECK(row[4 * 5 + 1] == std::byte{255});
+    }
+}
+
+TEST_CASE("Software DDS decoding skips oversized mip levels before decompression")
+{
+    using celestia::engine::DDSOversize;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("mips.dds");
+    writeDDS(path, 10, 3, 4, 0x31545844, 0);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        for (auto color : { 0xf800u, 0xf800u, 0xf800u, 0x07e0u, 0x07e0u, 0x001fu, 0xf800u })
+        {
+            writeLE32(out, color);
+            writeLE32(out, 0);
+        }
+    }
+    auto pixels = celestia::engine::Image::loadPixels(path);
+    REQUIRE(pixels);
+    CHECK(pixels->getMipLevelCount() == 1);
+    CHECK(pixels->getPixels()[0] == std::byte{255});
+    auto image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = 8 });
+    REQUIRE(image != nullptr);
+    CHECK(image->getWidth() == 10);
+    CHECK(image->getMipLevelCount() == 1);
+    image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true, .mipmaps = false });
+    REQUIRE(image != nullptr);
+    CHECK(image->getMipLevelCount() == 1);
+    image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = 8, .oversize = DDSOversize::Resize });
+    REQUIRE(image != nullptr);
+    CHECK(image->getWidth() == 5);
+    CHECK(image->getHeight() == 1);
+    CHECK(image->getPixels()[1] == std::byte{255});
+    image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = 4, .oversize = DDSOversize::Reject });
+    REQUIRE(image != nullptr);
+    CHECK(image->getWidth() == 2);
+    CHECK(image->getPixels()[2] == std::byte{255});
+    REQUIRE(image->getMipLevelCount() == 2);
+    CHECK(image->getMipLevel(1)[0] == std::byte{255});
+
+    std::size_t requested = 0;
+    auto denied = celestia::engine::LoadDDSImage(path, {
+        .requireUncompressed = true, .maxTextureSize = 4, .oversize = DDSOversize::Reject,
+        .reserve = [&](std::size_t bytes) { requested = bytes; return false; },
+    });
+    CHECK_FALSE(denied);
+    CHECK(requested == static_cast<std::size_t>(image->getSize()));
+
+    writeDDS(path, 8, 4, 1, 0x31545844, 16);
+    CHECK_FALSE(celestia::engine::LoadDDSImage(path, { .maxTextureSize = 4, .oversize = DDSOversize::Reject }));
+    image = celestia::engine::LoadDDSImage(path, { .maxTextureSize = 4, .oversize = DDSOversize::Resize });
+    REQUIRE(image != nullptr);
+    CHECK_FALSE(image->isCompressed());
+}
+
+TEST_CASE("DDS mip rows use their own padded width")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("rows.dds");
+    writeDDS(path, 6, 8, 4, 0, 0, PixelFormat::BGR, 20);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        std::array<char, 20 * 8 + 12 * 4 + 4 * 2 + 4> rows{};
+        out.write(rows.data(), rows.size());
+    }
+    auto image = LoadDDSImage(path, { .requireUncompressed = true });
+    REQUIRE(image != nullptr);
+    REQUIRE(image->getMipLevelCount() == 4);
+    CHECK(image->getPixelRow(1, 2) - image->getMipLevel(1) == 24);
+    CHECK(image->getPixelRow(1, 3) - image->getMipLevel(1) == 36);
+}
+
+TEST_CASE("DXT5 normal map encoding survives software decompression")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    TextureTraits traits(nullptr, nullptr, TextureResolution::medres);
+    TextureInfo info{};
+    info.path = directory.getPath("normal.dxt5nm");
+    writeDDS(info.path, 4, 4, 1, 0x35545844, 0);
+    {
+        std::ofstream out(info.path, std::ios::binary | std::ios::app);
+        writeLE32(out, 160);
+        writeLE32(out, 0);
+        writeLE32(out, 0x0400);
+        writeLE32(out, 0);
+    }
+    auto decoded = traits.decode(info);
+    REQUIRE(decoded);
+    REQUIRE(decoded->image);
+    CHECK(decoded->dxt5NormalMap);
+    REQUIRE(decoded->image->getFormat() == PixelFormat::RGBA);
+    CHECK(decoded->image->getPixels()[3] == std::byte{160});
+    CHECK(decoded->image->getPixels()[1] == std::byte{130});
+    auto normal = SurfaceRegions::loadMaterial(info.path, RegionMap::Normal, 4, false);
+    REQUIRE(normal);
+    CHECK(normal->getPixels()[0] == std::byte{160});
+    CHECK(normal->getPixels()[1] == std::byte{130});
+
+    auto colorPath = directory.getPath("color.dds");
+    std::filesystem::copy_file(info.path, colorPath);
+    info.path = colorPath;
+    auto color = traits.decode(info);
+    REQUIRE(color);
+    CHECK_FALSE(color->dxt5NormalMap);
+}
+
+TEST_CASE("Regional DXT5 validates the base before reserving and completing authored mips")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("surface.dds");
+    writeDDS(path, 4, 4, 2, 0x35545844, 0);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        for (auto color : { 0x0400, 0x001f })
+        {
+            writeLE32(out, 160);
+            writeLE32(out, 0);
+            writeLE32(out, color);
+            writeLE32(out, 0);
+        }
+    }
+    auto decoded = LoadDDSImage(path, { .requireUncompressed = true });
+    REQUIRE(decoded);
+    CHECK(decoded->getMipLevelCount() == 2);
+    if (decoded->getMipLevelCount() == 2)
+        CHECK(decoded->getMipLevel(1)[2] == std::byte{255});
+    std::size_t bytes = 0;
+    auto reserve = [&](std::size_t size) { bytes = size; return true; };
+    CHECK_FALSE(LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = 2,
+                                     .oversize = DDSOversize::ExactSquare, .reserve = reserve }));
+    CHECK(bytes == 0);
+    CHECK_FALSE(loadHeightImage(path, 2));
+    CHECK_FALSE(loadHeightImage(path, 8));
+    CHECK(loadHeightImage(path, 4));
+    CHECK_FALSE(SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, true, reserve));
+    CHECK(bytes == 0);
+    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4, true, reserve);
+    REQUIRE(tile);
+    CHECK(bytes >= 4 * (16 + 4 + 1));
+    REQUIRE(tile->getMipLevelCount() == 3);
+    CHECK(tile->getMipLevel(0)[2] == std::byte{0});
+    CHECK(tile->getMipLevel(1)[2] == std::byte{255});
+    CHECK(tile->getMipLevel(2)[2] == std::byte{255});
+    for (auto map : { RegionMap::Surface, RegionMap::Normal, RegionMap::Albedo })
+    {
+        bytes = 0;
+        auto linear = SurfaceRegions::loadMaterial(path, map, 4, false, reserve);
+        REQUIRE(linear);
+        CHECK(bytes >= 4 * (16 + 4 + 1));
+        CHECK(linear->getMipLevelCount() == 3);
+        if (linear->getMipLevelCount() == 3)
+        {
+            CHECK(linear->getMipLevel(0)[1] == std::byte{130});
+            CHECK(linear->getMipLevel(1)[1] == std::byte{0});
+            CHECK(linear->getMipLevel(2)[1] == std::byte{0});
+        }
+    }
+}
+
+TEST_CASE("DXT3 always uses four colors, even with ascending endpoints")
+{
+    TemporaryDirectory directory;
+    auto path = directory.getPath("ascending.dds");
+    writeDDS(path, 4, 4, 1, 0x33545844, 0);
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        writeLE32(out, 0x76543210);
+        writeLE32(out, 0xfedcba98);
+        writeLE32(out, 0xffff0000);
+        writeLE32(out, 0xe4e4e4e4);
+    }
+    auto image = celestia::engine::LoadDDSImage(path, { .requireUncompressed = true });
+    REQUIRE(image != nullptr);
+    const auto* row = image->getPixelRow(0);
+    CHECK(row[8] == std::byte{85});
+    CHECK(row[12] == std::byte{170});
+    CHECK(row[15] == std::byte{51});
 }
 
 TEST_CASE("DDS loader rejects excessive mip levels")

@@ -40,6 +40,7 @@ struct PassStore
 };
 
 class TargetOperations;
+class RenderTarget;
 
 // The backend and the destination it identifies must outlive the binding.
 class TargetBinding
@@ -47,6 +48,7 @@ class TargetBinding
 public:
     TargetBinding() = default;
     bool belongsTo(const TargetOperations& ops) const { return m_ops == &ops; }
+    RenderTarget* renderTarget() const;
     bool bind() const;
     void bindForDrawing() const;
     bool beginPass(const PassLoad&) const;
@@ -85,8 +87,10 @@ private:
     virtual bool beginPass(std::uintptr_t, const PassLoad&) = 0;
     virtual int depthBits(std::uintptr_t) const { return 0; }
     virtual bool supportsDirectReadback(std::uintptr_t) const { return false; }
+    virtual RenderTarget* renderTarget(std::uintptr_t) const { return nullptr; }
 };
 
+inline RenderTarget* TargetBinding::renderTarget() const { return m_ops ? m_ops->renderTarget(m_value) : nullptr; }
 inline bool TargetBinding::bind() const { return m_ops && m_ops->bind(m_value, false); }
 inline void TargetBinding::bindForDrawing() const
 {
@@ -122,7 +126,7 @@ class RenderTarget : private util::NoMove
 public:
     using Attachment = gpu::Attachment;
 
-    enum class ColorFormat { None, RGBA8, RGBA16F };
+    enum class ColorFormat { None, RGBA8, RGBA16F, BGRA8 };
     enum class DepthFormat { None, Depth24, Depth24Stencil8 };
     struct Layout
     {

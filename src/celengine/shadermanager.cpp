@@ -33,6 +33,7 @@
 #include <celutil/flag.h>
 #include "atmosphere.h"
 #include "bloom.h"
+#include "viewporteffect.h"
 #include "body.h"
 #include "eclipse.h"
 #include "lightenv.h"
@@ -102,6 +103,15 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
+    if (shader == StaticShader::sRGB && device.requiresExplicitPasses())
+    {
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "scene", 0, 3 }, { "bloom", 2, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { DisplayParams::Slot, "Display", sizeof(DisplayParams) },
+        };
+        sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+    }
     if (isBloomShader(shader))
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 } };

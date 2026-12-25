@@ -181,7 +181,8 @@ class Renderer
     void renderScene(const Observer&,
                      const Universe&,
                      float faintestVisible,
-                     const Selection& sel);
+                     const Selection& sel,
+                     celestia::gpu::RenderPassEncoder* pass = nullptr);
     // Draw after scene display mapping, using retained scene depth.
     void renderAnnotations(const FramebufferObject* multisampleDepth = nullptr);
     bool annotationsRequireDepth() const;
@@ -243,6 +244,7 @@ class Renderer
     void setPipelineState(const PipelineState &ps) noexcept;
     void bindPipeline(const CelestiaGLProgram&, const celestia::gpu::VertexObject&,
                       const FramebufferObject&, const PipelineState& = {});
+    celestia::gpu::PassLoad scenePassLoad(bool meterScene) const;
     void clearSceneIfNeeded();
     // True only while the scene pass owns stencil bit 0 of this draw target.
     void setRingStencilEnabled(bool enabled);

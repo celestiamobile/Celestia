@@ -12,6 +12,5 @@ inline constexpr bool IsEmbedded = false;
 #endif
 
 inline constexpr int RequiredMinorVersion = IsEmbedded ? 0 : 3;
-inline constexpr bool SupportsBGR = !IsEmbedded;
 
 } // namespace celestia::gl

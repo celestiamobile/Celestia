@@ -9,6 +9,7 @@
 
 #include <celengine/glsupport.h>
 #include <celimage/image.h>
+#include <celrender/capabilities.h>
 #include <celrender/gl/texturebinding.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/color.h>
@@ -181,7 +182,7 @@ private:
     // non-sRGB equivalents so the GPU does not linearize on sample.
     static PixelFormat effectiveFormat(PixelFormat format)
     {
-        if (gl::sRGBRendering)
+        if (gpu::sRGBRendering())
             return format;
 
         switch (format)
@@ -206,6 +207,11 @@ public:
         format = effectiveFormat(format);
         switch (format)
         {
+#ifdef GL_ES
+        case PixelFormat::BGRA:
+        case PixelFormat::BGR:
+            return true;
+#endif
         case PixelFormat::sRGB:
 #ifdef GL_ES
             // GLES cannot generate mipmaps for three-channel sRGB.
@@ -268,11 +274,13 @@ private:
 #else
         switch (format)
         {
+        case PixelFormat::BGRA:
+            return GL_RGBA;
+        case PixelFormat::BGR:
+            return GL_RGB;
         case PixelFormat::RGBA:
         case PixelFormat::RG8:
-        case PixelFormat::BGRA:
         case PixelFormat::RGB:
-        case PixelFormat::BGR:
         case PixelFormat::DXT1:
         case PixelFormat::DXT3:
         case PixelFormat::DXT5:
