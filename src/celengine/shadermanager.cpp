@@ -62,21 +62,21 @@ const std::filesystem::path ShaderDirectory{ "shaders" };
 struct StaticShaderInfo
 {
     std::string_view name;
-    std::initializer_list<gpu::TextureBinding> textures{};
+    std::initializer_list<gpu::TextureBinding> textures;
 };
 
 constexpr StaticShaderInfo StaticShaders[]{
-    { "comet" },
+    { "comet", {} },
     { "crosshair", { { "depthTex", 1 } } },
     { "depth", { { "baseMap", 0 } } },
     { "galaxy", { { "galaxyTex", 0 }, { "colorTex", 1 } } },
     { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
     { "largestar", { { "starTex", 0 } } },
-    { "psfstarglow" },
-    { "psfstarglowlarge" },
-    { "psfstarpoint" },
+    { "psfstarglow", {} },
+    { "psfstarglowlarge", {} },
+    { "psfstarpoint", {} },
     { "srgb", { { "tex", 0 }, { "depthTex", 1 }, { "bloomTex", 2 } } },
-    { "selpointer" },
+    { "selpointer", {} },
     { "star", { { "starTex", 0 } } },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
     { "tidal", { { "colorTex", 0 }, { "tidalTex", 1 } } },
@@ -88,7 +88,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "bloomdownsample", { { "tex", 0 } } },
     { "bloomupsample", { { "tex", 0 } } },
     { "galaxyvolume", { { "galaxyVolume", 0 }, { "galaxySurface", 1 }, { "dustNoise", 2 } } },
-    { "surfacepsf" },
+    { "surfacepsf", {} },
 };
 
 static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader::_Count));
