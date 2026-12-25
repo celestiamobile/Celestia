@@ -11,9 +11,8 @@
 #include <utility>
 
 #include <celmath/frustum.h>
-#include <celrender/gl/texturebinding.h>
 #include <celutil/logger.h>
-#include "glsupport.h"
+
 #include "shadermanager.h"
 #include "surfaceregions.h"
 #include "terrain.h"
@@ -102,16 +101,11 @@ TerrainTiles::~TerrainTiles()
 {
     if (system)
         system->unregisterCache(this);
-    discardAtlas(active);
-    discardAtlas(replacement);
-    discardAtlas(fallback);
 }
 
 void
 TerrainTiles::discardAtlas(Atlas& atlas)
 {
-    if (atlas.id)
-        glDeleteTextures(1, &atlas.id);
     atlas = {};
     if (outgoing == &atlas)
         outgoing = nullptr;
@@ -175,7 +169,7 @@ TerrainTiles::loadBase()
 bool
 TerrainTiles::attach(ResourceSystem& resources)
 {
-    if (4 * size > gl::maxTextureSize)
+    if (4 * size > gpu::SampledTexture::maxSize())
     {
         util::GetLogger()->warn("Height tile atlas exceeds GL texture limit; using base elevations only.\n");
         allocationFailed = true;
@@ -574,30 +568,11 @@ TerrainTiles::requestPages(TerrainWindow& view, std::bitset<16> overlap)
     }
 }
 
-unsigned int
+std::unique_ptr<gpu::DataTexture>
 TerrainTiles::createAtlas(int columns, int rows) const
 {
-    for (int i = 0; i < 8; ++i)
-    {
-        auto error = glGetError();
-        if (error == GL_NO_ERROR)
-            break;
-        util::GetLogger()->warn("GL error {} before terrain atlas allocation\n", error);
-    }
-    GLuint id = 0;
-    glGenTextures(1, &id);
-    gl::bindTexture({}, GL_TEXTURE_2D, id);
-    glTexImage2D(GL_TEXTURE_2D, 0, wide ? GL_RG8 : GL_R8, columns * size, rows * size, 0,
-                 wide ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    if (auto error = glGetError(); error != GL_NO_ERROR)
-    {
-        util::GetLogger()->error("Failed to allocate terrain atlas (GL error {})\n", error);
-        glDeleteTextures(1, &id);
-        return 0;
-    }
-    return id;
+    using Format = gpu::DataTexture::Format;
+    return gpu::DataTexture::create(wide ? Format::RG8 : Format::R8, columns * size, rows * size, {});
 }
 
 static int
@@ -657,7 +632,7 @@ TerrainTiles::startBlend(const Atlas& source, bool reverse)
         discardAtlas(replacement);
 }
 
-unsigned int
+const gpu::DataTexture*
 TerrainTiles::updateWindow(TerrainWindow& view)
 {
     // A third level would overwrite one of the two normal sources. Finish
@@ -680,7 +655,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     if (survey.address() == failedSurvey)
         survey = {};
     // Zooming out can promote the resident fallback without another upload.
-    if (!survey.level && fallback.id && view.anchored && view.address() == parent.address())
+    if (!survey.level && fallback.map && view.anchored && view.address() == parent.address())
     {
         parent.parentLevels = view.parentLevels;
         survey = parent;
@@ -714,7 +689,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
                     rows = std::max(rows, i / 4 + 1);
                 }
             }
-            if (fallback.id && survey.level == parent.level && columns <= fallbackColumns && rows <= fallbackRows)
+            if (fallback.map && survey.level == parent.level && columns <= fallbackColumns && rows <= fallbackRows)
             {
                 auto overlap = survey.reusePages(parent);
                 parent = survey;
@@ -731,10 +706,10 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     }
     // Load the stationary layer first, sharing the decode queue and upload
     // budget with detail. Complete compact surveys need no extra texture.
-    if (!busy && parent.level && !fallback.id && (view.level == parent.level || !view.anchored || survey.level))
+    if (!busy && parent.level && !fallback.map && (view.level == parent.level || !view.anchored || survey.level))
     {
-        fallback.id = createAtlas(fallbackColumns, fallbackRows);
-        if (fallback.id)
+        fallback.map = createAtlas(fallbackColumns, fallbackRows);
+        if (fallback.map)
             requestPages(parent, {});
         else
         {
@@ -745,27 +720,27 @@ TerrainTiles::updateWindow(TerrainWindow& view)
 
     // The same texture serves as the primary atlas when zooming out. Keep
     // the fine atlas intact so a reversal can reuse its resident pages.
-    if (parent.pending || (fallback.id && view.anchored && view.address() == parent.address()))
+    if (parent.pending || (fallback.map && view.anchored && view.address() == parent.address()))
     {
         obsolete = replacement.window.pending;
         const auto& atlas = parent.pending && active.window.total.valid() ? active : fallback;
         view = atlas.window;
-        return atlas.id;
+        return atlas.map.get();
     }
-    if (!active.id)
-        active.id = createAtlas();
-    if (!active.id && fallback.id)
+    if (!active.map)
+        active.map = createAtlas();
+    if (!active.map && fallback.map)
     {
         // Never sacrifice the primary detail window for optional coverage.
         failedSurvey = parent.address();
         discardAtlas(fallback);
-        active.id = createAtlas();
+        active.map = createAtlas();
     }
-    if (!active.id)
+    if (!active.map)
     {
         allocationFailed = true;
         view = {};
-        return 0;
+        return nullptr;
     }
     // Finish one bounded batch before changing its addresses. The fade
     // can still follow the eye within a rolling window.
@@ -798,12 +773,12 @@ TerrainTiles::updateWindow(TerrainWindow& view)
         if (parent.total.valid() && (showingParent || !active.window.total.valid()))
         {
             view = parent;
-            return fallback.id;
+            return fallback.map.get();
         }
         if (active.window.total.valid())
             view = active.window;
     }
-    return active.id;
+    return active.map.get();
 }
 
 void
@@ -822,9 +797,8 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
     selectedLevel = view.level;
     advanceBlend();
-    gl::selectTextureSlot(9);
-    auto id = updateWindow(view);
-    const bool wasParent = std::exchange(showingParent, id != 0 && id == fallback.id);
+    auto* map = updateWindow(view);
+    const bool wasParent = std::exchange(showingParent, map && map == fallback.map.get());
     if (wasParent != showingParent)
     {
         const auto& source = wasParent ? fallback : active;
@@ -835,7 +809,10 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
         else
             endBlend();
     }
-    gl::bindTexture({}, GL_TEXTURE_2D, id);
+    if (map)
+        map->bind(9);
+    else
+        gpu::TextureSlot(9).clear2D();
     if (!view.total.valid())
     {
         program.heightTile = Eigen::Vector4f::Zero();
@@ -869,8 +846,8 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     if (secondary)
     {
         const auto& parent = secondary->window;
-        gl::bindTexture(11, GL_TEXTURE_2D, secondary->id);
-        gl::selectTextureSlot(9);
+        secondary->map->bind(11);
+        gpu::TextureSlot(9).select();
         program.vec4Param("heightParent") = Eigen::Vector4f(parent.x, parent.y, 1 << parent.level, weight);
         program.intParam("heightParentPages") = pageMask(parent);
     }
@@ -915,11 +892,11 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     const bool needsStaging = count > 1 + (byteBudget - 1) / tileBytes;
     const bool blend = switching && needsBlend() && !showingParent && canBlend(active.window, view) &&
                        !parentFor(view).level;
-    if (switching && !target.id && (needsStaging || blend))
+    if (switching && !target.map && (needsStaging || blend))
     {
-        if (!regions || !fallback.id)
-            target.id = createAtlas();
-        if (!target.id && needsStaging)
+        if (!regions || !fallback.map)
+            target.map = createAtlas();
+        if (!target.map && needsStaging)
         {
             // With no room for staging, stream into the existing atlas
             // like a cold start. Keep the decoded pages for the next drain.
@@ -941,18 +918,17 @@ TerrainTiles::drainReady(std::size_t byteBudget)
         view.pendingPages.reset(i);
         if (auto page = pages[i].get(); page.image)
         {
-            if (bytes == 0)
-                gl::bindTexture({}, GL_TEXTURE_2D, target.id ? target.id : active.id);
+            auto& atlas = target.map ? target : active;
             int x = (view.x + i % 4) % 4;
             int y = (view.y + i / 4) % 4;
             int column = loadingParent ? x % fallbackColumns : x;
             int row = loadingParent ? y % fallbackRows : y;
-            glTexSubImage2D(GL_TEXTURE_2D, 0, column * size, row * size,
-                            size, size, wide ? GL_RG : GL_RED, GL_UNSIGNED_BYTE, page.image->getPixels());
+            atlas.map->update({ column * size, row * size, size, size,
+                                { page.image->getPixels(), static_cast<std::size_t>(page.image->getSize()) } });
             bytes += tileBytes;
             view.pages[i] = page.range;
             view.regionalPages[i] = page.regional;
-            (target.id ? target : active).peaks[y * 4 + x] = page.peaks;
+            atlas.peaks[y * 4 + x] = page.peaks;
             view.total.include(page.range);
         }
     }
@@ -967,7 +943,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     }
     else if (switching && !view.pending)
     {
-        if (replacement.id && view.total.valid())
+        if (replacement.map && view.total.valid())
         {
             std::swap(active, replacement);
             if (blend)

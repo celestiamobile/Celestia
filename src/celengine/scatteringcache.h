@@ -11,6 +11,8 @@
 
 struct Atmosphere;
 
+namespace celestia::gpu { class DataTexture; }
+
 namespace celestia::engine
 {
 
@@ -22,8 +24,8 @@ public:
     ~ScatteringCache() override;
 
     static bool validShell(float radius, float height) noexcept;
-    // Invalid shells have no result; zero means the texture is pending.
-    std::optional<unsigned int> find(const Atmosphere&, float radius, float height);
+    // Invalid shells have no result; null selects the fallback until ready.
+    std::optional<const gpu::DataTexture*> find(const Atmosphere&, float radius, float height);
     std::size_t size() const noexcept { return m_entries.size(); }
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t graceFrames) override;

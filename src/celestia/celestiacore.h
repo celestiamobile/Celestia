@@ -271,7 +271,7 @@ public:
     // Rotation is measured in clockwise radians.
     void rotateUpdate(float focusX, float focusY, float rotation, bool orbit);
     void panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin);
-    void resize(GLsizei w, GLsizei h);
+    void resize(int w, int h);
     void draw();
     void draw(celestia::View*);
     void tick();

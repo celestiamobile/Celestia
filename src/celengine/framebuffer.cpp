@@ -14,6 +14,7 @@
 #include <array>
 
 #include <celutil/logger.h>
+#include <celrender/gl/readback.inc>
 
 namespace
 {

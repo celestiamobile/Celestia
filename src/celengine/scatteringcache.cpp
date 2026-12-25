@@ -6,10 +6,9 @@
 #include <atomic>
 #include <cmath>
 
-#include <celrender/gl/texturebinding.h>
+#include <celrender/sampledtexture.h>
 #include <celutil/logger.h>
 
-#include "glsupport.h"
 #include "multiscattering.h"
 
 namespace celestia::engine
@@ -39,39 +38,32 @@ struct ScatteringCache::Entry
 
     void upload()
     {
-        GLint previous;
-        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
-        glGenTextures(1, &id);
-        gl::bindTexture({}, GL_TEXTURE_2D, id);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gpu::Sampler sampler;
+        sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
         // Share one sampler; each lookup stays within its own texel centers.
         static_assert(TransmissionSize >= ScatterLutSize);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, TransmissionSize, TransmissionSize + ScatterLutRows,
-                     0, GL_RGBA, GL_FLOAT, nullptr);
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, TransmissionSize, TransmissionSize,
-                        GL_RGBA, GL_FLOAT, pending->transmission.data());
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, TransmissionSize, ScatterLutSize, ScatterLutRows,
-                        GL_RGBA, GL_FLOAT, pending->diffuse.data());
-        gl::bindTexture({}, GL_TEXTURE_2D, previous);
-        pending.reset();
+        const gpu::DataTexture::Region tables[] {
+            { 0, 0, TransmissionSize, TransmissionSize, std::as_bytes(std::span(pending->transmission)) },
+            { 0, TransmissionSize, ScatterLutSize, ScatterLutRows, std::as_bytes(std::span(pending->diffuse)) },
+        };
+        texture = gpu::DataTexture::create(gpu::DataTexture::Format::RGBA16F, TransmissionSize,
+                                           TransmissionSize + ScatterLutRows, sampler, tables);
+        if (texture)
+            pending.reset();
     }
 
-    ~Entry()
-    {
-        if (id != 0)
-            glDeleteTextures(1, &id);
-    }
     Entry(const Entry&) = delete;
     Entry& operator=(const Entry&) = delete;
+
+    // Failed allocations keep their CPU tables for retry but remain evictable.
+    bool loading() const { return pending && retryFrame == 0; }
 
     ScatteringMedium key;
     std::uint64_t lastUsedFrame;
     std::uint64_t uploadedFrame{ 0 };
+    std::uint64_t retryFrame{ 0 };
     std::shared_ptr<Tables> pending;
-    GLuint id{ 0 };
+    std::unique_ptr<gpu::DataTexture> texture;
 };
 
 ScatteringCache::ScatteringCache(ResourceSystem& system) : m_system(system)
@@ -92,7 +84,7 @@ ScatteringCache::validShell(float radius, float height) noexcept
     return radius > 0.0f && outerRadius > radius && std::isfinite(outerRadius);
 }
 
-std::optional<unsigned int>
+std::optional<const gpu::DataTexture*>
 ScatteringCache::find(const Atmosphere& atmosphere, float radius, float height)
 {
     if (!validShell(radius, height))
@@ -119,9 +111,9 @@ ScatteringCache::find(const Atmosphere& atmosphere, float radius, float height)
         {
             entry->lastUsedFrame = m_system.currentFrame();
             // All views share the textures available at the start of the display.
-            return entry->uploadedFrame <= m_system.firstViewFrame() ? entry->id : 0;
+            return entry->uploadedFrame <= m_system.firstViewFrame() ? entry->texture.get() : nullptr;
         }
-        if (entry->pending)
+        if (entry->loading())
         {
             if (entry->lastUsedFrame < m_system.firstViewFrame())
                 canGrow = false;
@@ -137,7 +129,7 @@ ScatteringCache::find(const Atmosphere& atmosphere, float radius, float height)
         *slot = std::make_unique<Entry>(m_system, medium);
     else if (m_entries.size() < TargetSize || canGrow)
         m_entries.push_back(std::make_unique<Entry>(m_system, medium));
-    return 0;
+    return nullptr;
 }
 
 std::size_t
@@ -150,10 +142,14 @@ ScatteringCache::drainReady(std::size_t byteBudget)
         if (m_drainCursor >= m_entries.size())
             m_drainCursor = 0;
         const auto& entry = m_entries[m_drainCursor++];
-        if (entry->pending && entry->pending->ready.load(std::memory_order_acquire))
+        if (entry->pending && entry->retryFrame <= m_system.currentFrame() &&
+            entry->pending->ready.load(std::memory_order_acquire))
         {
             entry->upload();
-            entry->uploadedFrame = m_system.currentFrame();
+            if (entry->texture)
+                entry->uploadedFrame = m_system.currentFrame();
+            else
+                entry->retryFrame = m_system.currentFrame() + 60;
             uploaded += TransmissionSize * (TransmissionSize + ScatterLutRows) * 4 * sizeof(std::uint16_t);
         }
     }
@@ -165,7 +161,7 @@ ScatteringCache::purgeStale(std::uint64_t graceFrames)
 {
     std::erase_if(m_entries, [this, graceFrames](const auto& entry)
     {
-        return !entry->pending && entry->lastUsedFrame < m_system.firstViewFrame() &&
+        return !entry->loading() && entry->lastUsedFrame < m_system.firstViewFrame() &&
                m_system.currentFrame() - entry->lastUsedFrame > graceFrames;
     });
 }

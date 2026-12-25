@@ -134,21 +134,14 @@ void
 CelestiaGlWidget::initializeGL()
 {
     using namespace celestia;
-#ifdef GL_ES
     if (!gl::init(appCore->getConfig()->renderDetails.ignoreGLExtensions) ||
-        !gl::checkVersion(gl::GLES_3_0))
+        !gl::checkVersion(gl::RequiredVersion))
     {
-        QMessageBox::critical(nullptr, "Celestia", _("Celestia was unable to initialize OpenGL ES 3.0."));
+        QMessageBox::critical(nullptr, "Celestia", gl::IsEmbedded
+            ? _("Celestia was unable to initialize OpenGL ES 3.0.")
+            : _("Celestia was unable to initialize OpenGL 3.3."));
         std::exit(1);
     }
-#else
-    if (!gl::init(appCore->getConfig()->renderDetails.ignoreGLExtensions) ||
-        !gl::checkVersion(gl::GL_3_3))
-    {
-        QMessageBox::critical(nullptr, "Celestia", _("Celestia was unable to initialize OpenGL 3.3."));
-        std::exit(1);
-    }
-#endif
 
     appCore->setScreenDpi(static_cast<int>(logicalDpiY() * devicePixelRatioF()));
 

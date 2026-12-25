@@ -17,6 +17,7 @@
 #include <limits>
 #include <numbers>
 
+#include <celrender/capabilities.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>
 #include <celmath/frustum.h>
@@ -353,10 +354,10 @@ void LODSphereMesh::render(unsigned int attributes,
 
     if (split > 1 && !vertexBuffers.front())
     {
-        while(glGetError() != GL_NO_ERROR);
+        gpu::clearErrors();
         for (auto& buffer : vertexBuffers)
             buffer = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
-        if (glGetError() != GL_NO_ERROR)
+        if (gpu::hasError())
         {
             vertexBuffers = {};
             return;
@@ -648,7 +649,7 @@ LODSphereMesh::getOrCreateIndexBuffer(int nSlices)
     // Create new index buffer
     // nRings is always nSlices / 2
     int nRings = nSlices / 2;
-    std::vector<GLushort> indices;
+    std::vector<std::uint16_t> indices;
     int expectedIndices = 2 * (nRings * (nSlices + 1) + std::max(nRings - 1, 0));
     indices.resize(expectedIndices);
 

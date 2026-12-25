@@ -16,6 +16,7 @@
 #include <celscript/legacy/cmdparser.h>
 #include <celscript/legacy/execenv.h>
 #include <celscript/legacy/execution.h>
+#include <celengine/glsupport.h>
 #include <celengine/textlayout.h>
 #include <celestia/celestiacore.h>
 #include <celttf/texturefont.h>

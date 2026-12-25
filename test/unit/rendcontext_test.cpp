@@ -12,6 +12,7 @@
 #include <celengine/lightenv.h>
 #include <celengine/rendcontext.h>
 #include <celengine/shadermanager.h>
+#include <celrender/capabilities.h>
 
 namespace
 {
@@ -38,14 +39,14 @@ public:
 class ScopedSRGBRendering
 {
 public:
-    explicit ScopedSRGBRendering(bool enabled) : previous(celestia::gl::sRGBRendering)
+    explicit ScopedSRGBRendering(bool enabled) : previous(celestia::gpu::sRGBRendering())
     {
-        celestia::gl::sRGBRendering = enabled;
+        celestia::gpu::setSRGBRendering(enabled);
     }
 
     ~ScopedSRGBRendering()
     {
-        celestia::gl::sRGBRendering = previous;
+        celestia::gpu::setSRGBRendering(previous);
     }
 
 private:

@@ -16,7 +16,6 @@
 #include <celmodel/material.h>
 #include <celmodel/mesh.h>
 
-#include "glsupport.h"
 #include "shadermanager.h"
 
 struct Atmosphere;
@@ -26,6 +25,7 @@ class Renderer;
 
 namespace celestia::gpu
 {
+class DataTexture;
 class VertexObject;
 class RenderTarget;
 }
@@ -144,7 +144,7 @@ private:
 
     const LightingState& lightingState;
     const Atmosphere* atmosphere{ nullptr };
-    GLuint scatteringTexture{ 0 };
+    const celestia::gpu::DataTexture* scatteringTexture{};
     float objRadius;
     float atmospherePlanetRadius{ 1.0f };
     bool hasAtmosphereShell{ false };

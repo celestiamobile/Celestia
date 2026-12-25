@@ -28,7 +28,6 @@
 #include <celengine/texmanager.h>
 #include <celengine/texture.h>
 #include <celmath/mathlib.h>
-#include "gl/binder.h"
 
 namespace celestia::render
 {
@@ -279,7 +278,6 @@ RingRenderer::uploadSlice(const Eigen::Matrix3d& fromNdc, const Matrices& m, flo
                                     gpu::VertexObject::DataType::Float, false, 3 * sizeof(float), 0);
     }
     sliceBuffer->setData(std::as_bytes(std::span{triangles}.first(count)), gpu::Buffer::Usage::Stream);
-    gl::Binder::get().unbind(*sliceBuffer);
     return static_cast<int>(count);
 }
 
@@ -383,7 +381,6 @@ RingRenderer::initializeLOD(unsigned int level, std::uint32_t nSections)
                        false,
                        sizeof(RingVertex),
                        offsetof(RingVertex, pos));
-    gl::Binder::get().unbind(*bo);
 }
 
 void

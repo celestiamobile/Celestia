@@ -7,7 +7,7 @@
 #include <array>
 #include <celengine/galaxylight.h>
 #include <celengine/framebuffer.h>
-#include <celengine/glsupport.h>
+#include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
 #include <map>
 #include <memory>
@@ -61,8 +61,8 @@ private:
     using VolumeKey = std::pair<GalaxyType, engine::GalaxyProfile>;
     std::map<VolumeKey, std::unique_ptr<Volume>>                    volumes;
     std::size_t                                                    frame{ 1 };
-    GLuint                                                         noiseTexture{ 0 };
-    GLuint                                                         dummy2DTexture{ 0 };
+    std::unique_ptr<gpu::SampledTexture>                            noiseTexture;
+    std::unique_ptr<gpu::SampledTexture>                            dummy2DTexture;
     struct HalfResTarget
     {
         std::unique_ptr<FramebufferObject> field, preview;

@@ -9,11 +9,11 @@
 #include <string_view>
 #include <utility>
 
+#include <celrender/sampledtexture.h>
 #include <celutil/associativearray.h>
 #include <celutil/filetype.h>
 #include <celutil/logger.h>
 #include "body.h"
-#include "glsupport.h"
 #include "surface.h"
 #include "surfaceregions.h"
 #include "texmanager.h"
@@ -307,9 +307,9 @@ TerrainData::load(const std::filesystem::path& path, std::shared_ptr<const Surfa
 bool
 TerrainData::fitsTextureLimit() const
 {
-    if (image->getWidth() <= gl::maxTextureSize && image->getHeight() <= gl::maxTextureSize)
+    if (image->getWidth() <= gpu::SampledTexture::maxSize() && image->getHeight() <= gpu::SampledTexture::maxSize())
         return true;
-    util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gl::maxTextureSize);
+    util::GetLogger()->error("HeightMap exceeds GL texture size limit {}; use a virtual texture.\n", gpu::SampledTexture::maxSize());
     return false;
 }
 

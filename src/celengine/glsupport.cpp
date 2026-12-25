@@ -137,3 +137,5 @@ bool checkVersion(int v) noexcept
 }
 
 } // end namespace celestia::gl
+
+#include <celrender/gl/capabilities.inc>

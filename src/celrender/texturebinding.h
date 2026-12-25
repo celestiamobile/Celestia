@@ -15,10 +15,13 @@ public:
     constexpr TextureSlot(unsigned int index) : m_index(index) {}
 
     static void restoreDefault();
+    static TextureSlot current();
+    void select() const;
     constexpr unsigned int index() const { return m_index; }
     constexpr bool specified() const { return m_index != ~0u; }
     void clear2D() const;
     void clearMultisample() const;
+    void clampToTransparentBorderS() const;
 
 private:
     unsigned int m_index{ ~0u };

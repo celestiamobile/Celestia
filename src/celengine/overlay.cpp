@@ -11,6 +11,7 @@
 #include <cstring>
 #include <Eigen/Core>
 #include <celmath/geomutil.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include "overlay.h"
 #include "rectangle.h"
@@ -89,20 +90,19 @@ void Overlay::drawRectangle(const celestia::Rect& r) const
 void Overlay::setColor(float r, float g, float b, float a)
 {
     layout->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 void Overlay::setColor(const Color& c)
 {
     layout->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex,
-                     c.red(), c.green(), c.blue(), c.alpha());
+    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c);
 }
 
 void Overlay::setColor(const Color& c, float a)
 {
     layout->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex,
+    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex,
                      c.red(), c.green(), c.blue(), a);
 }
 

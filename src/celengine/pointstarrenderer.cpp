@@ -16,7 +16,6 @@
 #include <numbers>
 
 #include <celastro/astro.h>
-#include <celengine/glsupport.h>
 #include <celengine/starcolors.h>
 #include <celengine/star.h>
 #include <celengine/univcoord.h>

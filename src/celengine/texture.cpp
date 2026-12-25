@@ -32,6 +32,12 @@ using celestia::engine::PixelFormat;
 using gpu::SampledTexture;
 using Mipmaps = SampledTexture::Mipmaps;
 
+std::unique_ptr<gpu::DataTexture>
+gpu::DataTexture::create(Format format, int width, int height, Sampler sampler, std::span<const Region> initial)
+{
+    return gl::DataTexture::create(format, width, height, sampler, initial);
+}
+
 std::unique_ptr<SampledTexture>
 gpu::SampledTexture::create(Type type, const Sampler& sampler)
 {
@@ -447,7 +453,7 @@ void
 TiledTexture::bind(gpu::TextureSlot slot)
 {
     // Only individual tiles have a texture, but subsequent sampler edits use this slot.
-    gl::selectTextureSlot(slot);
+    slot.select();
 }
 
 void

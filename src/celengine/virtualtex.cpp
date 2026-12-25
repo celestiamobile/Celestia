@@ -9,7 +9,6 @@
 
 
 #include "virtualtex.h"
-#include "glsupport.h"
 #include "surfaceregions.h"
 
 #include <cassert>
@@ -23,7 +22,8 @@
 
 #include <fmt/format.h>
 
-#include <celrender/gl/texturebinding.h>
+#include <celrender/capabilities.h>
+#include <celrender/texturebinding.h>
 #include <celutil/filetype.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
@@ -273,7 +273,7 @@ void
 VirtualTexture::bind(celestia::gpu::TextureSlot slot)
 {
     // Only individual tiles have a texture, but subsequent sampler edits use this slot.
-    celestia::gl::selectTextureSlot(slot);
+    slot.select();
 }
 
 
@@ -345,7 +345,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     auto queue = m_queue;
     Colorspace cs = colorspace;
     m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side, estimate,
-                      srgb = celestia::gl::sRGBRendering]()
+                      srgb = celestia::gpu::sRGBRendering()]()
     {
         ReadyTile ready;
         ready.lod = lod;

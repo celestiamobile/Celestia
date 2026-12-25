@@ -72,6 +72,7 @@ class Rect;
 
 namespace gpu
 {
+class DataTexture;
 class VertexObject;
 }
 
@@ -150,9 +151,7 @@ class Renderer
         float renderBoundariesFadeEndDist{ 20.0f };
         float labelConstellationsFadeStartDist{ 6.0f };
         float labelConstellationsFadeEndDist{ 20.0f };
-#ifndef GL_ES
         bool useMesaPackInvert{ true };
-#endif
     };
 
     bool init(int, int, const DetailOptions&, celestia::engine::TextureResolution,
@@ -262,7 +261,7 @@ class Renderer
     float getAtmosphereExtinctionThreshold() const noexcept;
     float getAtmosphereShellHeight(float scaleHeight) const noexcept;
     float getAtmosphereShellHeight(const Atmosphere&) const noexcept;
-    GLuint setupScattering(ShaderProperties&, const Atmosphere&, float radius, bool terrainView = false);
+    const celestia::gpu::DataTexture* setupScattering(ShaderProperties&, const Atmosphere&, float radius, bool terrainView = false);
     void setSeparateRayleighMieScaleHeights(bool) noexcept;
     bool getSeparateRayleighMieScaleHeights() const noexcept;
     bool getSeparateRayleighMieScaleHeights(const Atmosphere&) const noexcept;
@@ -1021,6 +1020,7 @@ class Renderer
     const Eigen::Matrix4f *m_projectionPtr { &m_projMatrix };
 
     DetailOptions detailOptions;
+    bool m_invertedReadback{ false };
     unsigned int atmosphereSegmentCount{ 3 };
     unsigned int cloudSegmentCount{ 2 };
     float atmosphereExtinctionThreshold{ 0.000125f };

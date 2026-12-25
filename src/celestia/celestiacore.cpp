@@ -77,6 +77,7 @@
 #include <celestia/viewmanager.h>
 #include <celimage/imageformats.h>
 #include <celmath/geomutil.h>
+#include <celrender/capabilities.h>
 #include <celscript/legacy/execution.h>
 #include <celscript/legacy/cmdparser.h>
 #include <celttf/fontcache.h>
@@ -2549,7 +2550,7 @@ void CelestiaCore::draw()
 }
 
 
-void CelestiaCore::resize(GLsizei w, GLsizei h)
+void CelestiaCore::resize(int w, int h)
 {
     dragInertia.reset();
     annotationDepthFramebuffer = {};
@@ -3487,24 +3488,23 @@ void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 std::optional<bool> sRGBRendering,
                                 std::optional<unsigned int> aaSamples,
-                                [[maybe_unused]] bool useMesaPackInvert)
+                                bool useMesaPackInvert)
 {
     annotationDepthFramebuffer = {};
-    GLint maxSamples = 1;
-    glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
-    maxSceneSamples = static_cast<unsigned int>(std::max(1, maxSamples));
+    maxSceneSamples = gpu::maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
-    gl::sRGBRendering = sRGBRendering.value_or(config->renderDetails.output.sRGB);
+    const bool useSRGB = sRGBRendering.value_or(config->renderDetails.output.sRGB);
+    gpu::setSRGBRendering(useSRGB);
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);
 
-    bool useFloatScene = gl::sRGBRendering && gl::colorBufferHalfFloat;
-    if (gl::sRGBRendering && !useFloatScene)
+    bool useFloatScene = useSRGB && gpu::colorBufferHalfFloat();
+    if (useSRGB && !useFloatScene)
         GetLogger()->warn("Half-float color buffers are unavailable; using RGBA8 scene rendering "
                          "with reduced precision and clipped HDR highlights.\n");
 
     // Even an identity pass keeps annotations out of the scene framebuffer.
     auto sceneEffect = std::make_unique<PassthroughViewportEffect>(
-        useFloatScene, gl::sRGBRendering, true);
+        useFloatScene, useSRGB, true);
     sceneDisplayEffect = sceneEffect.get();
     viewportEffects.push_back(std::move(sceneEffect));
     if (presentationEffect == nullptr)
@@ -3533,9 +3533,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     detailOptions.renderBoundariesFadeEndDist = config->renderDetails.renderBoundariesFadeEndDist;
     detailOptions.labelConstellationsFadeStartDist = config->renderDetails.labelConstellationsFadeStartDist;
     detailOptions.labelConstellationsFadeEndDist = config->renderDetails.labelConstellationsFadeEndDist;
-#ifndef GL_ES
     detailOptions.useMesaPackInvert = useMesaPackInvert;
-#endif
 
     // Prepare the scene for rendering.
     if (!renderer->init(metrics.width, metrics.height, detailOptions, resolution, geometryManager, texturePaths, resourceSystem))
@@ -3544,7 +3542,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         return false;
     }
 
-    renderer->colors = renderer->colors.linearizeSceneColors(gl::sRGBRendering);
+    renderer->colors = renderer->colors.linearizeSceneColors(useSRGB);
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
     renderer->setCameraExposure(config->renderDetails.output.cameraExposure);

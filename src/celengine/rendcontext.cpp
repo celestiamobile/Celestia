@@ -13,6 +13,7 @@
 #include <cassert>
 #include <cstddef>
 
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
@@ -30,7 +31,6 @@
 #include "texture.h"
 
 namespace engine = celestia::engine;
-namespace gl = celestia::gl;
 namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
@@ -116,7 +116,7 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
 cmod::Color
 RenderContext::convertMaterialColor(const cmod::Color& color) const
 {
-    return color.linearize(gl::sRGBRendering && materialColorSpace == MaterialColorSpace::sRGB);
+    return color.linearize(gpu::sRGBRendering() && materialColorSpace == MaterialColorSpace::sRGB);
 }
 
 void
@@ -229,7 +229,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     if (drawPoints)
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
-            glVertexAttrib1f(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
+            gpu::VertexObject::setConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
         gpu::setProgramPointSize(true);
         gpu::TextureSlot::restoreDefault();
     }
@@ -499,26 +499,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         if (ringsTex != nullptr)
         {
             ringsTex->bind(nTextures);
+            gpu::TextureSlot(nTextures).clampToTransparentBorderS();
             textures[nTextures++] = ringsTex;
-
-#ifdef GL_ES
-            if (celestia::gl::OES_texture_border_clamp)
-            {
-#endif
-                // Tweak the texture--set clamp to border and a border color with
-                // a zero alpha.
-                float bc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-#ifndef GL_ES
-                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-#else
-                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR_OES, bc);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER_OES);
-#endif
-
-#ifdef GL_ES
-            }
-#endif
             gpu::TextureSlot::restoreDefault();
 
             shaderProps.texUsage |= TexUsage::RingShadowTexture;
@@ -567,8 +549,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     if (hasShadowMap)
     {
-        shadowMap->bindDepth(nTextures);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        shadowMap->bindShadowMap(nTextures);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());
         shadowBias.diagonal() = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         shadowBias.col(3) = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
@@ -590,7 +571,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         if (calibrated)
             emissive *= emissiveScale;
 
-        if (gl::sRGBRendering)
+        if (gpu::sRGBRendering())
         {
             prog->setLightParameters(lightingState,
                                      diffuse.toVector3(),

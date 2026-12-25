@@ -30,7 +30,6 @@
 #include <celengine/texture.h>
 #include <celimage/image.h>
 #include <celrender/buffer.h>
-#include <celrender/gl/binder.h>
 #include <celrender/vertexobject.h>
 #include <celutil/classops.h>
 #include <celutil/fsutils.h>
@@ -904,7 +903,6 @@ TextureFontPrivate::flush()
 
     m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
     m_vao.drawInstances(m_instanceCount);
-    gl::Binder::get().unbind(*m_vbo);
 
     m_instanceCount = 0;
 }

@@ -17,6 +17,7 @@
 
 #include <SDL.h>
 
+#include <celengine/glsupport.h>
 #include <celestia/celestiacore.h>
 #include <celutil/fsutils.h>
 #include "alerter.h"
@@ -79,33 +80,19 @@ Environment::setGLAttributes(int aaSamples) const
         return false;
     }
 
-#ifdef GL_ES
-    if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES) != 0)
+    constexpr auto profile = gl::IsEmbedded ? SDL_GL_CONTEXT_PROFILE_ES : SDL_GL_CONTEXT_PROFILE_CORE;
+    if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, profile) != 0)
     {
         fatalError("Failed to set OpenGL context: {}", SDL_GetError());
         return false;
     }
 
     if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) != 0
-        || SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0) != 0)
+        || SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, gl::RequiredMinorVersion) != 0)
     {
         fatalError("Failed to set context version: {}", SDL_GetError());
         return false;
     }
-#else
-    if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE) != 0)
-    {
-        fatalError("Failed to set OpenGL context: {}", SDL_GetError());
-        return false;
-    }
-
-    if (SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3) != 0
-        || SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3) != 0)
-    {
-        fatalError("Failed to set context version: {}", SDL_GetError());
-        return false;
-    }
-#endif
 
     if (aaSamples > 1 &&
         (SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1) != 0 ||
@@ -148,19 +135,11 @@ Environment::createAppWindow(const Settings& settings,
         SDL_GL_SetSwapInterval(1);
 
     gl::init();
-#ifdef GL_ES
-    if (!gl::checkVersion(gl::GLES_3_0))
+    if (!gl::checkVersion(gl::RequiredVersion))
     {
-        fatalError("Celestia requires OpenGL ES 3.0");
+        fatalError("Celestia requires {}", gl::IsEmbedded ? "OpenGL ES 3.0" : "OpenGL 3.3");
         return nullptr;
     }
-#else
-    if (!gl::checkVersion(gl::GL_3_3))
-    {
-        fatalError("Celestia requires OpenGL 3.3");
-        return nullptr;
-    }
-#endif
 
     return std::make_unique<AppWindow>(AppWindow::Private{},
                                        shared_from_this(),

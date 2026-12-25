@@ -7,6 +7,8 @@
 #include <span>
 #include <vector>
 
+#include <celrender/sampledtexture.h>
+
 namespace celestia::engine
 {
 struct EclipseProfile;
@@ -15,15 +17,14 @@ class EclipseTexture
 {
 public:
     EclipseTexture() = default;
-    ~EclipseTexture();
     EclipseTexture(const EclipseTexture&) = delete;
     EclipseTexture& operator=(const EclipseTexture&) = delete;
 
     using Row = std::shared_ptr<const EclipseProfile>;
-    void bind(std::span<const Row> rows);
+    bool bind(std::span<const Row> rows);
 
 private:
-    unsigned int m_id{};
+    std::unique_ptr<gpu::DataTexture> m_texture;
     std::vector<Row> m_rows;
 };
 }

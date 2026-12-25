@@ -23,7 +23,6 @@
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celengine/glshader.h>
-#include <celengine/glsupport.h>
 #include <celengine/eclipsetexture.h>
 
 struct Atmosphere;
@@ -309,7 +308,7 @@ public:
                                  float skySphereRadius,
                                  unsigned int segmentCount,
                                  float extinctionThreshold,
-                                 GLuint scatteringTexture,
+                                 const celestia::gpu::DataTexture* scatteringTexture,
                                  float terrainInnerRadius = 1.0f);
     void setMVPMatrices(const Eigen::Matrix4f& p, const Eigen::Matrix4f& m = Eigen::Matrix4f::Identity());
 

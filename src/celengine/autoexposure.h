@@ -8,8 +8,8 @@
 #pragma once
 
 #include "framebuffer.h"
-#include "glsupport.h"
 
+#include <celrender/readback.h>
 #include <celrender/vertexobject.h>
 #include <memory>
 
@@ -45,13 +45,11 @@ private:
     std::unique_ptr<FramebufferObject> m_histogram;
     std::unique_ptr<FramebufferObject> m_target;
     celestia::gpu::VertexObject         m_quad;
-    GLuint                             m_readback{ 0 };
-    GLsync                             m_fence{ nullptr };
+    std::unique_ptr<celestia::gpu::PixelReadback> m_readback;
     double                             m_ev;
     double                             m_targetEV;
     float                              m_meterExposure;
     double                             m_lastTime{ -1.0 };
     double                             m_lastMeterTime{ -1.0 };
     bool                               m_hasMeasurement{ false };
-    bool                               m_readbackQueued{ false };
 };

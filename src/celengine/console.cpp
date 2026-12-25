@@ -13,9 +13,9 @@
 #include <cassert>
 
 #include <celmath/geomutil.h>
+#include <celrender/vertexobject.h>
 #include <celttf/texturefont.h>
 #include <celutil/color.h>
-#include "glsupport.h"
 #include "render.h"
 #include "shadermanager.h"
 
@@ -190,7 +190,7 @@ void Console::setColor(float r, float g, float b, float a) const
 {
     if (font != nullptr)
         font->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 
@@ -198,8 +198,7 @@ void Console::setColor(const Color& c) const
 {
     if (font != nullptr)
         font->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex,
-                     c.red(), c.green(), c.blue(), c.alpha());
+    celestia::gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, c);
 
 }
 

@@ -21,7 +21,15 @@ PolygonMode polygonMode();
 void setDepthBias(float slope, float constant);
 void disableDepthBias();
 void setLineWidth(float width);
+#ifdef STIPPLED_LINES
+void setLineStipple(bool);
+#endif
+#ifdef DEPTH_BUFFER_DEBUG
+class RenderTarget;
+void showDepthBuffer(const RenderTarget&, int width, int height);
+#endif
 void setProgramPointSize(bool enabled);
+bool programPointSizeEnabled();
 void setColorMask(ColorMask);
 ColorMask colorMask();
 

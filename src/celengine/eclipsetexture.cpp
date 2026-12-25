@@ -3,46 +3,35 @@
 
 #include "eclipsetexture.h"
 
-#include <celrender/gl/texturebinding.h>
-
 #include "eclipse.h"
-#include "glsupport.h"
 
 namespace celestia::engine
 {
-EclipseTexture::~EclipseTexture()
+bool EclipseTexture::bind(std::span<const Row> rows)
 {
-    if (m_id)
-        glDeleteTextures(1, &m_id);
-}
-
-void EclipseTexture::bind(std::span<const Row> rows)
-{
-    GLint active;
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-    const bool create = !m_id;
-    if (create)
-        glGenTextures(1, &m_id);
-    gl::bindTexture(EclipseTextureUnit, GL_TEXTURE_2D, m_id);
-    if (create)
+    if (rows.empty())
+        return false;
+    if (!m_texture || m_rows.size() != rows.size())
     {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    }
-    if (m_rows.size() != rows.size())
-    {
+        gpu::Sampler sampler;
+        sampler.minFilter = sampler.magFilter = gpu::Sampler::Filter::Nearest;
+        m_texture = gpu::DataTexture::create(gpu::DataTexture::Format::RGBA32F, EclipseProfileSize,
+                                             static_cast<int>(rows.size()), sampler);
+        if (!m_texture)
+            return false;
         m_rows.assign(rows.size(), nullptr);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, EclipseProfileSize, static_cast<GLsizei>(rows.size()),
-                     0, GL_RGBA, GL_FLOAT, nullptr);
     }
+    auto active = gpu::TextureSlot::current();
+    m_texture->bind(EclipseTextureUnit);
     for (unsigned int row = 0; row < rows.size(); ++row)
     {
         if (!rows[row] || m_rows[row] == rows[row])
             continue;
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, row, EclipseProfileSize, 1,
-                        GL_RGBA, GL_FLOAT, rows[row]->pixels.data());
+        m_texture->update({ 0, static_cast<int>(row), EclipseProfileSize, 1,
+                            std::as_bytes(std::span(rows[row]->pixels)) });
         m_rows[row] = rows[row];
     }
-    gl::selectTextureSlot(active - GL_TEXTURE0);
+    active.select();
+    return true;
 }
 } // namespace celestia::engine

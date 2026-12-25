@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include <celrender/sampledtexture.h>
+
 #include "surfaceregions.h"
 #include "virtualtex.h"
 #include "terrainlod.h"
@@ -58,19 +60,19 @@ private:
     };
     struct Atlas
     {
-        unsigned int id{};
+        std::unique_ptr<gpu::DataTexture> map;
         TerrainWindow window;
         std::array<Peaks, 16> peaks{};
     };
     void request(int index, int level, int x, int y, const std::shared_ptr<SurfaceRegions::DecodeCache>&);
     void requestPages(TerrainWindow&, std::bitset<16> overlap);
-    unsigned int updateWindow(TerrainWindow&);
+    const gpu::DataTexture* updateWindow(TerrainWindow&);
     void advanceBlend();
     bool needsBlend() const;
     void startBlend(const Atlas&, bool reverse);
     void endBlend();
     void discardAtlas(Atlas&);
-    unsigned int createAtlas(int columns = 4, int rows = 4) const;
+    std::unique_ptr<gpu::DataTexture> createAtlas(int columns = 4, int rows = 4) const;
 
     std::unique_ptr<VirtualTexture> texture;
     std::shared_ptr<const SurfaceRegions> regions;

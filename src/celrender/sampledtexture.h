@@ -4,6 +4,7 @@
 #pragma once
 
 #include <compare>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -38,10 +39,29 @@ struct Sampler
     auto operator<=>(const Sampler&) const = default;
 };
 
+// Single-level lookup tables and atlases, updated in rectangular regions.
+class DataTexture : private util::NoMove
+{
+public:
+    enum class Format { R8, RG8, RGBA16F, RGBA32F };
+    struct Region
+    {
+        int x, y, width, height;
+        // Rows padded to four bytes as in Image. Both float formats take RGBA float32.
+        std::span<const std::byte> pixels;
+    };
+
+    static std::unique_ptr<DataTexture> create(Format, int width, int height, Sampler,
+                                                std::span<const Region> initial = {});
+    virtual ~DataTexture() = default;
+    virtual void bind(TextureSlot = {}) const = 0;
+    virtual void update(const Region&) = 0;
+};
+
 class SampledTexture : private util::NoMove
 {
 public:
-    enum class Type { Image2D, Cube };
+    enum class Type { Image2D, Cube, Volume };
     enum class Mipmaps { None, Supplied, Generate };
 
     static std::unique_ptr<SampledTexture> create(Type, const Sampler&);
@@ -55,6 +75,9 @@ public:
     virtual void upload(const engine::Image&, Mipmaps, int face = 0) = 0;
     virtual void generateMipmaps() = 0;
     virtual void uploadRGBA8(int width, int height, std::span<const std::uint8_t>) = 0;
+    virtual void uploadR8Volume(int width, int height, int depth, std::span<const std::uint8_t>) = 0;
+    // RGBA float32 source, stored as half floats. Image2D requires depth 1.
+    virtual void uploadRGBA16F(int width, int height, int depth, std::span<const std::byte>) = 0;
 };
 
 } // namespace celestia::gpu

@@ -11,7 +11,6 @@
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
-#include "glsupport.h"
 #include "objectrenderer.h"
 #include "shadermanager.h"
 #include "render.h"
@@ -85,7 +84,7 @@ void PointStarVertexBuffer::makeCurrent()
     else
     {
         m_prog->pointScale = m_pointScale;
-        glVertexAttrib1f(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
+        gpu::VertexObject::setConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
     }
 }
 

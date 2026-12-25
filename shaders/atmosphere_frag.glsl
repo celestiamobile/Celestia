@@ -5,7 +5,7 @@
 uniform vec3 eyePosition;
 centroid in vec3 position;
 #ifdef DUAL_SOURCE
-#ifdef GL_ES
+#ifdef EXPLICIT_OUTPUT_INDEX
 layout(location = 0, index = 1)
 #endif
 out vec4 atmosphereTransmission;

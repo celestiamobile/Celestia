@@ -284,11 +284,7 @@ TEST_CASE("Texture decode prepares upload pixels without changing material alpha
         PrepareTextureForUpload(image, Texture::NoMipMaps);
         CHECK(image.getFormat() == PixelFormat::sLuminance);
         PrepareTextureForUpload(image, Texture::DefaultMipMaps);
-#ifdef GL_ES
-        CHECK(image.getFormat() == PixelFormat::sRGBA);
-#else
-        CHECK(image.getFormat() == PixelFormat::sLuminance);
-#endif
+        CHECK(image.getFormat() == (gl::IsEmbedded ? PixelFormat::sRGBA : PixelFormat::sLuminance));
         CHECK_FALSE(image.hasSourceAlpha());
     }
 }

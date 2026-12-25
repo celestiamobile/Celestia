@@ -45,7 +45,7 @@ float filteredHeight(highp sampler2D heights, vec2 cell, bool atlas)
 {
     vec2 f = fract(cell);
     ivec2 size = textureSize(heights, 0);
-#if __VERSION__ >= 400 || (defined(GL_ES) && __VERSION__ >= 310)
+#ifdef HAS_TEXTURE_GATHER
     // Gather at the cell center so rounding cannot select a different footprint.
     if (atlas || !wideHeights)
     {

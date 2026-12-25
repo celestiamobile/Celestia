@@ -12,7 +12,6 @@
 #include <cassert>
 #include <cstddef>
 
-#include <celengine/glsupport.h>
 #include <celutil/color.h>
 
 namespace celestia::render
@@ -64,16 +63,16 @@ void AsterismRenderer::render(const Color &defaultColor, const Matrices &mvp)
 bool AsterismRenderer::prepare()
 {
     // calculate required vertices number
-    GLsizei vtx_num = 0;
+    int vtx_num = 0;
     for (const auto& ast : *m_asterisms)
     {
-        GLsizei ast_vtx_num = 0;
+        int ast_vtx_num = 0;
         for (int k = 0; k < ast.getChainCount(); k++)
         {
             // as we use GL_LINES we should double the number of vertices.
             // as we don't need closed figures we have only one copy of
             // the 1st and last vertexes
-            auto s = static_cast<GLsizei>(ast.getChain(k).size());
+            auto s = static_cast<int>(ast.getChain(k).size());
             if (s > 1)
                 ast_vtx_num += s - 1;
         }

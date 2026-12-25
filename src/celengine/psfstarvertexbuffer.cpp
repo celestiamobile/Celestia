@@ -14,18 +14,17 @@
 #include <numbers>
 #include <span>
 
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celrender/psfpointlargerenderer.h>
 #include <celastro/astro.h>
 #include <celutil/color.h>
 
-#include "glsupport.h"
 #include "render.h"
 #include "shadermanager.h"
 #include "starpipelineowner.h"
 
-namespace gl  = celestia::gl;
 namespace util = celestia::util;
 
 namespace celestia::render
@@ -87,7 +86,7 @@ PsfStarVertexBuffer::start(Mode mode)
 {
     m_mode = mode;
     m_useLargePoints = mode == Mode::Point
-                      && 2.0f * m_pointRadius * m_pointScale > static_cast<float>(gl::maxPointSize);
+                      && 2.0f * m_pointRadius * m_pointScale > static_cast<float>(gpu::maxPointSize());
     if (m_useLargePoints)
     {
         if (m_largePointRenderer == nullptr)
@@ -149,7 +148,7 @@ PsfStarVertexBuffer::makeCurrent()
         float b = (denom != 0.0f) ? (1.0f / denom) : 0.0f;
         m_prog->floatParam("psfA") = a;
         m_prog->floatParam("psfB") = b;
-        m_prog->floatParam("psfMinVisRad") = celestia::gl::sRGBRendering
+        m_prog->floatParam("psfMinVisRad") = gpu::sRGBRendering()
                                                  ? celestia::astro::LOWEST_IRRADIATION_SRGB
                                                  : celestia::astro::LOWEST_IRRADIATION;
     }

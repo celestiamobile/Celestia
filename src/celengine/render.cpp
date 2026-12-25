@@ -15,7 +15,6 @@
 #include <Eigen/Geometry>
 
 #include <boost/container/static_vector.hpp>
-#include <fmt/format.h>
 
 #include "atmosphere.h"
 #include "location.h"
@@ -63,6 +62,8 @@
 #include <celmath/intersect.h>
 #include <celmath/geomutil.h>
 #include <celmath/vecgl.h>
+#include <celrender/sampledtexture.h>
+#include <celrender/capabilities.h>
 #include <celrender/asterismrenderer.h>
 #include <celrender/atmosphererenderer.h>
 #include <celrender/boundariesrenderer.h>
@@ -76,6 +77,7 @@
 #include <celrender/nebularenderer.h>
 #include <celrender/openclusterrenderer.h>
 #include <celrender/rasterstate.h>
+#include <celrender/readback.h>
 #include <celrender/referencemarkrenderer.h>
 #include <celrender/ringrenderer.h>
 #include <celrender/skygridrenderer.h>
@@ -85,9 +87,7 @@
 #include <celutil/timer.h>
 #include <celttf/fontcache.h>
 #include <celttf/texturefont.h>
-#include "glsupport.h"
 #include <algorithm>
-#include <cstring>
 #include <cassert>
 #include <cmath>
 #include <functional>
@@ -97,12 +97,6 @@
 #include <iomanip>
 #include <numbers>
 #include <numeric>
-#ifdef _MSC_VER
-#include <malloc.h>
-#ifndef alloca
-#define alloca(s) _alloca(s)
-#endif
-#endif
 
 using namespace Eigen;
 using namespace std;
@@ -224,15 +218,6 @@ getRingObscuringShellRadius(const Atmosphere* atmosphere,
     return hasObscuringShell
         ? (bodyRadius + obscuringHeight) / bodyRadius
         : 0.0f;
-}
-
-inline void glVertexAttrib(GLuint index, const Color &color)
-{
-#ifdef GL_ES
-    glVertexAttrib4fv(index, color.toVector4().data());
-#else
-    glVertexAttrib4Nubv(index, color.data());
-#endif
 }
 
 Renderer::Renderer() :
@@ -493,16 +478,11 @@ bool Renderer::init(int winWidth, int winHeight,
 
     gpu::initializeRasterState();
 
-#ifndef GL_ES
-    if (detailOptions.useMesaPackInvert && gl::MESA_pack_invert)
-        glPixelStorei(GL_PACK_INVERT_MESA, GL_TRUE);
-    else
-        detailOptions.useMesaPackInvert = false;
-#endif
+    m_invertedReadback = detailOptions.useMesaPackInvert && gpu::enableInvertedReadback();
 
     resize(winWidth, winHeight);
 
-    if (exposureMode == ExposureMode::Auto && (!gl::sRGBRendering || !gl::colorBufferHalfFloat))
+    if (exposureMode == ExposureMode::Auto && (!gpu::sRGBRendering() || !gpu::colorBufferHalfFloat()))
     {
         GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers; using Legacy exposure.\n");
         exposureMode = ExposureMode::Legacy;
@@ -643,12 +623,10 @@ void Renderer::updateFonts()
 
 void Renderer::setRenderMode(RenderMode _renderMode)
 {
-#ifndef GL_ES
-    if (_renderMode != RenderMode::Fill && _renderMode != RenderMode::Line)
+    if (!gpu::supportsWireframe() || (_renderMode != RenderMode::Fill && _renderMode != RenderMode::Line))
         return;
     renderMode = _renderMode;
     markSettingsChanged();
-#endif
 }
 
 RenderFlags Renderer::getRenderFlags() const
@@ -1176,8 +1154,7 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     Vector4f orbitColor = renderOrbitColor(body, highlight, orbitPath.opacity, colors);
 
 #ifdef STIPPLED_LINES
-    glLineStipple(3, 0x5555);
-    glEnable(GL_LINE_STIPPLE);
+    gpu::setLineStipple(true);
 #endif
 
     double subdivisionThreshold = pixelSize * 40.0;
@@ -1242,7 +1219,7 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     }
 
 #ifdef STIPPLED_LINES
-    glDisable(GL_LINE_STIPPLE);
+    gpu::setLineStipple(false);
 #endif
 }
 
@@ -1323,7 +1300,7 @@ setupLightSources(const vector<const Star*>& nearStars,
 
             // If star color mode is Enhanced, uses legacy tint colors
             if (starColors->type() == ColorTableType::Enhanced)
-                ls.color = legacyTintColor(temp).linearize(gl::sRGBRendering);
+                ls.color = legacyTintColor(temp).linearize(gpu::sRGBRendering());
             else
             {
                 float fadeFactor = temp < FADE_POINT
@@ -1586,7 +1563,7 @@ void Renderer::renderScene(const Observer& observer,
     brightnessScale *= astro::LN_MAG;
     legacyLogExposure = faintestMag / astro::LN_MAG;
 
-    ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gl::sRGBRendering);
+    ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gpu::sRGBRendering());
 
     PipelineState clearPs;
     clearPs.depthMask = true;
@@ -1889,7 +1866,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
 
     Eigen::Vector3f frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
 
-    if (pointSize > gl::maxPointSize)
+    if (pointSize > gpu::maxPointSize())
         m_legacyLargeStarRenderer->addStar(frontPos, {color, alpha}, pointSize);
     else
         pointStarVertexBuffer->addStar(frontPos, {color, alpha}, pointSize);
@@ -1903,7 +1880,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
     if (useHalos && glareAlpha > 0.0f)
     {
         m_gaussianGlareTex->bind();
-        if (glareSize > gl::maxPointSize)
+        if (glareSize > gpu::maxPointSize())
             m_legacyLargeGlareRenderer->addStar(frontPos, {color, glareAlpha}, glareSize);
         else
             glareVertexBuffer->addStar(frontPos, {color, glareAlpha}, glareSize);
@@ -1958,7 +1935,7 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     float exposureFactor = getEffectiveStarExposure();
     float r              = std::max(starPointRadius, 1.0e-3f);
     float peakRadScale = celestia::engine::detail::psfPeakRadianceScale(r, exposureFactor, starAtmosphereBrightness);
-    float dimGate = (celestia::gl::sRGBRendering
+    float dimGate = (gpu::sRGBRendering()
                         ? astro::LOWEST_IRRADIATION_SRGB
                         : astro::LOWEST_IRRADIATION)
                     * starDimClipFactor;
@@ -2054,7 +2031,7 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         // Fast oversize check: avoid computing pow unless we actually
         // need sizePhys.  sizePhys > maxPointSize is equivalent to
         // glowPeak > (maxPointSize * a / (2 * pointScale))^2.5.
-        float glowPeakLargeThreshold = std::pow(static_cast<float>(celestia::gl::maxPointSize)
+        float glowPeakLargeThreshold = std::pow(static_cast<float>(gpu::maxPointSize())
                                                 * a / (2.0f * pointScale),
                                                 2.5f);
 
@@ -2473,7 +2450,7 @@ setupObjectLighting(const vector<LightSource>& suns,
 
     Matrix3f m = objOrientation.toRotationMatrix();
 
-    if (ls.calibrated || gl::sRGBRendering)
+    if (ls.calibrated || gpu::sRGBRendering())
     {
         ls.radianceScale = ls.calibrated ? engine::detail::reflectedRadianceScale(logicalPixelAngularWidth) : 1.0f;
         ls.nLights = 0;
@@ -2671,7 +2648,7 @@ float Renderer::renderObject(const Vector3f& pos,
         // Calibrated star tints are already linear; preserve the original conversion in Legacy.
         ri.color = obj.isStar && usesCalibratedLighting()
             ? obj.surface->color
-            : obj.surface->color.linearize(gl::sRGBRendering);
+            : obj.surface->color.linearize(gpu::sRGBRendering());
     }
 
     ri.emissiveScale = obj.emissiveScale;
@@ -2685,7 +2662,7 @@ float Renderer::renderObject(const Vector3f& pos,
     }
     ri.isStar = obj.isStar;
     ri.ambientColor = ambientColor;
-    ri.specularColor = obj.surface->specularColor.linearize(gl::sRGBRendering);
+    ri.specularColor = obj.surface->specularColor.linearize(gpu::sRGBRendering());
     ri.specularPower = obj.surface->specularPower;
     ri.lunarLambert = obj.surface->lunarLambert;
 
@@ -3102,10 +3079,10 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     if (ri.baseTex == nullptr ||
         util::is_set(rp.surface->appearanceFlags, Surface::Flags::BlendTexture))
     {
-        ri.color = rp.surface->color.linearize(gl::sRGBRendering);
+        ri.color = rp.surface->color.linearize(gpu::sRGBRendering());
     }
     ri.ambientColor = ambientColor;
-    ri.specularColor = rp.surface->specularColor.linearize(gl::sRGBRendering);
+    ri.specularColor = rp.surface->specularColor.linearize(gpu::sRGBRendering());
     ri.specularPower = rp.surface->specularPower;
     ri.lunarLambert = rp.surface->lunarLambert;
 
@@ -3681,7 +3658,7 @@ void Renderer::renderPlanet(Body& body,
     const bool calibrated = usesCalibratedLighting();
     const Surface* pointSurface = calibrated ? meshSurface : &body.getSurface();
     const bool emissive = calibrated && util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
-    auto surfaceColor = pointSurface->color.linearize(gl::sRGBRendering);
+    auto surfaceColor = pointSurface->color.linearize(gpu::sRGBRendering());
     if (emissive && pointSurface->baseTexture != util::TextureHandle::Invalid &&
         !util::is_set(pointSurface->appearanceFlags, Surface::Flags::BlendTexture))
         surfaceColor = Color::White;
@@ -3717,7 +3694,7 @@ void Renderer::renderPlanet(Body& body,
             if (peak > 0.0f)
             {
                 point.transmission = tint / peak;
-                if (!gl::sRGBRendering)
+                if (!gpu::sRGBRendering())
                     point.transmission = point.transmission.array().pow(1.0f / 2.2f);
             }
         }
@@ -3943,9 +3920,9 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
         baseTex = m_textureManager->find(geomHandle == engine::GeometryHandle::Invalid
                                             ? surface->baseTexture : m_textureManager->meshHandle(surface->baseTexture));
     if (baseTex == nullptr || util::is_set(surface->appearanceFlags, Surface::Flags::BlendTexture))
-        ri.color = surface->color.linearize(gl::sRGBRendering);
+        ri.color = surface->color.linearize(gpu::sRGBRendering());
     ri.ambientColor = ambientColor;
-    ri.specularColor = surface->specularColor.linearize(gl::sRGBRendering);
+    ri.specularColor = surface->specularColor.linearize(gpu::sRGBRendering());
 
     // Self-shadow of the body on the rings requires at least one lit light
     // source and the user setting.
@@ -4403,13 +4380,13 @@ void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
     illum.lunarLambert = surface->lunarLambert;
     if (!calibrated)
     {
-        illum.color = surface->color.linearize(gl::sRGBRendering);
+        illum.color = surface->color.linearize(gpu::sRGBRendering());
         return;
     }
 
     const auto& star = lightSourceList.front();
     illum.illuminationScale = engine::detail::planetshineTint(
-        surface->color, star.color, gl::sRGBRendering, illum.color);
+        surface->color, star.color, gpu::sRGBRendering(), illum.color);
     const Body* parent = tree.getOwner().body();
     if (parent && util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
         isEclipseCaster(*parent, bodyVisibilityMask))
@@ -4536,7 +4513,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             {
                 float modulation = surface->baseTexture != util::TextureHandle::Invalid &&
                     !util::is_set(surface->appearanceFlags, Surface::Flags::BlendTexture)
-                    ? 1.0f : surface->color.linearize(gl::sRGBRendering).toVector3().maxCoeff();
+                    ? 1.0f : surface->color.linearize(gpu::sRGBRendering()).toVector3().maxCoeff();
                 irradiance = engine::detail::emittedDiscIrradiance(
                     surface->emissiveLuminance, body->getRadius(), dist_v) * modulation;
             }
@@ -4989,12 +4966,10 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
                                 float faintestMagNight,
                                 const Observer& observer)
 {
-#ifndef GL_ES
     // Disable multisample rendering when drawing point stars
     bool toggleAA = (starStyle == StarStyle::PointStars && isMSAAEnabled());
     if (toggleAA)
         disableMSAA();
-#endif
 
     Vector3d obsPos = observer.getPosition().toLy();
 
@@ -5068,12 +5043,12 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         //   sizePhys > maxPointSize  <=>  glowPeak > (maxPointSize*a/(2*pointScale))^2.5
         float exposureFactor = getEffectiveStarExposure();
         float rLog           = std::max(starPointRadius, 1.0e-3f);
-        float dimGate        = (celestia::gl::sRGBRendering
+        float dimGate        = (gpu::sRGBRendering()
                                     ? astro::LOWEST_IRRADIATION_SRGB
                                     : astro::LOWEST_IRRADIATION)
                                * starDimClipFactor;
         float glowA = starOptimization / rLog;
-        float glowPeakLargeThreshold = std::pow(static_cast<float>(celestia::gl::maxPointSize)
+        float glowPeakLargeThreshold = std::pow(static_cast<float>(gpu::maxPointSize())
                                                 * glowA / (2.0f * scale),
                                                 2.5f);
 
@@ -5124,10 +5099,8 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         starRenderer.glareVertexBuffer->finish();
     }
 
-#ifndef GL_ES
     if (toggleAA)
         enableMSAA();
-#endif
 }
 
 void Renderer::clearSceneIfNeeded()
@@ -5364,7 +5337,7 @@ Renderer::renderAnnotationMarker(const Annotation &a,
     const celestia::engine::MarkerRepresentation& markerRep = *a.markerRep;
     float size = a.size > 0.0f ? a.size : markerRep.size();
 
-    glVertexAttrib(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
 
     Matrix4f mv = math::translate(*m.modelview, (float)(int)a.position.x(), (float)(int)a.position.y(), depth);
     Matrices mm = { m.projection, &mv };
@@ -5397,7 +5370,7 @@ Renderer::renderAnnotationLabel(const Annotation &a,
                                 float depth,
                                 const Matrices &m)
 {
-    glVertexAttrib(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
 
     Matrix4f mv = math::translate(*m.modelview,
                                      std::trunc(a.position.x()) + hOffset + PixelOffset,
@@ -5440,7 +5413,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
             if (!textActive || textColor != annotation.color)
             {
                 layout.end();
-                glVertexAttrib(CelestiaGLProgram::ColorAttributeIndex, annotation.color);
+                gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, annotation.color);
                 layout.begin(*m.projection, *m.modelview);
                 textColor = annotation.color;
                 textActive = true;
@@ -5721,7 +5694,7 @@ float Renderer::getCameraExposure() const
 
 void Renderer::setExposureMode(ExposureMode mode)
 {
-    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gl::sRGBRendering || !gl::colorBufferHalfFloat))
+    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gpu::sRGBRendering() || !gpu::colorBufferHalfFloat()))
     {
         GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers.\n");
         return;
@@ -5827,7 +5800,7 @@ ToneMappingMode Renderer::getToneMappingMode() const
 
 bool Renderer::supportsBloom() const
 {
-    return gl::sRGBRendering && gl::colorBufferHalfFloat;
+    return gpu::sRGBRendering() && gpu::colorBufferHalfFloat();
 }
 
 
@@ -6014,10 +5987,10 @@ Renderer::getAtmosphereShellHeight(const Atmosphere& atmosphere) const noexcept
     return getAtmosphereShellHeight(atmosphere.getLegacyScaleHeight());
 }
 
-GLuint
+const gpu::DataTexture*
 Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere, float radius, bool terrainView)
 {
-    GLuint texture = 0;
+    const gpu::DataTexture* texture = nullptr;
     if (atmosphere.multipleScattering)
     {
         // Registering an unused cache would change the upload rotation for other resources.
@@ -6025,9 +5998,9 @@ Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere,
             m_scatteringCache = std::make_unique<engine::ScatteringCache>(*m_resourceSystem);
         auto result = m_scatteringCache->find(atmosphere, radius, getAtmosphereShellHeight(atmosphere));
         if (!result)
-            return 0;
+            return nullptr;
         texture = *result;
-        if (texture == 0)
+        if (!texture)
             props.texUsage |= TexUsage::ScatteringFallback;
         if (terrainView)
             props.texUsage |= TexUsage::TerrainScattering;
@@ -6037,7 +6010,7 @@ Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere,
     // In a single-star system the second light is the brightest reflector.
     if (usesCalibratedPlanetshine() && props.nLights == 2)
         props.texUsage |= TexUsage::PlanetshineScattering;
-    props.multipleScattering = texture != 0;
+    props.multipleScattering = texture != nullptr;
     props.separateRayleighMieScaleHeights = getSeparateRayleighMieScaleHeights(atmosphere);
     return texture;
 }
@@ -6112,57 +6085,15 @@ bool Renderer::isMSAAEnabled() const noexcept
     return m_pipelineState.multisample();
 }
 
-constexpr GLenum toGLFormat(PixelFormat format)
-{
-    return (GLenum) format;
-}
-
-constexpr int formatWidth(PixelFormat format)
-{
-    return format == PixelFormat::RGB
-#ifndef GL_ES
-           || format == PixelFormat::BGR
-#endif
-           ? 3 : 4;
-}
-
 PixelFormat
 Renderer::getPreferredCaptureFormat() const noexcept
 {
-#ifdef GL_ES
-    return PixelFormat::RGBA;
-#else
-    return PixelFormat::RGB;
-#endif
+    return gpu::preferredCaptureFormat();
 }
 
 bool Renderer::captureFrame(int x, int y, int w, int h, PixelFormat format, std::byte* buffer) const
 {
-    glReadPixels(x, y, w, h, toGLFormat(format), GL_UNSIGNED_BYTE, (void*) buffer);
-    bool ok = glGetError() == GL_NO_ERROR;
-    if (!ok)
-        return false;
-
-#ifndef GL_ES
-    if (!detailOptions.useMesaPackInvert)
-#endif
-    {
-        int realWidth = w * formatWidth(format);
-        realWidth = (realWidth + 3) & ~0x3;
-#if defined(__GNUC__) && !defined(__STRICT_ANSI__)
-        uint8_t tempLine[realWidth]; // G++ supports VLA as an extension
-#else
-        uint8_t *tempLine = static_cast<uint8_t*>(alloca(realWidth));
-#endif
-        std::byte *fb = buffer;
-        for (int i = 0, p = realWidth * (h - 1); i < p; i += realWidth, p -= realWidth)
-        {
-            std::memcpy(tempLine, &fb[i],   realWidth);
-            std::memcpy(&fb[i],   &fb[p],   realWidth);
-            std::memcpy(&fb[p],   tempLine, realWidth);
-        }
-    }
-    return ok;
+    return gpu::captureFrame(x, y, w, h, format, buffer, m_invertedReadback);
 }
 
 static void draw_rectangle_border(const Renderer &renderer,
@@ -6192,8 +6123,6 @@ static void draw_rectangle_solid(const Renderer &renderer,
                                  const celestia::gpu::Buffer::SharedPtr &bo,
                                  bool &initialized)
 {
-    namespace gl = celestia::gl;
-
     ShaderProperties shadprop;
     shadprop.lightModel = LightingModel::UnlitModel;
     if (r.hasColors)
@@ -6296,132 +6225,7 @@ float Renderer::getAspectRatio() const
 
 bool Renderer::getInfo(map<string, string>& info) const
 {
-    info["API"] = "OpenGL";
-
-    const char* s;
-    s = reinterpret_cast<const char*>(glGetString(GL_VERSION));
-    if (s != nullptr)
-        info["APIVersion"] = s;
-
-    s = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
-    if (s != nullptr)
-        info["Vendor"] = s;
-
-    s = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
-    if (s != nullptr)
-        info["Renderer"] = s;
-
-    s = reinterpret_cast<const char*>(glGetString(GL_SHADING_LANGUAGE_VERSION));
-    if (s != nullptr)
-    {
-        info["Language"] = "GLSL";
-        info["LanguageVersion"] = s;
-    }
-
-    GLint redBits = 0;
-    GLint greenBits = 0;
-    GLint blueBits = 0;
-    GLint alphaBits = 0;
-    GLint depthBits = 0;
-#ifdef GL_ES
-    // GLES 3.0 still supports GL_*_BITS queries.
-    glGetIntegerv(GL_RED_BITS, &redBits);
-    glGetIntegerv(GL_GREEN_BITS, &greenBits);
-    glGetIntegerv(GL_BLUE_BITS, &blueBits);
-    glGetIntegerv(GL_ALPHA_BITS, &alphaBits);
-    glGetIntegerv(GL_DEPTH_BITS, &depthBits);
-#else
-    // GL 3.2 Core removed GL_*_BITS; query the bound draw framebuffer's
-    // attachments. The attachment names differ for the default FB vs a user
-    // FBO (Qt's QOpenGLWidget renders into its own FBO).
-    GLint drawFbo = 0;
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
-    const GLenum colorAttach = (drawFbo == 0) ? GL_BACK_LEFT : GL_COLOR_ATTACHMENT0;
-    const GLenum depthAttach = (drawFbo == 0) ? GL_DEPTH     : GL_DEPTH_ATTACHMENT;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttach,
-                                          GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &redBits);
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttach,
-                                          GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &greenBits);
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttach,
-                                          GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &blueBits);
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, colorAttach,
-                                          GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE, &alphaBits);
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, depthAttach,
-                                          GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &depthBits);
-#endif
-
-    if (alphaBits == 0)
-        info["ColorComponent"] = fmt::format("RGB{}{}{}", redBits, greenBits, blueBits);
-    else
-        info["ColorComponent"] = fmt::format("RGBA{}{}{}{}", redBits, greenBits, blueBits, alphaBits);
-
-    info["DepthComponent"] = to_string(depthBits);
-
-    GLint maxTextureSize = 0;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
-    info["MaxTextureSize"] = to_string(maxTextureSize);
-
-    GLint maxTextureUnits = 1;
-    glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxTextureUnits);
-    info["MaxTextureUnits"] = to_string(maxTextureUnits);
-
-    // GL 3.2 Core removed antialiased point/line queries; GL_POINT_SIZE_RANGE /
-    // GL_LINE_WIDTH_RANGE are core. GLES 3.0 only exposes the ALIASED variants.
-    std::array<GLint, 2> pointSizeRange = { 0, 0 };
-    std::array<GLfloat, 2> lineWidthRange = { 0.0f, 0.0f };
-#ifdef GL_ES
-    glGetIntegerv(GL_ALIASED_POINT_SIZE_RANGE, pointSizeRange.data());
-    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, lineWidthRange.data());
-#else
-    glGetIntegerv(GL_POINT_SIZE_RANGE, pointSizeRange.data());
-    glGetFloatv(GL_LINE_WIDTH_RANGE, lineWidthRange.data());
-#endif
-    info["PointSizeMin"] = to_string(pointSizeRange[0]);
-    info["PointSizeMax"] = to_string(pointSizeRange[1]);
-    info["LineWidthMin"] = to_string(lineWidthRange[0]);
-    info["LineWidthMax"] = to_string(lineWidthRange[1]);
-
-#ifndef GL_ES
-    // GL_MAX_VARYING_FLOATS / GL_MAX_VARYING_COMPONENTS are unreliable on
-    // some Core drivers (Apple's GL 4.1 Metal returns 0); use the per-stage
-    // vertex output limit which is the canonical 3.2+ Core query.
-    GLint maxVaryings = 0;
-    glGetIntegerv(GL_MAX_VERTEX_OUTPUT_COMPONENTS, &maxVaryings);
-    info["MaxVaryingFloats"] = to_string(maxVaryings);
-#endif
-
-    if (gl::EXT_texture_filter_anisotropic)
-    {
-        float maxAnisotropy = 0.0f;
-        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAnisotropy);
-        info["MaxAnisotropy"] = fmt::format("{:.2f}", maxAnisotropy);
-    }
-
-#if 0 // we don't use cubemaps yet
-    GLint maxCubeMapSize = 0;
-    glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &maxCubeMapSize);
-    info["MaxCubeMapSize"] = to_string(maxCubeMapSize);
-#endif
-
-    // GL 3.2 Core / GLES 3.0: glGetString(GL_EXTENSIONS) is removed; iterate
-    // GL_NUM_EXTENSIONS + glGetStringi.
-    GLint numExtensions = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &numExtensions);
-    std::string extensions;
-    extensions.reserve(static_cast<std::size_t>(numExtensions) * 32);
-    for (GLint i = 0; i < numExtensions; ++i)
-    {
-        const char* ext = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
-        if (ext == nullptr)
-            continue;
-        if (!extensions.empty())
-            extensions.push_back(' ');
-        extensions.append(ext);
-    }
-    if (!extensions.empty())
-        info["Extensions"] = std::move(extensions);
-
-    return true;
+    return gpu::getInfo(info);
 }
 
 FramebufferObject*
@@ -6444,7 +6248,7 @@ Renderer::createShadowFBO()
 void
 Renderer::setShadowMapSize(unsigned size)
 {
-    m_shadowMapSize = std::min(size, static_cast<unsigned>(gl::maxTextureSize));
+    m_shadowMapSize = std::min(size, static_cast<unsigned>(gpu::SampledTexture::maxSize()));
     if (m_shadowFBO != nullptr && m_shadowMapSize == m_shadowFBO->width())
         return;
     if (m_shadowMapSize == 0)
@@ -7387,7 +7191,7 @@ Renderer::applyModelLighting(const Vector3d& receiver, ModelRadii radii,
             continue;
         const auto& caster = modelCasters.bodies[atmosphere.caster];
         atmosphere.attenuate(*caster.body, receiver - caster.position, radii.pose, showEclipse,
-                             lights, mode != ModelLighting::Mesh || gl::sRGBRendering);
+                             lights, mode != ModelLighting::Mesh || gpu::sRGBRendering());
     }
 }
 

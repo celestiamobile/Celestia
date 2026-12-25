@@ -26,22 +26,20 @@
 #include <boost/container_hash/hash.hpp>
 
 #include <fmt/format.h>
-#include <fmt/ostream.h>
 
-#include <celrender/gl/texturebinding.h>
+#include <celrender/capabilities.h>
+#include <celrender/sampledtexture.h>
 #include <celutil/flag.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
 #include "atmosphere.h"
 #include "body.h"
 #include "eclipse.h"
-#include "glsupport.h"
 #include "lightenv.h"
 #include "multiscattering.h"
 
 using celestia::util::GetLogger;
 using namespace std::string_view_literals;
-namespace gl = celestia::gl;
 namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
@@ -116,37 +114,10 @@ void main(void)
 }
 )glsl"sv;
 
-#ifdef GL_ES
-constexpr std::string_view VersionHeader = "#version 300 es\n"sv;
-constexpr std::string_view CommonHeader = "precision highp float;\nprecision highp sampler2DShadow;\n"sv;
-#else
-constexpr std::string_view VersionHeader = "#version 330\n"sv;
-constexpr std::string_view CommonHeader = "\n"sv;
-#endif
-
 std::string
 LightProperty(unsigned int i, std::string_view property)
 {
     return fmt::format("light_{}[{}]", property, i);
-}
-
-void
-DumpShaderSource(std::ostream& out, std::string_view source)
-{
-    std::size_t lineNumber = 1;
-    while (!source.empty())
-    {
-        auto pos = source.find('\n');
-        auto line = source.substr(0, pos);
-        fmt::print(out, "{}: {}\n", lineNumber, line);
-        if (pos == std::string_view::npos)
-            break;
-
-        source = source.substr(pos + 1);
-        ++lineNumber;
-    }
-
-    out.flush();
 }
 
 bool
@@ -200,23 +171,6 @@ needsTransmission(const ShaderProperties& props)
 {
     return usesAtmosphericLighting(props) ||
            (usesPlanetshine(props) && props.lightModel != LightingModel::AtmosphereModel);
-}
-
-
-std::string_view
-surfaceShaderVersion(const ShaderProperties& props)
-{
-    if (util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows())
-    {
-#ifdef GL_ES
-        if (gl::checkVersion(gl::GLES_3_1))
-            return "#version 310 es\n"sv;
-#else
-        if (gl::checkVersion(gl::GL_4_0))
-            return "#version 400\n"sv;
-#endif
-    }
-    return VersionHeader;
 }
 
 
@@ -345,7 +299,8 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
 }
 
 std::shared_ptr<CelestiaGLProgram>
-compileProgram(std::string_view vsSrc, std::string_view fsSrc, const ShaderProperties* props = nullptr)
+compileProgram(std::string_view vsSrc, std::string_view fsSrc,
+               gpu::ShaderProgram::Features features = {}, const ShaderProperties* props = nullptr)
 {
     static constexpr gpu::ShaderProgram::FragmentOutput atmosphereOutputs[] = {
         { 0, 0, "fragColor" },
@@ -354,22 +309,7 @@ compileProgram(std::string_view vsSrc, std::string_view fsSrc, const ShaderPrope
     gpu::ShaderProgram::Sources sources{ vsSrc, fsSrc };
     if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
         sources.outputs = atmosphereOutputs;
-    auto program = gpu::ShaderProgram::create(sources);
-
-#if defined(_DEBUG) || defined(DEBUG)
-    constexpr bool dumpAllShaders = true;
-#else
-    constexpr bool dumpAllShaders = false;
-#endif
-    if (g_shaderLogFile != nullptr && (dumpAllShaders || !program))
-    {
-        *g_shaderLogFile << "Vertex shader source:\n";
-        DumpShaderSource(*g_shaderLogFile, vsSrc);
-        *g_shaderLogFile << "\nFragment shader source:\n";
-        DumpShaderSource(*g_shaderLogFile, fsSrc);
-        *g_shaderLogFile << '\n';
-    }
-
+    auto program = gpu::ShaderProgram::createFromBodies(sources, features);
     if (!program)
         return nullptr;
 
@@ -460,15 +400,10 @@ ShaderManager::loadShader(const ShaderProperties& props)
     if (vs.empty() || fs.empty() || projection.empty() || fragment.empty())
         return nullptr;
 
-    auto version = surfaceShaderVersion(props);
     auto defines = shaderDefines(props, m_fisheyeEnabled);
-    std::string_view extension;
-#ifdef GL_ES
-    if (props.effects == LightingEffects::AtmosphereDualSource)
-        extension = "#extension GL_EXT_blend_func_extended : require\n"sv;
-#endif
-    return compileProgram(fmt::format("{}{}{}{}{}", version, CommonHeader, defines, projection, vs),
-                          fmt::format("{}{}{}{}{}{}", version, extension, CommonHeader, defines, fragment, fs),
+    return compileProgram(fmt::format("{}{}{}", defines, projection, vs),
+                          fmt::format("{}{}{}", defines, fragment, fs),
+                          { .preferTextureGather = util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows() },
                           &props);
 }
 
@@ -732,16 +667,11 @@ ShaderManager::loadShader(StaticShaderProperties props)
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
-    auto version = VersionHeader;
-    if (util::is_set(options, StaticShaderOptions::MultisampleDepth))
+    bool multisampleDepth = util::is_set(options, StaticShaderOptions::MultisampleDepth);
+    if (multisampleDepth)
     {
         if (fs.find("MULTISAMPLE_DEPTH") == std::string_view::npos)
             return nullptr;
-#ifdef GL_ES
-        version = gl::checkVersion(gl::GLES_3_1)
-            ? "#version 310 es\n"sv
-            : "#version 300 es\n#extension GL_ANGLE_texture_multisample : require\n"sv;
-#endif
         preserveDepthDefine = "#define PRESERVE_DEPTH\n#define MULTISAMPLE_DEPTH\n"sv;
     }
     std::string_view surfaceBrightnessDefine =
@@ -756,12 +686,12 @@ ShaderManager::loadShader(StaticShaderProperties props)
         util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
-    std::string vsSrc = fmt::format("{}{}{}{}{}{}{}\n", version, CommonHeader, billboardDefine, fisheyeDefine, calibratedDefine, projection, vs);
+    std::string vsSrc = fmt::format("{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, projection, vs);
     std::string_view transparentDefine =
         util::is_set(options, StaticShaderOptions::TransparentBackground) ? "#define TRANSPARENT_BACKGROUND\n"sv : ""sv;
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", version, CommonHeader, calibratedDefine, fragment, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
 
-    auto result = compileProgram(vsSrc, fsSrc);
+    auto result = compileProgram(vsSrc, fsSrc, { .multisampleDepth = multisampleDepth });
     if (result)
     {
         result->setCameraExposure(m_cameraExposure);
@@ -776,8 +706,7 @@ ShaderManager::getErrorProgram()
 {
     if (!m_errorProgram)
     {
-        m_errorProgram = compileProgram(fmt::format("{}{}{}\n", VersionHeader, CommonHeader, errorVertexShaderSource),
-                                        fmt::format("{}{}{}\n", VersionHeader, CommonHeader, errorFragmentShaderSource));
+        m_errorProgram = compileProgram(errorVertexShaderSource, errorFragmentShaderSource);
         if (!m_errorProgram && g_shaderLogFile != nullptr)
             *g_shaderLogFile << "Failed to create error shader!\n";
     }
@@ -1241,12 +1170,20 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
     Eigen::Affine3f rotation(orientation.conjugate());
     Eigen::Matrix4f modelToWorld = (rotation * Eigen::Scaling(scaleFactors)).matrix();
 
-    floatParam("eclipseLinearOutput") = celestia::gl::sRGBRendering ? 1.f : 0.f;
+    floatParam("eclipseLinearOutput") = gpu::sRGBRendering() ? 1.f : 0.f;
     std::array<celestia::engine::EclipseTexture::Row, MaxShaderLights * MaxShaderEclipseShadows> rows;
+    const auto lightCount = std::min(ls.nLights, MaxShaderLights);
+    for (unsigned int li = 0; li < lightCount; ++li)
+    {
+        if (!ls.shadows[li])
+            continue;
+        const auto& eclipses = *ls.shadows[li];
+        for (unsigned int i = 0; i < MaxShaderEclipseShadows && i < eclipses.size(); ++i)
+            rows[li * MaxShaderEclipseShadows + i] = eclipses[i].profile;
+    }
+    const bool profilesBound = eclipseTexture.bind(rows);
 
-    for (unsigned int li = 0;
-         li < std::min(ls.nLights, MaxShaderLights);
-         li++)
+    for (unsigned int li = 0; li < lightCount; ++li)
     {
         if (ls.shadows[li] != nullptr)
         {
@@ -1264,9 +1201,8 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                     geometry.x() = -shadow.sunAngularRadius;
                     geometry.w() = shadow.limbOffset;
                 }
-                if (shadow.profile != nullptr)
+                if (profilesBound && shadow.profile != nullptr)
                 {
-                    rows[row] = shadow.profile;
                     geometry.x() = shadow.profile->adaptive ? 1.f : 0.f;
                     geometry.z() = shadow.profile->radius;
                 }
@@ -1302,7 +1238,6 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
             }
         }
     }
-    eclipseTexture.bind(rows);
 }
 
 void
@@ -1335,7 +1270,7 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
                                            float skySphereRadius,
                                            unsigned int segmentCount,
                                            float extinctionThreshold,
-                                           GLuint scatteringTexture,
+                                           const gpu::DataTexture* scatteringTexture,
                                            float terrainInnerRadius)
 {
     float sourceMieScaleHeight = props.separateRayleighMieScaleHeights
@@ -1363,7 +1298,7 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
     mieExtinction = tMieExtinction;
     if (props.multipleScattering)
     {
-        gl::bindTexture(scatterUnit, GL_TEXTURE_2D, scatteringTexture);
+        scatteringTexture->bind(scatterUnit);
         gpu::TextureSlot::restoreDefault();
     }
     mieScaleHeight = objRadius / sourceMieScaleHeight;

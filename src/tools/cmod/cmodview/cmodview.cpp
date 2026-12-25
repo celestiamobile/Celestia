@@ -11,6 +11,7 @@
 #include "mainwindow.h"
 #include <QApplication>
 #include <QSurfaceFormat>
+#include <celrender/gl/profile.h>
 #include <celutil/logger.h>
 
 using celestia::util::CreateLogger;
@@ -26,11 +27,7 @@ main(int argc, char *argv[])
 
     // Enable multisample antialiasing
     QSurfaceFormat format = QSurfaceFormat::defaultFormat();
-#ifdef GL_ES
-    format.setRenderableType(QSurfaceFormat::RenderableType::OpenGLES);
-#else
-    format.setRenderableType(QSurfaceFormat::RenderableType::OpenGL);
-#endif
+    format.setRenderableType(celestia::gl::IsEmbedded ? QSurfaceFormat::OpenGLES : QSurfaceFormat::OpenGL);
     format.setSamples(4);
     format.setVersion(2, 0);
     QSurfaceFormat::setDefaultFormat(format);

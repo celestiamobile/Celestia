@@ -1,4 +1,5 @@
 #include <celrender/rasterstate.h>
+#include <celrender/rendertarget.h>
 
 namespace celestia::gpu
 {
@@ -12,6 +13,15 @@ void setEnabled(GLenum capability, bool enabled)
     else
         glDisable(capability);
 }
+
+#if !defined(GL_ES) && (defined(STIPPLED_LINES) || defined(DEPTH_BUFFER_DEBUG))
+bool supportsLegacyRaster()
+{
+    GLint profile = 0;
+    glGetIntegerv(GL_CONTEXT_PROFILE_MASK, &profile);
+    return (profile & GL_CONTEXT_COMPATIBILITY_PROFILE_BIT) != 0;
+}
+#endif
 
 } // namespace
 
@@ -27,6 +37,19 @@ void setCulling(bool enabled)
 {
     setEnabled(GL_CULL_FACE, enabled);
 }
+
+#ifdef STIPPLED_LINES
+void setLineStipple(bool enabled)
+{
+#ifndef GL_ES
+    if (!supportsLegacyRaster())
+        return;
+    if (enabled)
+        glLineStipple(3, 0x5555);
+    setEnabled(GL_LINE_STIPPLE, enabled);
+#endif
+}
+#endif
 
 bool cullingEnabled()
 {
@@ -101,6 +124,15 @@ void setProgramPointSize(bool enabled)
 #endif
 }
 
+bool programPointSizeEnabled()
+{
+#ifndef GL_ES
+    return glIsEnabled(GL_PROGRAM_POINT_SIZE) != 0;
+#else
+    return true;
+#endif
+}
+
 void setColorMask(ColorMask mask)
 {
     glColorMask(mask[0], mask[1], mask[2], mask[3]);
@@ -151,5 +183,50 @@ void disableStencil()
     glStencilMask(~GLuint{0});
     glStencilFunc(GL_ALWAYS, 0, ~GLuint{0});
 }
+
+#ifdef DEPTH_BUFFER_DEBUG
+void showDepthBuffer(const RenderTarget& shadowBuffer, int width, int height)
+{
+#ifndef GL_ES
+    if (!supportsLegacyRaster())
+        return;
+    setDepthTest(false);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, width, 0, height, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glUseProgram(0);
+    glColor4f(1, 1, 1, 1);
+
+    TextureSlot::restoreDefault();
+    glEnable(GL_TEXTURE_2D);
+    shadowBuffer.bindDepth();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+
+    glBegin(GL_QUADS);
+    float side = 300.0f;
+    glTexCoord2f(0.0f, 0.0f);
+    glVertex2f(0.0f, 0.0f);
+    glTexCoord2f(1.0f, 0.0f);
+    glVertex2f(side, 0.0f);
+    glTexCoord2f(1.0f, 1.0f);
+    glVertex2f(side, side);
+    glTexCoord2f(0.0f, 1.0f);
+    glVertex2f(0.0f, side);
+    glEnd();
+
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    TextureSlot(0).clear2D();
+    glDisable(GL_TEXTURE_2D);
+    setDepthTest(true);
+#endif
+}
+#endif
 
 } // namespace celestia::gpu

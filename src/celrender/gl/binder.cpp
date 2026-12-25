@@ -14,9 +14,37 @@
 #include "texturebinding.h"
 #include "pipelinestate.inc"
 #include "rasterstate.inc"
+#include <celrender/vertexobject.h>
+#include <celutil/color.h>
 
 namespace celestia::gpu
 {
+
+void VertexObject::setConstant(unsigned int location, float x, float y, float z, float w)
+{
+    glVertexAttrib4f(location, x, y, z, w);
+}
+
+void VertexObject::setConstant(unsigned int location, const Color& color)
+{
+#ifdef GL_ES
+    glVertexAttrib4fv(location, color.toVector4().data());
+#else
+    glVertexAttrib4Nubv(location, color.data());
+#endif
+}
+
+TextureSlot TextureSlot::current()
+{
+    GLint active;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+    return active - GL_TEXTURE0;
+}
+
+void TextureSlot::select() const
+{
+    gl::selectTextureSlot(*this);
+}
 
 void TextureSlot::restoreDefault()
 {
@@ -31,6 +59,23 @@ void TextureSlot::clear2D() const
 void TextureSlot::clearMultisample() const
 {
     gl::bindTexture(*this, GL_TEXTURE_2D_MULTISAMPLE, 0);
+}
+
+void TextureSlot::clampToTransparentBorderS() const
+{
+#ifdef GL_ES
+    if (!gl::OES_texture_border_clamp)
+        return;
+#endif
+    select();
+    constexpr float transparent[4]{};
+#ifdef GL_ES
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR_OES, transparent);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER_OES);
+#else
+    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, transparent);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+#endif
 }
 
 } // namespace celestia::gpu

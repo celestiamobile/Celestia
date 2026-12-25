@@ -1,8 +1,3 @@
-#ifdef GL_ES
-precision highp sampler2D;
-precision highp sampler3D;
-#endif
-
 layout(location = 0) in vec2 in_Position;
 layout(location = 1) in vec4 in_PointRect;
 layout(location = 2) in vec2 in_PointCenter;
@@ -12,8 +7,8 @@ layout(location = 5) in vec4 in_ClusterFluxKind;
 
 uniform vec4      screenRect;
 uniform highp int renderMode;
-uniform sampler2D galaxySurface;
-uniform sampler3D dustNoise;
+uniform highp sampler2D galaxySurface;
+uniform highp sampler3D dustNoise;
 uniform float     patternPhase;
 uniform vec3      diskScaleHeights;
 uniform vec3      volumeBounds;

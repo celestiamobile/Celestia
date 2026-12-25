@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <celrender/capabilities.h>
 #include "body.h"
 #include "eclipse.h"
 #include "psfstarvertexbuffer.h"
@@ -137,7 +138,7 @@ void SurfacePsf::composite(Renderer& renderer, const LightingState& lights, cons
     m_shader.floatParam("extent") = extent;
 
     const Eigen::Vector3f view = -position.normalized();
-    auto tint = surface.color.linearize(gl::sRGBRendering);
+    auto tint = surface.color.linearize(gpu::sRGBRendering());
     Eigen::Vector3f color = tint.toVector3();
     if (surface.baseTexture != util::TextureHandle::Invalid &&
         !util::is_set(surface.appearanceFlags, Surface::Flags::BlendTexture))

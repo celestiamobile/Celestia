@@ -151,16 +151,14 @@ GetUncompressedFormat(const DDSurfaceDesc& ddsd)
             return PixelFormat::sRGB;
         }
 
-#ifndef GL_ES
-        if (ddsd.format.redMask   == UINT32_C(0x00ff0000) &&
+        if (gl::SupportsBGR &&
+            ddsd.format.redMask   == UINT32_C(0x00ff0000) &&
             ddsd.format.greenMask == UINT32_C(0x0000ff00) &&
             ddsd.format.blueMask  == UINT32_C(0x000000ff))
         {
             util::GetLogger()->warn("Uncompressed BGR DDS texture loaded as linear; GL has no sBGR internal format.\n");
             return PixelFormat::BGR;
         }
-#endif
-
         break;
 
     case 32:

@@ -26,7 +26,6 @@
 
 #include <celengine/autoexposure.h>
 #include <celengine/globular.h>
-#include <celengine/glsupport.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
@@ -34,14 +33,14 @@
 #include <celimage/pixelformat.h>
 #include <celmath/geomutil.h>
 #include <celmath/randutils.h>
+#include <celrender/capabilities.h>
 #include <celrender/buffer.h>
-#include <celrender/gl/texturebinding.h>
+#include <celrender/texturebinding.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/logger.h>
 
-namespace gl = celestia::gl;
 namespace util = celestia::util;
 
 namespace celestia::render
@@ -227,7 +226,7 @@ initGlobularData(gpu::VertexObject& vo, const GlobularForm& form, float ratio,
         for (std::size_t i = 0; i < palette.size(); ++i)
         {
             Eigen::Vector3f tint = starColor(static_cast<int>(i)).toVector3();
-            if (gl::sRGBRendering)
+            if (gpu::sRGBRendering())
                 tint = tint.unaryExpr(&Color::linearizeScalar);
             palette[i] = (tint / tint.y()).cast<double>();
         }
@@ -511,7 +510,7 @@ GlobularRenderer::FormManager::getCenterTex(int form)
 {
     if (centerTex[form] == nullptr)
     {
-        gl::selectTextureSlot(1);
+        gpu::TextureSlot(1).select();
         centerTex[form] = ImageTexture::createProcedural(cntrTexWidth, cntrTexHeight,
                                                          engine::PixelFormat::R8,
                                                          &centerCloudTexEval);
@@ -526,7 +525,7 @@ GlobularRenderer::FormManager::getGlobularTex()
 {
     if (globularTex == nullptr)
     {
-        gl::selectTextureSlot(2);
+        gpu::TextureSlot(2).select();
         globularTex = ImageTexture::createProcedural(starTexWidth, starTexHeight,
                                                      engine::PixelFormat::R8,
                                                      &globularTextureEval);

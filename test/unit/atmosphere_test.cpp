@@ -23,11 +23,11 @@ TEST_CASE("Atmospheric scattering remains unavailable until a budgeted render-th
 
     system.beginViewGroup();
     system.beginFrame();
-    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == 0);
+    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == nullptr);
     system.shutdown(); // Finish CPU work without a GL context.
     CHECK(cache.drainReady(0) == 0);
     system.beginFrame();
-    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == 0);
+    CHECK(cache.find(atmosphere, 6400.0f, 72.0f) == nullptr);
     system.endViewGroup();
 }
 
@@ -61,14 +61,14 @@ TEST_CASE("Scattering queues every visible medium across one or more views")
         {
             if (split && i == 4)
                 system.beginFrame();
-            CHECK(cache.find(atmosphere, 6400.0f + i, 72.0f) == 0);
+            CHECK(cache.find(atmosphere, 6400.0f + i, 72.0f) == nullptr);
         }
         if (split)
             system.endViewGroup();
         CHECK(cache.size() == 9);
     }
     system.beginFrame();
-    CHECK(cache.find(atmosphere, 6500.0f, 72.0f) == 0);
+    CHECK(cache.find(atmosphere, 6500.0f, 72.0f) == nullptr);
     CHECK(cache.size() == 9);
     system.shutdown();
 }

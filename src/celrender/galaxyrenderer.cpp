@@ -13,6 +13,7 @@
 
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -20,7 +21,6 @@
 
 #include <celengine/galaxy.h>
 #include <celengine/galaxyform.h>
-#include <celengine/glsupport.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
@@ -319,10 +319,10 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
 {
     struct GalaxyInstance
     {
-        Eigen::Matrix<GLshort, 3, 1>  position;
-        GLushort size;       // we scale blob by size=kSpriteScaleFactor**n
-        GLubyte  colorIndex; // color index [0; 255]
-        GLubyte  brightness; // blob brightness [0.0; 1.0] packed as normalized byte
+        Eigen::Matrix<std::int16_t, 3, 1>  position;
+        std::uint16_t size;       // we scale blob by size=kSpriteScaleFactor**n
+        std::uint8_t  colorIndex; // color index [0; 255]
+        std::uint8_t  brightness; // blob brightness [0.0; 1.0] packed as normalized byte
     };
 
     if (m_initialized)
@@ -330,7 +330,7 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
 
     m_initialized = true;
 
-    constexpr std::array<GLubyte, 8> texCoords
+    constexpr std::array<std::uint8_t, 8> texCoords
     {
         0, 0, 255, 0, 0, 255, 255, 255,
     };
@@ -360,7 +360,7 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
         weights.reserve(points.size() + 1);
         double sum = 0;
 
-        float sizeFactor = std::numeric_limits<GLushort>::max();
+        float sizeFactor = std::numeric_limits<std::uint16_t>::max();
         for (unsigned int i = 0, pow2 = 1; i < points.size(); ++i)
         {
             if ((i & pow2) != 0)
@@ -370,9 +370,9 @@ GalaxyRenderer::initializeGL(const CelestiaGLProgram *prog)
             }
 
             GalaxyInstance& gi = glVertices.emplace_back();
-            Eigen::Vector3f p = points[i].position * std::numeric_limits<GLshort>::max();
-            gi.position   = p.cast<GLshort>();
-            gi.size       = static_cast<GLushort>(sizeFactor);
+            Eigen::Vector3f p = points[i].position * std::numeric_limits<std::int16_t>::max();
+            gi.position   = p.cast<std::int16_t>();
+            gi.size       = static_cast<std::uint16_t>(sizeFactor);
             gi.colorIndex = points[i].colorIndex;
             gi.brightness = points[i].brightness;
             // Match the shader's integrated light, not just peak brightness.

@@ -12,15 +12,14 @@
 #include <array>
 #include <cassert>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
 
-namespace gl   = celestia::gl;
 namespace util = celestia::util;
 
 namespace celestia::render
@@ -30,8 +29,8 @@ namespace
 {
 struct Corner
 {
-    GLbyte  x, y;
-    GLubyte u, v;
+    std::int8_t  x, y;
+    std::uint8_t u, v;
 };
 
 // 4-vertex quad in BL, BR, TL, TR order; drawn as triangle strip
@@ -77,7 +76,7 @@ LargeStarRenderer::render()
                                           static_cast<std::size_t>(m_nStars))),
                   gpu::Buffer::Usage::Stream);
 
-    m_vo->drawInstances(static_cast<GLsizei>(m_nStars));
+    m_vo->drawInstances(static_cast<int>(m_nStars));
     m_nStars = 0;
 }
 

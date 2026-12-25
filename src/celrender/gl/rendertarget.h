@@ -28,6 +28,11 @@ public:
     bool hasMultisampleDepth() const override { return m_msaaDepthTexId != 0; }
     void bindColor(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_colorTexId); }
     void bindDepth(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_depthTexId); }
+    void bindShadowMap(gpu::TextureSlot slot) const override
+    {
+        bindDepth(slot);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    }
     void bindMultisampleDepth(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D_MULTISAMPLE, m_msaaDepthTexId); }
     void bindMeter(gpu::TextureSlot slot) const override { bindTexture(slot, GL_TEXTURE_2D, m_meterTexId); }
     void bindForReadback() const override;

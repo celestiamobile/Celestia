@@ -9,7 +9,6 @@
 
 #include "legacylargestarrenderer.h"
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celengine/texture.h>

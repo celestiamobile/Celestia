@@ -15,11 +15,10 @@
 #include <cstddef>
 #include <span>
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
-#include "gl/binder.h"
 
 namespace celestia::render
 {
@@ -178,11 +177,11 @@ LineRenderer::create_vbo_triangles()
     m_trVO = gpu::VertexObject(gpu::VertexObject::Primitive::Triangles);
     m_trBO = gpu::Buffer::create(gpu::Buffer::Type::Vertex);
 
-    GLsizei                    stride;
+    int stride;
     std::array<std::size_t, 5> offset;
     if (m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0)
     {
-        stride = static_cast<GLsizei>(sizeof(LineSegment));
+        stride = static_cast<int>(sizeof(LineSegment));
         offset =
         {
             offsetof(LineSegment, point1),
@@ -197,7 +196,7 @@ LineRenderer::create_vbo_triangles()
     }
     else
     {
-        stride = static_cast<GLsizei>(sizeof(LineVertex));
+        stride = static_cast<int>(sizeof(LineVertex));
         offset =
         {
             offsetof(LineVertex, point),
@@ -217,7 +216,7 @@ LineRenderer::create_vbo_triangles()
         gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[0]));
+        offset[0]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::NextVCoordAttributeIndex,
@@ -225,7 +224,7 @@ LineRenderer::create_vbo_triangles()
         gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[1]));
+        offset[1]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::ScaleFactorAttributeIndex,
@@ -233,7 +232,7 @@ LineRenderer::create_vbo_triangles()
         gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[2]));
+        offset[2]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::LineSideAttributeIndex,
@@ -241,7 +240,7 @@ LineRenderer::create_vbo_triangles()
         gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[3]));
+        offset[3]);
     if (color_count() != 0)
     {
         m_trVO.addVertexBuffer(
@@ -251,7 +250,7 @@ LineRenderer::create_vbo_triangles()
             color_type() == VF_UBYTE ? gpu::VertexObject::DataType::UnsignedByte : gpu::VertexObject::DataType::Float,
             color_type() == VF_UBYTE,
             stride,
-            static_cast<GLsizeiptr>(offset[4]));
+            offset[4]);
     }
 }
 
@@ -413,7 +412,7 @@ LineRenderer::triangulate_and_segment()
 bool
 LineRenderer::should_triangulate() const
 {
-    return rasterized_width() > celestia::gl::maxLineWidth;
+    return rasterized_width() > gpu::maxLineWidth();
 }
 
 float
@@ -472,10 +471,6 @@ LineRenderer::orphan()
 void
 LineRenderer::finish()
 {
-    if (m_lnBO)
-        gl::Binder::get().unbind(*m_lnBO);
-    if (m_trBO)
-        gl::Binder::get().unbind(*m_trBO);
     m_inUse = false;
     m_prog = nullptr;
 }
@@ -533,11 +528,7 @@ LineRenderer::render(const Matrices &mvp, int count, int offset)
 void
 LineRenderer::render(const Matrices &mvp, const Color &color, int count, int offset)
 {
-#ifdef GL_ES
-    glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, color.toVector4().data());
-#else
-    glVertexAttrib4Nubv(CelestiaGLProgram::ColorAttributeIndex, color.data());
-#endif
+    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, color);
     render(mvp, count, offset);
 }
 

@@ -13,8 +13,8 @@
 #include <numbers>
 
 #include <celastro/astro.h>
-#include <celengine/glsupport.h>
 #include <celengine/shadermanager.h>
+#include <celrender/capabilities.h>
 
 namespace celestia::render
 {
@@ -35,7 +35,7 @@ PsfGlowLargeRenderer::onMakeCurrent(const Eigen::Vector2f &viewportRcp)
 
     program()->floatParam("psfA")           = a;
     program()->floatParam("psfB")           = b;
-    program()->floatParam("psfMinVisRad")   = celestia::gl::sRGBRendering
+    program()->floatParam("psfMinVisRad")   = gpu::sRGBRendering()
                                                   ? celestia::astro::LOWEST_IRRADIATION_SRGB
                                                   : celestia::astro::LOWEST_IRRADIATION;
     program()->floatParam("psfPointScale")  = m_pointScale;

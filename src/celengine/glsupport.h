@@ -3,6 +3,8 @@
 #include <span>
 #include <string>
 
+#include <celrender/gl/profile.h>
+
 #ifdef _WIN32
 #ifdef IMPORT_GLSUPPORT
 #define CELAPI __declspec(dllimport)
@@ -43,6 +45,8 @@ enum Version
     GLES_3_1 = 31,
     GLES_3_2 = 32,
 };
+
+inline constexpr Version RequiredVersion = IsEmbedded ? GLES_3_0 : GL_3_3;
 
 #ifndef GL_ES
 extern CELAPI bool ARB_invalidate_subdata; //NOSONAR

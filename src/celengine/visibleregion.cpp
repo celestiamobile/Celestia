@@ -21,7 +21,6 @@
 #include <celrender/linerenderer.h>
 #include <celrender/referencemarkrenderer.h>
 #include "body.h"
-#include "glsupport.h"
 #include "render.h"
 
 using namespace std::string_view_literals;

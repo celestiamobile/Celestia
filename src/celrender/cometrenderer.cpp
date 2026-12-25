@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 #include <vector>
 
@@ -19,10 +20,10 @@
 
 #include <celastro/astro.h>
 #include <celengine/body.h>
-#include <celengine/glsupport.h>
 #include <celengine/observer.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
@@ -50,7 +51,7 @@ constexpr float CometTailAttenDistSol = astro::AUtoKilometers(5.0f);
 CometRenderer::CometRenderer(Renderer &renderer) :
     m_renderer(renderer),
     m_vertices(std::make_unique<CometTailVertex[]>(MaxVertices)),
-    m_indices(std::make_unique<GLushort[]>(MaxIndices))
+    m_indices(std::make_unique<std::uint16_t[]>(MaxIndices))
 {
 }
 
@@ -73,7 +74,7 @@ CometRenderer::initGL()
                               sizeof(CometTailVertex) * MaxVertices,
                               gpu::Buffer::Usage::Stream);
     m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
-                               sizeof(GLushort) * MaxIndices,
+                               sizeof(std::uint16_t) * MaxIndices,
                                gpu::Buffer::Usage::Stream);
 
     m_vo
@@ -261,7 +262,7 @@ CometRenderer::render(const Body &body,
     // i.e. fadeFactor quickly transits from 1 to 0.
     float fadeFactor = 0.5f * (1.0f - std::tanh(fadeDistance - 1.0f / fadeDistance));
 
-    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gl::sRGBRendering).toVector3();
+    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gpu::sRGBRendering()).toVector3();
     if (calibrated)
     {
         if (peak <= 0.0f)

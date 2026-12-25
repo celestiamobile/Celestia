@@ -8,12 +8,17 @@
 
 #include "buffer.h"
 
+class Color;
+
 namespace celestia::gpu
 {
 
 class VertexObject
 {
 public:
+    static void setConstant(unsigned int location, float x, float y = 0, float z = 0, float w = 1);
+    static void setConstant(unsigned int location, const Color&);
+
     enum class DataType { Byte, UnsignedByte, Short, UnsignedShort, Int, UnsignedInt, Half, Float };
     enum class IndexType { UnsignedShort, UnsignedInt };
     enum class Primitive { Points, Lines, LineStrip, LineLoop, Triangles, TriangleStrip, TriangleFan };

@@ -12,15 +12,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <numbers>
 #include <span>
 
 #include <celengine/atmosphere.h>
-#include <celengine/glsupport.h>
 #include <celengine/lightenv.h>
 #include <celengine/lodspheremesh.h>
 #include <celengine/render.h>
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celengine/renderinfo.h>
 #include <celengine/shadermanager.h>
@@ -89,7 +90,7 @@ void AtmosphereRenderer::initGL()
         sizeof(SkyVertex),
         offsetof(SkyVertex, color));
     m_ibo = gpu::Buffer::create(gpu::Buffer::Type::Index,
-                               MaxIndices * sizeof(GLushort),
+                               MaxIndices * sizeof(std::uint16_t),
                                gpu::Buffer::Usage::Stream);
     m_vo.setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
 }
@@ -221,13 +222,13 @@ AtmosphereRenderer::computeLegacy(
         m_skyContour.push_back(p);
     }
 
-    Eigen::Vector3f botColor = atmosphere.lowerColor.linearize(gl::sRGBRendering).toVector3();
-    Eigen::Vector3f topColor = atmosphere.upperColor.linearize(gl::sRGBRendering).toVector3();
-    Eigen::Vector3f sunsetColor = atmosphere.sunsetColor.linearize(gl::sRGBRendering).toVector3();
+    Eigen::Vector3f botColor = atmosphere.lowerColor.linearize(gpu::sRGBRendering()).toVector3();
+    Eigen::Vector3f topColor = atmosphere.upperColor.linearize(gpu::sRGBRendering()).toVector3();
+    Eigen::Vector3f sunsetColor = atmosphere.sunsetColor.linearize(gpu::sRGBRendering()).toVector3();
 
     if (within)
     {
-        Eigen::Vector3f skyColor = atmosphere.skyColor.linearize(gl::sRGBRendering).toVector3();
+        Eigen::Vector3f skyColor = atmosphere.skyColor.linearize(gpu::sRGBRendering()).toVector3();
         if (ellipDist < 0.0f)
             topColor = skyColor;
         else
@@ -305,7 +306,7 @@ AtmosphereRenderer::computeLegacy(
     m_skyContour.clear();
 
     // Create the index list
-    BuildIndexList(static_cast<GLushort>(nRings), static_cast<GLushort>(nSlices), m_skyIndices);
+    BuildIndexList(static_cast<std::uint16_t>(nRings), static_cast<std::uint16_t>(nSlices), m_skyIndices);
 }
 
 void
@@ -363,7 +364,7 @@ AtmosphereRenderer::render(
     ShaderProperties shadprop;
     shadprop.nLights = static_cast<ushort>(std::min(ls.nLights, MaxShaderLights));
 
-    GLuint scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius, ri.terrainScattering);
+    auto* scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius, ri.terrainScattering);
     if (!shadprop.hasScattering())
         return;
     shadprop.lightModel = LightingModel::AtmosphereModel;
@@ -393,7 +394,7 @@ AtmosphereRenderer::render(
 
     // Dual-source blending generally supports only one draw buffer. The
     // transmission/scattering path composites both HDR attachments identically.
-    const bool useDualSource = ls.nLights > 0 && gl::dualSourceBlending
+    const bool useDualSource = ls.nLights > 0 && gpu::dualSourceBlending()
                                && !m_renderer.isMeteringScene();
     if (useDualSource)
         shadprop.effects = LightingEffects::AtmosphereDualSource;

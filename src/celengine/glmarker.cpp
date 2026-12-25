@@ -17,7 +17,6 @@
 #include <celmath/mathlib.h>
 #include <celmath/vecgl.h>
 #include <celrender/buffer.h>
-#include <celrender/gl/binder.h>
 #include <celrender/vertexobject.h>
 #include <celrender/linerenderer.h>
 #include "marker.h"
@@ -25,7 +24,6 @@
 
 using celestia::render::LineRenderer;
 
-namespace gl = celestia::gl;
 namespace gpu = celestia::gpu;
 namespace math = celestia::math;
 
@@ -47,8 +45,6 @@ initialize(LineRenderer &lr, gpu::VertexObject &vo)
         CelestiaGLProgram::VertexCoordAttributeIndex,
         2,
         gpu::VertexObject::DataType::Float);
-
-    gl::Binder::get().unbind(*bo);
 
     lr.setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
 

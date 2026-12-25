@@ -10,6 +10,7 @@
 #include "glshader.h"
 #include "glsupport.h"
 
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <string>
@@ -97,6 +98,21 @@ writeShaderLog(fmt::format_string<Args...> format, Args&&... args)
     fmt::print(*g_shaderLogFile, format, std::forward<Args>(args)...);
 }
 
+void
+dumpShaderSource(std::ostream& out, std::string_view source)
+{
+    std::size_t lineNumber = 1;
+    while (!source.empty())
+    {
+        auto pos = source.find('\n');
+        fmt::print(out, "{}: {}\n", lineNumber++, source.substr(0, pos));
+        if (pos == std::string_view::npos)
+            break;
+        source.remove_prefix(pos + 1);
+    }
+    out.flush();
+}
+
 bool
 attachShader(GLuint program, GLenum type, std::string_view source)
 {
@@ -148,6 +164,45 @@ std::ostream* g_shaderLogFile = nullptr;
 
 namespace celestia::gpu
 {
+
+std::unique_ptr<ShaderProgram>
+ShaderProgram::createFromBodies(const Sources& bodies, Features features)
+{
+    std::string_view extension;
+#ifdef GL_ES
+    constexpr auto precision = "precision highp float;\nprecision highp sampler2DShadow;\n"sv;
+    auto version = "#version 300 es\n"sv;
+    if ((features.preferTextureGather || features.multisampleDepth) && gl::checkVersion(gl::GLES_3_1))
+        version = "#version 310 es\n#define HAS_TEXTURE_GATHER\n"sv;
+    else if (features.multisampleDepth)
+        version = "#version 300 es\n#extension GL_ANGLE_texture_multisample : require\n"sv;
+
+    if (std::any_of(bodies.outputs.begin(), bodies.outputs.end(), [](const auto& output) { return output.index != 0; }))
+        extension = "#extension GL_EXT_blend_func_extended : require\n#define EXPLICIT_OUTPUT_INDEX\n"sv;
+#else
+    constexpr auto precision = "\n"sv;
+    auto version = features.preferTextureGather && gl::checkVersion(gl::GL_4_0)
+        ? "#version 400\n#define HAS_TEXTURE_GATHER\n"sv : "#version 330\n"sv;
+#endif
+    auto vertex = fmt::format("{}{}{}", version, precision, bodies.vertex);
+    auto fragment = fmt::format("{}{}{}{}", version, extension, precision, bodies.fragment);
+    auto program = create({ vertex, fragment, bodies.attributes, bodies.outputs });
+
+#if defined(_DEBUG) || defined(DEBUG)
+    constexpr bool dumpAllShaders = true;
+#else
+    constexpr bool dumpAllShaders = false;
+#endif
+    if (g_shaderLogFile != nullptr && (dumpAllShaders || !program))
+    {
+        *g_shaderLogFile << "Vertex shader source:\n";
+        dumpShaderSource(*g_shaderLogFile, vertex);
+        *g_shaderLogFile << "\nFragment shader source:\n";
+        dumpShaderSource(*g_shaderLogFile, fragment);
+        *g_shaderLogFile << '\n';
+    }
+    return program;
+}
 
 std::unique_ptr<ShaderProgram>
 ShaderProgram::create(const Sources& sources)

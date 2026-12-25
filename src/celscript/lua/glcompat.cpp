@@ -19,6 +19,7 @@
 #include <celengine/glsupport.h>
 #include <celengine/shadermanager.h>    // CelestiaGLProgram::*Index
 #include <celmath/vecgl.h>              // math::translate
+#include <celrender/rasterstate.h>
 #include "glcompat.h"
 
 
@@ -96,19 +97,8 @@ private:
     FloatShaderParameter m_PointSize;
 };
 
-#ifdef GL_ES
-constexpr char glsl_version[] = "300 es";
-#else
-constexpr char glsl_version[] = "330";
-#endif
-
-constexpr char kVertexShader[] = R"glsl(#version {}
-#define SHADER_COLOR {}
+constexpr char kVertexShader[] = R"glsl(#define SHADER_COLOR {}
 #define SHADER_TEXCOORD {}
-
-#ifdef GL_ES
-precision highp float;
-#endif
 
 layout(location = 0) in vec2 in_Position;
 layout(location = 2) in vec2 in_TexCoord0;
@@ -140,13 +130,8 @@ void main(void)
 }}
 )glsl";
 
-constexpr char kFragmentShader[] = R"glsl(#version {}
-#define SHADER_COLOR {}
+constexpr char kFragmentShader[] = R"glsl(#define SHADER_COLOR {}
 #define SHADER_TEXCOORD {}
-
-#ifdef GL_ES
-precision highp float;
-#endif
 
 #if SHADER_COLOR
 in vec4 v_color;
@@ -200,9 +185,9 @@ GLSLProgram* FindGLProgram(ShaderAttributes attr)
     {
         int color = attr == SHADER_COLOR ? 1 : 0;
         int texture = attr == SHADER_TEXCOORD ? 1 : 0;
-        std::string vertex = fmt::format(kVertexShader, glsl_version, color, texture);
-        std::string fragment = fmt::format(kFragmentShader, glsl_version, color, texture);
-        if (auto glprog = gpu::ShaderProgram::create({ vertex, fragment }))
+        std::string vertex = fmt::format(kVertexShader, color, texture);
+        std::string fragment = fmt::format(kFragmentShader, color, texture);
+        if (auto glprog = gpu::ShaderProgram::createFromBodies({ vertex, fragment }, {}))
             programs[attr] = std::make_unique<GLSLProgram>(std::move(glprog)).release();
     }
     return programs[attr];
@@ -294,13 +279,9 @@ void Draw()
         prog->use();
         prog->setMVPMatrix(g_projectionStack[g_projectionPosition] * g_modelViewStack[g_modelViewPosition]);
         prog->setPointSize(g_pointSize);
-#ifndef GL_ES
-        // Desktop Core: gl_PointSize is only honored when this is enabled.
-        // Use orig_glEnable because glEnable is macro-redirected to fpcEnable.
-        GLboolean wasPointSizeEnabled = glIsEnabled(GL_PROGRAM_POINT_SIZE);
+        bool wasPointSizeEnabled = gpu::programPointSizeEnabled();
         if (!wasPointSizeEnabled)
-            orig_glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
+            gpu::setProgramPointSize(true);
         // Snapshot real GL blend state, apply Lua-emulator blend state for this
         // draw only, then restore. This keeps the engine's Renderer pipeline
         // state cache in sync with actual GL state across the Lua hook.
@@ -328,10 +309,8 @@ void Draw()
                                   static_cast<GLenum>(prevDstRGB),
                                   static_cast<GLenum>(prevSrcA),
                                   static_cast<GLenum>(prevDstA));
-#ifndef GL_ES
         if (!wasPointSizeEnabled)
-            orig_glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
+            gpu::setProgramPointSize(false);
     }
 
     // Restore previous binding so we don't pollute the engine's VAO.

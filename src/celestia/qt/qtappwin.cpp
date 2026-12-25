@@ -78,6 +78,7 @@
 #include <celestia/ffmpegcapture.h>
 #endif
 #include <celestia/scriptmenu.h>
+#include <celrender/gl/profile.h>
 #include <celutil/gettext.h>
 #include <celutil/greek.h>
 #include <celutil/tzutil.h>
@@ -362,14 +363,10 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
 
     // Presentation antialiasing is fixed when the window is created.
     QSurfaceFormat glformat = QSurfaceFormat::defaultFormat();
-#ifdef GL_ES
-    glformat.setRenderableType(QSurfaceFormat::RenderableType::OpenGLES);
-    glformat.setVersion(3, 0);
-#else
-    glformat.setRenderableType(QSurfaceFormat::RenderableType::OpenGL);
-    glformat.setVersion(3, 3);
-    glformat.setProfile(QSurfaceFormat::CoreProfile);
-#endif
+    glformat.setRenderableType(gl::IsEmbedded ? QSurfaceFormat::OpenGLES : QSurfaceFormat::OpenGL);
+    glformat.setVersion(3, gl::RequiredMinorVersion);
+    if (!gl::IsEmbedded)
+        glformat.setProfile(QSurfaceFormat::CoreProfile);
     glformat.setAlphaBufferSize(8);
     auto presentSamples = m_appCore->getConfig()->renderDetails.output.presentAaSamples;
     glformat.setSamples(presentSamples > 1 ? presentSamples : 0);

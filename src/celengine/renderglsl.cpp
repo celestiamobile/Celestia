@@ -22,6 +22,7 @@
 #include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celmodel/material.h>
+#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
@@ -30,7 +31,6 @@
 #include "body.h"
 #include "framebuffer.h"
 #include "geometry.h"
-#include "glsupport.h"
 #include "lodspheremesh.h"
 #include "terrainrenderer.h"
 #include "rendcontext.h"
@@ -319,7 +319,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     auto groundIndex = std::dynamic_extent;
     Texture* cloudShadow = nullptr;
 
-    GLuint scatteringTexture = 0;
+    const gpu::DataTexture* scatteringTexture = nullptr;
     const float planetRadius = atmosphere != nullptr && atmosphere->multipleScattering ? ri.planetRadius : radius;
     float atmosphereRadius = 0.0f;
     if (atmosphere != nullptr)
@@ -457,8 +457,6 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
 }
 
 
-#undef DEPTH_BUFFER_DEBUG
-
 /*! Render a mesh object
  *  Parameters:
  *    tsec : animation clock time in seconds
@@ -487,53 +485,14 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         gpu::TargetBinding::setDepthRange(0.0f, 1.0f);
 
 #ifdef DEPTH_STATE_DEBUG
-        float bias, bits, clear, scale;
-        glGetFloatv(GL_DEPTH_BIAS, &bias);
-        glGetFloatv(GL_DEPTH_BITS, &bits);
-        glGetFloatv(GL_DEPTH_CLEAR_VALUE, &clear);
-        const auto range = gpu::TargetBinding::depthRange();
-        glGetFloatv(GL_DEPTH_SCALE, &scale);
-        fmt::printf("bias: %f bits: %f clear: %f range: %f - %f, scale:%f\n", bias, bits, clear, range[0], range[1], scale);
+        gpu::logDepthState();
 #endif
 
         renderGeometryShadow_GLSL(geometry, ri, texOverride, shadowBuffer, ls, 0,
                                   tsec, renderer, &lightMatrix);
         renderer->setViewport(viewport);
 #ifdef DEPTH_BUFFER_DEBUG
-        gpu::setDepthTest(false);
-        glMatrixMode(GL_PROJECTION);
-        glPushMatrix();
-        glLoadMatrixf(Ortho2D(0.0f, (float)viewport[2], 0.0f, (float)viewport[3]).data());
-        glMatrixMode(GL_MODELVIEW);
-        glPushMatrix();
-        glLoadIdentity();
-        celestia::gpu::ShaderProgram::unbind();
-        glColor4f(1, 1, 1, 1);
-
-        gpu::TextureSlot::restoreDefault();
-        glEnable(GL_TEXTURE_2D);
-        shadowBuffer->bindDepth();
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
-
-        glBegin(GL_QUADS);
-        float side = 300.0f;
-        glTexCoord2f(0.0f, 0.0f);
-        glVertex2f(0.0f, 0.0f);
-        glTexCoord2f(1.0f, 0.0f);
-        glVertex2f(side, 0.0f);
-        glTexCoord2f(1.0f, 1.0f);
-        glVertex2f(side, side);
-        glTexCoord2f(0.0f, 1.0f);
-        glVertex2f(0.0f, side);
-        glEnd();
-
-        glMatrixMode(GL_MODELVIEW);
-        glPopMatrix();
-        glMatrixMode(GL_PROJECTION);
-        glPopMatrix();
-        gpu::TextureSlot(0).clear2D();
-        glDisable(GL_TEXTURE_2D);
-        gpu::setDepthTest(true);
+        gpu::showDepthBuffer(*shadowBuffer, viewport[2], viewport[3]);
 #endif
         gpu::TargetBinding::setDepthRange(savedRange[0], savedRange[1]);
     }
@@ -639,7 +598,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
     // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
     // ... but don't show atmospheres when there are no light sources.
     // High clouds still receive filtered sunlight, but the shell must survive normalization.
-    GLuint scatteringTexture = 0;
+    const gpu::DataTexture* scatteringTexture = nullptr;
     if (atmosphere != nullptr &&
         util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
         atmosphere->mieScaleHeight > 0.0f &&

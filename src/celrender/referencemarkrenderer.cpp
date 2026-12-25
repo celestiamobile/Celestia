@@ -12,11 +12,11 @@
 
 #include "referencemarkrenderer.h"
 
+#include <cstdint>
 #include <numbers>
 
 #include <Eigen/Core>
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
@@ -61,7 +61,7 @@ getArrowVertices()
     return vertices;
 }
 
-std::vector<GLushort>
+std::vector<std::uint16_t>
 getArrowIndices()
 {
     constexpr unsigned int circleSize = (arrowSections + 1U) * 3U;
@@ -71,27 +71,27 @@ getArrowIndices()
 
     constexpr unsigned int totalSize = circleSize + shaftSize + annulusSize + headSize;
 
-    std::vector<GLushort> indices(totalSize, GLushort(0));
+    std::vector<std::uint16_t> indices(totalSize, std::uint16_t(0));
 
-    GLushort* const circle = indices.data();
-    GLushort* const shaft = circle + circleSize;
-    GLushort* const annulus = shaft + shaftSize;
-    GLushort* const head = annulus + annulusSize;
+    std::uint16_t* const circle = indices.data();
+    std::uint16_t* const shaft = circle + circleSize;
+    std::uint16_t* const annulus = shaft + shaftSize;
+    std::uint16_t* const head = annulus + annulusSize;
 
-    GLushort* circlePtr = circle;
-    GLushort* shaftPtr = shaft;
-    GLushort* annulusPtr = annulus;
-    GLushort* headPtr = head;
+    std::uint16_t* circlePtr = circle;
+    std::uint16_t* shaftPtr = shaft;
+    std::uint16_t* annulusPtr = annulus;
+    std::uint16_t* headPtr = head;
 
-    constexpr GLushort vZero = 0;
-    constexpr GLushort v3 = 1;
-    constexpr GLushort v4 = 2;
+    constexpr std::uint16_t vZero = 0;
+    constexpr std::uint16_t v3 = 1;
+    constexpr std::uint16_t v4 = 2;
     for (unsigned int i = 0U; i <= arrowSections; ++i)
     {
         unsigned int idx = i < arrowSections ? i : 0;
-        auto v0 = static_cast<GLushort>(3U + idx * 3U);
-        auto v1 = static_cast<GLushort>(v0 + 1U);
-        auto v2 = static_cast<GLushort>(v0 + 2U);
+        auto v0 = static_cast<std::uint16_t>(3U + idx * 3U);
+        auto v1 = static_cast<std::uint16_t>(v0 + 1U);
+        auto v2 = static_cast<std::uint16_t>(v0 + 2U);
 
         // Circle at bottom
         if (i > 0)
@@ -105,7 +105,7 @@ getArrowIndices()
             *(shaftPtr++) = v0; // left triangle
 
             *(shaftPtr++) = v0; // right
-            *(shaftPtr++) = static_cast<GLushort>(idx * 3U + 1U) ; // v1Prev
+            *(shaftPtr++) = static_cast<std::uint16_t>(idx * 3U + 1U) ; // v1Prev
             *(shaftPtr++) = v1;
         }
         *(shaftPtr++) = v0; // left

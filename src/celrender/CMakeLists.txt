@@ -49,6 +49,7 @@ set(CELRENDER_SOURCES
   gl/buffer.cpp
   gl/buffer.h
   gl/pipelinestate.inc
+  gl/profile.h
   gl/rasterstate.inc
   gl/rendertarget.h
   gl/sampledtexture.h

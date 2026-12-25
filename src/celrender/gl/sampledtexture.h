@@ -13,6 +13,7 @@
 #include <celrender/gl/texturebinding.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/color.h>
+#include <celutil/logger.h>
 
 namespace celestia::gl
 {
@@ -31,6 +32,8 @@ public:
         bind();
         glTexParameteri(target, GL_TEXTURE_WRAP_S, address(sampler.wrapS));
         glTexParameteri(target, GL_TEXTURE_WRAP_T, address(sampler.wrapT));
+        if (type == Type::Volume)
+            glTexParameteri(target, GL_TEXTURE_WRAP_R, address(sampler.wrapS));
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, sampler.magFilter == Sampler::Filter::Linear ? GL_LINEAR : GL_NEAREST);
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter(sampler));
         if (EXT_texture_filter_anisotropic && sampler.anisotropy > 1)
@@ -92,9 +95,36 @@ public:
         }
     }
 
+    void uploadR8Volume(int width, int height, int depth, std::span<const std::uint8_t> pixels) override
+    {
+        if (target != GL_TEXTURE_3D || width <= 0 || height <= 0 || depth <= 0 ||
+            pixels.size() / depth / height < static_cast<std::size_t>(width))
+            return;
+        bind();
+        GLint alignment;
+        glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage3D(target, 0, GL_R8, width, height, depth, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+    }
+
+    void uploadRGBA16F(int width, int height, int depth, std::span<const std::byte> pixels) override
+    {
+        if (width <= 0 || height <= 0 || depth <= 0 ||
+            pixels.size() / (4 * sizeof(float)) / depth / height < static_cast<std::size_t>(width))
+            return;
+        bind();
+        if (target == GL_TEXTURE_2D && depth == 1)
+            glTexImage2D(target, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, pixels.data());
+        else if (target == GL_TEXTURE_3D)
+            glTexImage3D(target, 0, GL_RGBA16F, width, height, depth, 0, GL_RGBA, GL_FLOAT, pixels.data());
+    }
+
 private:
     static GLenum textureTarget(Type type)
     {
+        if (type == Type::Volume)
+            return GL_TEXTURE_3D;
         return type == Type::Cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
     }
 
@@ -404,6 +434,88 @@ private:
     GLenum target;
     int videoWidth{ 0 };
     int videoHeight{ 0 };
+};
+
+class DataTexture final : public gpu::DataTexture
+{
+public:
+    static std::unique_ptr<DataTexture> create(Format format, int width, int height, gpu::Sampler sampler,
+                                               std::span<const Region> initial)
+    {
+        if (width <= 0 || height <= 0 || width > maxTextureSize || height > maxTextureSize)
+            return nullptr;
+
+        GLint previous;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+        for (int i = 0; i < 8; ++i)
+        {
+            auto error = glGetError();
+            if (error == GL_NO_ERROR)
+                break;
+            util::GetLogger()->warn("GL error {} before data texture allocation\n", error);
+        }
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+        auto texture = std::make_unique<DataTexture>(format, width, height, sampler);
+        for (const auto& region : initial)
+            texture->update(region);
+        bindTexture({}, GL_TEXTURE_2D, previous);
+        if (auto error = glGetError(); error != GL_NO_ERROR)
+        {
+            util::GetLogger()->error("Failed to allocate data texture (GL error {})\n", error);
+            return nullptr;
+        }
+        return texture;
+    }
+
+    DataTexture(Format format, int width, int height, const gpu::Sampler& sampler) :
+        m_texture(gpu::SampledTexture::Type::Image2D, sampler),
+        m_width(width), m_height(height)
+    {
+        GLint storage;
+        switch (format)
+        {
+        case Format::R8:
+            storage = GL_R8;
+            m_channels = GL_RED;
+            m_type = GL_UNSIGNED_BYTE;
+            break;
+        case Format::RG8:
+            storage = GL_RG8;
+            m_channels = GL_RG;
+            m_type = GL_UNSIGNED_BYTE;
+            break;
+        case Format::RGBA16F:
+        case Format::RGBA32F:
+            storage = format == Format::RGBA16F ? GL_RGBA16F : GL_RGBA32F;
+            m_channels = GL_RGBA;
+            m_type = GL_FLOAT;
+            break;
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, storage, width, height, 0, m_channels, m_type, nullptr);
+    }
+
+    void bind(gpu::TextureSlot slot = {}) const override { m_texture.bind(slot); }
+
+    void update(const Region& region) override
+    {
+        const auto& [x, y, width, height, pixels] = region;
+        if (x < 0 || y < 0 || width <= 0 || height <= 0 || x > m_width - width || y > m_height - height)
+            return;
+        const int components = m_channels == GL_RGBA ? 4 : m_channels == GL_RG ? 2 : 1;
+        const int rowBytes = width * components * (m_type == GL_FLOAT ? sizeof(float) : 1);
+        const auto pitch = (rowBytes + 3) & ~3;
+        if (pixels.size() / pitch < static_cast<std::size_t>(height))
+            return;
+        bind();
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, m_channels, m_type, pixels.data());
+    }
+
+private:
+    SampledTexture m_texture;
+    int m_width;
+    int m_height;
+    GLenum m_channels;
+    GLenum m_type;
 };
 
 } // namespace celestia::gl

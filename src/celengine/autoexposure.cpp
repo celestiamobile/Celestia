@@ -17,7 +17,6 @@
 #include <celrender/buffer.h>
 #include <celutil/logger.h>
 #include <cmath>
-#include <cstring>
 #include <span>
 
 namespace gpu = celestia::gpu;
@@ -51,18 +50,12 @@ AutoExposure::AutoExposure(float initialExposure) :
 {
 }
 
-AutoExposure::~AutoExposure()
-{
-    if (m_fence != nullptr)
-        glDeleteSync(m_fence);
-    if (m_readback != 0)
-        glDeleteBuffers(1, &m_readback);
-}
+AutoExposure::~AutoExposure() = default;
 
 bool
 AutoExposure::initialize()
 {
-    if (m_readback != 0)
+    if (m_readback)
         return true;
 
     m_samples = FramebufferObject::create(
@@ -91,23 +84,9 @@ AutoExposure::initialize()
         return false;
     }
 
-    GLint previousBuffer = 0;
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousBuffer);
-    glGenBuffers(1, &m_readback);
-    if (m_readback == 0)
+    m_readback = gpu::PixelReadback::create();
+    if (!m_readback)
     {
-        GetLogger()->error("Unable to create auto camera exposure readback.\n");
-        return false;
-    }
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, m_readback);
-    glBufferData(GL_PIXEL_PACK_BUFFER, 4, nullptr, GL_STREAM_READ);
-    GLint bufferSize = 0;
-    glGetBufferParameteriv(GL_PIXEL_PACK_BUFFER, GL_BUFFER_SIZE, &bufferSize);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, previousBuffer);
-    if (bufferSize != 4)
-    {
-        glDeleteBuffers(1, &m_readback);
-        m_readback = 0;
         GetLogger()->error("Unable to allocate auto camera exposure readback.\n");
         return false;
     }
@@ -136,67 +115,14 @@ AutoExposure::initialize()
 bool
 AutoExposure::readMeasurement()
 {
-    if (m_fence == nullptr)
+    if (!m_readback || !m_readback->pending())
         return true;
-    GLenum status = glClientWaitSync(m_fence, 0, 0);
-    if (status == GL_TIMEOUT_EXPIRED)
-        return true;
-    if (status == GL_WAIT_FAILED)
-    {
-        GetLogger()->error("Unable to poll auto camera exposure readback.\n");
-        return false;
-    }
 
-    if (!m_readbackQueued)
-    {
-        // Even a PBO read can wait for unfinished rendering on some drivers.
-        // Queue the transfer only after the measurement's rendering fence has signaled.
-        GLint previousFramebuffer = 0;
-        GLint previousBuffer      = 0;
-        GLint skipPixels          = 0;
-        GLint skipRows            = 0;
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previousFramebuffer);
-        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousBuffer);
-        glGetIntegerv(GL_PACK_SKIP_PIXELS, &skipPixels);
-        glGetIntegerv(GL_PACK_SKIP_ROWS, &skipRows);
-        m_target->bindForReadback();
-        glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-        glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, m_readback);
-        glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, previousBuffer);
-        glPixelStorei(GL_PACK_SKIP_PIXELS, skipPixels);
-        glPixelStorei(GL_PACK_SKIP_ROWS, skipRows);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, previousFramebuffer);
-        glDeleteSync(m_fence);
-        m_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (m_fence == nullptr)
-        {
-            GetLogger()->error("Unable to fence auto camera exposure readback.\n");
-            return false;
-        }
-        m_readbackQueued = true;
-        glFlush();
+    gpu::PixelReadback::Pixel bytes;
+    auto status = m_readback->poll(bytes);
+    if (status == gpu::PixelReadback::Status::Pending)
         return true;
-    }
-
-    GLint previousBuffer = 0;
-    glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &previousBuffer);
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, m_readback);
-    const void *mapped = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 4, GL_MAP_READ_BIT);
-    if (mapped == nullptr)
-    {
-        glBindBuffer(GL_PIXEL_PACK_BUFFER, previousBuffer);
-        GetLogger()->error("Unable to map auto camera exposure readback.\n");
-        return false;
-    }
-    std::array<unsigned char, 4> bytes;
-    std::memcpy(bytes.data(), mapped, bytes.size());
-    bool valid = glUnmapBuffer(GL_PIXEL_PACK_BUFFER) == GL_TRUE;
-    glBindBuffer(GL_PIXEL_PACK_BUFFER, previousBuffer);
-    glDeleteSync(m_fence);
-    m_fence = nullptr;
-    if (!valid)
+    if (status == gpu::PixelReadback::Status::Failed)
     {
         GetLogger()->error("Invalid auto camera exposure readback.\n");
         return false;
@@ -267,7 +193,7 @@ AutoExposure::needsMetering(const Renderer &renderer) const
 {
     const double interval = 1.0 / renderer.getAutoExposureMeteringRate();
     const double elapsed = m_lastTime - m_lastMeterTime;
-    return m_fence == nullptr && (elapsed < 0.0 || elapsed >= interval);
+    return (!m_readback || !m_readback->pending()) && (elapsed < 0.0 || elapsed >= interval);
 }
 
 bool
@@ -360,14 +286,11 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     m_quad.draw();
     gpu::TextureSlot(0).clear2D();
 
-    m_readbackQueued = false;
-    m_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (m_fence == nullptr)
+    if (!m_readback->start(*m_target))
     {
         GetLogger()->error("Unable to fence auto camera exposure measurement.\n");
         return false;
     }
-    glFlush();
     m_lastMeterTime = m_lastTime;
     return true;
 }

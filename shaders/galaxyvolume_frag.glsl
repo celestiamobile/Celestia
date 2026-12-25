@@ -1,11 +1,6 @@
-#ifdef GL_ES
-precision highp sampler3D;
-precision highp sampler2D;
-#endif
-
-uniform sampler3D galaxyVolume;
-uniform sampler2D galaxySurface;
-uniform sampler3D dustNoise;
+uniform highp sampler3D galaxyVolume;
+uniform highp sampler2D galaxySurface;
+uniform highp sampler3D dustNoise;
 uniform float     patternPhase;
 #ifdef SINGLE_SAMPLE_DISK
 const bool separableDisk = true;

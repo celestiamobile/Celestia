@@ -73,6 +73,7 @@ public:
     virtual bool hasMultisampleDepth() const = 0;
     virtual void bindColor(TextureSlot = {}) const = 0;
     virtual void bindDepth(TextureSlot = {}) const = 0;
+    virtual void bindShadowMap(TextureSlot) const = 0;
     virtual void bindMultisampleDepth(TextureSlot = {}) const = 0;
     virtual void bindMeter(TextureSlot = {}) const = 0;
     virtual void bindForReadback() const = 0;

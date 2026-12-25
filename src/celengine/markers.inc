@@ -140,7 +140,7 @@ RenderFilledMarker(Renderer &r, gpu::VertexObject &vo, MarkerSymbol symbol, floa
     shadprop.fishEyeOverride = FisheyeOverrideMode::Disabled;
     auto* prog = r.getShaderManager().getShader(shadprop);
     if (prog == nullptr) return;
-    glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, color.toVector4().data());
+    gpu::VertexObject::setConstant(CelestiaGLProgram::ColorAttributeIndex, color);
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
     switch (symbol)

@@ -32,6 +32,7 @@
 #include <QString>
 #include <QTranslator>
 
+#include <celrender/gl/profile.h>
 #include <celutil/gettext.h>
 #include <celutil/localeutil.h>
 #include "qtappwin.h"
@@ -60,11 +61,7 @@ int main(int argc, char *argv[])
 {
     using namespace celestia::qt;
 
-#ifndef GL_ES
-    QCoreApplication::setAttribute(Qt::AA_UseDesktopOpenGL);
-#else
-    QCoreApplication::setAttribute(Qt::AA_UseOpenGLES);
-#endif
+    QCoreApplication::setAttribute(celestia::gl::IsEmbedded ? Qt::AA_UseOpenGLES : Qt::AA_UseDesktopOpenGL);
     QApplication app(argc, argv);
 
     // Gettext integration
