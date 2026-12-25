@@ -1,30 +1,3 @@
-#pragma once
-
-#include <string_view>
-
-namespace celestia::engine::gltf
-{
-inline constexpr std::string_view VertexDeclarations = R"glsl(
-out vec4 gltfColor;
-out vec4 gltfTangent;
-layout(location = 3) in vec4 in_BaseMR;
-layout(location = 4) in vec4 in_NormalAO;
-layout(location = 5) in vec2 in_EmissionUV;
-uniform int secondaryUV;
-out vec2 gltfUV[5];
-)glsl";
-
-inline constexpr std::string_view Vertex = R"glsl(
-gltfColor = in_Color;
-gltfTangent = in_Tangent;
-gltfUV[0] = (secondaryUV & 1) != 0 ? in_BaseMR.xy : in_TexCoord0.xy;
-gltfUV[1] = (secondaryUV & 2) != 0 ? in_BaseMR.zw : in_TexCoord0.xy;
-gltfUV[2] = (secondaryUV & 4) != 0 ? in_NormalAO.xy : in_TexCoord0.xy;
-gltfUV[3] = (secondaryUV & 8) != 0 ? in_NormalAO.zw : in_TexCoord0.xy;
-gltfUV[4] = (secondaryUV & 16) != 0 ? in_EmissionUV : in_TexCoord0.xy;
-)glsl";
-
-inline constexpr std::string_view FragmentDeclarations = R"glsl(
 in vec4 gltfColor;
 in vec4 gltfTangent;
 in vec2 gltfUV[5];
@@ -88,28 +61,3 @@ vec3 gltfBRDF(vec3 n, vec3 v, vec3 l, vec3 base, float metal, float rough)
     vec3 f = mix(vec3(dielectric), mix(base, vec3(1.0), grazing), metal);
     return (1.0 - dielectric) * (1.0 - metal) * base + f * (distribution * visibility);
 }
-)glsl";
-
-inline constexpr std::string_view Surface = R"glsl(
-vec4 base = baseFactor * gltfColor;
-if ((materialMaps & 1) != 0)
-    base *= texture(baseMap, gltfUV[0]);
-vec2 mr = surfaceFactors.xy;
-if ((materialMaps & 2) != 0)
-    mr *= texture(mrMap, gltfUV[1]).bg;
-if ((materialMaps & 4) != 0)
-    N = mappedNormal(N, position);
-if (!gl_FrontFacing)
-    N = -N;
-float ao = 1.0;
-if ((materialMaps & 8) != 0)
-    ao = mix(1.0, texture(occlusionMap, gltfUV[3]).r, surfaceFactors.w);
-vec3 emission = emissionFactor;
-if ((materialMaps & 16) != 0)
-    emission *= texture(emissionMap, gltfUV[4]).rgb;
-if (base.a < alphaCutoff || (blendAlpha != 0 && base.a == 0.0))
-    discard;
-vec3 indirectColor = base.rgb * ((1.0 - mr.x) * ao);
-diff = vec4(ambientColor * indirectColor + emission, blendAlpha != 0 ? base.a : 1.0);
-)glsl";
-} // namespace celestia::engine::gltf

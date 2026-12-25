@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <string>
 #include <vector>
 
 struct Atmosphere;
@@ -63,6 +62,5 @@ bool   ReadEclipseRefraction(const util::AssociativeArray &, Atmosphere &, doubl
 std::shared_ptr<const EclipseProfile>
 GetEclipseProfile(const Atmosphere &, double radius, double distance, double sunAngularRadius,
                   double minimumRadius = 0);
-std::string EclipseShaderFunctions();
 
 } // namespace celestia::engine

@@ -1,15 +1,3 @@
-// Copyright (C) 2026-present, the Celestia Development Team
-// SPDX-License-Identifier: GPL-2.0-or-later
-
-#pragma once
-
-#include <string_view>
-
-namespace celestia::engine
-{
-// Supply the same object-space inputs as LODSphereMesh, leaving the planet
-// material, scattering, shadows and projection on the normal shader path.
-inline constexpr std::string_view TerrainAttributes = R"glsl(
 layout(location = 0) in vec4 terrainPatch;
 uniform highp sampler2D heightMap;
 uniform highp sampler2D heightDetail;
@@ -260,15 +248,11 @@ ivec2 terrainGrid()
         grid.x -= grid.x & 1;
     return grid;
 }
-)glsl";
 
-// Subtract the eye before projection. Combining planet-scale translation
-// with projection loses the small depth differences at overlapping cliffs.
-inline constexpr std::string_view TerrainProjection = R"glsl(
-    set_vp(vec4(terrainOffset, 1.0));
-)glsl";
+#ifdef TERRAIN_SHADOWS
+#include "terrain_shadow.glsl"
+#endif
 
-inline constexpr std::string_view TerrainSample = R"glsl(
 struct TerrainPoint
 {
     vec3 position;
@@ -307,9 +291,41 @@ TerrainPoint terrainPoint(vec2 uv)
     float radius = 1.0 + h / axisLength;
     vec3 pointPosition = in_Normal * radius;
     float clearance = 0.0;
-)glsl";
-
-inline constexpr std::string_view TerrainVertex = R"glsl(
+#ifdef TERRAIN_SHADOWS
+    clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);
+#endif
+#ifdef DERIVE_NORMALS
+    // Authored normals replace the slope, except for shadow-map bias.
+#if defined(REGION_NORMAL) && !defined(SHADOW_MAP)
+    if (regionLoaded.y == 0.0)
+#endif
+    if (c > 0.00001 && heightRange.y > 0.0)
+    {
+        vec2 delta = terrainStep(uv, texel);
+        if (hasTerrainParent())
+        {
+            // A parent texel can span several fine tiles. Keep normal taps
+            // local near the fade, but retain parent spacing farther away.
+            vec2 scale = vec2(2.0, 1.0) * heightTile.z;
+            delta = min(delta, max(0.03125, outsideWindow(uv)) / scale);
+        }
+        float outgoingWeight = heightTile.z > 0.0 ? heightParent.w : 0.0;
+        vec2 gradient = vec2(0.0);
+        if (outgoingWeight < 1.0)
+            gradient = terrainGradient(uv, texel, delta, radius, c, false);
+        if (outgoingWeight > 0.0)
+        {
+            // Differentiate each survey at its own spacing. Moving the taps
+            // during a fade can introduce slopes absent from either endpoint.
+            float oldRadius = 1.0 + elevation(uv, texel, vec2(0.0), false, true) / axisLength;
+            vec2 stepUV = vec2(0.5, 1.0) / (heightParent.z * heightTile.w);
+            gradient = mix(gradient, terrainGradient(uv, texel, stepUV, oldRadius, c, true), outgoingWeight);
+        }
+        vec3 north = cross(in_Normal, in_Tangent);
+        in_Normal = normalize(in_Normal - in_Tangent * (gradient.x / (4.0 * terrainPi * c))
+                              + north * (gradient.y / (2.0 * terrainPi)));
+    }
+#endif
     return TerrainPoint(pointPosition, in_Normal, in_Tangent, clearance, clearance, 0.0);
 }
 
@@ -365,159 +381,8 @@ TerrainPoint terrainVertex(ivec2 grid, vec2 uv, vec2 stepUV, out vec3 offset)
     }
     return point;
 }
-)glsl";
 
-inline constexpr std::string_view TerrainInputs = R"glsl(
-    ivec2 grid = terrainGrid();
-    vec2 stepUV = terrainPatch.z * vec2(0.5, 1.0);
-    vec2 uv = terrainPatch.xy + vec2(grid) * stepUV;
-    vec3 terrainOffset;
-    TerrainPoint vertex = terrainVertex(grid, uv, stepUV, terrainOffset);
-    vec4 in_TexCoord0 = vec4(uv, 0.0, 1.0);
-    vec4 in_Position = vec4(vertex.position, 1.0);
-    vec3 in_Normal = vertex.normal;
-    vec3 in_Tangent = vertex.tangent;
-)glsl";
-
-inline constexpr std::string_view TerrainShadowWidth = "const float terrainPenumbra = 0.006;\n";
-
-// Trace the primary light on the local tangent plane. Use the same filtered
-// height field as the geometry, with close samples and a bounded distant tail.
-inline constexpr std::string_view TerrainShadow = R"glsl(
-#define TERRAIN_SHADOWS
-out vec4 terrainClearance;
-float filteredGap(float gap, float d, float width)
-{
-    // Keep the angular penumbra intact. Outside it, attenuate near-field
-    // slopes so one height texel cannot dominate a stretched cliff triangle.
-    return mix(clamp(gap, -terrainPenumbra, terrainPenumbra), gap, d / (d + width));
-}
-
-const float horizonTexels = 213.97;
-const float maxHorizon = 0.04;
-
-float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
-                   float spacing, float reachStep, float limit, bool local)
-{
-    // Clipping too close to zero pins steep shadow edges to triangle midpoints.
-    const float maxClearance = 2.0;
-    const float filterTexels = 8.0;
-    float clearance = maxClearance;
-    float bias = heightRange.y / (2.0 * heightLevels);
-    float d = spacing;
-    float best = 0.0;
-    float bestGap = 0.0;
-    float filterWidth = filterTexels * spacing;
-    // Spend more samples where a texel spans several height increments.
-    // Keep the pattern independent of the Sun's motion.
-    float stepGrowth = mix(0.034, 0.16, smoothstep(0.25, 1.0, bias * 2.0 / spacing));
-    // Sparse surveys can skip enough levels to need growth above 0.16 in 64 steps.
-    if (reachStep > spacing)
-        stepGrowth = max(stepGrowth, 0.034 + 0.017 * log2(reachStep / spacing));
-    // Keep the original 24-step endpoint even when the next step overshoots.
-    // Only refinement reaches farther; the Sun-dependent limit can stop us early.
-    float horizon = min(maxHorizon, horizonTexels * reachStep);
-    vec2 scale = vec2(2.0, 1.0) * heightTile.z;
-    vec2 tile = mod(uv * scale, 4.0);
-    vec2 tileRate = rate * scale;
-    // If the parent covers the whole ray, only the fine blend varies per tap.
-    bool covered = !local && hasTerrainParent() &&
-                   insideWindow(uv, limit * rate, heightParent.xyz, heightParentPages, 0.0);
-    bool resident = covered && insideWindow(uv, limit * rate, heightTile.xyz, heightPages, 0.0);
-    // Jump to the six refinement taps as soon as the next step is out of range.
-    const int marchSteps = 64;
-    for (int i = 0; i < marchSteps + 6; ++i)
-    {
-        bool refining = i >= marchSteps;
-        if (refining)
-        {
-            int tap = i - marchSteps - 3;
-            tap += int(tap >= 0); // The crest itself was already sampled.
-            float stepSize = (best * min(stepGrowth, 0.16) + spacing) * 0.25;
-            d = best + float(tap) * stepSize;
-            if (d > limit)
-                break;
-            if (d < spacing)
-                continue;
-        }
-        vec2 sampleUV = uv + d * rate;
-        if (sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
-        {
-            if (i == 0)
-                return filteredGap(0.4, 1.0, filterTexels);
-            if (!refining)
-                i = marchSteps - 1;
-            continue;
-        }
-        float e;
-        if (local)
-        {
-            e = heightRange.x + heightRange.y * shadowHeight(tile + d * tileRate);
-        }
-        else if (covered)
-        {
-            float fine = windowWeight(uv, d * rate, heightTile.xyz, heightPages, heightWindowFade, resident);
-            float value = fine > 0.0 ? fine * shadowHeight(tile + d * tileRate) : 0.0;
-            if (fine < 1.0)
-                value += (1.0 - fine) * atlasHeight(heightFallback, heightParent.z, uv, d * rate, true);
-            e = heightRange.x + heightRange.y * value;
-        }
-        else
-        {
-            e = elevation(uv, texel, d * rate, true);
-        }
-        float gap = slope + 0.5 * d + (h + bias - e) / d;
-        clearance = min(clearance, filteredGap(gap, d, filterWidth));
-        if (refining)
-            continue;
-        // Refine the actual horizon, independent of the interpolation filter.
-        if (i == 0 || gap < bestGap)
-        {
-            bestGap = gap;
-            best = d;
-        }
-        float next = min(horizon, d * (1.0 + stepGrowth) + spacing);
-        if (d >= horizon || next > limit || clearance <= -maxClearance)
-            i = clearance <= -maxClearance ? marchSteps + 6 : marchSteps - 1;
-        d = next;
-    }
-    return max(clearance, -maxClearance);
-}
-
-float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, vec3 light)
-{
-    float vertical = dot(up, light);
-    if (vertical <= 0.0 || vertical > 0.9999 || c < 0.01)
-        return filteredGap(0.4, 1.0, 8.0);
-    vec2 dir = vec2(dot(east, light), -dot(cross(up, east), light));
-    float horizontal = length(dir);
-    float slope = vertical / horizontal;
-    vec2 rate = dir / (horizontal * terrainPi * vec2(2.0 * c, 1.0));
-    float reachStep = terrainPi * terrainStep(uv, texel).y;
-    float spacing = reachStep;
-    if (hasTerrainParent())
-    {
-        // A coarse first step must not jump over fine relief in the fade.
-        float tileSpan = terrainPi / heightTile.z;
-        spacing = min(reachStep, tileSpan * max(1.0 / heightTile.w, c * outsideWindow(uv)));
-        // Retain the parent's horizon without widening steps past the distance cap.
-        float parentStep = terrainPi / (heightParent.z * heightTile.w);
-        reachStep = max(reachStep, min(parentStep, maxHorizon / horizonTexels));
-    }
-    // Keep the first sample as the light rises above the highest terrain.
-    // Include the three outward refinement taps (up to 240.4 texels).
-    float limit = min(min(maxHorizon, 241.0 * reachStep), max(spacing, (heightRange.x + heightRange.y - h) / slope));
-    // Keep untraced vertices on the same scale as a lit one-texel sample.
-    if (spacing > limit)
-        return filteredGap(0.4, 1.0, 8.0);
-    if (insideDetail(uv, limit * rate))
-        return traceHorizon(uv, texel, rate, slope, h, spacing, reachStep, limit, true);
-    return traceHorizon(uv, texel, rate, slope, h, spacing, reachStep, limit, false);
-}
-)glsl";
-
-// Authored normals use the datum tangent frame (east, north, up), not the displaced slope.
-inline constexpr std::string_view RegionCoverage = R"glsl(
+#ifdef REGIONAL_SLOPES
 uniform highp int regionalBase[64];
 uniform highp int baseColumns, regionalPages, regionalParent;
 
@@ -527,73 +392,4 @@ float regionOwner(vec2 uv, vec3 tile, highp int owners)
     ivec2 page = ivec2(floor(uv * vec2(2.0, 1.0) * tile.z) - floor(tile.xy)) & 3;
     return float((owners >> (4 * page.y + page.x)) & 1);
 }
-)glsl";
-
-inline constexpr std::string_view RegionSlopeWeight = R"glsl(
-    slopeCoverage = 0.0;
-    if (regionLoaded.y == 0.0)
-    {
-        int row = min(int(uv.y * float(baseColumns / 2)), baseColumns / 2 - 1);
-        int cell = row * baseColumns + int(fract(uv.x) * float(baseColumns));
-        slopeCoverage = float((regionalBase[cell / 32] >> (cell % 32)) & 1);
-        if (heightTile.z > 0.0)
-        {
-            float coverage = slopeCoverage;
-            if (hasTerrainParent())
-                coverage = mix(coverage, regionOwner(uv, heightParent.xyz, regionalParent),
-                               windowWeight(uv, vec2(0.0), heightParent.xyz, heightParentPages, 0.0));
-            coverage = mix(coverage, regionOwner(uv, heightTile.xyz, regionalPages),
-                           windowWeight(uv, vec2(0.0), heightTile.xyz, heightPages, heightWindowFade));
-            float width = sin(terrainPi * clamp(uv.y, 0.0, 1.0)) * heightTile.w;
-            slopeCoverage = mix(slopeCoverage, coverage, smoothstep(1.0, 16.0, width));
-        }
-    }
-)glsl";
-
-inline constexpr std::string_view RegionNormal = R"glsl(
-    float authored = regionLoaded.y;
-    vec3 regional = vec3(0.0);
-    if (authored > 0.0)
-    {
-        regional.xy = 2.0 * texture(regionTex1, regionUV1).rg - 1.0;
-        regional.z = sqrt(max(0.0, 1.0 - dot(regional.xy, regional.xy)));
-    }
-)glsl";
-
-inline constexpr std::string_view RegionNormalBlend = R"glsl(
-    vec3 east = vec3(nposition.z, 0.0, -nposition.x);
-    east = dot(east, east) > 0.0 ? normalize(east) : vec3(0.0, 0.0, -1.0);
-    N = N * (1.0 - authored) + mat3(east, cross(east, nposition), nposition) * regional;
-)glsl";
-
-// An authored normal map already represents relief in the ellipsoid frame.
-// Only derive slopes from elevation if no such map is present.
-inline constexpr std::string_view TerrainNormal = R"glsl(
-    if (c > 0.00001 && heightRange.y > 0.0)
-    {
-        vec2 delta = terrainStep(uv, texel);
-        if (hasTerrainParent())
-        {
-            // A parent texel can span several fine tiles. Keep normal taps
-            // local near the fade, but retain parent spacing farther away.
-            vec2 scale = vec2(2.0, 1.0) * heightTile.z;
-            delta = min(delta, max(0.03125, outsideWindow(uv)) / scale);
-        }
-        float outgoingWeight = heightTile.z > 0.0 ? heightParent.w : 0.0;
-        vec2 gradient = vec2(0.0);
-        if (outgoingWeight < 1.0)
-            gradient = terrainGradient(uv, texel, delta, radius, c, false);
-        if (outgoingWeight > 0.0)
-        {
-            // Differentiate each survey at its own spacing. Moving the taps
-            // during a fade can introduce slopes absent from either endpoint.
-            float oldRadius = 1.0 + elevation(uv, texel, vec2(0.0), false, true) / axisLength;
-            vec2 stepUV = vec2(0.5, 1.0) / (heightParent.z * heightTile.w);
-            gradient = mix(gradient, terrainGradient(uv, texel, stepUV, oldRadius, c, true), outgoingWeight);
-        }
-        vec3 north = cross(in_Normal, in_Tangent);
-        in_Normal = normalize(in_Normal - in_Tangent * (gradient.x / (4.0 * terrainPi * c))
-                              + north * (gradient.y / (2.0 * terrainPi)));
-    }
-)glsl";
-}
+#endif

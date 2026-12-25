@@ -482,9 +482,12 @@ public:
     void setPhysicalLightScale(float scale);
 
 private:
+    std::string_view loadSource(const std::string& name);
+    std::shared_ptr<CelestiaGLProgram> loadShader(const ShaderProperties&);
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
     std::shared_ptr<CelestiaGLProgram> getErrorProgram();
 
+    std::unordered_map<std::string, std::string> m_sources;
     std::unordered_map<ShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_dynamicShaders;
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;
 

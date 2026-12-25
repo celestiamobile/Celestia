@@ -11,7 +11,6 @@ function(celestia_add_gltf target)
     "${engine}/gltfdraworder.h"
     "${engine}/gltfmaterial.cpp"
     "${engine}/gltfmaterial.h"
-    "${engine}/gltfshader.h"
     "${engine}/gltftexture.cpp"
     "${engine}/gltftexture.h"
   )

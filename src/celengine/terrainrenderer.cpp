@@ -25,7 +25,7 @@ namespace celestia::engine
 namespace
 {
 constexpr int Grid = TerrainLOD::Grid;
-static_assert(Grid == 16); // gl_VertexID decoding in terrainshader.h
+static_assert(Grid == 16); // gl_VertexID decoding in terrain.glsl
 constexpr int IndexCount = 6 * Grid * Grid;
 
 int tileLevel(const Texture& texture, int lod)
