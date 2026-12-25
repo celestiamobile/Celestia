@@ -4,6 +4,7 @@ set(UNIT_TEST_SOURCES
   atmosphere_test.cpp
   category_test.cpp
   constellation_test.cpp
+  customorbit_test.cpp
   date_test.cpp
   depthpartition_test.cpp
   eclipse_test.cpp
