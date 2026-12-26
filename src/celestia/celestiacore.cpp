@@ -2818,9 +2818,11 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     {
         auto* target = screenFbo.renderTarget();
         auto* display = ok ? encoder->beginRenderPass({ *target }) : nullptr;
-        if (!display || !display->setRenderRegion(x, y, viewWidth, viewHeight) ||
-            !sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout()) ||
-            !display->end() || !renderer->device().submit(encoder->finish()))
+        ok = display && display->setRenderRegion(x, y, viewWidth, viewHeight) &&
+             sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout());
+        if (ok)
+            renderer->renderSelectionPointer(*display);
+        if (!ok || !display->end() || !renderer->device().submit(encoder->finish()))
             GetLogger()->error("Unable to present scene render pass.\n");
         return;
     }

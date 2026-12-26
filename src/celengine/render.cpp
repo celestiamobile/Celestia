@@ -1443,14 +1443,14 @@ void Renderer::renderItem(const RenderListEntry& rle,
 }
 
 
-static void withLinePass(Renderer& renderer, gpu::RenderPassEncoder* pass, auto draw)
+static void withCurrentPass(Renderer& renderer, gpu::RenderPassEncoder* pass, auto draw)
 {
     auto encoder = pass ? nullptr : renderer.createCommandEncoder();
-    auto* linePass = encoder ? encoder->beginCurrentRenderPass() : pass;
-    if (linePass)
+    auto* current = encoder ? encoder->beginCurrentRenderPass() : pass;
+    if (current)
     {
-        draw(*linePass);
-        if (encoder && linePass->end())
+        draw(*current);
+        if (encoder && current->end())
             static_cast<void>(renderer.device().submit(encoder->finish()));
     }
 }
@@ -1604,7 +1604,7 @@ void Renderer::renderScene(const Observer& observer,
     {
         if (!pass)
             clearSceneIfNeeded();
-        withLinePass(*this, pass, [&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
+        withCurrentPass(*this, pass, [&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
     }
     if (!pass)
     {
@@ -1650,7 +1650,7 @@ void Renderer::renderScene(const Observer& observer,
         Matrices asterismMVP = { &projection, &modelView };
 
         float dist = observerPosLY.norm();
-        withLinePass(*this, pass, [&](auto& skyPass)
+        withCurrentPass(*this, pass, [&](auto& skyPass)
         {
             renderAsterisms(universe, dist, asterismMVP, skyPass);
             renderBoundaries(universe, dist, asterismMVP, skyPass);
@@ -1703,13 +1703,6 @@ void Renderer::renderScene(const Observer& observer,
     objectAnnotationBatches.resize(nIntervals);
     renderSolarSystemObjects(observer, nIntervals, now);
 
-    if (pass)
-    {
-        m_starPipelineOwner->pass = nullptr;
-        shaderManager->setCameraExposure(1.0f);
-        return;
-    }
-
     if (showSelectionPointer && !selectionVisible && !sel.empty() &&
         util::is_set(renderFlags, RenderFlags::ShowMarkers))
     {
@@ -1718,8 +1711,12 @@ void Renderer::renderScene(const Observer& observer,
             selectionPointerPosition = position;
     }
 
-    gpu::setPolygonMode(gpu::PolygonMode::Fill);
-    annotationsPending = true;
+    if (!pass)
+    {
+        gpu::setPolygonMode(gpu::PolygonMode::Fill);
+        annotationsPending = true;
+    }
+    m_starPipelineOwner->pass = nullptr;
     shaderManager->setCameraExposure(1.0f);
 }
 
@@ -1804,7 +1801,7 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     device().targets().setDepthRange(0.0f, 1.0f);
     renderForegroundAnnotations(FontStyle::Normal);
     if (selectionPointerPosition)
-        renderSelectionPointer(*selectionPointerPosition);
+        withCurrentPass(*this, nullptr, [&](auto& pass) { renderSelectionPointer(pass); });
 
     discardAnnotations();
 }
@@ -6780,7 +6777,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         {
             math::Frustum intervalFrustum = projectionMode->getFrustum(nearPlaneDistance, farPlaneDistance, observer.getZoom());
 
-            withLinePass(*this, m_starPipelineOwner->pass, [&](auto& pass)
+            withCurrentPass(*this, m_starPipelineOwner->pass, [&](auto& pass)
             {
                 curvePlotVertexBuffer->begin(pass, m_starPipelineOwner->pass ? interval : 0);
                 for (const auto& orbit : orbitPathList)

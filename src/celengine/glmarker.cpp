@@ -21,6 +21,7 @@
 #include <celrender/linerenderer.h>
 #include "marker.h"
 #include "render.h"
+#include "selectionpointer.h"
 
 using celestia::render::LineRenderer;
 
@@ -99,14 +100,13 @@ Renderer::renderMarker(MarkerSymbol symbol,
  *  should only be called when the selection lies outside the view frustum.
  */
 void
-Renderer::renderSelectionPointer(Eigen::Vector3d position)
+Renderer::renderSelectionPointer(gpu::RenderPassEncoder& pass)
 {
-    constexpr float cursorDistance = 20.0f;
-    assert(shaderManager != nullptr);
-    auto* prog = shaderManager->getShader(StaticShader::SelPointer);
-    if (prog == nullptr)
+    if (!selectionPointerPosition)
         return;
-
+    using Params = celestia::engine::SelectionPointerParams;
+    constexpr float cursorDistance = 20.0f;
+    Eigen::Vector3d position = *selectionPointerPosition;
     Eigen::Matrix3f cameraMatrix = getCameraOrientationf().conjugate().toRotationMatrix();
     Eigen::Vector3f u = cameraMatrix.col(0);
     Eigen::Vector3f v = cameraMatrix.col(1);
@@ -136,23 +136,34 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
         m_markerDataInitialized = true;
     }
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthMask = true;
-    setPipelineState(ps);
+    const auto target = pass.targetLayout();
+    const bool transparent = getTransparentBackground();
+    if (!m_pointerPipeline || m_pointerPipeline->target != target ||
+        m_pointerPipeline->transparentBackground != transparent)
+    {
+        auto* prog = shaderManager->getShader(StaticShader::SelPointer);
+        if (!prog)
+            return;
+        m_pointerPipeline = device().createRenderPipeline({
+            prog->shaderProgram(), m_markerVO->layout(), target, { .blend = gpu::Blend::Alpha }, transparent });
+    }
+    if (!m_pointerParams)
+        m_pointerParams = device().createBuffer(gpu::Buffer::Type::Uniform, sizeof(Params), gpu::Buffer::Usage::Stream);
+    if (!m_pointerParams || !m_pointerPipeline || !pass.setPipeline(*m_pointerPipeline))
+        return;
 
-    prog->use();
-    Eigen::Vector3f center = cameraMatrix.col(2);
-    prog->setMVPMatrices(getProjectionMatrix(), getModelViewMatrix() * math::translate(Eigen::Vector3f(-center)));
-    prog->vec4Param("color") = Color(colors.SelectionCursor, 0.6f).toVector4();
-    prog->floatParam("pixelSize") = pixelSize * getScaleFactor();
-    prog->floatParam("s") = s;
-    prog->floatParam("c") = c;
-    prog->floatParam("x0") = x0;
-    prog->floatParam("y0") = y0;
-    prog->vec3Param("u") = u;
-    prog->vec3Param("v") = v;
-    m_markerVO->draw(gpu::VertexObject::Primitive::Triangles, SelPointerCount, SelPointerOffset);
+    const Eigen::Matrix4f mv = getModelViewMatrix() * math::translate(Eigen::Vector3f(-cameraMatrix.col(2)));
+    const Params params{ mv, getProjectionMatrix(), getProjectionMatrix() * mv,
+                         Color(colors.SelectionCursor, 0.6f).toVector4(),
+                         { u.x(), u.y(), u.z(), x0 }, { v.x(), v.y(), v.z(), y0 },
+                         { pixelSize * getScaleFactor(), s, c, shaderManager->fisheyeEnabled() ? 1.0f : 0.0f } };
+    const auto bytes = std::as_bytes(std::span{ &params, 1 });
+    if (device().requiresExplicitPasses())
+        m_pointerParams->setSubData(0, bytes);
+    else
+        m_pointerParams->setData(bytes, gpu::Buffer::Usage::Stream);
+    if (pass.setUniformBuffer(Params::Slot, *m_pointerParams))
+        static_cast<void>(pass.draw(m_markerVO->setCount(SelPointerCount), 1, SelPointerOffset));
 }
 
 void

@@ -36,6 +36,7 @@
 #include "bloom.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
+#include "selectionpointer.h"
 #include "viewporteffect.h"
 #include "body.h"
 #include "eclipse.h"
@@ -106,6 +107,14 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (shader == StaticShader::SelPointer)
+    {
+        using Params = celestia::engine::SelectionPointerParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "SelectionPointer", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
+    }
     if (shader == StaticShader::SkyLine)
     {
         using Params = celestia::render::SkyLineParams;

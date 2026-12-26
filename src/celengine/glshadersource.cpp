@@ -353,6 +353,14 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
+    if (props.shader == StaticShader::SelPointer)
+    {
+        auto block = loadSource("selpointer.glsl");
+        if (block.empty())
+            return {};
+        return { fmt::format("{}{}{}{}", fisheyeDefine, block, projection, vs),
+                 fmt::format("{}{}{}", block, fragment, fs) };
+    }
     if (props.shader == StaticShader::SkyLine)
     {
         auto block = loadSource("skyline.glsl");

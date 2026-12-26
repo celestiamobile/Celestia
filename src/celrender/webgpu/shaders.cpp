@@ -27,6 +27,11 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::SelPointer)
+        {
+            auto pointer = readShader("shaders/selpointer.wgsl");
+            return { pointer, std::move(pointer) };
+        }
         if (props.shader == StaticShader::SkyLine)
         {
             auto line = readShader("shaders/skyline.wgsl");

@@ -141,6 +141,7 @@ set(CELENGINE_SOURCES
   scatteringcache.h
   selection.cpp
   selection.h
+  selectionpointer.h
   shadermanager.cpp
   shadermanager.h
   shadersource.h

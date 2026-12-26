@@ -185,6 +185,7 @@ class Renderer
                      celestia::gpu::RenderPassEncoder* pass = nullptr);
     // Draw after scene display mapping, using retained scene depth.
     void renderAnnotations(const FramebufferObject* multisampleDepth = nullptr);
+    void renderSelectionPointer(celestia::gpu::RenderPassEncoder&);
     bool annotationsRequireDepth() const;
     bool canSampleAnnotationDepth() const;
     CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
@@ -571,7 +572,6 @@ class Renderer
                               const Observer&,
                               float faintestMagNight);
     void renderSkyGrids(const Observer& observer, celestia::gpu::RenderPassEncoder&);
-    void renderSelectionPointer(Eigen::Vector3d position);
 
     void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
     void renderBoundaries(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
@@ -1084,6 +1084,8 @@ class Renderer
     std::unique_ptr<FramebufferObject> m_shadowFBO;
 
     std::unique_ptr<celestia::gpu::VertexObject> m_markerVO;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_pointerPipeline;
+    celestia::gpu::Buffer::SharedPtr m_pointerParams;
     bool m_markerDataInitialized{ false };
 
     std::unique_ptr<celestia::gpu::VertexObject> m_rectVO;
