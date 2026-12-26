@@ -238,7 +238,6 @@ Renderer::Renderer() :
     m_openClusterRenderer(std::make_unique<OpenClusterRenderer>(*this)),
     m_referenceMarkRenderer(std::make_unique<ReferenceMarkRenderer>(*this)),
     m_ringRenderer(std::make_unique<RingRenderer>(*this)),
-    m_skyGridRenderer(std::make_unique<SkyGridRenderer>(*this)),
     m_fontCache(ttf::FontCache::create(this))
 {
 }
@@ -1599,13 +1598,30 @@ void Renderer::renderScene(const Observer& observer,
         // Clearing before a galaxy's offscreen pass forces tile GPUs to store
         // and reload an otherwise empty multisample scene. Clear at its first draw.
         m_sceneClearPending = true;
-        constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
-                               RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
-        if (util::is_set(renderFlags, grids))
+    }
+
+    auto withSkyPass = [this, pass](auto draw)
+    {
+        auto encoder = pass ? nullptr : createCommandEncoder();
+        auto* skyPass = encoder ? encoder->beginCurrentRenderPass() : pass;
+        if (skyPass)
         {
-            clearSceneIfNeeded();
-            renderSkyGrids(observer);
+            draw(*skyPass);
+            if (encoder && skyPass->end())
+                static_cast<void>(device().submit(encoder->finish()));
         }
+    };
+
+    constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
+                           RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
+    if (util::is_set(renderFlags, grids))
+    {
+        if (!pass)
+            clearSceneIfNeeded();
+        withSkyPass([&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
+    }
+    if (!pass)
+    {
         if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
             renderDeepSkyObjects(universe, observer, faintestMag);
         else
@@ -1648,15 +1664,11 @@ void Renderer::renderScene(const Observer& observer,
         Matrices asterismMVP = { &projection, &modelView };
 
         float dist = observerPosLY.norm();
-        auto encoder = pass ? nullptr : createCommandEncoder();
-        auto* skyPass = encoder ? encoder->beginCurrentRenderPass() : pass;
-        if (skyPass)
+        withSkyPass([&](auto& skyPass)
         {
-            renderAsterisms(universe, dist, asterismMVP, *skyPass);
-            renderBoundaries(universe, dist, asterismMVP, *skyPass);
-            if (encoder && skyPass->end())
-                static_cast<void>(device().submit(encoder->finish()));
-        }
+            renderAsterisms(universe, dist, asterismMVP, skyPass);
+            renderBoundaries(universe, dist, asterismMVP, skyPass);
+        });
     }
 
     if (!pass)
@@ -5219,16 +5231,25 @@ static Vector3d toStandardCoords(const Vector3d& v)
 }
 
 
-void Renderer::renderSkyGrids(const Observer& observer)
+void Renderer::renderSkyGrids(const Observer& observer, gpu::RenderPassEncoder& pass)
 {
     using engine::SkyGrid;
+    // Each grid needs its own vertex and uniform storage until the pass is submitted.
+    auto drawGrid = [&](std::size_t index, const SkyGrid& grid)
+    {
+        auto& renderer = m_skyGridRenderers[index];
+        if (!renderer)
+            renderer = std::make_unique<SkyGridRenderer>(*this);
+        renderer->render(grid, observer.getZoom(), pass);
+    };
+
     if (util::is_set(renderFlags, RenderFlags::ShowCelestialSphere))
     {
         SkyGrid grid;
         grid.orientation = Quaterniond(AngleAxis<double>(astro::J2000Obliquity, Vector3d::UnitX()));
         grid.lineColor = colors.EquatorialGrid;
         grid.labelColor = colors.EquatorialGridLabel;
-        m_skyGridRenderer->render(grid, observer.getZoom());
+        drawGrid(0, grid);
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowGalacticGrid))
@@ -5238,7 +5259,7 @@ void Renderer::renderSkyGrids(const Observer& observer)
         galacticGrid.lineColor = colors.GalacticGrid;
         galacticGrid.labelColor = colors.GalacticGridLabel;
         galacticGrid.longitudeUnits = SkyGrid::LongitudeDegrees;
-        m_skyGridRenderer->render(galacticGrid, observer.getZoom());
+        drawGrid(1, galacticGrid);
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowEclipticGrid))
@@ -5248,7 +5269,7 @@ void Renderer::renderSkyGrids(const Observer& observer)
         grid.lineColor = colors.EclipticGrid;
         grid.labelColor = colors.EclipticGridLabel;
         grid.longitudeUnits = SkyGrid::LongitudeDegrees;
-        m_skyGridRenderer->render(grid, observer.getZoom());
+        drawGrid(2, grid);
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowHorizonGrid))
@@ -5287,13 +5308,13 @@ void Renderer::renderSkyGrids(const Observer& observer)
                 m.row(2) = zenithDirection;
                 grid.orientation = Quaterniond(m);
 
-                m_skyGridRenderer->render(grid, observer.getZoom());
+                drawGrid(3, grid);
             }
         }
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowEcliptic))
-        m_eclipticLineRenderer->render();
+        m_eclipticLineRenderer->render(pass);
 }
 
 void Renderer::labelConstellations(const AsterismList& asterisms,

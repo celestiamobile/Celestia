@@ -27,11 +27,15 @@ static_assert(sizeof(SkyLineParams) == 224);
 class SkyLineRenderer : private LineRenderer
 {
 public:
-    explicit SkyLineRenderer(const Renderer& renderer) :
-        LineRenderer(renderer, 1.0f, PrimType::Lines, StorageType::Static)
+    explicit SkyLineRenderer(const Renderer& renderer, PrimType type = PrimType::Lines,
+                             StorageType storage = StorageType::Static) :
+        LineRenderer(renderer, 1.0f, type, storage)
     {}
 
     using LineRenderer::addSegment;
+    using LineRenderer::addVertex;
+    using LineRenderer::clear;
+    void startUpdate(gpu::RenderPassEncoder&);
     bool begin(gpu::RenderPassEncoder&, const Matrices&, std::size_t maxDraws = 1);
     void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
 

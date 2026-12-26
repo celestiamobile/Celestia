@@ -172,12 +172,14 @@ LineRenderer::setup_vbo_lines()
 void
 LineRenderer::create_vbo_triangles()
 {
-    m_trVO = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::Triangles);
+    using Primitive = gpu::VertexObject::Primitive;
+    const bool segments = m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0;
+    m_trVO = m_renderer.device().createVertexObject(segments ? Primitive::Triangles : Primitive::TriangleStrip);
     m_trBO = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
 
     int stride;
     std::array<std::size_t, 5> offset;
-    if (m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0)
+    if (segments)
     {
         stride = static_cast<int>(sizeof(LineSegment));
         offset =

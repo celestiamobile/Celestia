@@ -65,9 +65,14 @@ void Buffer::allocate(std::size_t bytes)
         handle = nullptr;
 }
 
-void Buffer::setData(std::span<const std::byte> data, Usage)
+void Buffer::setData(std::span<const std::byte> data, Usage usage)
 {
-    allocate(data.size());
+    // Split views can alternate upload sizes. Keep capacity but validate draws
+    // against the latest upload; setSubData protects unsubmitted reads.
+    if (usage == Usage::Stream && type() == Type::Vertex && handle && data.size() <= handle.GetSize())
+        size = data.size();
+    else
+        allocate(data.size());
     setSubData(0, data);
 }
 
@@ -444,8 +449,10 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     {
     case V::Primitive::Lines: pipeline.primitive.topology = wgpu::PrimitiveTopology::LineList; break;
     case V::Primitive::Triangles: pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleList; break;
+    case V::Primitive::LineStrip:
     case V::Primitive::TriangleStrip:
-        pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleStrip;
+        pipeline.primitive.topology = desc.vertices.primitive == V::Primitive::LineStrip
+            ? wgpu::PrimitiveTopology::LineStrip : wgpu::PrimitiveTopology::TriangleStrip;
         if (desc.vertices.indexType)
             pipeline.primitive.stripIndexFormat = *desc.vertices.indexType == V::IndexType::UnsignedShort
                 ? wgpu::IndexFormat::Uint16 : wgpu::IndexFormat::Uint32;

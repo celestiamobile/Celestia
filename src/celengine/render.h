@@ -228,6 +228,7 @@ class Renderer
     }
     float getPointWidth() const;
     float getPointHeight() const;
+    int getViewportHeight() const { return viewportHeight; }
 
     // GL wrappers
     void getViewport(int* x, int* y, int* w, int* h) const;
@@ -569,7 +570,7 @@ class Renderer
     void renderDeepSkyObjects(const Universe&,
                               const Observer&,
                               float faintestMagNight);
-    void renderSkyGrids(const Observer& observer);
+    void renderSkyGrids(const Observer& observer, celestia::gpu::RenderPassEncoder&);
     void renderSelectionPointer(Eigen::Vector3d position);
 
     void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
@@ -1113,7 +1114,7 @@ class Renderer
     std::unique_ptr<celestia::render::OpenClusterRenderer> m_openClusterRenderer;
     std::unique_ptr<celestia::render::ReferenceMarkRenderer> m_referenceMarkRenderer;
     std::unique_ptr<celestia::render::RingRenderer> m_ringRenderer;
-    std::unique_ptr<celestia::render::SkyGridRenderer> m_skyGridRenderer;
+    std::array<std::unique_ptr<celestia::render::SkyGridRenderer>, 4> m_skyGridRenderers;
 
     std::shared_ptr<celestia::engine::ResourceSystem> m_resourceSystem;
     std::unique_ptr<celestia::engine::RenderGeometryManager> m_geometryManager;

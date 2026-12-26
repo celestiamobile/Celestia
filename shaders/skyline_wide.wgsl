@@ -8,13 +8,15 @@ struct LineVertex {
               @location(11) scale: f32, @location(12) side: f32) -> LineVertex {
     let p = project(point);
     let q = project(other);
+    // A collapsed strip vertex still shares triangles with its neighbors.
+    let unexpanded = LineVertex(vec4f(p.xy, 0.5 * (p.z + p.w), p.w), side);
     if p.w == 0.0 || q.w == 0.0 {
-        return LineVertex(vec4f(0.0, 0.0, 0.0, 1.0), side);
+        return unexpanded;
     }
     let center = p.xy / p.w;
     let direction = q.xy / q.w - center;
     if all(direction == vec2f(0.0)) {
-        return LineVertex(vec4f(0.0, 0.0, 0.0, 1.0), side);
+        return unexpanded;
     }
     let delta = normalize(direction);
     let offset = vec2f(delta.y, -delta.x) * line.width * scale;

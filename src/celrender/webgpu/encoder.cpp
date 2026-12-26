@@ -236,6 +236,7 @@ private:
             return false;
         auto& entry = m_entries.back();
         entry.binding = slot;
+        entry.buffer = nullptr;
         m_uniform = native;
         entry.offset = offset;
         entry.size = shader.uniformSize;
@@ -254,7 +255,6 @@ private:
             if (!m_uniform || !m_uniform->handle || entry.offset > m_uniform->size ||
                 entry.size > m_uniform->size - entry.offset)
                 return false;
-            entry.buffer = m_uniform->handle;
         }
         for (std::size_t i = 0; i < m_textures.size(); ++i)
             if (!(m_textures[i] ? m_textures[i]->view : m_entries[2 * i].textureView))
@@ -276,7 +276,8 @@ private:
             verticesRead = shortIndices ? indexBounds<std::uint16_t>(*indices, layout.indexOffset, vertices.count())
                                         : indexBounds<std::uint32_t>(*indices, layout.indexOffset, vertices.count());
             // WebGPU reserves the largest strip index for restart; our layout does not.
-            if (layout.primitive == gpu::VertexObject::Primitive::TriangleStrip &&
+            if ((layout.primitive == gpu::VertexObject::Primitive::TriangleStrip ||
+                 layout.primitive == gpu::VertexObject::Primitive::LineStrip) &&
                 verticesRead.last == (shortIndices ? UINT16_MAX : UINT32_MAX))
                 return false;
         }
@@ -302,10 +303,15 @@ private:
             const auto& buffer = static_cast<const Buffer&>(*attr.buffer);
             const auto [width, last, stride] = vertexRange(attr);
             const auto first = attr.perInstance ? 0 : verticesRead.first;
-            m_commands->recordRead(buffer, attr.offset + first * stride, attr.offset + last * stride + width);
+            // Include trailing vertex padding so consecutive strips share one read interval.
+            auto end = attr.offset + last * stride + width;
+            if (layout.primitive == gpu::VertexObject::Primitive::LineStrip && stride > width)
+                end += std::min(buffer.size - end, stride - width);
+            m_commands->recordRead(buffer, attr.offset + first * stride, end);
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
         }
-        if (!m_entries.empty())
+        // Uniform-only draws can keep the previous group until a rebind or storage change.
+        if (!m_entries.empty() && (!m_textures.empty() || m_entries.back().buffer.Get() != m_uniform->handle.Get()))
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)
             {
@@ -319,7 +325,8 @@ private:
             }
             if (shader.uniformSize)
             {
-                const auto& entry = m_entries.back();
+                auto& entry = m_entries.back();
+                entry.buffer = m_uniform->handle;
                 m_commands->recordRead(*m_uniform, entry.offset, entry.offset + entry.size);
             }
             wgpu::BindGroupDescriptor group;

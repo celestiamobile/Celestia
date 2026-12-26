@@ -8,6 +8,12 @@
 namespace celestia::render
 {
 
+void SkyLineRenderer::startUpdate(gpu::RenderPassEncoder& pass)
+{
+    m_useTriangles = !pass.trySetLineWidth(rasterized_width());
+    m_verticesTriangulated = m_useTriangles && m_primType == PrimType::LineStrip;
+}
+
 bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, std::size_t maxDraws)
 {
     auto& device = m_renderer.device();
@@ -20,7 +26,8 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, s
     if (!m_uniform)
         return false;
 
-    m_useTriangles = m_useTriangles || !pass.trySetLineWidth(rasterized_width());
+    if (m_storageType == StorageType::Static)
+        m_useTriangles = m_useTriangles || !pass.trySetLineWidth(rasterized_width());
     if (m_useTriangles)
         triangulate_and_segment();
     setup_vbo();
@@ -42,7 +49,9 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, s
     if (!m_pipeline || !pass.setPipeline(*m_pipeline))
         return false;
 
-    const auto widths = triangleWidths();
+    // Native strips use the otherwise unused AA parameters to resolve pixel-row ties.
+    const auto widths = m_useTriangles ? triangleWidths()
+        : Eigen::Vector3f(0.0f, m_primType == PrimType::LineStrip ? 0.5f * m_renderer.getViewportHeight() : 0.0f, 0.0f);
     m_params = { *mvp.modelview, *mvp.projection, *mvp.projection * *mvp.modelview,
                  Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(), shaders.fisheyeEnabled() ? 1.0f : 0.0f };
     m_offset = 0;
@@ -68,7 +77,7 @@ void SkyLineRenderer::draw(gpu::RenderPassEncoder& pass, const Color& color, int
         m_offset += m_stride;
     }
     auto& vertices = m_useTriangles ? m_trVO : m_lnVO;
-    const int factor = m_useTriangles ? 3 : 1;
+    const int factor = !m_useTriangles ? 1 : m_primType == PrimType::Lines ? 3 : 2;
     vertices.setCount(count * factor);
     static_cast<void>(pass.draw(vertices, 1, offset * factor));
 }
