@@ -207,10 +207,5 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     prog->floatParam("width") = minCursorWidth * cursorGrow * scaleFactor;
     prog->floatParam("h") = 2.0f * cursorGrow * scaleFactor;
 
-    for (unsigned int markCount = 4, i = 0; i < markCount; i++)
-    {
-        float theta = (pif / 4.0f) + (2.0f * pif) * static_cast<float>(i) / static_cast<float>(markCount);
-        prog->floatParam("angle") = theta;
-        m_markerVO->draw(gpu::VertexObject::Primitive::Triangles, CrosshairCount, CrosshairOffset);
-    }
+    m_markerVO->draw({ gpu::VertexObject::Primitive::Triangles, CrosshairCount, CrosshairOffset, 4 });
 }
