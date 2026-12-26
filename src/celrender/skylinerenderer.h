@@ -28,15 +28,23 @@ class SkyLineRenderer : private LineRenderer
 {
 public:
     explicit SkyLineRenderer(const Renderer& renderer, PrimType type = PrimType::Lines,
-                             StorageType storage = StorageType::Static) :
-        LineRenderer(renderer, 1.0f, type, storage)
+                             StorageType storage = StorageType::Static,
+                             VertexFormat format = VertexFormat::P3F) :
+        LineRenderer(renderer, 1.0f, type, storage, format)
     {}
 
     using LineRenderer::addSegment;
     using LineRenderer::addVertex;
     using LineRenderer::clear;
+    using LineRenderer::dropLast;
+    int stripVertexCount() const;
+    void finishCurve();
     void startUpdate(gpu::RenderPassEncoder&);
-    bool begin(gpu::RenderPassEncoder&, const Matrices&, std::size_t maxDraws = 1);
+    bool begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, std::size_t maxDraws = 1)
+    {
+        return begin(pass, mvp, *this, maxDraws);
+    }
+    bool begin(gpu::RenderPassEncoder&, const Matrices&, SkyLineRenderer& pipelineOwner, std::size_t maxDraws = 1);
     void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
 
 private:

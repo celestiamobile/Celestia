@@ -14,7 +14,20 @@ void SkyLineRenderer::startUpdate(gpu::RenderPassEncoder& pass)
     m_verticesTriangulated = m_useTriangles && m_primType == PrimType::LineStrip;
 }
 
-bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, std::size_t maxDraws)
+int SkyLineRenderer::stripVertexCount() const
+{
+    return static_cast<int>(m_verticesTriangulated ? m_verticesTr.size() / 2 : m_vertices.size());
+}
+
+void SkyLineRenderer::finishCurve()
+{
+    // Match the original per-orbit upload: only the curve's final strip gets tangent padding.
+    if (m_verticesTriangulated)
+        close_strip();
+}
+
+bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
+                            SkyLineRenderer& pipelineOwner, std::size_t maxDraws)
 {
     auto& device = m_renderer.device();
     if (m_stride == 0)
@@ -34,19 +47,24 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp, s
 
     auto& shaders = m_renderer.getShaderManager();
     const PipelineKey key{ pass.targetLayout(), m_renderer.getTransparentBackground(), m_useTriangles };
-    if (m_key != key)
+    auto& pipeline = pipelineOwner.m_pipeline;
+    if (pipelineOwner.m_key != key)
     {
-        m_key = key;
-        m_pipeline.reset();
+        pipelineOwner.m_key = key;
+        pipeline.reset();
         auto options = m_useTriangles ? StaticShaderOptions::LineAsTriangles : StaticShaderOptions::None;
+        const bool orbit = m_format == VertexFormat::P3F_C4UB;
+        if (orbit)
+            options |= StaticShaderOptions::Orbit;
         auto* program = shaders.getShader(StaticShader::SkyLine, options);
         if (!program)
             return false;
         const auto layout = (m_useTriangles ? m_trVO : m_lnVO).layout();
-        m_pipeline = device.createRenderPipeline({
-            program->shaderProgram(), layout, key.target, { .blend = gpu::Blend::Alpha }, key.transparent, m_useTriangles });
+        pipeline = device.createRenderPipeline({
+            program->shaderProgram(), layout, key.target, { .blend = gpu::Blend::Alpha, .depthTest = orbit },
+            key.transparent, m_useTriangles });
     }
-    if (!m_pipeline || !pass.setPipeline(*m_pipeline))
+    if (!pipeline || !pass.setPipeline(*pipeline))
         return false;
 
     // Native strips use the otherwise unused AA parameters to resolve pixel-row ties.

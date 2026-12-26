@@ -82,6 +82,7 @@ enum class StaticShaderOptions : std::uint16_t
     CalibratedLighting = 0x800,
     MultisampleDepth = 0x2000,
     LineAsTriangles = 0x4000,
+    Orbit           = 0x8000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

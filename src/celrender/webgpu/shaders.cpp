@@ -30,8 +30,10 @@ class ShaderSources final : public ShaderSourceProvider
         if (props.shader == StaticShader::SkyLine)
         {
             auto line = readShader("shaders/skyline.wgsl");
-            auto variant = readShader(props.options == Options::LineAsTriangles ? "shaders/skyline_wide.wgsl"
-                                                                               : "shaders/skyline_native.wgsl");
+            const bool wide = util::is_set(props.options, Options::LineAsTriangles);
+            const bool orbit = util::is_set(props.options, Options::Orbit);
+            auto variant = orbit ? readShader(wide ? "shaders/orbit_wide.wgsl" : "shaders/orbit_native.wgsl")
+                                 : readShader(wide ? "shaders/skyline_wide.wgsl" : "shaders/skyline_native.wgsl");
             if (line.empty() || variant.empty())
                 return {};
             line += variant;

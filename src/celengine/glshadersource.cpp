@@ -359,8 +359,9 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         if (block.empty())
             return {};
         auto triangles = util::is_set(options, StaticShaderOptions::LineAsTriangles) ? "#define LINE_AS_TRIANGLES\n"sv : ""sv;
-        return { fmt::format("{}{}{}{}{}", triangles, fisheyeDefine, block, projection, vs),
-                 fmt::format("{}{}{}", triangles, fragment, fs) };
+        auto colors = util::is_set(options, StaticShaderOptions::Orbit) ? "#define VERTEX_COLORS\n"sv : ""sv;
+        return { fmt::format("{}{}{}{}{}{}", colors, triangles, fisheyeDefine, block, projection, vs),
+                 fmt::format("{}{}{}{}", colors, triangles, fragment, fs) };
     }
     std::string_view star;
     if (props.shader == StaticShader::Star || props.shader == StaticShader::PsfStarPoint ||

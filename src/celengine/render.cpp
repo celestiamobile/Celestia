@@ -1172,10 +1172,6 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     bool highlight = body != nullptr ? highlightObject.body() == body : highlightObject.star() == orbitPath.star;
     Vector4f orbitColor = renderOrbitColor(body, highlight, orbitPath.opacity, colors);
 
-#ifdef STIPPLED_LINES
-    gpu::setLineStipple(true);
-#endif
-
     double subdivisionThreshold = pixelSize * 40.0;
 
     Eigen::Vector3d viewFrustumPlaneNormals[4];
@@ -1183,12 +1179,6 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
     {
         viewFrustumPlaneNormals[i] = frustum.plane(static_cast<math::FrustumPlane>(i)).normal().cast<double>();
     }
-
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthTest = true;
-    ps.depthMask = false;
-    setPipelineState(ps);
 
     if (orbit->isPeriodic())
     {
@@ -1236,10 +1226,6 @@ void Renderer::renderOrbit(const OrbitPathListEntry& orbitPath,
                                 orbitColor);
         }
     }
-
-#ifdef STIPPLED_LINES
-    gpu::setLineStipple(false);
-#endif
 }
 
 
@@ -1457,6 +1443,18 @@ void Renderer::renderItem(const RenderListEntry& rle,
 }
 
 
+static void withLinePass(Renderer& renderer, gpu::RenderPassEncoder* pass, auto draw)
+{
+    auto encoder = pass ? nullptr : renderer.createCommandEncoder();
+    auto* linePass = encoder ? encoder->beginCurrentRenderPass() : pass;
+    if (linePass)
+    {
+        draw(*linePass);
+        if (encoder && linePass->end())
+            static_cast<void>(renderer.device().submit(encoder->finish()));
+    }
+}
+
 void Renderer::renderScene(const Observer& observer,
                            const Universe& universe,
                            float faintestMagNight,
@@ -1600,25 +1598,13 @@ void Renderer::renderScene(const Observer& observer,
         m_sceneClearPending = true;
     }
 
-    auto withSkyPass = [this, pass](auto draw)
-    {
-        auto encoder = pass ? nullptr : createCommandEncoder();
-        auto* skyPass = encoder ? encoder->beginCurrentRenderPass() : pass;
-        if (skyPass)
-        {
-            draw(*skyPass);
-            if (encoder && skyPass->end())
-                static_cast<void>(device().submit(encoder->finish()));
-        }
-    };
-
     constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
                            RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
     if (util::is_set(renderFlags, grids))
     {
         if (!pass)
             clearSceneIfNeeded();
-        withSkyPass([&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
+        withLinePass(*this, pass, [&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
     }
     if (!pass)
     {
@@ -1664,7 +1650,7 @@ void Renderer::renderScene(const Observer& observer,
         Matrices asterismMVP = { &projection, &modelView };
 
         float dist = observerPosLY.norm();
-        withSkyPass([&](auto& skyPass)
+        withLinePass(*this, pass, [&](auto& skyPass)
         {
             renderAsterisms(universe, dist, asterismMVP, skyPass);
             renderBoundaries(universe, dist, asterismMVP, skyPass);
@@ -6790,28 +6776,33 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         }
 
         // Render orbit paths
-        if (!m_starPipelineOwner->pass && !orbitPathList.empty())
+        if (!orbitPathList.empty())
         {
             math::Frustum intervalFrustum = projectionMode->getFrustum(nearPlaneDistance, farPlaneDistance, observer.getZoom());
 
-            // Scan through the list of orbits and render any that overlap this interval
-            for (const auto& orbit : orbitPathList)
+            withLinePass(*this, m_starPipelineOwner->pass, [&](auto& pass)
             {
-                // Test for overlap
-                float nearZ = -orbit.centerZ - orbit.radius;
-                float farZ = -orbit.centerZ + orbit.radius;
-
-                // Don't render orbits when they're completely outside this
-                // depth interval.
-                if (nearZ < farPlaneDistance && farZ > nearPlaneDistance)
+                curvePlotVertexBuffer->begin(pass, m_starPipelineOwner->pass ? interval : 0);
+                for (const auto& orbit : orbitPathList)
                 {
-                    renderOrbit(orbit, now,
-                                getCameraOrientation(),
-                                intervalFrustum,
-                                nearPlaneDistance,
-                                farPlaneDistance);
+                    float nearZ = -orbit.centerZ - orbit.radius;
+                    float farZ = -orbit.centerZ + orbit.radius;
+                    if (nearZ < farPlaneDistance && farZ > nearPlaneDistance)
+                    {
+                        renderOrbit(orbit, now, getCameraOrientation(), intervalFrustum,
+                                    nearPlaneDistance, farPlaneDistance);
+                    }
                 }
-            }
+#ifdef STIPPLED_LINES
+                if (!m_starPipelineOwner->pass)
+                    gpu::setLineStipple(true);
+#endif
+                curvePlotVertexBuffer->flush(pass);
+#ifdef STIPPLED_LINES
+                if (!m_starPipelineOwner->pass)
+                    gpu::setLineStipple(false);
+#endif
+            });
         }
 
         // Render transparent objects in their original back-to-front order.

@@ -39,10 +39,8 @@ using celestia::render::LineRenderer;
 
 namespace
 {
-constexpr unsigned int VertexBufferCapacity = 4096;
 constexpr unsigned int SubdivisionFactor = 8;
 constexpr double InvSubdivisionFactor = 1.0 / static_cast<double>(SubdivisionFactor);
-constexpr float OrbitThickness = 1.0f;
 
 // Convert a 3-vector to a 4-vector by adding a zero
 inline Eigen::Vector4d
@@ -253,33 +251,33 @@ private:
 } // end unnamed namespace
 
 CurvePlotVertexBuffer::CurvePlotVertexBuffer(const Renderer& _renderer) :
-    renderer(&_renderer)
+    renderer(_renderer)
 {
+}
+
+void
+CurvePlotVertexBuffer::begin(celestia::gpu::RenderPassEncoder& pass, std::size_t interval)
+{
+    // Recorded draws retain the vertices and projection of every depth interval.
+    while (lines.size() <= interval)
+        lines.emplace_back(renderer, LineRenderer::PrimType::LineStrip, LineRenderer::StorageType::Stream,
+                           LineRenderer::VertexFormat::P3F_C4UB);
+    lr = &lines[interval];
+    lr->startUpdate(pass);
 }
 
 void
 CurvePlotVertexBuffer::setup(const Color& _color)
 {
-    stripLengths.clear();
-    currentStripLength = 0;
+    curveStart = strips.size();
     color = _color;
-
-    if (lr == nullptr)
-    {
-        lr = std::make_unique<LineRenderer>(*renderer,
-                                            OrbitThickness,
-                                            LineRenderer::PrimType::LineStrip,
-                                            LineRenderer::StorageType::Stream,
-                                            LineRenderer::VertexFormat::P3F_C4UB);
-        lr->setVertexCount(VertexBufferCapacity);
-    }
-    lr->startUpdate();
 }
 
 void
 CurvePlotVertexBuffer::finish()
 {
-    lr->finish();
+    if (strips.size() != curveStart)
+        lr->finishCurve();
 }
 
 void
@@ -300,29 +298,23 @@ void
 CurvePlotVertexBuffer::end()
 {
     if (currentStripLength > 1)
-        stripLengths.push_back(currentStripLength);
+        strips.push_back({lr->stripVertexCount() - currentStripLength, currentStripLength});
     else if (currentStripLength == 1)
         lr->dropLast(); // Abandon line strips that contains only one point
     currentStripLength = 0;
 }
 
 void
-CurvePlotVertexBuffer::flush()
+CurvePlotVertexBuffer::flush(celestia::gpu::RenderPassEncoder& pass)
 {
-    if (currentStripLength > 1)
-        end();
-
-    Matrices m = { &renderer->getCurrentProjectionMatrix(), &ModelViewMatrix };
-    unsigned int startIndex = 0;
-    lr->prerender(); // this will allocate a new GPU buffer if required
-    for (unsigned int lineCount : stripLengths)
+    Matrices m = { &renderer.getCurrentProjectionMatrix(), &ModelViewMatrix };
+    if (!strips.empty() && lr->begin(pass, m, lines.front()))
     {
-        lr->render(m, lineCount, startIndex);
-        startIndex += lineCount;
+        for (const auto& strip : strips)
+            lr->draw(pass, Color::White, strip.count, strip.first);
     }
-    stripLengths.clear();
+    strips.clear();
     lr->clear();
-    currentStripLength = 0;
 }
 
 CurvePlot::CurvePlot(CurvePlotVertexBuffer& vbuf) :
@@ -539,7 +531,6 @@ CurvePlot::render(const Eigen::Affine3d& modelview,
         m_vbuf.end();
     }
 
-    m_vbuf.flush();
     m_vbuf.finish();
 }
 
@@ -696,7 +687,6 @@ CurvePlot::render(const Eigen::Affine3d& modelview,
         m_vbuf.end();
     }
 
-    m_vbuf.flush();
     m_vbuf.finish();
 }
 
@@ -873,6 +863,5 @@ CurvePlot::renderFaded(const Eigen::Affine3d& modelview,
         m_vbuf.end();
     }
 
-    m_vbuf.flush();
     m_vbuf.finish();
 }

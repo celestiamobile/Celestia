@@ -30,13 +30,13 @@
 #pragma once
 
 #include <deque>
-#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
 #include <celutil/color.h>
+#include <celrender/skylinerenderer.h>
 
 class Color;
 class Renderer;
@@ -46,18 +46,22 @@ class CurvePlotVertexBuffer
 public:
     explicit CurvePlotVertexBuffer(const Renderer& _renderer);
 
+    void begin(celestia::gpu::RenderPassEncoder&, std::size_t interval);
     void setup(const Color& _color);
     void finish();
     void vertex(const Eigen::Vector4d& v, float opacity = 1.0f);
     void end();
-    void flush();
+    void flush(celestia::gpu::RenderPassEncoder&);
 
 private:
-    unsigned int currentStripLength { 0 };
+    int currentStripLength { 0 };
     Eigen::Vector3f lastPosition;
-    std::vector<unsigned int> stripLengths;
-    std::unique_ptr<celestia::render::LineRenderer> lr;
-    const Renderer *renderer { nullptr };
+    struct Strip { int first, count; };
+    std::vector<Strip> strips;
+    std::size_t curveStart{};
+    std::deque<celestia::render::SkyLineRenderer> lines;
+    celestia::render::SkyLineRenderer* lr{};
+    const Renderer& renderer;
     Color color;
 };
 
