@@ -72,7 +72,6 @@ enum class StaticShader
 enum class StaticShaderOptions : std::uint16_t
 {
     None            = 0,
-    ToneMap         = 0x01,
     Billboard       = 0x02,
     ConvertToSRGB   = 0x04,
     PreserveDepth   = 0x08,
@@ -80,11 +79,8 @@ enum class StaticShaderOptions : std::uint16_t
     Bloom           = 0x20,
     BloomPrefilter  = 0x40,
     BloomCoarse     = 0x80,
-    ToneMapACES     = 0x100,
-    ToneMapReinhard = 0x200,
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
-    TransparentBackground = 0x1000,
     MultisampleDepth = 0x2000,
 };
 

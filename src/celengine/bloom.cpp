@@ -79,21 +79,18 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
         if (!m_sampler)
             return false;
 
-        if (device.prefersUniformBuffers())
-        {
-            constexpr auto size = sizeof(BloomUpsampleParams);
-            const auto alignment = device.uniformBufferOffsetAlignment();
-            m_borderOffset = (size + alignment - 1) / alignment * alignment;
-            m_params = device.createBuffer(gpu::Buffer::Type::Uniform, m_borderOffset + size, gpu::Buffer::Usage::Static);
-            if (!m_params)
-                return false;
-        }
+        constexpr auto size = sizeof(BloomUpsampleParams);
+        const auto alignment = device.uniformBufferOffsetAlignment();
+        m_borderOffset = (size + alignment - 1) / alignment * alignment;
+        m_params = device.createBuffer(gpu::Buffer::Type::Uniform, m_borderOffset + size, gpu::Buffer::Usage::Static);
+        if (!m_params)
+            return false;
 
         if (!celestia::engine::initializeFullscreenQuad(device, m_quad))
             return false;
     }
     // Adjacent scene sizes can share the same half-resolution bloom targets.
-    if (m_params && (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight))
+    if (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight)
     {
         BloomUpsampleParams params{ static_cast<float>(sceneWidth), static_cast<float>(sceneHeight), 0.0f };
         m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
@@ -106,7 +103,14 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
 }
 
 bool
-Bloom::render(Renderer &renderer, const FramebufferObject &scene)
+Bloom::render(Renderer& renderer, const FramebufferObject& scene)
+{
+    auto encoder = renderer.createCommandEncoder();
+    return encoder && encode(renderer, *encoder, scene) && renderer.device().submit(encoder->finish());
+}
+
+bool
+Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const FramebufferObject& scene)
 {
     if (!scene.useFloatColor())
     {
@@ -147,16 +151,12 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         || !prepare(m_coarseUp, *coarseUp, gpu::Blend::PremultipliedAlpha))
         return false;
 
-    auto encoder = renderer.createCommandEncoder();
-    if (!encoder)
-        return false;
-
     const auto* source = &scene;
     for (std::size_t i = 0; i < m_levels.size(); ++i)
     {
         auto &target = *m_levels[i];
         const auto& pipeline = i == 0 ? m_prefilter : i + 3 >= m_levels.size() ? m_coarseDown : m_down;
-        if (!downsample(*encoder, target, *source, *pipeline, *m_sampler, m_quad))
+        if (!downsample(encoder, target, *source, *pipeline, *m_sampler, m_quad))
         {
             GetLogger()->error("Unable to encode HDR bloom downsample pass.\n");
             return false;
@@ -164,38 +164,23 @@ Bloom::render(Renderer &renderer, const FramebufferObject &scene)
         source = &target;
     }
 
-    CelestiaGLProgram* activeUp = nullptr;
     for (std::size_t i = m_levels.size() - 1; i > 0; --i)
     {
         auto *program = i + 2 >= m_levels.size() ? coarseUp : up;
         auto &target = *m_levels[i - 1];
-        auto* pass = encoder->beginRenderPass({ target });
+        auto* pass = encoder.beginRenderPass({ target });
         if (!pass)
         {
             GetLogger()->error("Unable to bind HDR bloom upsample buffer.\n");
             return false;
         }
         const auto& pipeline = i + 2 >= m_levels.size() ? m_coarseUp : m_up;
-        if (!program->bindPipeline(*pass, *pipeline))
-            return false;
         const bool zeroBorder = i + 1 == m_levels.size();
-        if (m_params)
-        {
-            if (!pass->setUniformBuffer(BloomUpsampleParams::Slot, *m_params, zeroBorder ? m_borderOffset : 0))
-                return false;
-        }
-        else
-        {
-            if (program != activeUp)
-            {
-                program->vec2Param("sceneSize") = Eigen::Vector2f(static_cast<float>(scene.width()),
-                                                                static_cast<float>(scene.height()));
-                activeUp = program;
-            }
-            program->floatParam("zeroBorder") = zeroBorder ? 1.0f : 0.0f;
-        }
-        if (!pass->setColorTexture(0, *m_levels[i], *m_sampler) || !pass->draw(m_quad) || !pass->end())
+        const bool ok = program->bindPipeline(*pass, *pipeline)
+            && pass->setUniformBuffer(BloomUpsampleParams::Slot, *m_params, zeroBorder ? m_borderOffset : 0)
+            && pass->setColorTexture(0, *m_levels[i], *m_sampler) && pass->draw(m_quad);
+        if (!pass->end() || !ok)
             return false;
     }
-    return renderer.device().submit(encoder->finish());
+    return true;
 }

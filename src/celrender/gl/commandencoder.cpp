@@ -72,7 +72,7 @@ public:
 
     ~CommandEncoder() override
     {
-        if (m_target != nullptr)
+        if (m_target || m_borrowed)
         {
             releaseTextures();
             m_passActive = false;
@@ -96,9 +96,18 @@ public:
         return this;
     }
 
+    gpu::RenderPassEncoder* beginCurrentRenderPass() override
+    {
+        if (m_finished || m_passActive)
+            return nullptr;
+        m_passActive = true;
+        m_borrowed = true;
+        return this;
+    }
+
     std::unique_ptr<gpu::CommandBuffer> finish() override
     {
-        if (m_finished || m_target != nullptr)
+        if (m_finished || m_target || m_borrowed)
             return nullptr;
         m_finished = true;
         return std::make_unique<gpu::CommandBuffer>();
@@ -107,7 +116,7 @@ public:
 private:
     bool setPipeline(const gpu::RenderPipeline& pipeline) override
     {
-        if (!m_target || pipeline.target != m_target->layout()
+        if ((!m_borrowed && (!m_target || pipeline.target != m_target->layout()))
             || pipeline.transparentBackground != m_transparentBackground)
             return false;
         releaseTextures();
@@ -132,7 +141,15 @@ private:
     void releaseTextures()
     {
         // Legacy draws rely on texture-local filtering and wrapping.
-        const bool restoreDefault = m_boundTextures > 1;
+        const bool restoreDefault = m_boundTextures > 1 || m_depthBound;
+        if (m_depthBound)
+        {
+            if (m_required.multisampleDepth)
+                m_required.depthTexture.clearMultisample();
+            else
+                m_required.depthTexture.clear2D();
+            m_depthBound = false;
+        }
         while (m_boundTextures)
         {
             const auto unit = static_cast<unsigned int>(std::countr_zero(m_boundTextures));
@@ -151,6 +168,23 @@ private:
             || !source.binding().belongsTo(targetOperations()) || !bindSampler(slot, sampler))
             return false;
         source.bindColor(slot);
+        return true;
+    }
+
+    bool setDepthTexture(const gpu::RenderTarget& source) override
+    {
+        const auto slot = m_required.depthTexture;
+        if (!m_pipeline || !slot.specified() || m_target == &source || !source.binding().belongsTo(targetOperations())
+            || source.layout().depth == gpu::RenderTarget::DepthFormat::None
+            || (m_required.multisampleDepth && !source.hasMultisampleDepth()))
+            return false;
+
+        glBindSampler(slot.index(), 0);
+        if (m_required.multisampleDepth)
+            source.bindMultisampleDepth(slot);
+        else
+            source.bindDepth(slot);
+        m_depthBound = true;
         return true;
     }
 
@@ -176,6 +210,7 @@ private:
     bool draw(gpu::VertexObject& vertices, int instances) override
     {
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
+            || m_required.depthTexture.specified() != m_depthBound
             || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
             return false;
         return instances > 0 && vertices.drawInstances(instances);
@@ -183,9 +218,10 @@ private:
 
     bool end() override
     {
-        assert(m_target != nullptr);
+        assert(m_target || m_borrowed);
         releaseTextures();
-        bool ok = m_target->endPass(m_store);
+        bool ok = m_borrowed || m_target->endPass(m_store);
+        m_borrowed = false;
         m_passActive = false;
         m_target = nullptr;
         m_pipeline = nullptr;
@@ -196,11 +232,13 @@ private:
     const bool m_transparentBackground;
     bool& m_passActive;
     bool m_finished{ false };
+    bool m_borrowed{ false };
     gpu::RenderTarget* m_target{};
     gpu::PassStore m_store;
     const gpu::RenderPipeline* m_pipeline{};
     ProgramBindings m_required;
     unsigned int m_boundTextures{};
+    bool m_depthBound{ false };
     std::vector<unsigned int> m_boundBlocks;
 };
 

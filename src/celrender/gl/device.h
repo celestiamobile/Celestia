@@ -23,7 +23,6 @@ public:
     }
     unsigned int maxSamples() const noexcept override { return gpu::maxSamples(); }
     bool colorBufferHalfFloat() const noexcept override { return gpu::colorBufferHalfFloat(); }
-    bool prefersUniformBuffers() const noexcept override { return false; }
     std::size_t uniformBufferOffsetAlignment() const noexcept override;
 
     std::unique_ptr<gpu::CommandEncoder> createCommandEncoder(gpu::PipelineStateCache&, bool) override;

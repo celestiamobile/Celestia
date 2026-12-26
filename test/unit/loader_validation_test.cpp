@@ -560,6 +560,48 @@ TEST_CASE("Software DDS decoding makes progress while RGB expansion storage is o
     CHECK(decoded->image);
 }
 
+TEST_CASE("Block-aligned BC uploads retain native DDS levels without GL capabilities")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("native.dds");
+    const DDSOptions options{ .blockAlignedBC = true, .maxTextureSize = 64 };
+
+    writeDDS(path, 8, 4, 2, 0x31545844, 24);
+    auto image = LoadDDSImage(path, options);
+    REQUIRE(image);
+    CHECK(image->getFormat() == PixelFormat::DXT1_sRGBA);
+    CHECK(image->getMipLevelCount() == 1);
+
+    writeDDS(path, 4, 4, 3, 0x31545844, 24);
+    image = LoadDDSImage(path, options);
+    REQUIRE(image);
+    CHECK(image->getFormat() == PixelFormat::DXT1_sRGBA);
+    REQUIRE(image->getMipLevelCount() == 3);
+    CHECK(image->getMipLevelSize(2) == 8);
+
+    writeDDS(path, 7, 4, 1, 0x31545844, 16);
+    image = LoadDDSImage(path, options);
+    REQUIRE(image);
+    CHECK(image->getFormat() == PixelFormat::sRGBA);
+
+    auto writeBC7 = [&](int width)
+    {
+        writeDDS(path, width, 4, 1, 0x30315844, 0);
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        writeLE32(out, 99); // DXGI_FORMAT_BC7_UNORM_SRGB
+        for (auto value : { 3, 0, 1, 0, 0, 0, 0, 0 })
+            writeLE32(out, value);
+    };
+    writeBC7(4);
+    image = LoadDDSImage(path, options);
+    REQUIRE(image);
+    CHECK(image->getFormat() == PixelFormat::BC7_sRGBA);
+    CHECK_FALSE(LoadDDSImage(path, { .requireUncompressed = true, .blockAlignedBC = true }));
+    writeBC7(3);
+    CHECK_FALSE(LoadDDSImage(path, options));
+}
+
 TEST_CASE("Software DXT1 distinguishes opaque black from the transparent selector")
 {
     TemporaryDirectory directory;

@@ -38,15 +38,25 @@ bool Texture2D::allocate(unsigned int width, unsigned int height, unsigned int l
     return true;
 }
 
-void Texture2D::write(unsigned int level, const void* data, std::size_t size)
+void Texture2D::write(unsigned int level, const void* data, std::size_t size, bool compressed)
 {
     wgpu::TexelCopyTextureInfo dest;
     dest.texture = texture;
     dest.mipLevel = level;
     wgpu::Extent3D extent{ std::max(1u, texture.GetWidth() >> level), std::max(1u, texture.GetHeight() >> level), 1 };
     wgpu::TexelCopyBufferLayout layout;
-    layout.bytesPerRow = texture.GetFormat() == wgpu::TextureFormat::RG8Unorm
-        ? (extent.width * 2 + 3) & ~3u : extent.width * 4;
+    if (compressed)
+    {
+        // Copies cover whole blocks, including the physical padding of the last mips.
+        extent.width = (extent.width + 3) & ~3u;
+        extent.height = (extent.height + 3) & ~3u;
+        layout.bytesPerRow = static_cast<std::uint32_t>(size / (extent.height / 4));
+    }
+    else
+    {
+        layout.bytesPerRow = texture.GetFormat() == wgpu::TextureFormat::RG8Unorm
+            ? (extent.width * 2 + 3) & ~3u : extent.width * 4;
+    }
     owner.GetQueue().WriteTexture(&dest, data, size, &layout, &extent);
 }
 
@@ -75,14 +85,26 @@ void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
     reset();
     if (!image.isValid() || image.getMipLevelCount() <= 0 || face != 0)
         return;
-    wgpu::TextureFormat format;
+    using T = wgpu::TextureFormat;
+    const bool compressed = image.isCompressed();
+    if (compressed && (mode == Mipmaps::Generate || image.getWidth() % 4 != 0 || image.getHeight() % 4 != 0 ||
+                       !owner.HasFeature(wgpu::FeatureName::TextureCompressionBC)))
+        return;
+    T format;
     switch (image.getFormat())
     {
-    case F::RGBA:  format = wgpu::TextureFormat::RGBA8Unorm; break;
-    case F::sRGBA: format = gpu::sRGBRendering() ? wgpu::TextureFormat::RGBA8UnormSrgb
-                                                : wgpu::TextureFormat::RGBA8Unorm; break;
-    case F::RG8:   format = wgpu::TextureFormat::RG8Unorm; break;
-    case F::BGRA:  format = wgpu::TextureFormat::BGRA8Unorm; break;
+    case F::RGBA:       format = T::RGBA8Unorm; break;
+    case F::sRGBA:      format = gpu::sRGBRendering() ? T::RGBA8UnormSrgb : T::RGBA8Unorm; break;
+    case F::RG8:        format = T::RG8Unorm; break;
+    case F::BGRA:       format = T::BGRA8Unorm; break;
+    case F::DXT1:       format = T::BC1RGBAUnorm; break;
+    case F::DXT1_sRGBA: format = gpu::sRGBRendering() ? T::BC1RGBAUnormSrgb : T::BC1RGBAUnorm; break;
+    case F::DXT3:       format = T::BC2RGBAUnorm; break;
+    case F::DXT3_sRGBA: format = gpu::sRGBRendering() ? T::BC2RGBAUnormSrgb : T::BC2RGBAUnorm; break;
+    case F::DXT5:       format = T::BC3RGBAUnorm; break;
+    case F::DXT5_sRGBA: format = gpu::sRGBRendering() ? T::BC3RGBAUnormSrgb : T::BC3RGBAUnorm; break;
+    case F::BC7:        format = T::BC7RGBAUnorm; break;
+    case F::BC7_sRGBA:  format = gpu::sRGBRendering() ? T::BC7RGBAUnormSrgb : T::BC7RGBAUnorm; break;
     default: return;
     }
     const auto levels = mode == Mipmaps::Supplied ? image.getMipLevelCount() : 1;
@@ -91,7 +113,7 @@ void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
     if (!allocate(image.getWidth(), image.getHeight(), count, format, generate))
         return;
     for (int i = 0; i < levels; ++i)
-        write(i, image.getMipLevel(i), image.getMipLevelSize(i));
+        write(i, image.getMipLevel(i), image.getMipLevelSize(i), compressed);
     if (!generate || count == 1)
         view = texture.CreateView();
 }

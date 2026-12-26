@@ -179,14 +179,15 @@ class Device final : public gpu::Device, private gpu::TargetOperations
 {
 public:
     Device(const Context& context, const wgpu::Limits& limits) :
-        m_instance(context.instance), m_device(context.device), m_limits(limits) {}
+        m_instance(context.instance), m_device(context.device), m_limits(limits),
+        m_bc(m_device.HasFeature(wgpu::FeatureName::TextureCompressionBC)) {}
 
     int maxTextureSize() const noexcept override { return static_cast<int>(m_limits.maxTextureDimension2D); }
-    bool requiresUncompressedTextures() const noexcept override { return true; }
+    bool requiresUncompressedTextures() const noexcept override { return !m_bc; }
+    bool supportsBlockAlignedBC() const noexcept override { return m_bc; }
     unsigned int maxSamples() const noexcept override { return 1; }
     bool requiresExplicitPasses() const noexcept override { return true; }
     bool colorBufferHalfFloat() const noexcept override { return true; }
-    bool prefersUniformBuffers() const noexcept override { return true; }
     bool needsRGBAExpansion(engine::PixelFormat format, bool) const override
     {
         using F = engine::PixelFormat;
@@ -352,6 +353,7 @@ private:
     wgpu::Instance m_instance;
     wgpu::Device m_device;
     wgpu::Limits m_limits;
+    bool m_bc;
     std::shared_ptr<MipmapCache> m_mipmaps = std::make_shared<MipmapCache>();
 };
 
@@ -360,7 +362,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
 {
     if (sources.vertex.empty() || sources.fragment.empty() ||
         sources.uniformBlocks.size() > 1 || !sources.outputs.empty() || !sources.attributes.empty() ||
-        features.multisampleDepth || features.preferTextureGather)
+        sources.depthTexture.slot.specified() || features.multisampleDepth || features.preferTextureGather)
         return nullptr;
     auto program = std::make_unique<Program>();
     program->owner = m_device;

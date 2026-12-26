@@ -2766,29 +2766,27 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     renderer->setRingStencilEnabled(false);
     renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
+    bool ok;
+    bool sampleDepth = false;
     if (pass)
     {
-        auto* target = screenFbo.renderTarget();
-        auto* display = pass->end() ? encoder->beginRenderPass({ *target }) : nullptr;
-        if (!display || !display->setRenderRegion(x, y, viewWidth, viewHeight) ||
-            !sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout()) ||
-            !display->end() || !renderer->device().submit(encoder->finish()))
-            GetLogger()->error("Unable to present scene render pass.\n");
-        return;
+        ok = pass->end();
     }
+    else
+    {
+        const bool preserveDepth = renderer->annotationsRequireDepth();
+        const bool msDepth = sceneFbo->hasMultisampleDepth();
+        sampleDepth = preserveDepth && msDepth && renderer->canSampleAnnotationDepth();
+        sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
+        if (!preserveDepth && presentationEffect->isIdentity())
+            needsComposition = false;
 
-    bool preserveDepth = renderer->annotationsRequireDepth();
-    bool msDepth = sceneFbo->hasMultisampleDepth();
-    bool sampleDepth = preserveDepth && msDepth && renderer->canSampleAnnotationDepth();
-    sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
-    if (!preserveDepth && presentationEffect->isIdentity())
-        needsComposition = false;
-
-    // Direct multisample depth reads need the original samples, not a resolve.
-    bool ok = sceneFbo->endPass({
-        .resolve = sceneDisplayEffect->sourceAttachments(),
-        .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
-    });
+        // Direct multisample depth reads need the original samples, not a resolve.
+        ok = sceneFbo->endPass({
+            .resolve = sceneDisplayEffect->sourceAttachments(),
+            .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
+        });
+    }
     sceneDisplayEffect->setBloomSource(nullptr);
     if (ok && meterScene && !view->autoExposure->meter(*renderer, *sceneFbo))
     {
@@ -2804,7 +2802,8 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     {
         if (view->bloom == nullptr)
             view->bloom = std::make_unique<Bloom>();
-        if (view->bloom->render(*renderer, *sceneFbo))
+        if (encoder ? view->bloom->encode(*renderer, *encoder, *sceneFbo)
+                    : view->bloom->render(*renderer, *sceneFbo))
         {
             sceneDisplayEffect->setBloomSource(view->bloom->output());
         }
@@ -2813,6 +2812,17 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
             renderer->setBloomStrength(0.0f);
             view->bloom.reset();
         }
+    }
+
+    if (encoder)
+    {
+        auto* target = screenFbo.renderTarget();
+        auto* display = ok ? encoder->beginRenderPass({ *target }) : nullptr;
+        if (!display || !display->setRenderRegion(x, y, viewWidth, viewHeight) ||
+            !sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout()) ||
+            !display->end() || !renderer->device().submit(encoder->finish()))
+            GetLogger()->error("Unable to present scene render pass.\n");
+        return;
     }
 
     for (int i = 0; ok && i < nEffects; i++)

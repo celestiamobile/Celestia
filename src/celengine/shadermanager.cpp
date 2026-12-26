@@ -60,7 +60,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "psfstarglow", {} },
     { "psfstarglowlarge", {} },
     { "psfstarpoint", {} },
-    { "srgb", { { "tex", 0 }, { "depthTex", 1 }, { "bloomTex", 2 } } },
+    { "srgb", {} },
     { "selpointer", {} },
     { "star", { { "starTex", 0 } } },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
@@ -94,7 +94,7 @@ LightProperty(unsigned int i, std::string_view property)
 std::shared_ptr<CelestiaGLProgram>
 compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
                gpu::ShaderProgram::Features features = {}, const ShaderProperties* props = nullptr,
-               StaticShader shader = StaticShader::_Count)
+               StaticShaderProperties variant = { StaticShader::_Count, StaticShaderOptions::None })
 {
     static constexpr gpu::ShaderProgram::FragmentOutput atmosphereOutputs[] = {
         { 0, 0, "fragColor" },
@@ -103,13 +103,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
-    if (shader == StaticShader::sRGB && device.requiresExplicitPasses())
+    const auto shader = variant.shader;
+    if (shader == StaticShader::sRGB)
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "scene", 0, 3 }, { "bloom", 2, 4 } };
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { DisplayParams::Slot, "Display", sizeof(DisplayParams) },
         };
-        sources.textureSamplers = textures;
+        sources.textureSamplers = std::span{ textures }.first(util::is_set(variant.options, StaticShaderOptions::Bloom) ? 2 : 1);
+        if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+            sources.depthTexture = { "depthTex", 5 };
         sources.uniformBlocks = blocks;
     }
     if (isBloomShader(shader))
@@ -117,7 +120,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 } };
         sources.textureSamplers = textures;
     }
-    if (shader == StaticShader::BloomUpsample && device.prefersUniformBuffers())
+    if (shader == StaticShader::BloomUpsample)
     {
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { BloomUpsampleParams::Slot, "BloomParams", sizeof(BloomUpsampleParams) },
@@ -412,7 +415,7 @@ ShaderManager::loadShader(StaticShaderProperties props)
     auto sources = sourceProvider().load(props, name, m_fisheyeEnabled);
     auto result = compileProgram(m_renderer.device(), sources,
                                  { .multisampleDepth = util::is_set(props.options, StaticShaderOptions::MultisampleDepth) },
-                                 nullptr, props.shader);
+                                 nullptr, props);
     if (result)
     {
         result->setCameraExposure(m_cameraExposure);

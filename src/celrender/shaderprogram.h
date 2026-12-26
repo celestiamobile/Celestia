@@ -88,6 +88,8 @@ public:
         // One entry per active block, with its padded byte size (std140 on GL).
         std::span<const UniformBlock> uniformBlocks{};
         std::span<const TextureSampler> textureSamplers{};
+        // Depth is read by texel fetch, without a filtering sampler.
+        TextureBinding depthTexture{};
     };
 
     struct Features

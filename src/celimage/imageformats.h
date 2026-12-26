@@ -45,6 +45,7 @@ enum class DDSOversize { Tile, Resize, Reject, Regional, ExactSquare };
 struct DDSOptions
 {
     bool requireUncompressed{ false };
+    bool blockAlignedBC{ false };
     int maxTextureSize{ 0 };
     DDSOversize oversize{ DDSOversize::Tile };
     bool mipmaps{ true };

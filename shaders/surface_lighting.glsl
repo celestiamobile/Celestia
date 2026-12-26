@@ -114,7 +114,9 @@
 #else
         float NH = max(0.0, dot(N, normalize(light_halfVector[i])));
 #endif
-        spec.rgb += illum * pow(NH, shininess) * light_specular[i] * transmission;
+        // Zero shininess is a constant lobe, including at NH = 0 where pow(0, 0) is undefined.
+        float highlight = shininess == 0.0 ? 1.0 : pow(NH, shininess);
+        spec.rgb += illum * highlight * light_specular[i] * transmission;
 #endif
 #if defined(SHADOW_MAP) && !defined(NORMAL_TEXTURE) && (defined(SPECULAR) || NUM_ECLIPSES || RING_MASK || CLOUD_MASK || TERRAIN_MASK)
         if (i == 0 && cosNormalLightDir > 0.0)

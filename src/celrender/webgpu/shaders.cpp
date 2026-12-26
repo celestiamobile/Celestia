@@ -31,7 +31,7 @@ class ShaderSources final : public ShaderSourceProvider
             return { readShader("shaders/psfstar_vert.wgsl"), readShader("shaders/psfstar_frag.wgsl") };
 
         auto vertex = readShader("shaders/quad_vert.wgsl");
-        if (props.shader == StaticShader::sRGB && props.options == (Options::Bloom | Options::ConvertToSRGB))
+        if (props.shader == StaticShader::sRGB && props.options == Options::Bloom)
             return { std::move(vertex), readShader("shaders/srgb_frag.wgsl") };
         if (props.shader == StaticShader::BloomDownsample && props.options == Options::BloomPrefilter)
             return { std::move(vertex), readShader("shaders/bloomprefilter_frag.wgsl") };

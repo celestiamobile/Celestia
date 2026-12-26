@@ -31,6 +31,7 @@ public:
     [[nodiscard]] virtual bool setPipeline(const RenderPipeline&) = 0;
     // Bind the texture and its paired sampler declared by the current shader.
     [[nodiscard]] virtual bool setColorTexture(TextureSlot, const RenderTarget&, const SamplerState&) = 0;
+    [[nodiscard]] virtual bool setDepthTexture(const RenderTarget&) { return false; }
     [[nodiscard]] virtual bool setTexture(TextureSlot, const SampledTexture&, const SamplerState&) = 0;
     // After setPipeline, bind the block's declared byte range at a device-aligned offset.
     [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;
@@ -57,6 +58,8 @@ public:
     // The pass is borrowed until end(). Immediate backends require exclusive
     // use of the device during a pass, including legacy draws.
     virtual RenderPassEncoder* beginRenderPass(const RenderPassDescriptor&) = 0;
+    // Immediate backends can borrow an already loaded target, preserving viewport and scissor.
+    virtual RenderPassEncoder* beginCurrentRenderPass() { return nullptr; }
     // Finish once, after the last pass. Submit the result to the creating device.
     [[nodiscard]] virtual std::unique_ptr<CommandBuffer> finish() = 0;
 };

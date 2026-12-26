@@ -24,6 +24,8 @@ struct ProgramBindings
 {
     unsigned int textureMask{};
     std::size_t blockCount{};
+    gpu::TextureSlot depthTexture{};
+    bool multisampleDepth{};
 };
 ProgramBindings programBindings(const gpu::ShaderProgram&);
 bool bindUniformBuffer(const gpu::ShaderProgram&, unsigned int slot, const Buffer&, std::size_t offset);

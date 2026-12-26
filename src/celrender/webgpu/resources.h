@@ -54,7 +54,7 @@ private:
         texture = nullptr;
     }
     bool allocate(unsigned int, unsigned int, unsigned int, wgpu::TextureFormat, bool);
-    void write(unsigned int, const void*, std::size_t);
+    void write(unsigned int, const void*, std::size_t, bool compressed = false);
 };
 
 struct Buffer final : gpu::Buffer

@@ -57,6 +57,8 @@ struct DisplayParams
     float bloomStrength;
     std::uint32_t curve;
     std::uint32_t flags;
+
+    bool operator==(const DisplayParams&) const = default;
 };
 
 class PassthroughViewportEffect : public ViewportEffect
@@ -67,7 +69,7 @@ public:
     ~PassthroughViewportEffect() override = default;
 
     bool needsFloatSource() const override { return m_needsFloatSource; }
-    bool isIdentity() const override { return m_baseOptions == StaticShaderOptions::None; }
+    bool isIdentity() const override { return !m_convertToSRGB && m_baseOptions == StaticShaderOptions::None; }
     void setPreserveDepth(bool enabled, bool multisample = false);
     void setMetering(bool enabled) { m_metering = enabled; }
     void setBloomSource(const FramebufferObject* source) { m_bloomSource = source; }
@@ -77,7 +79,11 @@ public:
                 const FramebufferObject::Layout& destination);
 
 private:
+    bool drawDisplay(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject&,
+                     const FramebufferObject::Layout&, const CelestiaGLProgram&, StaticShaderOptions);
+
     bool m_needsFloatSource;
+    bool m_convertToSRGB;
     StaticShaderOptions m_baseOptions;
     const FramebufferObject* m_bloomSource{ nullptr };
     bool m_metering{ false };
@@ -86,6 +92,7 @@ private:
     std::unique_ptr<celestia::gpu::SamplerState> m_sampler;
     std::unique_ptr<celestia::gpu::RenderPipeline> m_pipeline;
     celestia::gpu::Buffer::SharedPtr m_params;
+    DisplayParams m_uploadedParams{};
 };
 
 class WarpMeshViewportEffect : public ViewportEffect //NOSONAR

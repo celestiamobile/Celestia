@@ -33,14 +33,18 @@ struct alignas(16) BloomUpsampleParams
 class Bloom
 {
 public:
-    bool   render(Renderer &, const FramebufferObject &);
+    bool render(Renderer&, const FramebufferObject&);
+    bool encode(Renderer&, celestia::gpu::CommandEncoder&, const FramebufferObject&);
     static bool downsample(celestia::gpu::CommandEncoder& encoder, FramebufferObject& target,
                            const FramebufferObject& source, const celestia::gpu::RenderPipeline& pipeline,
                            const celestia::gpu::SamplerState& sampler, celestia::gpu::VertexObject& quad)
     {
         auto* pass = encoder.beginRenderPass({ target, { .discard = celestia::gpu::Attachment::Color } });
-        return pass && pass->setPipeline(pipeline) && pass->setColorTexture(0, source, sampler)
-            && pass->draw(quad) && pass->end();
+        if (!pass)
+            return false;
+        const bool drawn = pass->setPipeline(pipeline) && pass->setColorTexture(0, source, sampler)
+            && pass->draw(quad);
+        return pass->end() && drawn;
     }
 
     const FramebufferObject* output() const

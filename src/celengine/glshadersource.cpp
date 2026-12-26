@@ -326,13 +326,6 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         return {};
 
     auto options = props.options;
-    std::string_view toneMapDefine =
-        util::is_set(options, StaticShaderOptions::ToneMap) ? "#define TONE_MAP\n"sv : ""sv;
-    std::string_view toneMapCurveDefine;
-    if (util::is_set(options, StaticShaderOptions::ToneMapACES))
-        toneMapCurveDefine = "#define TONE_MAP_ACES\n"sv;
-    else if (util::is_set(options, StaticShaderOptions::ToneMapReinhard))
-        toneMapCurveDefine = "#define TONE_MAP_REINHARD\n"sv;
     std::string_view billboardDefine =
         util::is_set(options, StaticShaderOptions::Billboard) ? "#define BILLBOARD\n"sv : ""sv;
     std::string_view fisheyeDefine =
@@ -361,9 +354,7 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
     std::string vsSrc = fmt::format("{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, projection, vs);
-    std::string_view transparentDefine =
-        util::is_set(options, StaticShaderOptions::TransparentBackground) ? "#define TRANSPARENT_BACKGROUND\n"sv : ""sv;
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, toneMapDefine, toneMapCurveDefine, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, transparentDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     return { std::move(vsSrc), std::move(fsSrc) };
 }

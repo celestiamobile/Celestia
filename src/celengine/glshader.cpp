@@ -169,11 +169,14 @@ public:
     }
     int attribIndex(const char* name) const override { return glGetAttribLocation(m_id, name); }
 
-    celestia::gl::ProgramBindings bindings() const { return { m_textureMask, m_blocks.size() }; }
-
-    bool configureTextures(std::span<const TextureSampler> textures)
+    celestia::gl::ProgramBindings bindings() const
     {
-        if (textures.empty())
+        return { m_textureMask, m_blocks.size(), m_depthTexture, m_multisampleDepth };
+    }
+
+    bool configureTextures(std::span<const TextureSampler> textures, celestia::gpu::TextureBinding depth)
+    {
+        if (textures.empty() && !depth.slot.specified())
             return true;
 
         GLint limit, count, maxLength;
@@ -193,7 +196,20 @@ public:
                 || (type >= GL_UNSIGNED_INT_VEC2 && type <= GL_UNSIGNED_INT_VEC4))
                 continue;
             // Explicit bindings represent individual textures, not sampler arrays.
-            if (type != GL_SAMPLER_2D || size != 1)
+            if (size != 1)
+                return false;
+            if (depth.name && std::string_view(depth.name) == name.data())
+            {
+                const GLint location = glGetUniformLocation(m_id, depth.name);
+                if (location < 0 || depth.slot.index() >= static_cast<unsigned int>(limit)
+                    || (type != GL_SAMPLER_2D && type != GL_SAMPLER_2D_MULTISAMPLE))
+                    return false;
+                m_depthTexture = depth.slot;
+                m_multisampleDepth = type == GL_SAMPLER_2D_MULTISAMPLE;
+                m_textures.emplace_back(location, static_cast<GLint>(depth.slot.index()));
+                continue;
+            }
+            if (type != GL_SAMPLER_2D)
                 return false;
             const auto binding = std::find_if(textures.begin(), textures.end(), [&](const auto& entry)
             {
@@ -206,13 +222,13 @@ public:
                 return false;
             m_textures.emplace_back(location, static_cast<GLint>(binding->texture.index()));
         }
-        if (m_textures.size() != textures.size())
+        if (m_textures.size() != textures.size() + depth.slot.specified())
             return false;
 
         for (const auto& binding : textures)
         {
             const auto unit = binding.texture.index();
-            if (unit >= static_cast<unsigned int>(limit)
+            if (unit == depth.slot.index() || unit >= static_cast<unsigned int>(limit)
                 || unit >= std::numeric_limits<unsigned int>::digits || (m_textureMask & (1u << unit)))
                 return false;
             for (const auto& block : m_blocks)
@@ -290,6 +306,8 @@ private:
     std::vector<std::pair<GLint, GLint>> m_textures;
     mutable bool m_texturesPending{};
     unsigned int m_textureMask{};
+    celestia::gpu::TextureSlot m_depthTexture{};
+    bool m_multisampleDepth{};
     std::size_t m_alignment{};
     int parameterSlot(const char* name) const override
     {
@@ -365,9 +383,8 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& bodies, gpu::Shad
     auto version = features.preferTextureGather && gl::checkVersion(gl::GL_4_0)
         ? "#version 400\n#define HAS_TEXTURE_GATHER\n"sv : "#version 330\n"sv;
 #endif
-    auto uniformDefine = bodies.uniformBlocks.empty() ? ""sv : "#define USE_UNIFORM_BUFFERS\n"sv;
-    auto vertex = fmt::format("{}{}{}{}", version, precision, uniformDefine, bodies.vertex);
-    auto fragment = fmt::format("{}{}{}{}{}", version, extension, precision, uniformDefine, bodies.fragment);
+    auto vertex = fmt::format("{}{}{}", version, precision, bodies.vertex);
+    auto fragment = fmt::format("{}{}{}{}", version, extension, precision, bodies.fragment);
     auto sources = bodies;
     sources.vertex = vertex;
     sources.fragment = fragment;
@@ -429,7 +446,7 @@ Device::createRawShaderProgram(const gpu::ShaderProgram::Sources& sources)
         writeShaderLog("Uniform block layout does not match linked program\n");
         return nullptr;
     }
-    if (!program->configureTextures(sources.textureSamplers))
+    if (!program->configureTextures(sources.textureSamplers, sources.depthTexture))
     {
         writeShaderLog("Texture layout does not match linked program\n");
         return nullptr;

@@ -141,7 +141,8 @@ AtmosphereRenderer::computeLegacy(
         nSlices &= ~1;
     }
 
-    int nRings = std::min(1 + static_cast<int>(pixSize) / 5, MaxHorizonRings);
+    // Close to the surface, the apparent thickness can exceed the integer range.
+    int nRings = 1 + static_cast<int>(std::min(pixSize / 5.0f, static_cast<float>(MaxHorizonRings - 1)));
     int nHorizonRings = nRings;
     if (within)
         nRings += WithinAtmosphereRings;

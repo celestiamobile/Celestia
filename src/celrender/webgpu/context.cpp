@@ -35,6 +35,12 @@ Context::create(wgpu::BackendType backend)
         return std::nullopt;
 
     wgpu::DeviceDescriptor deviceDescriptor;
+    constexpr auto bc = wgpu::FeatureName::TextureCompressionBC;
+    if (context.adapter.HasFeature(bc))
+    {
+        deviceDescriptor.requiredFeatureCount = 1;
+        deviceDescriptor.requiredFeatures = &bc;
+    }
     deviceDescriptor.SetUncapturedErrorCallback([](const wgpu::Device&, wgpu::ErrorType, wgpu::StringView message)
     {
         std::cerr << "Dawn device error: " << std::string_view(message) << '\n';

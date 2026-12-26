@@ -419,14 +419,18 @@ LoadDDSImage(const std::filesystem::path& filename, DDSOptions options)
         !CanTileCompressed(ddsdHeight, options.maxTextureSize))
         options.requireUncompressed = true;
 
+    // WebGPU requires whole blocks at the base level, even for single-tile textures.
+    if (options.blockAlignedBC && (ddsdWidth % 4 != 0 || ddsdHeight % 4 != 0))
+        options.requireUncompressed = true;
+
     // BC7 must be uploaded as-is to the GPU; there is no software fallback.
-    if (IsBPTCFormat(format) && (options.requireUncompressed || !gl::ARB_texture_compression_bptc))
+    if (IsBPTCFormat(format) && (options.requireUncompressed || (!options.blockAlignedBC && !gl::ARB_texture_compression_bptc)))
     {
-        util::GetLogger()->error("DDS texture {} is BC7 but BPTC texture compression is not supported (requires GL_ARB_texture_compression_bptc on desktop GL, or ES 3.0 with GL_EXT_texture_compression_bptc on GLES).\n", filename);
+        util::GetLogger()->error("DDS texture {} requires native BC7 upload support for its dimensions.\n", filename);
         return nullptr;
     }
     const bool decompress = IsCompressedFormat(format) && !IsBPTCFormat(format) &&
-                            (options.requireUncompressed || !CanUploadDXT(IsSRGBS3TCFormat(format)));
+                            (options.requireUncompressed || (!options.blockAlignedBC && !CanUploadDXT(IsSRGBS3TCFormat(format))));
     const auto output = decompress ? (IsSRGBS3TCFormat(format) ? PixelFormat::sRGBA : PixelFormat::RGBA) : format;
     // Ordinary uploads use complete chains. Raw decodes and regional tiles
     // retain authored prefixes; uncompressed oversized tiles regenerate theirs.

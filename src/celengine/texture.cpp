@@ -626,6 +626,7 @@ celestia::engine::LoadTextureImage(const std::filesystem::path& filename, const 
     if (type == ContentType::DDS || type == ContentType::DXT5NormalMap)
     {
         options.requireUncompressed |= device && device->requiresUncompressedTextures();
+        options.blockAlignedBC = device && device->supportsBlockAlignedBC();
         options.maxTextureSize = device ? device->maxTextureSize() : SampledTexture::maxSize();
         options.mipmaps = mipMode != Texture::NoMipMaps;
         return LoadDDSImage(filename, std::move(options));

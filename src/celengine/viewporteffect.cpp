@@ -39,8 +39,8 @@ bool ViewportEffect::distortXY(float &x, float &y)
 PassthroughViewportEffect::PassthroughViewportEffect(bool needsFloatSource, bool convertToSRGB,
                                                    bool preserveDepth) :
     m_needsFloatSource(needsFloatSource),
-    m_baseOptions((convertToSRGB ? StaticShaderOptions::ConvertToSRGB : StaticShaderOptions::None) |
-                  (preserveDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None))
+    m_convertToSRGB(convertToSRGB),
+    m_baseOptions(preserveDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None)
 {
 }
 
@@ -59,106 +59,84 @@ FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() con
     return m_metering ? attachments | FramebufferObject::Attachment::Meter : attachments;
 }
 
-bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
-                                       const FramebufferObject& source, const FramebufferObject::Layout& destination)
+bool PassthroughViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                           const FramebufferObject& source, const FramebufferObject::Layout& destination,
+                                           const CelestiaGLProgram& shader, StaticShaderOptions options)
 {
     auto& device = renderer.device();
-    auto* shader = renderer.getShaderManager().getShader(StaticShader::sRGB,
-        StaticShaderOptions::Bloom | StaticShaderOptions::ConvertToSRGB);
-    if (!shader || (!vo.created() && !celestia::engine::initializeFullscreenQuad(device, vo)))
+    if (!vo.created() && !celestia::engine::initializeFullscreenQuad(device, vo))
         return false;
     if (!m_sampler)
         m_sampler = device.createSampler({ .wrapS = gpu::Sampler::AddressMode::EdgeClamp,
                                            .wrapT = gpu::Sampler::AddressMode::EdgeClamp,
                                            .mipFilter = gpu::Sampler::MipFilter::None });
-    if (!m_params)
-        m_params = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(DisplayParams), gpu::Buffer::Usage::Dynamic);
     const bool transparent = renderer.getTransparentBackground();
+    const bool depth = util::is_set(options, StaticShaderOptions::PreserveDepth);
     if (!m_pipeline || m_pipeline->target != destination || m_pipeline->transparentBackground != transparent ||
-        &m_pipeline->program != &shader->shaderProgram())
-        m_pipeline = device.createRenderPipeline({ shader->shaderProgram(), vo.layout(), destination, {}, transparent });
-    if (!m_sampler || !m_params || !m_pipeline)
+        &m_pipeline->program != &shader.shaderProgram())
+    {
+        const gpu::PipelineState state{ .depthTest = depth, .depthMask = depth };
+        m_pipeline = device.createRenderPipeline({ shader.shaderProgram(), vo.layout(), destination, state, transparent });
+    }
+    if (!m_sampler || !m_pipeline)
         return false;
 
-    const bool convert = util::is_set(m_baseOptions, StaticShaderOptions::ConvertToSRGB);
     const DisplayParams params{
-        renderer.getToneMappingExposure(), convert && m_bloomSource ? renderer.getBloomStrength() : 0.f,
-        convert ? static_cast<std::uint32_t>(renderer.getToneMappingMode()) : 0u,
-        (transparent ? DisplayParams::Transparent : 0u) | (convert ? 0u : DisplayParams::SkipSRGB),
+        renderer.getToneMappingExposure(), m_convertToSRGB && m_bloomSource ? renderer.getBloomStrength() : 0.f,
+        m_convertToSRGB ? static_cast<std::uint32_t>(renderer.getToneMappingMode()) : 0u,
+        (transparent ? DisplayParams::Transparent : 0u) | (m_convertToSRGB ? 0u : DisplayParams::SkipSRGB),
     };
-    m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
-    // The display shader requires both bindings even when bloom strength is zero.
+    if (!m_params || params != m_uploadedParams)
+    {
+        if (!m_params)
+            m_params = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(DisplayParams), gpu::Buffer::Usage::Dynamic);
+        if (!m_params)
+            return false;
+        m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
+        m_uploadedParams = params;
+    }
     return pass.setPipeline(*m_pipeline) && pass.setColorTexture(0, source, *m_sampler)
-        && pass.setColorTexture(2, m_bloomSource ? *m_bloomSource : source, *m_sampler)
+        && (!depth || pass.setDepthTexture(source))
+        && (!util::is_set(options, StaticShaderOptions::Bloom)
+            || pass.setColorTexture(2, m_bloomSource ? *m_bloomSource : source, *m_sampler))
         && pass.setUniformBuffer(DisplayParams::Slot, *m_params) && pass.draw(vo);
+}
+
+bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                       const FramebufferObject& source, const FramebufferObject::Layout& destination)
+{
+    // The WGSL shader requires both color bindings even when bloom strength is zero.
+    constexpr auto options = StaticShaderOptions::Bloom;
+    auto* shader = renderer.getShaderManager().getShader(StaticShader::sRGB, options);
+    return shader && drawDisplay(renderer, pass, source, destination, *shader, options);
 }
 
 bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
 {
     auto options = m_baseOptions;
-    if (renderer->getTransparentBackground())
-        options |= StaticShaderOptions::TransparentBackground;
-    bool toneMap = util::is_set(options, StaticShaderOptions::ConvertToSRGB) &&
-                   renderer->getToneMappingMode() != ToneMappingMode::None;
-    if (toneMap)
-    {
-        options |= StaticShaderOptions::ToneMap;
-        if (renderer->getToneMappingMode() == ToneMappingMode::ACES)
-            options |= StaticShaderOptions::ToneMapACES;
-        else if (renderer->getToneMappingMode() == ToneMappingMode::Reinhard)
-            options |= StaticShaderOptions::ToneMapReinhard;
-    }
-    bool bloom = m_bloomSource != nullptr && util::is_set(options, StaticShaderOptions::ConvertToSRGB);
-    if (bloom)
+    if (m_convertToSRGB && m_bloomSource)
         options |= StaticShaderOptions::Bloom;
     auto *prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
-    bool multisampleDepth = util::is_set(options, StaticShaderOptions::MultisampleDepth);
-    if (prog == nullptr && multisampleDepth)
+    if (prog == nullptr && util::is_set(options, StaticShaderOptions::MultisampleDepth))
     {
         // Older shader packs and drivers may need the resolved depth texture.
         auto dst = renderer->device().targets().current();
         if (!fbo->resolve(FramebufferObject::Attachment::Depth) || !dst.bind())
             return false;
-        multisampleDepth = false;
         options &= ~StaticShaderOptions::MultisampleDepth;
         prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
     }
     if (prog == nullptr)
         return false;
 
-    if (!vo.created() && !celestia::engine::initializeFullscreenQuad(renderer->device(), vo))
+    auto encoder = renderer->createCommandEncoder();
+    auto* pass = encoder ? encoder->beginCurrentRenderPass() : nullptr;
+    if (!pass)
         return false;
 
-    prog->use();
-    if (toneMap)
-        prog->floatParam("exposure") = renderer->getToneMappingExposure();
-    if (bloom)
-    {
-        prog->floatParam("bloomStrength") = renderer->getBloomStrength();
-        m_bloomSource->bindColor(2);
-    }
-    bool preserveDepth = util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth);
-    Renderer::PipelineState pipelineState;
-    pipelineState.depthTest = preserveDepth;
-    pipelineState.depthMask = preserveDepth;
-    renderer->setPipelineState(pipelineState);
-    if (multisampleDepth)
-        fbo->bindMultisampleDepth(1);
-    else if (preserveDepth)
-        fbo->bindDepth(1);
-    else
-        gpu::TextureSlot(1).clear2D();
-    fbo->bindColor(0);
-    vo.draw();
-    gpu::TextureSlot(0).clear2D();
-    if (multisampleDepth)
-        gpu::TextureSlot(1).clearMultisample();
-    if (bloom)
-        gpu::TextureSlot(2).clear2D();
-    if (multisampleDepth || bloom)
-        gpu::TextureSlot::restoreDefault();
-
-    return true;
+    // The caller owns the bound framebuffer; GL pipelines don't need its formats.
+    const bool drawn = drawDisplay(*renderer, *pass, *fbo, {}, *prog, options);
+    return pass->end() && drawn && renderer->device().submit(encoder->finish());
 }
 
 WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh) :

@@ -29,11 +29,10 @@ public:
     // Texture decode workers query these capabilities without a graphics context.
     virtual int maxTextureSize() const noexcept = 0;
     virtual bool requiresUncompressedTextures() const noexcept { return false; }
+    virtual bool supportsBlockAlignedBC() const noexcept { return false; }
     virtual bool needsRGBAExpansion(engine::PixelFormat, bool /*generateMipmaps*/) const { return false; }
     virtual unsigned int maxSamples() const noexcept = 0;
     virtual bool colorBufferHalfFloat() const noexcept = 0;
-    // Fixed for the device lifetime so cached shaders and their bindings agree.
-    virtual bool prefersUniformBuffers() const noexcept = 0;
     virtual std::size_t uniformBufferOffsetAlignment() const noexcept = 0;
 
     // The device and renderer state must outlive the encoder.
