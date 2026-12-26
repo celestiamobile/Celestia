@@ -277,14 +277,26 @@ public:
         if (attachments != A::Color)
         {
             desc.format = depthFormat(target->layout().depth);
-            desc.usage = wgpu::TextureUsage::RenderAttachment;
+            desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
             depth = m_device.CreateTexture(&desc);
         }
         if (!endErrorScope(m_instance, m_device) || !target->texture || (attachments != A::Color && !depth))
             return nullptr;
         target->view = target->texture.CreateView();
         if (depth)
+        {
             target->depth = depth.CreateView();
+            if (util::is_set(attachments, A::Stencil))
+            {
+                wgpu::TextureViewDescriptor view;
+                view.aspect = wgpu::TextureAspect::DepthOnly;
+                target->sampledDepth = depth.CreateView(&view);
+            }
+            else
+            {
+                target->sampledDepth = target->depth;
+            }
+        }
         return target;
     }
 
@@ -374,7 +386,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
 {
     if (sources.vertex.empty() || sources.fragment.empty() ||
         sources.uniformBlocks.size() > 1 || !sources.outputs.empty() || !sources.attributes.empty() ||
-        sources.depthTexture.slot.specified() || features.multisampleDepth || features.preferTextureGather)
+        features.multisampleDepth || features.preferTextureGather)
         return nullptr;
     auto program = std::make_unique<Program>();
     program->owner = m_device;
@@ -392,6 +404,15 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         sampler.visibility = wgpu::ShaderStage::Fragment;
         sampler.sampler.type = wgpu::SamplerBindingType::Filtering;
         program->pairs.push_back({ slot, pair.sampler });
+    }
+    if (sources.depthTexture.slot.specified())
+    {
+        program->depth = sources.depthTexture.slot;
+        auto& depth = entries.emplace_back();
+        depth.binding = program->depth.index();
+        depth.visibility = wgpu::ShaderStage::Fragment;
+        depth.texture.sampleType = wgpu::TextureSampleType::Depth;
+        depth.texture.viewDimension = wgpu::TextureViewDimension::e2D;
     }
     if (!sources.uniformBlocks.empty())
     {

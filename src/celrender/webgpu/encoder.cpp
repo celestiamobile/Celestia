@@ -182,7 +182,7 @@ private:
         m_uniform = nullptr;
         m_textures.assign(native->shader.pairs.size(), nullptr);
         m_entries.clear();
-        m_entries.resize(native->shader.pairs.size() * 2 + (native->shader.uniformSize != 0));
+        m_entries.resize(m_textures.size() * 2 + native->shader.depth.specified() + (native->shader.uniformSize != 0));
         return true;
     }
 
@@ -195,6 +195,18 @@ private:
             !texture->binding().belongsTo(m_device.targets()))
             return false;
         return bindTexture(slot, texture->view, sampler);
+    }
+
+    bool setDepthTexture(const gpu::RenderTarget& source) override
+    {
+        auto* texture = dynamic_cast<const Target*>(&source);
+        if (!m_pipeline || !m_pipeline->shader.depth.specified() || !texture || texture == m_target ||
+            !texture->sampledDepth || !texture->binding().belongsTo(m_device.targets()))
+            return false;
+        auto& entry = m_entries[2 * m_textures.size()];
+        entry.binding = m_pipeline->shader.depth.index();
+        entry.textureView = texture->sampledDepth;
+        return true;
     }
 
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& sampler) override
@@ -249,6 +261,8 @@ private:
         if (!m_pipeline || !vertices.created() || !m_pipeline->accepts(layout) || vertices.count() <= 0 || instances <= 0)
             return false;
         const auto& shader = m_pipeline->shader;
+        if (shader.depth.specified() && !m_entries[2 * m_textures.size()].textureView)
+            return false;
         if (shader.uniformSize)
         {
             auto& entry = m_entries.back();
@@ -311,7 +325,8 @@ private:
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
         }
         // Uniform-only draws can keep the previous group until a rebind or storage change.
-        if (!m_entries.empty() && (!m_textures.empty() || m_entries.back().buffer.Get() != m_uniform->handle.Get()))
+        if (!m_textures.empty() || shader.depth.specified() ||
+            (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get()))
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)
             {

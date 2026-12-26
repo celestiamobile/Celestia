@@ -115,6 +115,7 @@ struct Target final : gpu::RenderTarget
     wgpu::Texture texture;
     wgpu::TextureView view;
     wgpu::TextureView depth;
+    wgpu::TextureView sampledDepth;
 };
 
 struct Program final : gpu::ShaderProgram
@@ -130,6 +131,7 @@ struct Program final : gpu::ShaderProgram
         unsigned int sampler;
     };
     std::vector<Pair> pairs;
+    gpu::TextureSlot depth;
     unsigned int uniform{};
     std::size_t uniformSize{};
 
