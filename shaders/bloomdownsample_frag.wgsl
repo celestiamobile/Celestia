@@ -1,18 +1,86 @@
-@group(0) @binding(0) var tex: texture_2d<f32>;
-@group(0) @binding(2) var linearSampler: sampler;
+// Adapted from https://github.com/Froyok/Bloom
+// MIT License
+//
+// Copyright (c) 2025 Léna Piquet
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
 
-@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
-    let size = vec2f(textureDimensions(tex));
-    let radius = select(1, 2, coarse);
-    let weights = select(vec3f(0.5, 0.25, 0), vec3f(0.375, 0.25, 0.0625), coarse);
-    var sum = vec3f(0);
-    for (var y = -radius; y <= radius; y++) {
-        for (var x = -radius; x <= radius; x++) {
-            let p = uv + vec2f(f32(x), f32(y)) / size;
-            let edge = saturate(min(p, 1.0 - p) * size + 0.5);
-            let weight = weights[abs(x)] * weights[abs(y)];
-            sum += textureSampleLevel(tex, linearSampler, p, 0).rgb * edge.x * edge.y * weight;
+@group(0u) @binding(0u) var sourceTexture : texture_2d<f32>;
+
+@group(0u) @binding(2u) var sourceSampler : sampler;
+
+var<private> fragColor : vec4<f32>;
+
+fn main_inner(texCoord : vec2<f32>) {
+  var size : vec2<i32>;
+  var color : vec3<f32>;
+  var y : i32;
+  var x : i32;
+  var param : vec2<f32>;
+  var param_1 : vec2<i32>;
+  _ = sourceSampler;
+  size = vec2<i32>(textureDimensions(sourceTexture, 0i));
+  color = vec3<f32>();
+  y = -1i;
+  loop {
+    if ((y <= 1i)) {
+      x = -1i;
+      loop {
+        if ((x <= 1i)) {
+          param = (texCoord + (vec2<f32>(f32(x), f32(y)) / vec2<f32>(size)));
+          param_1 = size;
+          let v_1 = ((v(&(param), &(param_1)) * f32((select(1i, 2i, (x == 0i)) * select(1i, 2i, (y == 0i))))) / vec3<f32>(16.0f));
+          color = (color + v_1);
+          continue;
+        } else {
+          break;
         }
+
+        continuing {
+          x = (x + 1i);
+        }
+      }
+      continue;
+    } else {
+      break;
     }
-    return vec4f(min(sum, vec3f(65000)), 1);
+
+    continuing {
+      y = (y + 1i);
+    }
+  }
+  let v_2 = min(color, vec3<f32>(65000.0f));
+  fragColor = vec4<f32>(v_2.x, v_2.y, v_2.z, 1.0f);
+}
+
+fn v(uv : ptr<function, vec2<f32>>, size : ptr<function, vec2<i32>>) -> vec3<f32> {
+  var color : vec3<f32>;
+  var edge : vec2<f32>;
+  color = textureSampleLevel(sourceTexture, sourceSampler, *(uv), 0.0f).xyz;
+  edge = clamp(min(((*(uv) * vec2<f32>(*(size))) + vec2<f32>(0.5f)), (((vec2<f32>(1.0f) - *(uv)) * vec2<f32>(*(size))) + vec2<f32>(0.5f))), vec2<f32>(), vec2<f32>(1.0f));
+  let v_3 = (edge.x * edge.y);
+  color = (color * v_3);
+  return color;
+}
+
+@fragment
+fn main(@location(0u) texCoord : vec2<f32>) -> @location(0u) vec4<f32> {
+  main_inner(texCoord);
+  return fragColor;
 }

@@ -35,15 +35,16 @@ class ShaderSources final : public ShaderSourceProvider
             return { std::move(vertex), readShader("shaders/srgb_frag.wgsl") };
         if (props.shader == StaticShader::BloomDownsample && props.options == Options::BloomPrefilter)
             return { std::move(vertex), readShader("shaders/bloomprefilter_frag.wgsl") };
-        if ((props.shader != StaticShader::BloomDownsample && props.shader != StaticShader::BloomUpsample) ||
-            (props.options != Options::None && props.options != Options::BloomCoarse))
+        if (props.options != Options::None && props.options != Options::BloomCoarse)
             return {};
-        auto fragment = readShader(props.shader == StaticShader::BloomDownsample
-                                  ? "shaders/bloomdownsample_frag.wgsl" : "shaders/bloomupsample_frag.wgsl");
-        if (fragment.empty())
-            return {};
-        fragment.insert(0, props.options == Options::BloomCoarse ? "const coarse = true;\n" : "const coarse = false;\n");
-        return { std::move(vertex), std::move(fragment) };
+        const bool coarse = props.options == Options::BloomCoarse;
+        if (props.shader == StaticShader::BloomDownsample)
+            return { std::move(vertex), readShader(coarse ? "shaders/bloomdownsample_coarse_frag.wgsl"
+                                                          : "shaders/bloomdownsample_frag.wgsl") };
+        if (props.shader == StaticShader::BloomUpsample)
+            return { std::move(vertex), readShader(coarse ? "shaders/bloomupsample_coarse_frag.wgsl"
+                                                          : "shaders/bloomupsample_frag.wgsl") };
+        return {};
     }
 };
 } // namespace
