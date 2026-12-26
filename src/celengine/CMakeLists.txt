@@ -114,6 +114,7 @@ set(CELENGINE_SOURCES
   pointstarvertexbuffer.h
   psfstarvertexbuffer.cpp
   psfstarvertexbuffer.h
+  starbatch.h
   starpipelineowner.h
   projectionmode.cpp
   projectionmode.h

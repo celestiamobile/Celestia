@@ -22,7 +22,6 @@
 
 class ColorTemperatureTable;
 class PointStarVertexBuffer;
-namespace celestia::render { class PsfGlowLargeRenderer; }
 namespace celestia::render { class PsfStarVertexBuffer; }
 class Star;
 class StarDatabase;
@@ -102,7 +101,7 @@ public:
     {
         celestia::render::PsfStarVertexBuffer*  pointBuffer       { nullptr };
         celestia::render::PsfStarVertexBuffer*  glowBuffer        { nullptr };
-        celestia::render::PsfGlowLargeRenderer* glowLargeRenderer { nullptr };
+        celestia::render::PsfStarVertexBuffer* glowLargeRenderer { nullptr };
 
         // Projection/modelview used by the large-glow fallback for
         // far-star PSF blooms whose gl_PointSize would exceed the

@@ -27,7 +27,13 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool) override
     {
         using Options = StaticShaderOptions;
-        if (props.shader == StaticShader::PsfStarPoint && props.options == Options::Billboard)
+        if (props.shader == StaticShader::Star && props.options == Options::Billboard)
+        {
+            auto star = readShader("shaders/star.wgsl");
+            return { star, std::move(star) };
+        }
+        if ((props.shader == StaticShader::PsfStarPoint || props.shader == StaticShader::PsfStarGlow) &&
+            props.options == Options::Billboard)
             return { readShader("shaders/psfstar_vert.wgsl"), readShader("shaders/psfstar_frag.wgsl") };
 
         auto vertex = readShader("shaders/quad_vert.wgsl");

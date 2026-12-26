@@ -1,10 +1,17 @@
+#include "star.glsl"
 uniform sampler2D starTex;
-uniform highp float cameraExposure;
 in vec4 color;
+#ifdef BILLBOARD
+in vec2 texCoord;
+#endif
 
 void main(void)
 {
-    fragColor = texture(starTex, gl_PointCoord) * color;
-    fragColor.rgb *= cameraExposure;
-    writeMeterColor(fragColor);
+#ifdef BILLBOARD
+    fragColor = texture(starTex, texCoord) * color;
+#else
+    fragColor = pointScale > 0.0 ? color : texture(starTex, gl_PointCoord) * color;
+#endif
+    fragColor.rgb *= exposure;
+    meterColor = vec4(fragColor.rgb * meterScale, fragColor.a);
 }

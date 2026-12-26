@@ -33,6 +33,8 @@
 #include <celutil/flag.h>
 #include "atmosphere.h"
 #include "bloom.h"
+#include "pointstarvertexbuffer.h"
+#include "psfstarvertexbuffer.h"
 #include "viewporteffect.h"
 #include "body.h"
 #include "eclipse.h"
@@ -56,13 +58,11 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "depth", { { "baseMap", 0 } } },
     { "galaxy", { { "galaxyTex", 0 }, { "colorTex", 1 } } },
     { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
-    { "largestar", { { "starTex", 0 } } },
     { "psfstarglow", {} },
-    { "psfstarglowlarge", {} },
     { "psfstarpoint", {} },
     { "srgb", {} },
     { "selpointer", {} },
-    { "star", { { "starTex", 0 } } },
+    { "star", {} },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
     { "tidal", { { "colorTex", 0 }, { "tidalTex", 1 } } },
     { "warpmesh", { { "tex", 0 } } },
@@ -104,6 +104,23 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (shader == StaticShader::Star)
+    {
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "starTex", 0, 2 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { StarParams::Slot, "Star", sizeof(StarParams) },
+        };
+        sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+    }
+    if (shader == StaticShader::PsfStarPoint || shader == StaticShader::PsfStarGlow)
+    {
+        using Params = celestia::render::PsfStarParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "PsfStar", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
+    }
     if (shader == StaticShader::sRGB)
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "scene", 0, 3 }, { "bloom", 2, 4 } };

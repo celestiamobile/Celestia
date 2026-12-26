@@ -133,6 +133,7 @@ public:
         }
         m_pass = m_encoder.BeginRenderPass(&pass);
         m_target = target;
+        m_viewport = { 0, 0, target->width(), target->height() };
         return this;
     }
 
@@ -147,13 +148,23 @@ public:
     }
 
 private:
+    gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
+
+    void setDepthRange(float nearDepth, float farDepth) override
+    {
+        m_pass.SetViewport(m_viewport.x, m_viewport.y, m_viewport.width, m_viewport.height,
+                           std::clamp(nearDepth, 0.0f, 1.0f), std::clamp(farDepth, 0.0f, 1.0f));
+    }
+
     bool setRenderRegion(int x, int y, int width, int height) override
     {
         if (!m_pass || x < 0 || y < 0 || width <= 0 || height <= 0 ||
             x > static_cast<int>(m_target->width()) - width || y > static_cast<int>(m_target->height()) - height)
             return false;
         const auto top = m_target->height() - y - height;
-        m_pass.SetViewport(x, top, width, height, 0.f, 1.f);
+        m_viewport = { static_cast<unsigned int>(x), top, static_cast<unsigned int>(width),
+                       static_cast<unsigned int>(height) };
+        setDepthRange(0.f, 1.f);
         m_pass.SetScissorRect(x, top, width, height);
         return true;
     }
@@ -266,7 +277,7 @@ private:
         }
         auto vertexRange = [instances, verticesRead](const auto& attr)
         {
-            const auto width = attr.components * sizeof(float);
+            const auto width = attributeWidth(attr);
             const auto last = attr.perInstance ? static_cast<std::size_t>(instances - 1) : verticesRead.last;
             const auto stride = attr.stride ? attr.stride : width;
             return std::tuple{ width, last, stride };
@@ -344,6 +355,7 @@ private:
     wgpu::RenderPassEncoder m_pass;
     bool m_transparent;
     const Target* m_target{};
+    struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
     const Buffer* m_uniform{};
     std::vector<const Texture2D*> m_textures;

@@ -150,6 +150,12 @@ struct Program final : gpu::ShaderProgram
     void setParameter(int, std::span<const Eigen::Matrix4f>) const override {}
 };
 
+// Validated pipeline attributes are float vectors or packed unorm8 colors.
+inline std::size_t attributeWidth(const gpu::VertexObject::AttributeFormat& attr)
+{
+    return attr.components * (attr.type == gpu::VertexObject::DataType::Float ? sizeof(float) : 1u);
+}
+
 struct Pipeline final : gpu::RenderPipeline
 {
     Pipeline(const gpu::PipelineDescriptor& desc, const Program& shader) :

@@ -353,7 +353,15 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
-    std::string vsSrc = fmt::format("{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, projection, vs);
+    std::string_view star;
+    if (props.shader == StaticShader::Star || props.shader == StaticShader::PsfStarPoint ||
+        props.shader == StaticShader::PsfStarGlow)
+    {
+        star = loadSource(props.shader == StaticShader::Star ? "star.glsl" : "psfstar.glsl");
+        if (star.empty())
+            return {};
+    }
+    std::string vsSrc = fmt::format("{}{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, star, projection, vs);
     std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     return { std::move(vsSrc), std::move(fsSrc) };

@@ -307,6 +307,12 @@ CopyTile(const Image& img, Image& tile, int x, int y0)
 
 } // end unnamed namespace
 
+int
+celestia::engine::GetTextureAnisotropy()
+{
+    return PreferredTextureAnisotropy;
+}
+
 void
 celestia::engine::SetTextureAnisotropy(int anisotropy)
 {

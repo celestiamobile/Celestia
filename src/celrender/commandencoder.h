@@ -27,6 +27,8 @@ struct RenderPassDescriptor
 class RenderPassEncoder : private util::NoMove
 {
 public:
+    virtual RenderTarget::Layout targetLayout() const = 0;
+    virtual void setDepthRange(float nearDepth, float farDepth) = 0;
     // The pipeline and its resources must remain alive until replaced or the pass ends.
     [[nodiscard]] virtual bool setPipeline(const RenderPipeline&) = 0;
     // Bind the texture and its paired sampler declared by the current shader.

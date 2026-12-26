@@ -13,10 +13,10 @@
 // Approximation of Greg Spencer et al. (1995) photopic PSF.
 // Outputs relative linear RGB with additive blending.
 
-uniform float pointRadius;
-uniform float psfA;
-uniform float psfB;
-uniform float pointScale;
+#include "psfstar.glsl"
+#ifdef BILLBOARD
+in vec2 v_uv;
+#endif
 
 in vec3  v_color;
 in float v_alpha;
@@ -34,7 +34,11 @@ void main(void)
     // shader, so length(gl_PointCoord - 0.5) * 2 * v_psfRadius equals the
     // distance from the sprite centre in unscaled pixels (pointScale
     // cancels out).
+#ifdef BILLBOARD
+    float px = length((v_uv - vec2(0.5)) * 2.0 * v_psfRadius);
+#else
     float px = length(gl_PointCoord.xy - vec2(0.5)) * 2.0 * v_psfRadius;
+#endif
 
     // intensity = clamp(((peak^0.4 / px - a) * b)^2.5, 0, peak)
     // v_psfRadius now bounds the visible disc (where val*alpha >= 1 sRGB

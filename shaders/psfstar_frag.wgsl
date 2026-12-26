@@ -1,17 +1,27 @@
-struct PSF {
-    radius: f32,
-    a: f32,
-    b: f32,
-    padding: f32,
-}
-@group(0) @binding(0) var<uniform> params: PSF;
-
+// SPDX-License-Identifier: GPL-2.0-or-later
 @fragment fn fs(@location(0) offset: vec2f,
-                @location(1) @interpolate(flat) tint: vec4f,
-                @location(2) @interpolate(flat) glow: vec4f) -> @location(0) vec4f {
+                @location(1) @interpolate(flat) tintPeak: vec4f,
+                @location(2) @interpolate(flat) profile: vec4f,
+                @location(3) @interpolate(flat) limbFade: vec4f) -> @location(0) vec4f {
     let px = length(offset);
-    let cone = max(1.0 - px / params.radius, 0.0) * tint.w;
-    let s = max((glow.x / max(px, 0.0001) - params.a) * params.b, 0.0);
-    let halo = min(s * s * sqrt(s), glow.y) * glow.z;
-    return vec4f(tint.rgb * (cone + halo), 1.0);
+    let peak = tintPeak.w;
+    let radius = profile.x;
+    let p04 = profile.y;
+    if p04 == 0.0 {
+        return vec4f(tintPeak.rgb * (max(1.0 - px / radius, 0.0) * peak), 1.0);
+    }
+    if px >= radius {
+        discard;
+    }
+    var value = peak;
+    if px > 0.0 {
+        let s = max((p04 / px - profile.z) * profile.w, 0.0);
+        value = min(s * s * sqrt(s), peak);
+    }
+    var brightness = value * limbFade.y;
+    if px < limbFade.x && peak > 1.0 {
+        let t = sqrt(sqrt(sqrt(1.0 - px / limbFade.x)));
+        brightness = max(mix(limbFade.z, peak, t) * limbFade.w, limbFade.z * limbFade.y);
+    }
+    return vec4f(tintPeak.rgb * brightness, 1.0);
 }

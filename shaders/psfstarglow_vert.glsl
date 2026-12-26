@@ -11,19 +11,17 @@
 
 // Point Spread Function (PSF) star renderer - glow (eye-PSF) pass.
 
+#ifdef BILLBOARD
+layout(location = 0) in vec2 in_Position;
+layout(location = 15) in vec3 in_Center;
+layout(location = 2) in vec2 in_TexCoord0;
+out vec2 v_uv;
+#else
 layout(location = 0) in vec4 in_Position;
+#endif
 layout(location = 8) in vec3 in_Color;
 layout(location = 9) in float in_Intensity;
-layout(location = 13) in float in_Alpha;      // glow fade
-layout(location = 14) in float in_LimbRadius; // resolved-body limb radius (px)
-
-uniform float pointRadius;
-uniform float psfA;        // = optimization / pointRadius
-uniform float psfB;        // = 1 / (pi/pointRadius - a)
-uniform float psfMinVisRad; // smallest linear radiance value that the
-                            // framebuffer can still encode as non-zero
-                            // (1/255 for linear, 1/(255*12.92) for sRGB)
-uniform float pointScale;  // DPI scale
+layout(location = 14) in vec2 in_LimbFade;
 
 out vec3  v_color;
 out float v_alpha;
@@ -38,7 +36,8 @@ out float v_alphaFade;  // pow(v_alpha, fadeExp), interior-fade crush (per sprit
 void main(void)
 {
     v_color = in_Color;
-    v_alpha = in_Alpha;
+    v_alpha = in_LimbFade.y;
+    float in_LimbRadius = in_LimbFade.x;
     v_peakRadiance = in_Intensity;
 
     // Glow mode: PSF support radius depends on peak radiance.
@@ -79,6 +78,13 @@ void main(void)
     v_valLimb   = valLimb;
     v_alphaFade = pow(v_alpha, fadeExp);
 
+#ifdef BILLBOARD
+    v_uv = vec2(in_TexCoord0.x, 1.0 - in_TexCoord0.y);
+    set_point_vp(vec4(in_Center, 1.0));
+    vec2 extent = (2.0 * rEff * pointScale) * viewportRcp;
+    gl_Position.xy += in_Position * extent * gl_Position.w;
+#else
     gl_PointSize = 2.0 * rEff * pointScale;
     set_point_vp(in_Position);
+#endif
 }

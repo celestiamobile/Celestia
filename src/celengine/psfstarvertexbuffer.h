@@ -15,23 +15,31 @@
 
 #include <Eigen/Core>
 
-#include <celrender/buffer.h>
 #include <celutil/classops.h>
-#include "starpipelineowner.h"
+#include "starbatch.h"
 
 class Color;
 class Renderer;
 class CelestiaGLProgram;
 
-namespace celestia::gpu
-{
-class VertexObject;
-}
-
 namespace celestia::render
 {
 
-class PsfPointLargeRenderer;
+struct alignas(16) PsfStarParams
+{
+    static constexpr unsigned int Slot = 0;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix modelView;
+    Matrix projection;
+    Matrix mvp;
+    float invWidth, invHeight, pointRadius, pointScale;
+    float a, b, minVisRad, meterScale;
+    float glow, fisheye, padding[2]{};
+
+    bool operator==(const PsfStarParams&) const = default;
+};
+
+static_assert(sizeof(PsfStarParams) == 240);
 
 // Vertex buffer used by StarStyle::PointSpreadFunction.
 // Vertices carry per-star peak radiance (HDR float) and a linear, green-
@@ -46,9 +54,10 @@ public:
     {
         Point = 0,
         Glow  = 1,
+        LargeGlow,
     };
 
-    PsfStarVertexBuffer(const Renderer &renderer, capacity_t capacity);
+    PsfStarVertexBuffer(Renderer &renderer, capacity_t capacity);
     ~PsfStarVertexBuffer() override;
     PsfStarVertexBuffer() = delete;
 
@@ -75,7 +84,7 @@ private:
         std::array<std::uint8_t, 4> color; // rgb only; alpha byte unused
     };
 
-    const Renderer                 &m_renderer;
+    Renderer                       &m_renderer;
     capacity_t                      m_capacity;
     capacity_t                      m_nStars                { 0 };
     std::unique_ptr<StarVertex[]>   m_vertices; //NOSONAR
@@ -84,15 +93,7 @@ private:
     float                           m_optimization          { 0.1f };
     float                           m_pointScale            { 1.0f };
     CelestiaGLProgram              *m_prog                  { nullptr };
-    std::unique_ptr<PsfPointLargeRenderer> m_largePointRenderer;
-    bool m_useLargePoints{ false };
-
-    celestia::gpu::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<celestia::gpu::VertexObject> m_vo;
-    bool m_initialized{ false };
-
-    void makeCurrent();
-    void setupVertexArrayObject();
+    StarBatch<PsfStarParams> m_batch;
 };
 
 // Normalises linear RGB using green as a V-band proxy, following CSR.py.

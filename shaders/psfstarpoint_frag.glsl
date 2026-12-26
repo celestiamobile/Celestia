@@ -12,8 +12,7 @@
 // Point Spread Function (PSF) star renderer - point (cone) pass.
 // Outputs relative linear RGB with additive blending.
 
-uniform float pointRadius;
-uniform float pointScale;
+#include "psfstar.glsl"
 
 in vec3  v_color;
 in float v_peakRadiance;
@@ -39,5 +38,5 @@ void main(void)
     vec3  radiance = v_color * (falloff * height);
 
     fragColor = vec4(radiance, 1.0);
-    writeMeterColor(vec4(v_color * (falloff * v_meterRadiance), 1.0));
+    meterColor = vec4(v_color * (falloff * v_meterRadiance) * meterScale, 1.0);
 }

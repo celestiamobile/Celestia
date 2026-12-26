@@ -1,6 +1,8 @@
+#ifndef STAR_MATRICES
 uniform mat4 ModelViewMatrix;
 uniform mat4 ProjectionMatrix;
 uniform mat4 MVPMatrix;
+#endif
 
 invariant gl_Position;
 

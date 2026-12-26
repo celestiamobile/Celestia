@@ -47,9 +47,7 @@ enum class StaticShader
     Depth,
     Galaxy,
     Globular,
-    LargeStar,
     PsfStarGlow,
-    PsfStarGlowLarge,
     PsfStarPoint,
     sRGB,
     SelPointer,
@@ -499,6 +497,8 @@ public:
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
     void setFisheyeEnabled(bool enabled);
+    bool fisheyeEnabled() const { return m_fisheyeEnabled; }
+    float physicalLightScale() const { return m_physicalLightScale; }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
 

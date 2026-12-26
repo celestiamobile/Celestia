@@ -29,6 +29,7 @@ namespace celestia::gpu { class Device; }
 namespace celestia::engine
 {
 void SetTextureAnisotropy(int);
+int GetTextureAnisotropy();
 }
 
 struct TextureTile

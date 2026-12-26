@@ -18,14 +18,6 @@ set(CELRENDER_SOURCES
   galaxyvolumerenderer.h
   globularrenderer.cpp
   globularrenderer.h
-  largestarrenderer.cpp
-  largestarrenderer.h
-  legacylargestarrenderer.cpp
-  legacylargestarrenderer.h
-  psfglowlargerenderer.cpp
-  psfglowlargerenderer.h
-  psfpointlargerenderer.cpp
-  psfpointlargerenderer.h
   linerenderer.cpp
   linerenderer.h
   nebularenderer.cpp

@@ -114,6 +114,17 @@ public:
     }
 
 private:
+    void setDepthRange(float nearDepth, float farDepth) override
+    {
+        targetOperations().setDepthRange(nearDepth, farDepth);
+    }
+
+    gpu::RenderTarget::Layout targetLayout() const override
+    {
+        // A borrowed GL pass has no format-dependent pipeline state.
+        return m_target ? m_target->layout() : gpu::RenderTarget::Layout{};
+    }
+
     bool setPipeline(const gpu::RenderPipeline& pipeline) override
     {
         if ((!m_borrowed && (!m_target || pipeline.target != m_target->layout()))
@@ -213,7 +224,13 @@ private:
             || m_required.depthTexture.specified() != m_depthBound
             || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
             return false;
-        return instances > 0 && vertices.drawInstances(instances);
+        const bool points = vertices.layout().primitive == gpu::VertexObject::Primitive::Points;
+        if (points)
+            gpu::setProgramPointSize(true);
+        bool drawn = instances > 0 && vertices.drawInstances(instances);
+        if (points)
+            gpu::setProgramPointSize(false);
+        return drawn;
     }
 
     bool end() override

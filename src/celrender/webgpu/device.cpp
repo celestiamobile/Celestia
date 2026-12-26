@@ -287,7 +287,7 @@ public:
     {
         using S = gpu::Sampler;
         using Mode = S::AddressMode;
-        if (sampler.wrapS == Mode::BorderClamp || sampler.wrapT == Mode::BorderClamp || sampler.anisotropy != 1)
+        if (sampler.wrapS == Mode::BorderClamp || sampler.wrapT == Mode::BorderClamp)
             return nullptr;
         auto address = [](Mode mode)
         {
@@ -309,6 +309,13 @@ public:
         else if (sampler.mipFilter == S::MipFilter::Linear)
         {
             desc.mipmapFilter = wgpu::MipmapFilterMode::Linear;
+        }
+        if (sampler.anisotropy > 1)
+        {
+            if (sampler.minFilter != S::Filter::Linear || sampler.magFilter != S::Filter::Linear ||
+                sampler.mipFilter != S::MipFilter::Linear)
+                return nullptr;
+            desc.maxAnisotropy = std::min(sampler.anisotropy, 16);
         }
         auto result = std::make_unique<Sampler>();
         result->owner = m_device;
@@ -456,14 +463,24 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     for (std::size_t i = 0; i < attributes.size(); ++i)
     {
         const auto& attr = desc.vertices.attributes[i];
-        if (attr.type != V::DataType::Float || attr.components < 2 || attr.components > 4 || attr.normalized ||
-            attr.location < 0 || attr.stride < 0 || attr.stride % 4 || attr.offset % 4)
+        if (attr.location < 0 || attr.stride < 0 || attr.stride % 4 || attr.offset % 4)
             return nullptr;
-        constexpr wgpu::VertexFormat formats[]{ wgpu::VertexFormat::Float32x2, wgpu::VertexFormat::Float32x3,
-                                                wgpu::VertexFormat::Float32x4 };
-        attributes[i].format = formats[attr.components - 2];
+        if (attr.type == V::DataType::UnsignedByte && attr.normalized && attr.components == 4)
+        {
+            attributes[i].format = wgpu::VertexFormat::Unorm8x4;
+        }
+        else if (attr.type == V::DataType::Float && !attr.normalized && attr.components >= 1 && attr.components <= 4)
+        {
+            constexpr wgpu::VertexFormat formats[]{ wgpu::VertexFormat::Float32, wgpu::VertexFormat::Float32x2,
+                                                    wgpu::VertexFormat::Float32x3, wgpu::VertexFormat::Float32x4 };
+            attributes[i].format = formats[attr.components - 1];
+        }
+        else
+        {
+            return nullptr;
+        }
         attributes[i].shaderLocation = attr.location;
-        layouts[i].arrayStride = attr.stride ? attr.stride : attr.components * sizeof(float);
+        layouts[i].arrayStride = attr.stride ? attr.stride : attributeWidth(attr);
         layouts[i].stepMode = attr.perInstance ? wgpu::VertexStepMode::Instance : wgpu::VertexStepMode::Vertex;
         layouts[i].attributeCount = 1;
         layouts[i].attributes = &attributes[i];
@@ -478,9 +495,10 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     {
         using Factor = wgpu::BlendFactor;
         const bool over = desc.state.blend == gpu::Blend::PremultipliedAlpha;
-        if (!over && desc.state.blend != gpu::Blend::Additive)
+        const bool additiveAlpha = desc.state.blend == gpu::Blend::AdditiveAlpha;
+        if (!over && !additiveAlpha && desc.state.blend != gpu::Blend::Additive)
             return nullptr;
-        blend.color.srcFactor = Factor::One;
+        blend.color.srcFactor = additiveAlpha ? Factor::SrcAlpha : Factor::One;
         blend.color.dstFactor = over ? Factor::OneMinusSrcAlpha : Factor::One;
         blend.alpha.srcFactor = over && desc.transparentBackground ? Factor::One : Factor::Zero;
         blend.alpha.dstFactor = over && desc.transparentBackground ? Factor::OneMinusSrcAlpha : Factor::One;

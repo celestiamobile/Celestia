@@ -70,8 +70,6 @@
 #include <celrender/boundariesrenderer.h>
 #include <celrender/cometrenderer.h>
 #include <celrender/eclipticlinerenderer.h>
-#include <celrender/legacylargestarrenderer.h>
-#include <celrender/psfglowlargerenderer.h>
 #include <celrender/linerenderer.h>
 #include <celrender/galaxyrenderer.h>
 #include <celrender/globularrenderer.h>
@@ -232,9 +230,9 @@ Renderer::Renderer() :
     m_eclipticLineRenderer(std::make_unique<EclipticLineRenderer>(*this)),
     m_galaxyRenderer(std::make_unique<GalaxyRenderer>(*this)),
     m_globularRenderer(std::make_unique<GlobularRenderer>(*this)),
-    m_legacyLargeStarRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity)),
-    m_legacyLargeGlareRenderer(std::make_unique<LegacyLargeStarRenderer>(*this, LegacyLargeStarCapacity)),
-    m_psfGlowLargeRenderer(std::make_unique<PsfGlowLargeRenderer>(*this, StarBufferCapacity)),
+    m_legacyLargeStarRenderer(std::make_unique<PointStarVertexBuffer>(*this, LegacyLargeStarCapacity)),
+    m_legacyLargeGlareRenderer(std::make_unique<PointStarVertexBuffer>(*this, LegacyLargeStarCapacity)),
+    m_psfGlowLargeRenderer(std::make_unique<PsfStarVertexBuffer>(*this, StarBufferCapacity)),
     m_hollowMarkerRenderer(std::make_unique<LineRenderer>(*this, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Static)),
     m_nebulaRenderer(std::make_unique<NebulaRenderer>(*this)),
     m_openClusterRenderer(std::make_unique<OpenClusterRenderer>(*this)),
@@ -490,8 +488,13 @@ bool Renderer::init(int winWidth, int winHeight,
     m_gaussianDiscTex = BuildGaussianDiscTexture(device(), 8);
     m_gaussianGlareTex = BuildGaussianGlareTexture(device(), 9);
 
-    m_legacyLargeStarRenderer->setTexture(m_gaussianDiscTex.get());
-    m_legacyLargeGlareRenderer->setTexture(m_gaussianGlareTex.get());
+    gpu::Sampler sampler{ Texture::EdgeClamp, Texture::EdgeClamp };
+    sampler.anisotropy = GetTextureAnisotropy();
+    m_starSampler = device().createSampler(sampler);
+    pointStarVertexBuffer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
+    glareVertexBuffer->setTexture(*m_gaussianGlareTex, m_starSampler.get());
+    m_legacyLargeStarRenderer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
+    m_legacyLargeGlareRenderer->setTexture(*m_gaussianGlareTex, m_starSampler.get());
 
     device().initializeRasterState();
 
@@ -1367,6 +1370,10 @@ void Renderer::renderItem(const RenderListEntry& rle,
                           float farPlaneDistance,
                           const Matrices& m)
 {
+    if (m_starPipelineOwner->pass && rle.renderableType != RenderListEntry::RenderableStar &&
+        rle.renderableType != RenderListEntry::RenderableBody)
+        return;
+
     switch (rle.renderableType)
     {
     case RenderListEntry::RenderableStar:
@@ -1583,64 +1590,76 @@ void Renderer::renderScene(const Observer& observer,
 
     ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gpu::sRGBRendering());
 
-    // Scene preparation is shared. The draws below still require immediate state.
-    if (pass != nullptr)
+    if (!pass)
     {
-        shaderManager->setCameraExposure(1.0f);
-        return;
+        PipelineState clearPs;
+        clearPs.depthMask = true;
+        setPipelineState(clearPs);
+
+        // Clearing before a galaxy's offscreen pass forces tile GPUs to store
+        // and reload an otherwise empty multisample scene. Clear at its first draw.
+        m_sceneClearPending = true;
+        constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
+                               RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
+        if (util::is_set(renderFlags, grids))
+        {
+            clearSceneIfNeeded();
+            renderSkyGrids(observer);
+        }
+        if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
+            renderDeepSkyObjects(universe, observer, faintestMag);
+        else
+            clearSceneIfNeeded();
     }
 
-    PipelineState clearPs;
-    clearPs.depthMask = true;
-    setPipelineState(clearPs);
-
-    // Clearing before a galaxy's offscreen pass forces tile GPUs to store
-    // and reload an otherwise empty multisample scene. Clear at its first draw.
-    m_sceneClearPending = true;
-    constexpr auto grids = RenderFlags::ShowCelestialSphere | RenderFlags::ShowGalacticGrid |
-                           RenderFlags::ShowEclipticGrid | RenderFlags::ShowHorizonGrid | RenderFlags::ShowEcliptic;
-    if (util::is_set(renderFlags, grids))
-    {
-        clearSceneIfNeeded();
-        renderSkyGrids(observer);
-    }
-    if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
-        renderDeepSkyObjects(universe, observer, faintestMag);
-    else
-        clearSceneIfNeeded();
-
-    // Planets also use PSF buffers, even when stars are hidden.
+    m_starPipelineOwner->pass = pass;
+    // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
+    {
         preparePsfStarBuffers();
+    }
+    else
+    {
+        const float scale = starStyle == StarStyle::PointStars ? static_cast<float>(screenDpi) / 96.0f : 0.0f;
+        pointStarVertexBuffer->start(pass != nullptr, scale);
+        glareVertexBuffer->start(pass != nullptr);
+        if (!pass)
+        {
+            m_legacyLargeStarRenderer->start(true);
+            m_legacyLargeGlareRenderer->start(true);
+        }
+    }
 
-    // Render stars
     if (util::is_set(renderFlags, RenderFlags::ShowStars) && universe.getStarCatalog() != nullptr)
     {
         renderPointStars(*universe.getStarCatalog(), faintestMag, observer);
     }
 
-    // Translate the camera before rendering the asterisms and boundaries
-    // Set up the camera for star rendering; the units of this phase
-    // are light years.
-    Vector3f observerPosLY = -observer.getPosition().offsetFromLy(Vector3f::Zero());
-
-    Matrix4f projection = getProjectionMatrix();
-    Matrix4f modelView = getModelViewMatrix() * math::translate(observerPosLY);
-
-    Matrices asterismMVP = { &projection, &modelView };
-
-    float dist = observerPosLY.norm();
-    renderAsterisms(universe, dist, asterismMVP);
-    renderBoundaries(universe, dist, asterismMVP);
-
-    // Preserve the font and ordering of background annotation batches.
-    queueBackgroundAnnotations(FontStyle::Normal);
-
-    // Collect constellation labels
-    if (util::is_set(labelMode, RenderLabels::ConstellationLabels) && universe.getAsterisms() != nullptr)
+    if (!pass)
     {
-        labelConstellations(*universe.getAsterisms(), observer);
-        queueBackgroundAnnotations(FontStyle::Large);
+        // Translate the camera before rendering the asterisms and boundaries
+        // Set up the camera for star rendering; the units of this phase
+        // are light years.
+        Vector3f observerPosLY = -observer.getPosition().offsetFromLy(Vector3f::Zero());
+
+        Matrix4f projection = getProjectionMatrix();
+        Matrix4f modelView = getModelViewMatrix() * math::translate(observerPosLY);
+
+        Matrices asterismMVP = { &projection, &modelView };
+
+        float dist = observerPosLY.norm();
+        renderAsterisms(universe, dist, asterismMVP);
+        renderBoundaries(universe, dist, asterismMVP);
+
+        // Preserve the font and ordering of background annotation batches.
+        queueBackgroundAnnotations(FontStyle::Normal);
+
+        // Collect constellation labels
+        if (util::is_set(labelMode, RenderLabels::ConstellationLabels) && universe.getAsterisms() != nullptr)
+        {
+            labelConstellations(*universe.getAsterisms(), observer);
+            queueBackgroundAnnotations(FontStyle::Large);
+        }
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowMarkers))
@@ -1669,11 +1688,19 @@ void Renderer::renderScene(const Observer& observer,
     std::ranges::sort(orbitPathList, std::greater{},
                       [](const auto& op) { return op.centerZ - op.radius; });
 
-    gpu::setPolygonMode(renderMode == RenderMode::Line ? gpu::PolygonMode::Line : gpu::PolygonMode::Fill);
+    if (!pass)
+        gpu::setPolygonMode(renderMode == RenderMode::Line ? gpu::PolygonMode::Line : gpu::PolygonMode::Fill);
 
     int nIntervals = buildDepthPartitions();
     objectAnnotationBatches.resize(nIntervals);
     renderSolarSystemObjects(observer, nIntervals, now);
+
+    if (pass)
+    {
+        m_starPipelineOwner->pass = nullptr;
+        shaderManager->setCameraExposure(1.0f);
+        return;
+    }
 
     if (showSelectionPointer && !selectionVisible && !sel.empty() &&
         util::is_set(renderFlags, RenderFlags::ShowMarkers))
@@ -1880,17 +1907,9 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
     if (glareSize != 0.0f)
         glareSize = std::max(glareSize, pointSize * discSizeInPixels / scale * 3.0f);
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::AdditiveAlpha;
-    ps.depthTest = true;
-    setPipelineState(ps);
-
-    if (starStyle != StarStyle::PointStars)
-        m_gaussianDiscTex->bind();
-
     Eigen::Vector3f frontPos = calculateQuadCenter(getCameraOrientationf(), position, radius);
 
-    if (pointSize > gpu::maxPointSize())
+    if (!m_starPipelineOwner->pass && pointSize > gpu::maxPointSize())
         m_legacyLargeStarRenderer->addStar(frontPos, {color, alpha}, pointSize);
     else
         pointStarVertexBuffer->addStar(frontPos, {color, alpha}, pointSize);
@@ -1903,8 +1922,7 @@ void Renderer::renderObjectAsPoint(const PointObjectInfo& info,
     // with halos.
     if (useHalos && glareAlpha > 0.0f)
     {
-        m_gaussianGlareTex->bind();
-        if (glareSize > gpu::maxPointSize())
+        if (!m_starPipelineOwner->pass && glareSize > gpu::maxPointSize())
             m_legacyLargeGlareRenderer->addStar(frontPos, {color, glareAlpha}, glareSize);
         else
             glareVertexBuffer->addStar(frontPos, {color, glareAlpha}, glareSize);
@@ -1948,13 +1966,6 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     // renderSolarSystemObjects, which uses the per-interval (km-scale)
     // projection — this is what lets close stars (e.g. Sol at 1 AU)
     // escape the ly-scale near plane of renderPointStars.
-    //
-    // Pre-set the PSF pipeline state so that an auto-flush from
-    // addStar() (when a buffer fills) draws with the correct blending.
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Additive;
-    ps.depthTest = true;
-    setPipelineState(ps);
 
     float exposureFactor = getEffectiveStarExposure();
     float r              = std::max(starPointRadius, 1.0e-3f);
@@ -2055,9 +2066,8 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         // Fast oversize check: avoid computing pow unless we actually
         // need sizePhys.  sizePhys > maxPointSize is equivalent to
         // glowPeak > (maxPointSize * a / (2 * pointScale))^2.5.
-        float glowPeakLargeThreshold = std::pow(static_cast<float>(gpu::maxPointSize())
-                                                * a / (2.0f * pointScale),
-                                                2.5f);
+        const float pointLimit = m_starPipelineOwner->pass ? 0.0f : static_cast<float>(gpu::maxPointSize());
+        float glowPeakLargeThreshold = std::pow(pointLimit * a / (2.0f * pointScale), 2.5f);
 
         auto addGlow = [&](const Vector3f& center, float limb, float weight)
         {
@@ -3693,7 +3703,7 @@ void Renderer::renderPlanet(Body& body,
     PointObjectInfo point{pos, static_cast<float>(distance), body.getRadius(), emissive};
     auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
     float pointIrradiance = irradiance;
-    const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
+    const bool drawMesh = !m_starPipelineOwner->pass && discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
     const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
                               util::is_set(renderFlags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) &&
                               (starStyle == StarStyle::PointSpreadFunction || discSizeInPixels < maxDiscSize + 3.0f);
@@ -3991,7 +4001,7 @@ void Renderer::renderStar(const Star& star,
     float radius = star.getRadius();
     float discSizeInPixels = radius / (distance * pixelSize);
 
-    if (discSizeInPixels > 1)
+    if (discSizeInPixels > 1 && !m_starPipelineOwner->pass)
     {
         Surface surface;
         RenderProperties rp;
@@ -4984,7 +4994,7 @@ void Renderer::preparePsfStarBuffers()
 
     psfPointBuffer->start(PsfStarVertexBuffer::Mode::Point);
     psfGlowBuffer->start(PsfStarVertexBuffer::Mode::Glow);
-    m_psfGlowLargeRenderer->start();
+    m_psfGlowLargeRenderer->start(PsfStarVertexBuffer::Mode::LargeGlow);
 }
 
 
@@ -4993,7 +5003,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
                                 const Observer& observer)
 {
     // Disable multisample rendering when drawing point stars
-    bool toggleAA = (starStyle == StarStyle::PointStars && isMSAAEnabled());
+    bool toggleAA = !m_starPipelineOwner->pass && starStyle == StarStyle::PointStars && isMSAAEnabled();
     if (toggleAA)
         disableMSAA();
 
@@ -5041,26 +5051,11 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
 
     float scale = static_cast<float>(screenDpi) / 96.0f;
 
-    // Even in PSF mode, renderObjectAsPoint falls back to the legacy
-    // point-sprite buffers for close bodies whose true angular disc
-    // exceeds the PSF blob (psfDiscPx <= discSizeInPixels).  Configure
-    // their texture and point scale here so they're in a valid state
-    // before that path runs.
-    m_gaussianDiscTex->bind();
-    starRenderer.starVertexBuffer->setTexture(m_gaussianDiscTex.get());
-    starRenderer.starVertexBuffer->setPointScale(scale);
-    starRenderer.glareVertexBuffer->setTexture(m_gaussianGlareTex.get());
-    starRenderer.glareVertexBuffer->setPointScale(scale);
-
     float minimumStarIrradiance = astro::magToIrradiance(faintestMagNight);
     DistantStarFilter distantFilter;
     starRenderer.psf.minimumMeterIrradiance = minimumStarIrradiance;
-    Renderer::PipelineState ps;
-
     if (starStyle == StarStyle::PointSpreadFunction)
     {
-        ps.blend = Renderer::Blend::Additive;
-
         // Precompute per-frame PSF constants once instead of recomputing
         // them per-star inside PointStarRenderer::process.
         //   peakRad = psfPeakRadianceScale(...) * irradiance
@@ -5074,9 +5069,8 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
                                     : astro::LOWEST_IRRADIATION)
                                * starDimClipFactor;
         float glowA = starOptimization / rLog;
-        float glowPeakLargeThreshold = std::pow(static_cast<float>(gpu::maxPointSize())
-                                                * glowA / (2.0f * scale),
-                                                2.5f);
+        const float pointLimit = m_starPipelineOwner->pass ? 0.0f : static_cast<float>(gpu::maxPointSize());
+        float glowPeakLargeThreshold = std::pow(pointLimit * glowA / (2.0f * scale), 2.5f);
 
         starRenderer.psf.peakRadScale = celestia::engine::detail::psfPeakRadianceScale(rLog, exposureFactor, starAtmosphereBrightness);
         starRenderer.psf.minimumIrradiance = celestia::engine::detail::psfMinimumIrradiance(starRenderer.psf.peakRadScale, dimGate);
@@ -5092,18 +5086,6 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         if (!isMeteringScene())
             distantFilter = { SolarSystemMaxDistance, starRenderer.psf.minimumIrradiance };
     }
-    else
-    {
-        starRenderer.glareVertexBuffer->startSprites();
-        if (starStyle == StarStyle::PointStars)
-            starRenderer.starVertexBuffer->startBasicPoints();
-        else
-            starRenderer.starVertexBuffer->startSprites();
-
-        ps.blend = Renderer::Blend::AdditiveAlpha;
-    }
-
-    setPipelineState(ps);
 
     starDB.findVisibleStars(starRenderer,
                             obsPos.cast<float>(),
@@ -6743,11 +6725,11 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
                                    int nIntervals,
                                    double now)
 {
+    m_starPipelineOwner->depthTest = true;
+
     // Render everything that wasn't culled.
     float intervalSize = 1.0f / static_cast<float>(max(1, nIntervals));
     auto intervalEntries = engine::detail::partitionRenderList(renderList, depthPartitions, depthPartitionEntries);
-    m_legacyLargeStarRenderer->start();
-    m_legacyLargeGlareRenderer->start();
     for (int interval = 0; interval < nIntervals; interval++)
     {
         currentIntervalIndex = interval;
@@ -6758,8 +6740,12 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 
         // Set the depth range for this interval--each interval is allocated an
         // equal section of the depth buffer.
-        device().targets().setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                                          1.0f - static_cast<float>(interval) * intervalSize);
+        const float minDepth = 1.0f - static_cast<float>(interval + 1) * intervalSize;
+        const float maxDepth = 1.0f - static_cast<float>(interval) * intervalSize;
+        if (m_starPipelineOwner->pass)
+            m_starPipelineOwner->pass->setDepthRange(minDepth, maxDepth);
+        else
+            device().targets().setDepthRange(minDepth, maxDepth);
 
         // Set up a perspective projection using the current interval's near and
         // far clip planes.
@@ -6779,7 +6765,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         }
 
         // Render orbit paths
-        if (!orbitPathList.empty())
+        if (!m_starPipelineOwner->pass && !orbitPathList.empty())
         {
             math::Frustum intervalFrustum = projectionMode->getFrustum(nearPlaneDistance, farPlaneDistance, observer.getZoom());
 
@@ -6809,7 +6795,8 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         {
             const auto* entry = entries[i];
             // Only split the ring when another draw separates its two halves.
-            if (entry->renderableType == RenderListEntry::RenderableRingSystemFar && i + 1 < entries.size())
+            if (!m_starPipelineOwner->pass && entry->renderableType == RenderListEntry::RenderableRingSystemFar &&
+                i + 1 < entries.size())
             {
                 const auto* next = entries[i + 1];
                 if (next->renderableType == RenderListEntry::RenderableRingSystemNear && next->body == entry->body)
@@ -6824,53 +6811,34 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
                 renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
         }
 
-        Renderer::PipelineState ps;
-        ps.blend = Renderer::Blend::AdditiveAlpha;
-        ps.depthTest = true;
-        setPipelineState(ps);
-
-        glareVertexBuffer->startSprites();
-        glareVertexBuffer->render();
-        glareVertexBuffer->finish();
-        if (starStyle == StarStyle::PointStars)
-            pointStarVertexBuffer->startBasicPoints();
-        else
-            pointStarVertexBuffer->startSprites();
-        pointStarVertexBuffer->render();
-        pointStarVertexBuffer->finish();
-
-        m_legacyLargeStarRenderer->render();
-        m_legacyLargeGlareRenderer->render();
-
-        // Drain PSF points and glows added by
+        // Drain points and glows added by
         // renderObjectAsPoint during renderItem above.  Uses the current
         // per-interval (km-scale) projection so Sol-at-1AU stays inside
-        // the depth range.  The buffers were prepared before either the
-        // star or solar-system pass, so render() can pick up the
-        // current MVP via makeCurrent() without re-calling start().
+        // the depth range.
         if (starStyle == StarStyle::PointSpreadFunction)
         {
-            Renderer::PipelineState psPsf;
-            psPsf.blend = Renderer::Blend::Additive;
-            psPsf.depthTest = true;
-            setPipelineState(psPsf);
-
-            psfPointBuffer->render();
-            psfGlowBuffer->render();
-            m_psfGlowLargeRenderer->render();
             psfPointBuffer->finish();
             psfGlowBuffer->finish();
             m_psfGlowLargeRenderer->finish();
+        }
+        else
+        {
+            glareVertexBuffer->finish();
+            pointStarVertexBuffer->finish();
+            m_legacyLargeStarRenderer->finish();
+            m_legacyLargeGlareRenderer->finish();
         }
 
         endObjectAnnotations();
     }
 
-    m_legacyLargeStarRenderer->finish();
-    m_legacyLargeGlareRenderer->finish();
+    m_starPipelineOwner->depthTest = false;
 
     // reset the depth range
-    device().targets().setDepthRange(0.0f, 1.0f);
+    if (m_starPipelineOwner->pass)
+        m_starPipelineOwner->pass->setDepthRange(0.0f, 1.0f);
+    else
+        device().targets().setDepthRange(0.0f, 1.0f);
     setDefaultProjectionMatrix();
 }
 
