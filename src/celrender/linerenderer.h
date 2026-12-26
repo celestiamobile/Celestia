@@ -49,6 +49,7 @@ namespace celestia::render
  */
 class LineRenderer
 {
+    friend class SkyLineRenderer;
     enum
     {
         VF_VOID             = 0,
@@ -265,6 +266,7 @@ private:
     bool should_triangulate() const;
     float width_multiplyer() const;
     float rasterized_width() const;
+    Eigen::Vector3f triangleWidths() const;
 
     std::vector<LineVertex>   m_verticesTr;
     std::vector<LineSegment>  m_segments;

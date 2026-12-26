@@ -18,7 +18,7 @@ namespace celestia::render
 {
 
 AsterismRenderer::AsterismRenderer(const Renderer &renderer, const AsterismList *asterisms) :
-    m_lineRenderer(LineRenderer(renderer, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Static)),
+    m_lineRenderer(renderer),
     m_asterisms(asterisms)
 {
 }
@@ -30,7 +30,7 @@ bool AsterismRenderer::sameAsterisms(const AsterismList *asterisms) const
 
 /*! Draw visible asterisms.
  */
-void AsterismRenderer::render(const Color &defaultColor, const Matrices &mvp)
+void AsterismRenderer::render(const Color &defaultColor, const Matrices &mvp, gpu::RenderPassEncoder& pass)
 {
     if (!m_initialized)
     {
@@ -38,7 +38,9 @@ void AsterismRenderer::render(const Color &defaultColor, const Matrices &mvp)
         m_initialized = true;
     }
 
-    m_lineRenderer.render(mvp, defaultColor, m_totalLineCount * 2);
+    if (!m_lineRenderer.begin(pass, mvp, 1 + m_lineCount.size()))
+        return;
+    m_lineRenderer.draw(pass, defaultColor, m_totalLineCount * 2);
 
     assert(m_asterisms->size() == m_lineCount.size());
 
@@ -54,10 +56,9 @@ void AsterismRenderer::render(const Color &defaultColor, const Matrices &mvp)
         }
 
         Color color = {ast.getOverrideColor(), opacity};
-        m_lineRenderer.render(mvp, color, m_lineCount[i] * 2, offset * 2);
+        m_lineRenderer.draw(pass, color, m_lineCount[i] * 2, offset * 2);
         offset += m_lineCount[i];
     }
-    m_lineRenderer.finish();
 }
 
 bool AsterismRenderer::prepare()

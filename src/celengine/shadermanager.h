@@ -51,6 +51,7 @@ enum class StaticShader
     PsfStarPoint,
     sRGB,
     SelPointer,
+    SkyLine,
     Star,
     Text,
     Tidal,
@@ -80,6 +81,7 @@ enum class StaticShaderOptions : std::uint16_t
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
     MultisampleDepth = 0x2000,
+    LineAsTriangles = 0x4000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

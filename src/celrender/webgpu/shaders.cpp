@@ -27,6 +27,16 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::SkyLine)
+        {
+            auto line = readShader("shaders/skyline.wgsl");
+            auto variant = readShader(props.options == Options::LineAsTriangles ? "shaders/skyline_wide.wgsl"
+                                                                               : "shaders/skyline_native.wgsl");
+            if (line.empty() || variant.empty())
+                return {};
+            line += variant;
+            return { line, std::move(line) };
+        }
         if (props.shader == StaticShader::Star && props.options == Options::Billboard)
         {
             auto star = readShader("shaders/star.wgsl");

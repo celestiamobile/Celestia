@@ -218,16 +218,25 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances) override
+    bool trySetLineWidth(float width) override
+    {
+        if (width > gl::maxLineWidth)
+            return false;
+        gpu::setLineWidth(width);
+        return true;
+    }
+
+    bool draw(gpu::VertexObject& vertices, int instances, int firstVertex) override
     {
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
             || m_required.depthTexture.specified() != m_depthBound
-            || !vertices.created() || !m_pipeline->accepts(vertices.layout()))
+            || !vertices.created() || !m_pipeline->accepts(vertices.layout())
+            || firstVertex < 0 || (firstVertex != 0 && vertices.layout().indexType))
             return false;
         const bool points = vertices.layout().primitive == gpu::VertexObject::Primitive::Points;
         if (points)
             gpu::setProgramPointSize(true);
-        bool drawn = instances > 0 && vertices.drawInstances(instances);
+        bool drawn = instances > 0 && vertices.draw({ vertices.layout().primitive, vertices.count(), firstVertex, instances });
         if (points)
             gpu::setProgramPointSize(false);
         return drawn;

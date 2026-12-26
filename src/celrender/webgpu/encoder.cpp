@@ -150,6 +150,8 @@ public:
 private:
     gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
 
+    bool trySetLineWidth(float width) override { return width <= 1.0f; }
+
     void setDepthRange(float nearDepth, float farDepth) override
     {
         m_pass.SetViewport(m_viewport.x, m_viewport.y, m_viewport.width, m_viewport.height,
@@ -240,7 +242,7 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances) override
+    bool draw(gpu::VertexObject& vertices, int instances, int firstVertex) override
     {
         const auto layout = vertices.layout();
         if (!m_pipeline || !vertices.created() || !m_pipeline->accepts(layout) || vertices.count() <= 0 || instances <= 0)
@@ -257,7 +259,10 @@ private:
         for (std::size_t i = 0; i < m_textures.size(); ++i)
             if (!(m_textures[i] ? m_textures[i]->view : m_entries[2 * i].textureView))
                 return false;
-        Buffer::IndexBounds verticesRead{ 0, static_cast<std::uint32_t>(vertices.count() - 1) };
+        if (firstVertex < 0 || (firstVertex != 0 && layout.indexType))
+            return false;
+        const auto firstIndex = static_cast<std::uint32_t>(firstVertex);
+        Buffer::IndexBounds verticesRead{ firstIndex, firstIndex + static_cast<std::uint32_t>(vertices.count() - 1) };
         const Buffer* indices = nullptr;
         const bool shortIndices = layout.indexType == gpu::VertexObject::IndexType::UnsignedShort;
         const auto indexWidth = shortIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
@@ -332,7 +337,7 @@ private:
         }
         else
         {
-            m_pass.Draw(vertices.count(), instances);
+            m_pass.Draw(vertices.count(), instances, firstVertex);
         }
         return true;
     }

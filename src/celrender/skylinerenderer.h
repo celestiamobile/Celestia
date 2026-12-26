@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#pragma once
+
+#include <optional>
+
+#include "commandencoder.h"
+#include "linerenderer.h"
+#include "pipeline.h"
+
+namespace celestia::render
+{
+
+struct alignas(16) SkyLineParams
+{
+    static constexpr unsigned int Slot = 1;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix modelView;
+    Matrix projection;
+    Matrix mvp;
+    Eigen::Vector4f color;
+    float widthX, widthY, edge, fisheye;
+};
+
+static_assert(sizeof(SkyLineParams) == 224);
+
+class SkyLineRenderer : private LineRenderer
+{
+public:
+    explicit SkyLineRenderer(const Renderer& renderer) :
+        LineRenderer(renderer, 1.0f, PrimType::Lines, StorageType::Static)
+    {}
+
+    using LineRenderer::addSegment;
+    bool begin(gpu::RenderPassEncoder&, const Matrices&, std::size_t maxDraws = 1);
+    void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
+
+private:
+    struct PipelineKey
+    {
+        gpu::RenderTarget::Layout target;
+        bool transparent;
+        bool triangles;
+        bool operator==(const PipelineKey&) const = default;
+    };
+
+    SkyLineParams m_params;
+    std::optional<PipelineKey> m_key;
+    std::unique_ptr<gpu::RenderPipeline> m_pipeline;
+    gpu::Buffer::SharedPtr m_uniform;
+    std::size_t m_stride{};
+    std::size_t m_offset{};
+};
+
+} // namespace celestia::render

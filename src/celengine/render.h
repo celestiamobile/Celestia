@@ -572,8 +572,8 @@ class Renderer
     void renderSkyGrids(const Observer& observer);
     void renderSelectionPointer(Eigen::Vector3d position);
 
-    void renderAsterisms(const Universe&, float, const Matrices&);
-    void renderBoundaries(const Universe&, float, const Matrices&);
+    void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
+    void renderBoundaries(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
     void renderCrosshair(float size, double tsec, const Color &color, const Matrices &m);
 
     void buildNearSystemsLists(const Universe &universe,

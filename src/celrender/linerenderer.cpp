@@ -109,12 +109,10 @@ LineRenderer::setup_shader()
         // which spans [-1, +1] across the inflated width). fwidth() is core
         // on both desktop GL (1.10+) and GLSL ES 3.00, so no capability
         // gate is needed.
-        float visiblePx    = rasterized_width();
-        float inflateRatio = (visiblePx + 2.0f) / visiblePx;
-        float w = m_width * width_multiplyer() * inflateRatio;
-        m_prog->lineWidthX = w * m_renderer.getPointWidth();
-        m_prog->lineWidthY = w * m_renderer.getPointHeight();
-        m_prog->lineEdge   = 1.0f / inflateRatio;
+        auto widths = triangleWidths();
+        m_prog->lineWidthX = widths.x();
+        m_prog->lineWidthY = widths.y();
+        m_prog->lineEdge   = widths.z();
     }
     else
     {
@@ -425,6 +423,14 @@ float
 LineRenderer::rasterized_width() const
 {
     return m_width * width_multiplyer() * m_renderer.getScaleFactor();
+}
+
+Eigen::Vector3f LineRenderer::triangleWidths() const
+{
+    float visiblePx = rasterized_width();
+    float inflateRatio = (visiblePx + 2.0f) / visiblePx;
+    float w = m_width * width_multiplyer() * inflateRatio;
+    return { w * m_renderer.getPointWidth(), w * m_renderer.getPointHeight(), 1.0f / inflateRatio };
 }
 
 LineRenderer::LineRenderer(const Renderer &renderer, float width, PrimType primType, StorageType storageType, VertexFormat format) :

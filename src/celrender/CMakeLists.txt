@@ -20,6 +20,8 @@ set(CELRENDER_SOURCES
   globularrenderer.h
   linerenderer.cpp
   linerenderer.h
+  skylinerenderer.cpp
+  skylinerenderer.h
   nebularenderer.cpp
   nebularenderer.h
   openclusterrenderer.cpp

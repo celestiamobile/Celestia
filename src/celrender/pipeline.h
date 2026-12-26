@@ -22,6 +22,7 @@ struct PipelineDescriptor
     const RenderTarget::Layout target;
     const PipelineState state;
     const bool transparentBackground;
+    bool cullBackFaces{ false };
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target

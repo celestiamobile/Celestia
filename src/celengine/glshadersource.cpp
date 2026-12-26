@@ -353,6 +353,15 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         util::is_set(options, StaticShaderOptions::SingleSampleDisk) ? "#define SINGLE_SAMPLE_DISK\n"sv : ""sv;
     std::string_view calibratedDefine =
         util::is_set(options, StaticShaderOptions::CalibratedLighting) ? "#define CALIBRATED_LIGHTING\n"sv : ""sv;
+    if (props.shader == StaticShader::SkyLine)
+    {
+        auto block = loadSource("skyline.glsl");
+        if (block.empty())
+            return {};
+        auto triangles = util::is_set(options, StaticShaderOptions::LineAsTriangles) ? "#define LINE_AS_TRIANGLES\n"sv : ""sv;
+        return { fmt::format("{}{}{}{}{}", triangles, fisheyeDefine, block, projection, vs),
+                 fmt::format("{}{}{}", triangles, fragment, fs) };
+    }
     std::string_view star;
     if (props.shader == StaticShader::Star || props.shader == StaticShader::PsfStarPoint ||
         props.shader == StaticShader::PsfStarGlow)

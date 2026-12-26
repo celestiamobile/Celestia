@@ -28,6 +28,7 @@
 
 #include <celrender/capabilities.h>
 #include <celrender/device.h>
+#include <celrender/skylinerenderer.h>
 #include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/flag.h>
@@ -62,6 +63,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "psfstarpoint", {} },
     { "srgb", {} },
     { "selpointer", {} },
+    { "skyline", {} },
     { "star", {} },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
     { "tidal", { { "colorTex", 0 }, { "tidalTex", 1 } } },
@@ -104,6 +106,14 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (shader == StaticShader::SkyLine)
+    {
+        using Params = celestia::render::SkyLineParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "SkyLine", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
+    }
     if (shader == StaticShader::Star)
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "starTex", 0, 2 } };

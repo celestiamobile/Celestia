@@ -1635,7 +1635,7 @@ void Renderer::renderScene(const Observer& observer,
         renderPointStars(*universe.getStarCatalog(), faintestMag, observer);
     }
 
-    if (!pass)
+    if (util::is_set(renderFlags, RenderFlags::ShowDiagrams | RenderFlags::ShowBoundaries))
     {
         // Translate the camera before rendering the asterisms and boundaries
         // Set up the camera for star rendering; the units of this phase
@@ -1648,9 +1648,19 @@ void Renderer::renderScene(const Observer& observer,
         Matrices asterismMVP = { &projection, &modelView };
 
         float dist = observerPosLY.norm();
-        renderAsterisms(universe, dist, asterismMVP);
-        renderBoundaries(universe, dist, asterismMVP);
+        auto encoder = pass ? nullptr : createCommandEncoder();
+        auto* skyPass = encoder ? encoder->beginCurrentRenderPass() : pass;
+        if (skyPass)
+        {
+            renderAsterisms(universe, dist, asterismMVP, *skyPass);
+            renderBoundaries(universe, dist, asterismMVP, *skyPass);
+            if (encoder && skyPass->end())
+                static_cast<void>(device().submit(encoder->finish()));
+        }
+    }
 
+    if (!pass)
+    {
         // Preserve the font and ordering of background annotation batches.
         queueBackgroundAnnotations(FontStyle::Normal);
 
@@ -4132,7 +4142,8 @@ void Renderer::renderReferenceMark(const ReferenceMark& refMark,
 }
 
 
-void Renderer::renderAsterisms(const Universe& universe, float dist, const Matrices& mvp)
+void Renderer::renderAsterisms(const Universe& universe, float dist, const Matrices& mvp,
+                               gpu::RenderPassEncoder& pass)
 {
     auto *asterisms = universe.getAsterisms();
 
@@ -4159,15 +4170,12 @@ void Renderer::renderAsterisms(const Universe& universe, float dist, const Matri
                              1.0f);
     }
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    setPipelineState(ps);
-
-    m_asterismRenderer->render(Color(colors.Constellation, opacity), mvp);
+    m_asterismRenderer->render(Color(colors.Constellation, opacity), mvp, pass);
 }
 
 
-void Renderer::renderBoundaries(const Universe& universe, float dist, const Matrices& mvp)
+void Renderer::renderBoundaries(const Universe& universe, float dist, const Matrices& mvp,
+                                gpu::RenderPassEncoder& pass)
 {
     auto boundaries = universe.getBoundaries();
 
@@ -4196,11 +4204,7 @@ void Renderer::renderBoundaries(const Universe& universe, float dist, const Matr
                              1.0f);
     }
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    setPipelineState(ps);
-
-    m_boundariesRenderer->render(Color(colors.Boundary, opacity), mvp);
+    m_boundariesRenderer->render(Color(colors.Boundary, opacity), mvp, pass);
 }
 
 

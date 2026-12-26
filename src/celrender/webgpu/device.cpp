@@ -438,8 +438,11 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         return nullptr;
     wgpu::RenderPipelineDescriptor pipeline;
     pipeline.layout = program->layout;
+    if (desc.cullBackFaces)
+        pipeline.primitive.cullMode = wgpu::CullMode::Back;
     switch (desc.vertices.primitive)
     {
+    case V::Primitive::Lines: pipeline.primitive.topology = wgpu::PrimitiveTopology::LineList; break;
     case V::Primitive::Triangles: pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleList; break;
     case V::Primitive::TriangleStrip:
         pipeline.primitive.topology = wgpu::PrimitiveTopology::TriangleStrip;
@@ -494,11 +497,12 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     if (desc.state.blend != gpu::Blend::Disabled)
     {
         using Factor = wgpu::BlendFactor;
-        const bool over = desc.state.blend == gpu::Blend::PremultipliedAlpha;
+        const bool alpha = desc.state.blend == gpu::Blend::Alpha;
+        const bool over = alpha || desc.state.blend == gpu::Blend::PremultipliedAlpha;
         const bool additiveAlpha = desc.state.blend == gpu::Blend::AdditiveAlpha;
         if (!over && !additiveAlpha && desc.state.blend != gpu::Blend::Additive)
             return nullptr;
-        blend.color.srcFactor = additiveAlpha ? Factor::SrcAlpha : Factor::One;
+        blend.color.srcFactor = alpha || additiveAlpha ? Factor::SrcAlpha : Factor::One;
         blend.color.dstFactor = over ? Factor::OneMinusSrcAlpha : Factor::One;
         blend.alpha.srcFactor = over && desc.transparentBackground ? Factor::One : Factor::Zero;
         blend.alpha.dstFactor = over && desc.transparentBackground ? Factor::OneMinusSrcAlpha : Factor::One;

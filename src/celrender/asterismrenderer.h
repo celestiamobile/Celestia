@@ -12,7 +12,7 @@
 #include <vector>
 
 #include <celengine/asterism.h>
-#include <celrender/linerenderer.h>
+#include <celrender/skylinerenderer.h>
 
 class Color;
 class Renderer;
@@ -32,13 +32,13 @@ public:
     AsterismRenderer& operator=(const AsterismRenderer&) = delete;
     AsterismRenderer& operator=(AsterismRenderer&&) = delete;
 
-    void render(const Color &color, const Matrices &mvp);
+    void render(const Color &color, const Matrices &mvp, gpu::RenderPassEncoder&);
     bool sameAsterisms(const AsterismList *asterisms) const;
 
 private:
     bool prepare();
 
-    LineRenderer        m_lineRenderer;
+    SkyLineRenderer     m_lineRenderer;
     std::vector<int>    m_lineCount;
     const AsterismList *m_asterisms       { nullptr };
     int                 m_totalLineCount  { 0 };
