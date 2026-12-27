@@ -24,16 +24,51 @@ class ShaderSources final : public ShaderSourceProvider
 {
     Sources load(const ShaderProperties& props, bool fisheye) override
     {
+        auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
+        const bool diffuse = uses(TexUsage::DiffuseTexture);
+        if (uses(TexUsage::TextureCoordTransform) &&
+            (props.lightModel == LightingModel::DiffuseModel ||
+             props.lightModel == (LightingModel::DiffuseModel | LightingModel::LunarLambertModel)))
+        {
+            constexpr auto supported = TexUsage::TextureCoordTransform | TexUsage::DiffuseTexture |
+                                       TexUsage::NormalTexture | TexUsage::CompressedNormalTexture;
+            if ((props.texUsage & ~supported) != TexUsage::None || props.shadowCounts != ShadowMask::None ||
+                (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf))
+                return {};
+            auto code = readShader("shaders/surface.wgsl");
+            if (code.empty())
+                return {};
+            const bool normal = uses(TexUsage::NormalTexture);
+            code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+            code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
+            code += normal ? "const bump = true;\n" : "const bump = false;\n";
+            code += uses(TexUsage::CompressedNormalTexture)
+                ? "const compressed = true;\n" : "const compressed = false;\n";
+            code += "@vertex fn vs(@location(0) pos: vec3f";
+            if (diffuse || normal)
+                code += ", @location(2) uv: vec2f";
+            if (normal)
+                code += ", @location(6) tangent: vec3f";
+            code += ") -> Vertex { return vertex(pos, ";
+            code += diffuse || normal ? "uv, " : "vec2f(0), ";
+            code += normal ? "tangent); }\n" : "vec3f(0)); }\n";
+            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v, ";
+            code += diffuse ? "textureSample(tex0, sampler0, v.uv.xy), " : "vec4f(1), ";
+            if (!normal)
+                code += "vec4f(0)); }\n";
+            else
+                code += diffuse ? "textureSample(tex1, sampler1, v.uv.zw)); }\n"
+                                : "textureSample(tex0, sampler0, v.uv.xy)); }\n";
+            return { code, std::move(code) };
+        }
         if (props.lightModel != LightingModel::EmissiveModel)
             return {};
         auto code = readShader("shaders/emissive.wgsl");
         if (code.empty())
             return {};
-        auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool sprite = uses(TexUsage::PointSprite);
         const bool sizeAttribute = sprite || uses(TexUsage::StaticSizeAttribute);
         const bool point = sprite || uses(TexUsage::StaticPointSize);
-        const bool diffuse = uses(TexUsage::DiffuseTexture);
         const bool emission = uses(TexUsage::EmissiveTexture);
         code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
         code += uses(TexUsage::Billboard) ? "const billboard = true;\n" : "const billboard = false;\n";

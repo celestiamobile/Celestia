@@ -24,6 +24,7 @@
 #include <celrender/vertexobject.h>
 
 class Texture;
+namespace celestia::engine { struct SurfaceParams; }
 
 namespace celestia::math
 {
@@ -46,9 +47,21 @@ public:
     LODSphereMesh& operator=(LODSphereMesh&&) = delete;
 
     static float innerRadius(float pixWidth);
+    void beginFrame();
+
+    struct Surface
+    {
+        celestia::gpu::RenderPassEncoder& pass;
+        bool transparent;
+        celestia::engine::SurfaceParams* params;
+        bool bound{};
+        bool drawn{};
+        bool rejected{};
+        bool uniformsDirty{true};
+    };
 
     void render(unsigned int attributes, const celestia::math::Frustum&, float pixWidth,
-                std::span<Texture* const> tex, CelestiaGLProgram *);
+                std::span<Texture* const> tex, CelestiaGLProgram *, Surface* = nullptr);
     void render(const celestia::math::Frustum&, float pixWidth,
                 std::span<Texture* const> tex, CelestiaGLProgram *);
 
@@ -75,6 +88,7 @@ public:
         const celestia::math::Frustum& frustum;   // frustum, for culling
         std::array<Eigen::Vector3f, 8> fp{};    // frustum points, for culling
         std::array<int, MAX_SPHERE_MESH_TEXTURES> texLOD{};
+        Surface* surface{};
     };
 
     void renderPatches(int phi0, int theta0,
@@ -85,6 +99,13 @@ public:
 
     struct CachedIndexBuffer
     {
+        struct PatchPage
+        {
+            celestia::gpu::Buffer::SharedPtr vertices;
+            celestia::gpu::VertexObject input;
+        };
+        std::vector<PatchPage> pages;
+        std::size_t nextPatch{};
         celestia::gpu::Buffer::SharedPtr buffer;
         int indexCount{ 0 };
         std::array<celestia::gpu::Buffer::SharedPtr, 4> fullSphereVertices;
@@ -96,6 +117,8 @@ public:
     CachedIndexBuffer* getOrCreateIndexBuffer(int nSlices);
 
     void renderSection(int phi0, int theta0, int extent, const RenderInfo&, CelestiaGLProgram *);
+    bool bindSurface(Surface&, const CelestiaGLProgram&, const celestia::gpu::VertexObject&, int layout);
+    bool bindTile(celestia::gpu::RenderPassEncoder&, unsigned int, const celestia::gpu::SampledTexture*, bool tiled);
 
     int vertexSize{ 0 };
 
@@ -110,4 +133,17 @@ public:
 
     // Index buffer cache (key = nSlices)
     std::unordered_map<int, CachedIndexBuffer> indexBufferCache{};
+    struct SurfacePipeline
+    {
+        const celestia::gpu::ShaderProgram* shader;
+        celestia::gpu::RenderTarget::Layout target;
+        bool transparent;
+        int layout;
+        std::unique_ptr<celestia::gpu::RenderPipeline> pipeline;
+    };
+    std::vector<SurfacePipeline> surfacePipelines;
+    std::vector<celestia::gpu::Buffer::SharedPtr> uniformPages;
+    std::size_t nextUniform{};
+    std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
+    std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

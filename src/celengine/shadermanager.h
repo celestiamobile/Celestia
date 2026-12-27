@@ -29,6 +29,8 @@
 struct Atmosphere;
 class LightingState;
 class Renderer;
+namespace celestia::engine { struct SurfaceParams; }
+
 namespace celestia::gpu
 {
 class Device;
@@ -322,7 +324,8 @@ public:
                             const Eigen::Vector3f& materialEmissive,
                             float materialOpacity,
                             bool applySurfaceReflectance,
-                            float textureCalibrationScale);
+                            float textureCalibrationScale,
+                            celestia::engine::SurfaceParams* surface = nullptr);
     void setEclipseShadowParameters(const LightingState& ls,
                                     const Eigen::Vector3f& scale,
                                     const Eigen::Quaternionf& orientation);

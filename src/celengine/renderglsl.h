@@ -29,12 +29,14 @@ class RenderGeometry;
 struct RenderInfo;
 class Texture;
 
+namespace celestia::gpu { class RenderPassEncoder; }
+
 namespace celestia::math
 {
 class Frustum;
 }
 
-void renderEllipsoid_GLSL(const RenderInfo& ri,
+bool renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,
                           const Atmosphere* atmosphere,
                           float cloudTexOffset,
@@ -45,7 +47,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                           const celestia::math::Frustum& frustum,
                           const Matrices &m,
                           Renderer* renderer,
-                          LODSphereMesh* lodSphere);
+                          LODSphereMesh* lodSphere,
+                          celestia::gpu::RenderPassEncoder& pass);
 
 void renderGeometry_GLSL(RenderGeometry* geometry,
                          const RenderInfo& ri,

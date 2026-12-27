@@ -104,6 +104,12 @@ public:
         return *this;
     }
 
+    void clearAttributes()
+    {
+        m_bindings->attributes.clear();
+        m_bindings->dirty = true;
+    }
+
     // Stride and offset are in bytes. Zero stride means tightly packed.
     VertexObject& addAttribute(Attribute);
     VertexObject& addVertexBuffer(const Buffer::SharedPtr& buffer, int location, int components, DataType type,

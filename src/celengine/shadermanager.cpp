@@ -38,6 +38,7 @@
 #include "atmosphere.h"
 #include "bloom.h"
 #include "meshpass.h"
+#include "surfaceparams.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
 #include "annotationtext.h"
@@ -122,6 +123,18 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         const bool diffuse = util::is_set(props->texUsage, TexUsage::DiffuseTexture);
         const bool emission = util::is_set(props->texUsage, TexUsage::EmissiveTexture);
         sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(emission));
+        sources.uniformBlocks = blocks;
+    }
+    else if (props && props->hasTextureCoordTransform() && device.requiresExplicitPasses())
+    {
+        using Params = celestia::engine::SurfaceParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 3 }, { "normTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Surface", sizeof(Params) },
+        };
+        const bool diffuse = util::is_set(props->texUsage, TexUsage::DiffuseTexture);
+        const bool normal = util::is_set(props->texUsage, TexUsage::NormalTexture);
+        sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(normal));
         sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
@@ -970,7 +983,8 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
                                       const Eigen::Vector3f& materialEmissive,
                                       float materialOpacity,
                                       bool applySurfaceReflectance,
-                                      float textureCalibrationScale)
+                                      float textureCalibrationScale,
+                                      celestia::engine::SurfaceParams* surface)
 {
     unsigned int nLights = std::min(MaxShaderLights, ls.nLights);
     float reflectanceScale = applySurfaceReflectance ? ls.surfaceReflectanceScale : 1.0f;
@@ -988,7 +1002,14 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
         Eigen::Vector3f lightColor = tint * (light.irradiance * ls.radianceScale);
         lights.color[i] = ls.calibrated ? lightColor : tint;
         lights.direction[i] = light.direction_obj;
-        lights.diffuse[i] = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
+        const Eigen::Vector3f diffuse = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
+        lights.diffuse[i] = diffuse;
+        if (surface)
+        {
+            static_assert(MaxShaderLights == std::tuple_size_v<decltype(surface->direction)>);
+            surface->direction[i] << light.direction_obj, 0.0f;
+            surface->diffuse[i] << diffuse, 0.0f;
+        }
         // Preserve relative illumination for night-texture blending.
         lights.brightness[i] = ls.calibrated
             ? (totalIrradiance > 0.0f ? tint.maxCoeff() * light.irradiance / totalIrradiance : 0.0f)

@@ -19,6 +19,7 @@
 
 #include <celrender/capabilities.h>
 #include <celengine/shadermanager.h>
+#include <celengine/surfaceparams.h>
 #include <celengine/texture.h>
 #include <celmath/frustum.h>
 #include <celmath/mathlib.h>
@@ -32,6 +33,7 @@ namespace
 constexpr const int maxDivisions   = 16384;
 constexpr const int thetaDivisions = maxDivisions;
 constexpr const int phiDivisions   = maxDivisions / 2;
+constexpr std::size_t uniformPageSize = 32;
 constexpr const int minStep        = 128;
 
 constexpr int maxThetaSteps = thetaDivisions / minStep;
@@ -284,6 +286,13 @@ createVertices(std::vector<float>& vertices,
 
 } // end unnamed namespace
 
+void
+LODSphereMesh::beginFrame()
+{
+    nextUniform = 0;
+    for (auto& entry : indexBufferCache)
+        entry.second.nextPatch = 0;
+}
 
 float
 LODSphereMesh::innerRadius(float pixWidth)
@@ -307,9 +316,13 @@ void LODSphereMesh::render(unsigned int attributes,
                            const math::Frustum& frustum,
                            float pixWidth,
                            std::span<Texture* const> tex,
-                           CelestiaGLProgram *program)
+                           CelestiaGLProgram *program, Surface* surface)
 {
-    assert(program || tex.empty());
+    assert(program || (tex.empty() && !surface));
+    if (surface && surface->params && nextUniform / uniformPageSize < uniformPages.size() &&
+        !uniformPages[nextUniform / uniformPageSize])
+        return;
+
     int step = maxDivisions / sphereDivisions(pixWidth);
     int thetaExtent = maxDivisions;
     int phiExtent = thetaExtent / 2;
@@ -325,6 +338,7 @@ void LODSphereMesh::render(unsigned int attributes,
     auto nTextures = static_cast<int>(tex.size());
 
     RenderInfo ri(step, attributes, frustum);
+    ri.surface = surface;
 
     // If one of the textures is split into subtextures, we may have to
     // use extra patches, since there can be at most one subtexture per patch.
@@ -361,7 +375,7 @@ void LODSphereMesh::render(unsigned int attributes,
             ri.step /= ri.step / phiExtent;
     }
 
-    if (split > 1 && !vertexBuffers.front())
+    if (split > 1 && !vertexBuffers.front() && !m_device.requiresExplicitPasses())
     {
         gpu::clearErrors();
         for (auto& buffer : vertexBuffers)
@@ -440,7 +454,7 @@ void LODSphereMesh::render(unsigned int attributes,
         tex[i]->endUsage();
     }
 
-    if (nTextures > 1)
+    if (nTextures > 1 && !m_device.requiresExplicitPasses())
         gpu::TextureSlot::restoreDefault();
 }
 
@@ -452,6 +466,9 @@ LODSphereMesh::renderPatches(int phi0, int theta0,
                              const RenderInfo& ri,
                              CelestiaGLProgram *program)
 {
+    if (ri.surface && ri.surface->rejected)
+        return;
+
     int thetaExtent = extent;
     int phiExtent = extent / 2;
 
@@ -544,10 +561,38 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     // transforms are uniforms; split patches also depend on their origin.
     const bool fullSphere = extent == maxDivisions;
     const bool tangents = (ri.attributes & Tangents) != 0;
-    const bool normals = (ri.attributes & Normals) != 0;
+    auto* params = ri.surface ? ri.surface->params : nullptr;
+    // The explicit surface shader uses the position directly as the normal.
+    const bool normals = !params && (ri.attributes & Normals) != 0;
     const auto layout = (tangents ? 2 : 0) + (nTexturesUsed > 0 ? 1 : 0);
     const auto slot = fullSphere ? NUM_SPHERE_VERTEX_BUFFERS : currentVB;
-    auto& buffer = fullSphere ? cachedIB->fullSphereVertices[layout] : vertexBuffers[currentVB];
+    const auto inputLayout = layout + (normals ? 4 : 0);
+    auto* inputSlot = &cachedIB->inputs[inputLayout][slot];
+    auto* vertexBuffer = fullSphere ? &cachedIB->fullSphereVertices[layout] : &vertexBuffers[currentVB];
+    std::size_t vertexOffset = 0;
+    // Queue writes precede submission. Pack small patches into disjoint ranges
+    // instead of rotating the GL buffers or allocating a buffer per tile.
+    if (!fullSphere && params)
+    {
+        const std::size_t patchSize = (nSlices + 1) * (nSlices / 2 + 1) * 8 * sizeof(float);
+        const auto perPage = std::max<std::size_t>(1, 256 * 1024 / patchSize);
+        const auto pageIndex = cachedIB->nextPatch / perPage;
+        if (pageIndex == cachedIB->pages.size())
+        {
+            auto& page = cachedIB->pages.emplace_back();
+            page.vertices = m_device.createBuffer(gpu::Buffer::Type::Vertex, patchSize * perPage, gpu::Buffer::Usage::Stream);
+        }
+        auto& page = cachedIB->pages[pageIndex];
+        if (!page.vertices)
+        {
+            ri.surface->rejected = true;
+            return;
+        }
+        inputSlot = &page.input;
+        vertexBuffer = &page.vertices;
+        vertexOffset = (cachedIB->nextPatch++ % perPage) * patchSize;
+    }
+    auto& buffer = *vertexBuffer;
     if (!fullSphere || !buffer)
     {
         assert(nSlices <= maxThetaSteps && phiExtent / ri.step <= maxPhiSteps);
@@ -561,6 +606,10 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         {
             buffer = m_device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertices}));
         }
+        else if (params)
+        {
+            buffer->setSubData(vertexOffset, std::as_bytes(std::span{vertices}));
+        }
         else
         {
             buffer->setData(std::as_bytes(std::span{vertices}), gpu::Buffer::Usage::Stream);
@@ -568,16 +617,24 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         }
     }
 
-    auto& input = cachedIB->inputs[layout + (normals ? 4 : 0)][slot];
-    if (!input.created())
+    auto& input = *inputSlot;
+    if (!input.created() || (!fullSphere && params))
     {
         using VO = gpu::VertexObject;
-        input = m_device.createVertexObject(VO::Primitive::TriangleStrip);
-        input.setIndexBuffer(cachedIB->buffer, 0, VO::IndexType::UnsignedShort);
+        if (input.created())
+        {
+            // Explicit encoders consume the offsets immediately, not at submission.
+            input.clearAttributes();
+        }
+        else
+        {
+            input = m_device.createVertexObject(VO::Primitive::TriangleStrip);
+            input.setIndexBuffer(cachedIB->buffer, 0, VO::IndexType::UnsignedShort);
+        }
         auto attribute = [&](int location, int components, int offset)
         {
             input.addVertexBuffer(buffer, location, components, VO::DataType::Float, false,
-                                  vertexSize * sizeof(float), offset * sizeof(float));
+                                  vertexSize * sizeof(float), vertexOffset + offset * sizeof(float));
         };
         attribute(CelestiaGLProgram::VertexCoordAttributeIndex, 3, 0);
         if (normals)
@@ -588,6 +645,11 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             attribute(CelestiaGLProgram::TangentAttributeIndex, 3, 3);
     }
 
+    if (ri.surface && !ri.surface->bound && !bindSurface(*ri.surface, *program, input, inputLayout))
+    {
+        ri.surface->rejected = true;
+        return;
+    }
     // Set the current texture.  This is necessary because the texture
     // may be split into subtextures.
     for (int tex = 0; tex < nTexturesUsed; tex++)
@@ -630,20 +692,112 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             tc.v0[tex] = tc.v0[tex] * tile.dv + tile.v;
 
             // pack two 2-element vectors: first two elements are base, last two are delta
-            program->texCoordTransforms[tex] = Eigen::Vector4f(tc.u0[tex], tc.v0[tex], -tc.du[tex], -tc.dv[tex]);
+            Eigen::Vector4f transform(tc.u0[tex], tc.v0[tex], -tc.du[tex], -tc.dv[tex]);
+            if (params)
+            {
+                // The constant fallback texel is independent of the patch UVs.
+                if (tile.texture && params->uv[tex] != transform)
+                {
+                    params->uv[tex] = transform;
+                    ri.surface->uniformsDirty = true;
+                }
+            }
+            else
+            {
+                program->texCoordTransforms[tex] = transform;
+            }
 
             // A missing first tile must clear any binding from the previous sphere.
             if (tile.texture != subtextures[tex])
             {
-                tile.bind(tex);
+                if (params)
+                {
+                    if (!bindTile(ri.surface->pass, tex, tile.texture, uTexSplit > 1 || vTexSplit > 1))
+                        return;
+                }
+                else
+                {
+                    tile.bind(tex);
+                }
                 subtextures[tex] = tile.texture;
             }
         }
     }
 
-    input.draw(cachedIB->indexCount);
+    input.setCount(cachedIB->indexCount);
+    if (!ri.surface)
+    {
+        input.draw();
+        return;
+    }
+
+    auto& pass = ri.surface->pass;
+    if (params && ri.surface->uniformsDirty)
+    {
+        const auto alignment = m_device.uniformBufferOffsetAlignment();
+        const auto stride = (sizeof(*params) + alignment - 1) / alignment * alignment;
+        const auto page = nextUniform / uniformPageSize;
+        if (page == uniformPages.size())
+            uniformPages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
+        const auto& uniforms = uniformPages[page];
+        if (!uniforms)
+        {
+            ri.surface->rejected = true;
+            return;
+        }
+        const auto offset = (nextUniform++ % uniformPageSize) * stride;
+        uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }));
+        if (!pass.setUniformBuffer(params->Slot, *uniforms, offset))
+            return;
+        ri.surface->uniformsDirty = false;
+    }
+    ri.surface->drawn |= pass.draw(input);
 }
 
+bool
+LODSphereMesh::bindTile(gpu::RenderPassEncoder& pass, unsigned int slot, const gpu::SampledTexture* texture, bool tiled)
+{
+    auto& sampler = samplers[tiled];
+    if (!sampler)
+    {
+        const auto wrap = tiled ? Texture::EdgeClamp : Texture::Wrap;
+        sampler = m_device.createSampler({ .wrapS = wrap, .wrapT = wrap,
+                                           .anisotropy = celestia::engine::GetTextureAnisotropy() });
+    }
+    if (!texture)
+    {
+        // Match an unbound GL texture while a virtual tile has no resident ancestor.
+        if (!missingTile)
+        {
+            missingTile = m_device.createSampledTexture(gpu::SampledTexture::Type::Image2D, {});
+            if (missingTile)
+                missingTile->uploadRGBA8(1, 1, std::array<std::uint8_t, 4>{ 0, 0, 0, 255 });
+        }
+        texture = missingTile.get();
+    }
+    return texture && sampler && pass.setTexture(slot, *texture, *sampler);
+}
+
+bool
+LODSphereMesh::bindSurface(Surface& surface, const CelestiaGLProgram& program, const gpu::VertexObject& input, int layout)
+{
+    const auto& shader = program.shaderProgram();
+    const auto target = surface.pass.targetLayout();
+    auto it = std::find_if(surfacePipelines.begin(), surfacePipelines.end(), [&](const auto& pipeline)
+    {
+        return pipeline.shader == &shader && pipeline.target == target &&
+               pipeline.transparent == surface.transparent && pipeline.layout == layout;
+    });
+    if (it == surfacePipelines.end())
+    {
+        auto pipeline = m_device.createRenderPipeline({
+            shader, input.layout(), target, { .depthTest = true, .depthMask = true }, surface.transparent, true });
+        it = surfacePipelines.insert(it, { &shader, target, surface.transparent, layout, std::move(pipeline) });
+    }
+    // All visible patches of one sphere have the same layout and material.
+    surface.bound = it->pipeline && program.bindPipeline(surface.pass, *it->pipeline);
+    return surface.bound;
+}
 
 // getOrCreateIndexBuffer - Cache index buffers for common configurations
 LODSphereMesh::CachedIndexBuffer*

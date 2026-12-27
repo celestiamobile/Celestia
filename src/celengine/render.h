@@ -624,15 +624,15 @@ class Renderer
                            double now, float distance, float radius) const;
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
-    // Returns the solid radius used by the surface, relative to the planet's datum.
-    float renderObject(const Eigen::Vector3f& pos,
-                       double distance,
-                       const Observer& observer,
-                       float nearPlaneDistance,
-                       float farPlaneDistance,
-                       const RenderProperties& obj,
-                       const LightingState&,
-                       const Matrices&);
+    // Solid radius relative to the datum, or nullopt if the explicit pass skipped the surface.
+    std::optional<float> renderObject(const Eigen::Vector3f& pos,
+                                      double distance,
+                                      const Observer& observer,
+                                      float nearPlaneDistance,
+                                      float farPlaneDistance,
+                                      const RenderProperties& obj,
+                                      const LightingState&,
+                                      const Matrices&);
 
     void renderAtmosphere(const Atmosphere* atmosphere,
                           const RenderInfo& ri,

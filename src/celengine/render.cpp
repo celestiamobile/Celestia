@@ -1631,6 +1631,8 @@ void Renderer::renderScene(const Observer& observer,
         clearSceneIfNeeded();
 
     m_starPipelineOwner->pass = pass;
+    if (pass)
+        m_lodSphere->beginFrame();
     // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
     {
@@ -2583,14 +2585,15 @@ setupObjectLighting(const vector<LightSource>& suns,
 }
 
 
-float Renderer::renderObject(const Vector3f& pos,
-                             double distance,
-                             const Observer& observer,
-                             float nearPlaneDistance,
-                             float farPlaneDistance,
-                             const RenderProperties& obj,
-                             const LightingState& ls,
-                             const Matrices &m)
+std::optional<float>
+Renderer::renderObject(const Vector3f& pos,
+                       double distance,
+                       const Observer& observer,
+                       float nearPlaneDistance,
+                       float farPlaneDistance,
+                       const RenderProperties& obj,
+                       const LightingState& ls,
+                       const Matrices &m)
 {
     RenderInfo ri;
     double now = observer.getTime();
@@ -2684,6 +2687,7 @@ float Renderer::renderObject(const Vector3f& pos,
     // Draw rings inline only from inside; otherwise they are transparent
     // entries (split around the atmosphere when it hides them).
     bool showRings =
+        !m_starPipelineOwner->pass &&
         obj.rings != nullptr &&
         util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
         distance <= obj.rings->innerRadius;
@@ -2850,16 +2854,15 @@ float Renderer::renderObject(const Vector3f& pos,
         // A null model indicates that this body is a sphere
         if (lit)
         {
-            renderEllipsoid_GLSL(ri, ls,
-                                 atmosphere, cloudTexOffset,
-                                 scaleFactors,
-                                 renderFlags,
-                                 obj.orientation,
-                                 insidePlanet,
-                                 viewFrustum,
-                                 planetMVP,
-                                 this,
-                                 m_lodSphere.get());
+            bool drawn = false;
+            withCurrentPass(*this, m_starPipelineOwner->pass, [&](auto& pass)
+            {
+                drawn = renderEllipsoid_GLSL(ri, ls, atmosphere, cloudTexOffset, scaleFactors,
+                                             renderFlags, obj.orientation, insidePlanet, viewFrustum,
+                                             planetMVP, this, m_lodSphere.get(), pass);
+            });
+            if (m_starPipelineOwner->pass && !drawn)
+                return std::nullopt;
         }
         else
         {
@@ -3739,7 +3742,9 @@ void Renderer::renderPlanet(Body& body,
     PointObjectInfo point{pos, static_cast<float>(distance), body.getRadius(), emissive};
     auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
     float pointIrradiance = irradiance;
-    const bool drawMesh = !m_starPipelineOwner->pass && discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
+    const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry() &&
+                          (!m_starPipelineOwner->pass || (body.isEllipsoid() &&
+                           !util::is_set(meshSurface->appearanceFlags, Surface::Flags::Emissive)));
     const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
                               util::is_set(renderFlags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) &&
                               (starStyle == StarStyle::PointSpreadFunction || discSizeInPixels < maxDiscSize + 3.0f);
@@ -3788,7 +3793,7 @@ void Renderer::renderPlanet(Body& body,
             point.surfacePointWeight = filter->weights.point;
             lights.meshWeights.x() = filter->weights.mesh;
         }
-        if (drawMesh && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+        if (drawMesh && !m_starPipelineOwner->pass && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
         {
             // Reconstructing the axes from normalized floats can shift the ground by half a meter.
@@ -3837,7 +3842,7 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
-        float terrainInnerRadius = 0.0f;
+        std::optional<float> terrainInnerRadius;
         if (drawMesh)
             terrainInnerRadius = renderObject(pos, distance, observer, nearPlaneDistance, farPlaneDistance,
                                               rp, lights, m);
@@ -3853,7 +3858,7 @@ void Renderer::renderPlanet(Body& body,
         {
             PlanetLightingCacheEntry& cache = planetLightingCache[&body];
             cache.rp = rp;
-            cache.terrainInnerRadius = terrainInnerRadius;
+            cache.terrainInnerRadius = terrainInnerRadius.value_or(0.0f);
             cache.q = q;
             cache.lights = lights;
             for (unsigned int li = 0; li < lights.nLights; ++li)
@@ -3863,7 +3868,7 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
-        if (drawMesh && bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
+        if (terrainInnerRadius && bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
         {
             // Set up location markers for this body
             using enum MarkerSymbol;

@@ -38,6 +38,7 @@
 #include "renderglsl.h"
 #include "renderinfo.h"
 #include "shadermanager.h"
+#include "surfaceparams.h"
 #include "texture.h"
 
 using namespace celestia;
@@ -197,7 +198,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
 } // end unnamed namespace
 
 // Render a planet sphere with GLSL shaders
-void renderEllipsoid_GLSL(const RenderInfo& ri,
+bool renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,
                           const Atmosphere* atmosphere,
                           float cloudTexOffset,
@@ -208,7 +209,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                           const math::Frustum& frustum,
                           const Matrices &m,
                           Renderer* renderer,
-                          LODSphereMesh* lodSphere)
+                          LODSphereMesh* lodSphere,
+                          gpu::RenderPassEncoder& pass)
 {
     float radius = semiAxes.maxCoeff();
 
@@ -223,10 +225,12 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     // Inside the planet, draw the surface as an opaque black shell; low detail avoids patch-culling holes.
     if (insidePlanet)
     {
+        if (renderer->device().requiresExplicitPasses())
+            return false;
         shadprop.nLights = 0;
         CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);
         if (prog == nullptr)
-            return;
+            return false;
 
         prog->use();
         prog->setMVPMatrices(*m.projection, *m.modelview);
@@ -241,7 +245,7 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
         gpu::setCulling(false);
         lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog);
         gpu::setCulling(true);
-        return;
+        return true;
     }
 
     // Set up the textures used by this object
@@ -334,7 +338,11 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
             {
                 atmosphereRadius = planetRadius + renderer->getAtmosphereShellHeight(*atmosphere);
                 if (planetRadius == radius || atmosphereRadius / radius > planetRadius / radius)
+                {
+                    if (renderer->device().requiresExplicitPasses())
+                        return false;
                     scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius, ri.terrainScattering);
+                }
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
                     shadprop.texUsage |= TexUsage::BelowDatum;
             }
@@ -385,6 +393,8 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
         ringsTex != nullptr)
     {
+        if (renderer->device().requiresExplicitPasses())
+            return false;
         ringsTex->bind(static_cast<unsigned int>(textures.size()));
         gpu::TextureSlot::restoreDefault();
         if (textures.size() == RegionMapUnits[2])
@@ -395,13 +405,29 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     // Get a shader for the current rendering configuration
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);
     if (prog == nullptr)
-        return;
+        return false;
 
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
-    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, true,
-                             ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f);
+    celestia::engine::SurfaceParams params;
+    auto* block = renderer->device().requiresExplicitPasses() ? &params : nullptr;
+    if (block)
+    {
+        params.modelView = *m.modelview;
+        params.projection = *m.projection;
+        params.mvp = params.projection * params.modelView;
+        params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
+        params.eye << ri.eyePos_obj, ri.lunarLambert;
+        params.direction.fill(Eigen::Vector4f::Zero());
+        params.diffuse.fill(Eigen::Vector4f::Zero());
+        params.uv.fill(Eigen::Vector4f::Zero());
+        params.exposure = renderer->getEffectiveCameraExposure();
+        params.meshWeight = ls.meshWeights.x();
+        params.padding[0] = params.padding[1] = 0.0f;
+    }
+    prog->setLightParameters(ls, ri.color.toVector3(), ri.specularColor.toVector3(), Eigen::Vector3f::Zero(),
+                             ri.color.alpha(), true, ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f, block);
     if (shadprop.effects == LightingEffects::SurfacePsf)
         prog->vec2Param("meshWeights") = ls.meshWeights;
     prog->nightEmissiveScale = ri.nightEmissiveScale;
@@ -442,20 +468,20 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
     if (ri.bumpTex != nullptr)
         attributes |= LODSphereMesh::Tangents;
 
-    Renderer::PipelineState ps;
-    ps.depthMask = true;
-    ps.depthTest = true;
-    renderer->setPipelineState(ps);
-
     auto endTextures = std::remove(textures.begin(), textures.end(), nullptr);
     textures.erase(endTextures, textures.end());
     // Version of Boost in Ubuntu 22.04 is too old to have the built-in
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
     if (ri.terrain)
+    {
+        renderer->setPipelineState({ .depthTest = true, .depthMask = true });
         ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex);
-    else
-        lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog);
+        return true;
+    }
+    LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
+    lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
+    return surface.drawn;
 }
 
 
