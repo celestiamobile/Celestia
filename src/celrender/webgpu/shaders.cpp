@@ -403,6 +403,14 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
     Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::Comet)
+        {
+            auto code = readShader("shaders/comet.wgsl");
+            if (code.empty())
+                return {};
+            code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+            return { code, std::move(code) };
+        }
         if (props.shader == StaticShader::GalaxyVolume)
         {
             auto uses = [&](Options option) { return util::is_set(props.options, option); };

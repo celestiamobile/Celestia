@@ -43,6 +43,7 @@ constexpr int MaxCometTailPoints = 120;
 constexpr int MaxCometTailSlices = 48;
 constexpr int MaxVertices = MaxCometTailPoints*MaxCometTailSlices;
 constexpr int MaxIndices = IndexListCapacity(MaxCometTailSlices, MaxCometTailPoints);
+constexpr int BrightnessLocation = 1;
 
 // Distance from the Sun at which comet tails will start to fade out
 constexpr float CometTailAttenDistSol = astro::AUtoKilometers(5.0f);
@@ -52,27 +53,42 @@ CometRenderer::CometRenderer(Renderer &renderer) :
     m_renderer(renderer)
 {
     auto* program = renderer.getShaderManager().getShader(StaticShader::Comet);
-    // The fallback error shader has no tail brightness attribute.
-    const int brightnessLoc = program ? program->attribIndex("in_Brightness") : -1;
+    if (!program)
+        return;
+    const bool recorded = renderer.device().requiresExplicitPasses();
+    const int brightnessLoc = recorded ? BrightnessLocation : program->attribIndex("in_Brightness");
     if (brightnessLoc < 0)
         return;
 
-    m_vo = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
-    m_bo = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
-                                            sizeof(CometTailVertex) * MaxVertices,
-                                            gpu::Buffer::Usage::Stream);
-    m_ibo = m_renderer.device().createBuffer(gpu::Buffer::Type::Index,
-                                             sizeof(std::uint16_t) * MaxIndices,
-                                             gpu::Buffer::Usage::Stream);
-    if (!m_vo.created() || !m_bo || !m_ibo)
+    m_streams.push_back(createStream(brightnessLoc));
+    if (!m_streams.front().object.created())
         return;
 
     m_prog = program;
     m_vertices = std::make_unique<CometTailVertex[]>(MaxVertices);
     m_indices = std::make_unique<std::uint16_t[]>(MaxIndices);
-    m_vo
+}
+
+CometRenderer::Stream
+CometRenderer::createStream(int brightnessLoc)
+{
+    Stream stream;
+    auto& device = m_renderer.device();
+    constexpr auto usage = gpu::Buffer::Usage::Stream;
+    stream.object = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+    stream.vertices = device.createBuffer(gpu::Buffer::Type::Vertex, sizeof(CometTailVertex) * MaxVertices, usage);
+    stream.indices = device.createBuffer(gpu::Buffer::Type::Index, sizeof(std::uint16_t) * MaxIndices, usage);
+    if (!stream.object.created() || !stream.vertices || !stream.indices)
+        return {};
+    if (device.requiresExplicitPasses())
+    {
+        stream.uniform = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(CometParams), usage);
+        if (!stream.uniform)
+            return {};
+    }
+    stream.object
         .addVertexBuffer(
-            m_bo,
+            stream.vertices,
             CelestiaGLProgram::VertexCoordAttributeIndex,
             3,
             gpu::VertexObject::DataType::Float,
@@ -80,14 +96,15 @@ CometRenderer::CometRenderer(Renderer &renderer) :
             sizeof(CometTailVertex),
             offsetof(CometTailVertex, point))
         .addVertexBuffer(
-            m_bo,
+            stream.vertices,
             brightnessLoc,
             1,
             gpu::VertexObject::DataType::Float,
             false,
             sizeof(CometTailVertex),
             offsetof(CometTailVertex, brightness))
-        .setIndexBuffer(m_ibo, 0, gpu::VertexObject::IndexType::UnsignedShort);
+        .setIndexBuffer(stream.indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
+    return stream;
 }
 
 CometRenderer::~CometRenderer() = default;
@@ -98,14 +115,34 @@ CometRenderer::render(const Body &body,
                       const Eigen::Vector3f &pos,
                       float dustTailLength,
                       float discSizeInPixels,
-                      const Matrices &m)
+                      const Matrices &m,
+                      gpu::RenderPassEncoder* pass)
 {
     if (m_prog == nullptr)
         return;
 
+    Renderer::PipelineState ps;
+    ps.blend = Renderer::Blend::AdditiveAlpha;
+    ps.depthTest = true;
+    if (pass)
+    {
+        const auto target = pass->targetLayout();
+        const bool transparent = m_renderer.getTransparentBackground();
+        auto it = std::find_if(m_pipelines.begin(), m_pipelines.end(), [&](const Pipeline& p)
+        {
+            return p.target == target && p.transparent == transparent;
+        });
+        if (it == m_pipelines.end())
+        {
+            auto pipeline = m_renderer.device().createRenderPipeline({
+                m_prog->shaderProgram(), m_streams.front().object.layout(), target, ps, transparent });
+            it = m_pipelines.insert(it, { target, transparent, std::move(pipeline) });
+        }
+        if (!it->pipeline || !pass->setPipeline(*it->pipeline))
+            return;
+    }
     double now = observer.getTime();
 
-    Eigen::Vector3f cometPoints[MaxCometTailPoints];
 #if 0
     Eigen::Vector3d pos0 = body.getOrbit(now)->positionAtTime(now);
     Eigen::Vector3d pos1 = body.getOrbit(now)->positionAtTime(now - 0.01);
@@ -148,6 +185,15 @@ CometRenderer::render(const Body &body,
     if (irradiance_max <= 0.0f)
         return;
     float fadeDistance = 1.0f / (CometTailAttenDistSol * std::sqrt(irradiance_max));
+    float fadeFactor = 0.5f * (1.0f - std::tanh(fadeDistance - 1.0f / fadeDistance));
+    if (fadeFactor == 0.0f)
+        return;
+
+    if (m_nextStream == m_streams.size())
+        m_streams.push_back(createStream(BrightnessLocation));
+    auto& stream = m_streams[m_nextStream];
+    if (!stream.object.created())
+        return;
 
     // direction to sun with dominant light irradiance:
     Eigen::Vector3f sunDir = (pos.cast<double>() - sunPos).cast<float>().normalized();
@@ -156,6 +202,7 @@ CometRenderer::render(const Body &body,
 
     Eigen::Vector3f origin = -sunDir * (body.getRadius() * 100);
 
+    Eigen::Vector3f cometPoints[MaxCometTailPoints];
     for (int i = 0; i < nTailPoints; i++)
     {
         float alpha = static_cast<float>(i) / static_cast<float>(nTailPoints);
@@ -250,10 +297,6 @@ CometRenderer::render(const Body &body,
     BuildIndexList(static_cast<ushort>(nTailPoints-1), static_cast<ushort>(nTailSlices), m_indices.get());
     int count = IndexListCapacity(nTailSlices, nTailPoints);
 
-    // If fadeDistFromSun = x/x0 >= 1.0, comet tail starts fading,
-    // i.e. fadeFactor quickly transits from 1 to 0.
-    float fadeFactor = 0.5f * (1.0f - std::tanh(fadeDistance - 1.0f / fadeDistance));
-
     Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gpu::sRGBRendering()).toVector3();
     if (calibrated)
     {
@@ -294,21 +337,34 @@ CometRenderer::render(const Body &body,
         tailColor *= radianceScale;
     }
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::AdditiveAlpha;
-    ps.depthTest = true;
-    m_renderer.setPipelineState(ps);
+    const Eigen::Matrix4f modelView = *m.modelview * math::translate(pos);
+    const auto vertices = std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices));
+    const auto indices = std::as_bytes(std::span(m_indices.get(), count));
+    if (pass)
+    {
+        CometParams params{ modelView, *m.projection, *m.projection * modelView, {} };
+        params.colorFade << tailColor * m_renderer.getEffectiveCameraExposure(), fadeFactor;
+        stream.uniform->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
+        stream.vertices->setSubData(0, vertices);
+        stream.indices->setSubData(0, indices);
+        stream.object.setCount(count);
+        if (pass->setUniformBuffer(CometParams::Slot, *stream.uniform))
+            static_cast<void>(pass->draw(stream.object));
+        ++m_nextStream;
+        return;
+    }
 
+    m_renderer.setPipelineState(ps);
     m_prog->use();
-    m_prog->setMVPMatrices(*m.projection, (*m.modelview) * math::translate(pos));
+    m_prog->setMVPMatrices(*m.projection, modelView);
     m_prog->vec3Param("color") = tailColor;
     m_prog->floatParam("fadeFactor") = fadeFactor;
 
-    m_bo->setData(std::as_bytes(std::span(m_vertices.get(), nTailPoints * nTailSlices)), gpu::Buffer::Usage::Stream);
-    m_ibo->setData(std::as_bytes(std::span(m_indices.get(), count)), gpu::Buffer::Usage::Stream);
+    stream.vertices->setData(vertices, gpu::Buffer::Usage::Stream);
+    stream.indices->setData(indices, gpu::Buffer::Usage::Stream);
 
     gpu::setCulling(false);
-    m_vo.draw(count);
+    stream.object.draw(count);
     gpu::setCulling(true);
 }
 

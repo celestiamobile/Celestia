@@ -27,6 +27,7 @@
 #include <fmt/format.h>
 
 #include <celrender/capabilities.h>
+#include <celrender/cometrenderer.h>
 #include <celrender/device.h>
 #include <celrender/galaxyrenderer.h>
 #include <celrender/galaxyvolumerenderer.h>
@@ -204,6 +205,14 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         using Params = celestia::engine::SelectionPointerParams;
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { Params::Slot, "SelectionPointer", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
+    }
+    if (shader == StaticShader::Comet && device.requiresExplicitPasses())
+    {
+        using Params = celestia::render::CometParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Comet", sizeof(Params) },
         };
         sources.uniformBlocks = blocks;
     }

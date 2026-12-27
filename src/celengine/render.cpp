@@ -1371,6 +1371,7 @@ void Renderer::renderItem(const RenderListEntry& rle,
         rle.renderableType != RenderListEntry::RenderableRingSystem &&
         rle.renderableType != RenderListEntry::RenderableRingSystemNear &&
         rle.renderableType != RenderListEntry::RenderableRingSystemFar &&
+        rle.renderableType != RenderListEntry::RenderableCometTail &&
         rle.renderableType != RenderListEntry::RenderableAtmosphere)
         return;
 
@@ -1642,6 +1643,8 @@ void Renderer::renderScene(const Observer& observer,
         m_lodSphere->beginFrame();
         m_atmosphereRenderer->beginFrame();
         m_ringRenderer->beginFrame();
+        if (m_cometRenderer)
+            m_cometRenderer->beginFrame();
         if (m_terrain)
             m_terrain->beginFrame();
         if (m_meshResources)
@@ -4234,7 +4237,7 @@ void Renderer::renderCometTail(const Body& body,
 {
     if (!m_cometRenderer)
         m_cometRenderer = std::make_unique<CometRenderer>(*this);
-    m_cometRenderer->render(body, observer, pos, dustTailLength, discSizeInPixels, m);
+    m_cometRenderer->render(body, observer, pos, dustTailLength, discSizeInPixels, m, m_starPipelineOwner->pass);
 }
 
 
