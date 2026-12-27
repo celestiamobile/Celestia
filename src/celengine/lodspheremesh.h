@@ -159,7 +159,7 @@ public:
         std::vector<celestia::gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
-    std::array<UniformPool, 4> uniformPools;
+    std::array<UniformPool, 5> uniformPools;
     std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
     std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

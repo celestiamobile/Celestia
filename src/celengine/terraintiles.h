@@ -4,8 +4,10 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <future>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -15,7 +17,6 @@
 #include "virtualtex.h"
 #include "terrainlod.h"
 
-class CelestiaGLProgram;
 class Observer;
 struct Surface;
 
@@ -37,7 +38,12 @@ public:
     ~TerrainTiles() override;
     std::unique_ptr<Image> loadBase();
     bool regionalHeights() const { return regions && !regions->sources.empty(); }
-    void bindCoverage(CelestiaGLProgram&, const TerrainView&) const;
+    struct Coverage
+    {
+        std::span<const int> base;
+        int columns, pages, parent;
+    };
+    Coverage coverageFor(const TerrainView&) const;
     bool attach(ResourceSystem&);
     TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan);
     float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
@@ -84,6 +90,8 @@ private:
     void endBlend();
     void discardAtlas(Atlas&);
     std::unique_ptr<gpu::DataTexture> createAtlas(int columns = 4, int rows = 4) const;
+    std::unique_ptr<gpu::DataTexture> tryCreateAtlas(int columns, int rows);
+    bool promoteActive();
 
     std::unique_ptr<VirtualTexture> texture;
     std::shared_ptr<const SurfaceRegions> regions;
@@ -97,6 +105,7 @@ private:
     int selectedLevel{};
     bool obsolete{};
     bool allocationFailed{};
+    std::bitset<16> failedAtlasSizes;
     bool showingParent{};
     Atlas active, replacement, fallback;
     TerrainWindow cachedParent;

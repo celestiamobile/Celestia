@@ -112,7 +112,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
-    std::array<gpu::ShaderProgram::TextureSampler, 12> surfaceTextures;
+    std::array<gpu::ShaderProgram::TextureSampler, 15> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
     {
@@ -152,6 +152,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             { Params::Slot, "Surface", Params::size(1) },
             { Params::Slot, "Surface", Params::size(2) },
             { Params::Slot, "Surface", Params::size(3) },
+            { Params::Slot, "Surface", Params::size(4) },
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
@@ -167,6 +168,10 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             surfaceTextures[n++] = { "heightMap", Params::HeightSlot, 22 };
             surfaceTextures[n++] = { "heightDetail", Params::DetailSlot, 24 };
             surfaceTextures[n++] = { "heightFallback", Params::ParentSlot, 26 };
+            constexpr std::array names{ "regionTex0", "regionTex1", "regionTex2" };
+            for (unsigned int i = 0; i < RegionMaps.size(); ++i)
+                if (util::is_set(props->texUsage, RegionMaps[i]))
+                    surfaceTextures[n++] = { names[i], Params::RegionSlot + 2 * i, Params::RegionSlot + 2 * i + 1 };
         }
         sources.textureSamplers = std::span{ surfaceTextures }.first(n);
         sources.uniformBlocks = std::span{ blocks }.subspan(props->surfaceLayout(), 1);

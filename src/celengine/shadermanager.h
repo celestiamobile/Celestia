@@ -249,7 +249,7 @@ struct ShaderProperties
     unsigned int surfaceLayout() const
     {
         if (celestia::util::is_set(texUsage, TexUsage::Terrain))
-            return 3;
+            return celestia::util::is_set(texUsage, TexUsage::RegionSurface | TexUsage::RegionNormal | TexUsage::RegionAlbedo) ? 4 : 3;
         if (hasEclipseShadows())
             return 2;
         return celestia::util::is_set(texUsage, TexUsage::Scattering | TexUsage::RingShadowTexture) ? 1 : 0;
@@ -337,6 +337,7 @@ public:
     unsigned int surfaceLayout() const { return props.surfaceLayout(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
+    bool regionalSlopes() const { return props.regionalSlopes; }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
 

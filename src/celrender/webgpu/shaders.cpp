@@ -76,7 +76,8 @@ class ShaderSources final : public ShaderSourceProvider
             const bool terrain = uses(TexUsage::Terrain);
             const bool bounce = uses(TexUsage::GroundAlbedoTexture);
             if (terrain)
-                supported |= TexUsage::Terrain | TexUsage::GroundAlbedoTexture;
+                supported |= TexUsage::Terrain | TexUsage::GroundAlbedoTexture | TexUsage::RegionSurface |
+                             TexUsage::RegionNormal | TexUsage::RegionAlbedo;
             if (props.isLitMesh())
                 supported |= TexUsage::VertexColors | TexUsage::PointSprite | TexUsage::StaticPointSize |
                              TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering;
@@ -122,8 +123,31 @@ class ShaderSources final : public ShaderSourceProvider
                                                  "heightParent: vec4f, heightSurvey: vec4f, heightPages: vec4i,");
                 code += source;
                 code += atlas;
+                if (props.surfaceLayout() == 4)
+                {
+                    auto regions = readShader("shaders/terrain_regions.wgsl");
+                    auto insert = [&](std::string_view key, std::string_view value)
+                    {
+                        auto offset = code.find(key);
+                        if (offset == std::string::npos)
+                            return false;
+                        code.replace(offset, key.size(), value);
+                        return true;
+                    };
+                    if (regions.empty() ||
+                        !insert("// REGIONS", "regionTransforms: array<vec4f, 3>, regionLoaded: vec4f, "
+                                              "uncoveredColor: vec4f, regionalBase: array<vec4i, 16>,") ||
+                        !insert("// REGION_IO", "@location(11) region01: vec4f, @location(12) region2: vec3f,") ||
+                        !insert("// REGION_INIT", ", vec4f(0), vec3f(0)") ||
+                        !insert("// REGION_VERTEX", "v.region01 = vec4f(regionUV(0, uv), regionUV(1, uv));\n"
+                                                  "v.region2 = vec3f(regionUV(2, uv), slopeCoverage(uv));"))
+                        return {};
+                    code += regions;
+                }
                 code += props.streamedTerrain ? "const streamed = true;\n" : "const streamed = false;\n";
-                code += props.derivesTerrainNormals() ? "const deriveNormals = true;\n" : "const deriveNormals = false;\n";
+                code += "fn deriveNormals() -> bool { return ";
+                code += !props.derivesTerrainNormals() ? "false" : uses(TexUsage::RegionNormal) ? "p.regionLoaded.y == 0.0" : "true";
+                code += "; }\n";
                 if (props.hasSelfShadows())
                 {
                     auto shadows = readShader("shaders/terrain_shadow.wgsl");
@@ -162,7 +186,8 @@ class ShaderSources final : public ShaderSourceProvider
             flag("shell", shell);
             flag("mesh", props.isLitMesh());
             flag("terrain", terrain);
-            flag("bounce", bounce);
+            flag("bounce", bounce || uses(TexUsage::RegionAlbedo));
+            flag("regionalSlopes", props.regionalSlopes);
             flag("displaced", props.usesDisplacedAtmosphere());
             flag("particleDiffuse", model == LightingModel::ParticleDiffuseModel);
             flag("transmissionOnly", props.effects == LightingEffects::AtmosphereTransmission);
@@ -294,24 +319,41 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             unsigned int slot = 0;
             for (auto map : SurfaceMaps)
             {
+                const bool regional = map == TexUsage::DiffuseTexture && uses(TexUsage::RegionSurface);
+                code += regional ? ", regionColor(v, " : ", ";
                 if (uses(map))
                 {
                     auto index = std::to_string(slot);
-                    code += ", textureSample(tex" + index + ", sampler" + index + ", " + coords[slot++] + ")";
+                    code += map == TexUsage::NormalTexture && uses(TexUsage::RegionNormal)
+                        ? "globalNormal(" : "textureSample(";
+                    code += "tex" + index + ", sampler" + index + ", " + coords[slot++] + ")";
+                    if (map == TexUsage::OverlayTexture && !diffuse && uses(TexUsage::RegionSurface))
+                        code += " * vec4f(p.uncoveredColor.rgb, 1)";
+                }
+                else if (regional)
+                {
+                    code += "vec4f(p.uncoveredColor.rgb, 1)";
                 }
                 else
                 {
                     code += map == TexUsage::DiffuseTexture || (map == TexUsage::SpecularTexture && props.isLitMesh())
-                        ? ", vec4f(1)" : ", vec4f(0)";
+                        ? "vec4f(1)" : "vec4f(0)";
                 }
+                if (regional)
+                    code += ")";
             }
+            code += uses(TexUsage::RegionAlbedo) ? ", regionGround(v, " : ", ";
             if (bounce)
             {
                 auto index = std::to_string(slot++);
-                code += ", textureSample(tex" + index + ", sampler" + index + ", v.groundUV.xy) * v.groundUV.z";
+                code += "textureSample(tex" + index + ", sampler" + index + ", v.groundUV.xy) * v.groundUV.z";
             }
             else
-                code += ", vec4f(0)";
+            {
+                code += "vec4f(0)";
+            }
+            if (uses(TexUsage::RegionAlbedo))
+                code += ")";
             if (cloudShadow)
             {
                 auto index = std::to_string(slot);
@@ -321,7 +363,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             {
                 code += ", 0.0";
             }
-            code += "); }\n";
+            code += uses(TexUsage::RegionNormal) ? ", regionNormal(v)); }\n" : ", vec4f(0)); }\n";
             return { code, std::move(code) };
         }
         const bool sky = props.lightModel == LightingModel::UnlitModel && props.texUsage == TexUsage::VertexColors;

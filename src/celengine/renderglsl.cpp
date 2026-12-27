@@ -401,10 +401,14 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     setEclipseShadowProperties(ls, shadprop);
 
     Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
-    if (ringsTex && !renderer->device().requiresExplicitPasses())
+    if (ringsTex)
     {
-        ringsTex->bind(static_cast<unsigned int>(textures.size()));
-        gpu::TextureSlot::restoreDefault();
+        if (!renderer->device().requiresExplicitPasses())
+        {
+            ringsTex->bind(static_cast<unsigned int>(textures.size()));
+            gpu::TextureSlot::restoreDefault();
+        }
+        // Keep material selection and regional splits identical when GL needs unit 7 for rings.
         if (textures.size() == RegionMapUnits[2])
             shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
@@ -424,6 +428,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     {
         params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
         params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
+        params.uncoveredColor << ri.uncoveredColor.toVector3(), 1.0f;
         params.eye << ri.eyePos_obj, ri.lunarLambert;
         if (shadprop.effects == LightingEffects::SurfacePsf)
             params.meshWeight = ls.meshWeights.x();

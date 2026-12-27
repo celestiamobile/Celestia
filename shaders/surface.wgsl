@@ -41,6 +41,7 @@ struct Surface {
     // ENVIRONMENT
     // ECLIPSE_ROWS
     // TERRAIN
+    // REGIONS
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -72,6 +73,7 @@ struct Vertex {
     @location(8) tint: vec4f,
     @location(9) clearance: vec4f,
     @location(10) groundUV: vec3f,
+    // REGION_IO
 }
 
 fn ringShadow(i: u32) -> bool {
@@ -116,13 +118,15 @@ fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -
     return Vertex(clip, normal, tangent,
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
-                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1), vec4f(0), vec3f(0));
+                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1), vec4f(0), vec3f(0)
+                  // REGION_INIT
+                  );
 }
 
 const terrainPenumbra = 0.006;
 
 fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
-         emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32) -> vec4f {
+         emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> vec4f {
     let N = normalize(v.normal);
     if shell {
         let rgb = atmosphere(N, vec3f(0));
@@ -136,16 +140,26 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     if displaced { position = v.position; }
     if displaced && mesh { position /= p.uv[5].w; }
     var eye = normalize(p.eye.xyz - position);
+    let authored = regional.z;
+    let derived = regional.w;
+    let localNormal = vec3f(regional.xy, sqrt(max(0.0, 1.0 - dot(regional.xy, regional.xy))));
     var toTangent: mat3x3f;
     if bump {
         let T = normalize(v.tangent);
-        toTangent = transpose(mat3x3f(T, -cross(N, T), N));
+        let up = select(N, radial, regionalSlopes);
+        toTangent = transpose(mat3x3f(T, -cross(up, T), up));
         eye = toTangent * eye;
         n = texel.xyz * 2.0 - 1.0;
         if compressed {
             let xy = texel.ag * 2.0 - 1.0;
             n = vec3f(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
         }
+        if regionalSlopes { n = mix(n, toTangent * N, derived); }
+        if authored > 0.0 { n = localNormal; }
+    } else if authored > 0.0 {
+        var east = vec3f(radial.z, 0, -radial.x);
+        east = select(vec3f(0, 0, -1), normalize(east), dot(east, east) > 0.0);
+        n = mat3x3f(east, cross(east, radial), radial) * localNormal;
     }
     let NV = dot(n, normalize(eye));
     var diff = p.ambient.rgb;
@@ -157,6 +171,9 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
         if bump {
             L = toTangent * L;
             facing = saturate(L.z * 8.0);
+            if regionalSlopes { facing = mix(facing, 1.0, derived); }
+        } else if authored > 0.0 {
+            facing = saturate(dot(radial, L) * 8.0);
         }
         let NL = select(max(0.0, dot(L, n)), 1.0, particleDiffuse);
         var cosine = NL;
@@ -198,7 +215,8 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             if bounce {
                 let groundLight = sky + max(mu, 0.0) * p.diffuse[i].rgb * beam;
                 let groundView = 0.5 * (1.0 - clamp(dot(N, radial), -1.0, 1.0));
-                sky += groundView * (groundLight * albedo.rgb - sky * albedo.a);
+                let groundMap = albedo * select(1.0 - authored, derived, regionalSlopes);
+                sky += groundView * (groundLight * groundMap.rgb - sky * groundMap.a);
             }
             if i == 0u { sky *= shadow; }
             diff += sky;

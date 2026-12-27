@@ -14,7 +14,6 @@
 #include <celrender/device.h>
 #include <celutil/logger.h>
 
-#include "shadermanager.h"
 #include "surfaceregions.h"
 #include "terrain.h"
 
@@ -576,6 +575,39 @@ TerrainTiles::createAtlas(int columns, int rows) const
     return system->device().createDataTexture(wide ? Format::RG8 : Format::R8, columns * size, rows * size, {});
 }
 
+std::unique_ptr<gpu::DataTexture>
+TerrainTiles::tryCreateAtlas(int columns, int rows)
+{
+    // Parent and staging windows share a format and span at most four tiles per axis.
+    const auto index = (rows - 1) * 4 + columns - 1;
+    if (failedAtlasSizes[index])
+        return nullptr;
+    auto map = createAtlas(columns, rows);
+    failedAtlasSizes[index] = !map;
+    return map;
+}
+
+bool
+TerrainTiles::promoteActive()
+{
+    // Keep the resident detail unless we have storage for both levels.
+    auto detail = fallbackColumns == 4 && fallbackRows == 4 ? std::move(fallback.map) : nullptr;
+    discardAtlas(fallback);
+    if (!detail)
+        detail = tryCreateAtlas(4, 4);
+    if (!detail)
+        return false;
+
+    std::swap(active, fallback);
+    active.map = std::move(detail);
+    fallbackColumns = fallbackRows = 4;
+    fallback.window.anchored = true;
+    fallback.window.offsetX = fallback.window.offsetY = 0;
+    requestPages(fallback.window, {});
+    showingParent = true;
+    return true;
+}
+
 static int
 pageMask(const TerrainWindow& view)
 {
@@ -668,17 +700,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
         {
             discardAtlas(fallback);
         }
-        else if (active.window.address() == survey.address() && active.window.total.valid())
-        {
-            discardAtlas(fallback);
-            std::swap(active, fallback);
-            fallbackColumns = fallbackRows = 4;
-            parent.anchored = true;
-            parent.offsetX = parent.offsetY = 0;
-            requestPages(parent, {});
-            showingParent = true;
-        }
-        else
+        else if (active.window.address() != survey.address() || !active.window.total.valid() || !promoteActive())
         {
             unsigned int columns = 1, rows = 1;
             for (unsigned int i = 0; i < 16; ++i)
@@ -709,7 +731,7 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     // budget with detail. Complete compact surveys need no extra texture.
     if (!busy && parent.level && !fallback.map && (view.level == parent.level || !view.anchored || survey.level))
     {
-        fallback.map = createAtlas(fallbackColumns, fallbackRows);
+        fallback.map = tryCreateAtlas(fallbackColumns, fallbackRows);
         if (fallback.map)
             requestPages(parent, {});
         else
@@ -729,13 +751,17 @@ TerrainTiles::updateWindow(TerrainWindow& view)
         return atlas.map.get();
     }
     if (!active.map)
-        active.map = createAtlas();
+        active.map = tryCreateAtlas(4, 4);
     if (!active.map && fallback.map)
     {
-        // Never sacrifice the primary detail window for optional coverage.
+        // Reuse full-size storage, not inherited pages. Only retry after
+        // releasing a compact parent to make room for the primary atlas.
         failedSurvey = parent.address();
+        if (fallbackColumns == 4 && fallbackRows == 4)
+            active.map = std::move(fallback.map);
         discardAtlas(fallback);
-        active.map = createAtlas();
+        if (!active.map)
+            active.map = createAtlas();
     }
     if (!active.map)
     {
@@ -782,13 +808,11 @@ TerrainTiles::updateWindow(TerrainWindow& view)
     return active.map.get();
 }
 
-void
-TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) const
+TerrainTiles::Coverage
+TerrainTiles::coverageFor(const TerrainView& view) const
 {
-    program.regionalBase = baseCoverage;
-    program.intParam("baseColumns") = texture->getUTileCount(0);
-    program.intParam("regionalPages") = static_cast<int>(view.detail.regionalPages.to_ulong());
-    program.intParam("regionalParent") = view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0;
+    return {baseCoverage, texture->getUTileCount(0), static_cast<int>(view.detail.regionalPages.to_ulong()),
+            view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0};
 }
 
 TerrainTiles::Bindings
@@ -887,7 +911,7 @@ TerrainTiles::drainReady(std::size_t byteBudget)
     if (switching && !target.map && (needsStaging || blend))
     {
         if (!regions || !fallback.map)
-            target.map = createAtlas();
+            target.map = tryCreateAtlas(4, 4);
         if (!target.map && needsStaging)
         {
             // With no room for staging, stream into the existing atlas

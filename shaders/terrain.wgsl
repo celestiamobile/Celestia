@@ -69,7 +69,7 @@ fn terrainPoint(uv: vec2f) -> TerrainPoint {
     let radius = 1.0 + h / axisLength;
     let position = normal * radius;
     let clearance = terrainLight(uv, texel, normal, tangent, c, h);
-    if deriveNormals && c > 0.00001 && p.heightRange.y > 0.0 {
+    if deriveNormals() && c > 0.00001 && p.heightRange.y > 0.0 {
         var delta = terrainStep(uv, texel);
         if hasTerrainParent() {
             delta = min(delta, max(0.03125, outsideWindow(uv)) / (vec2f(2, 1) * p.heightTile.z));
@@ -139,6 +139,7 @@ fn terrainPoint(uv: vec2f) -> TerrainPoint {
         point.normal = mix(point.normal, parentNormal * 0.5, weight);
     }
     var v = vertex(point.position, offset, point.normal, uv, point.tangent);
+    // REGION_VERTEX
     v.groundUV = vec3f(p.groundTransform.xy + uv * p.groundTransform.zw, sign(p.groundTransform.z));
     v.cloudUV = p.cloudTransform.xy + uv * p.cloudTransform.zw + vec2f(p.cloudOffset, 0);
     v.clearance = vec4f(point.clearance, select(point.clearance, parentClearance * 0.5, count == 3),

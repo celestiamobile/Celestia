@@ -102,9 +102,6 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
     if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
-    if (system.device().requiresExplicitPasses() &&
-        (map->materials[0] || map->materials[1] || map->materials[2] || (map->tiles && map->tiles->regionalHeights())))
-        return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
     // texture can always fall back to a coarser resident ancestor after this.
@@ -270,7 +267,13 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         }
     }
     if (program.regionalBase.isValid() && heightMap->tiles)
-        heightMap->tiles->bindCoverage(program, view);
+    {
+        auto coverage = heightMap->tiles->coverageFor(view);
+        program.regionalBase = coverage.base;
+        program.intParam("baseColumns") = coverage.columns;
+        program.intParam("regionalPages") = coverage.pages;
+        program.intParam("regionalParent") = coverage.parent;
+    }
     bool hasRegions = false;
     for (std::size_t i = 0; i < heightMap->materials.size(); ++i)
         if (auto* texture = maps[textures.size() + i])
@@ -333,6 +336,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         auto& [vao, buffer] = streams[stream];
         const auto data = std::as_bytes(std::span{instances});
         auto* params = surface ? surface->params : nullptr;
+        const auto* base = surface ? heightMap->getTile(0, 0, 0).texture : nullptr;
         if (surface)
         {
             buffer->setSubData(0, data);
@@ -347,7 +351,20 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             params->heightParent = atlas.parentTile;
             params->heightSurvey << atlas.survey.offset, atlas.survey.scale, atlas.fade, float(atlas.wide);
             params->heightPages << atlas.pages, atlas.parentPages, 0, 0;
-            const auto* base = heightMap->getTile(0, 0, 0).texture;
+            if (program.surfaceLayout() == 4)
+            {
+                params->regionTransforms.fill(Eigen::Vector4f::Zero());
+                params->regionalBase.fill(0);
+                params->regionLoaded.setZero();
+                if (program.regionalSlopes())
+                {
+                    const auto coverage = heightMap->tiles->coverageFor(view);
+                    std::copy(coverage.base.begin(), coverage.base.end(), params->regionalBase.begin());
+                    params->regionLoaded.w() = static_cast<float>(coverage.columns);
+                    params->heightPages.z() = coverage.pages;
+                    params->heightPages.w() = coverage.parent;
+                }
+            }
             auto bindHeight = [&](unsigned int slot, const gpu::DataTexture* map)
             {
                 return map ? surface->pass.setDataTexture(slot, *map) : sphere->bindTile(surface->pass, slot, base, false);
@@ -356,6 +373,9 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                              sphere->bindTile(surface->pass, SurfaceParams::HeightSlot, base, false) &&
                              bindHeight(SurfaceParams::DetailSlot, atlas.detail) &&
                              bindHeight(SurfaceParams::ParentSlot, atlas.parent);
+            // WebGPU requires bindings even for channels masked out by regionLoaded.
+            if (surface->bound && program.regionalSlopes() && !heightMap->materials[1])
+                surface->bound = sphere->bindTile(surface->pass, SurfaceParams::RegionSlot + 2, base, false);
         }
         else
         {
@@ -384,12 +404,20 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 Texture* selected = maps[i];
                 if (regional)
                 {
-                    if (!tile.regional)
-                        continue;
                     const auto channel = i - textures.size();
-                    auto source = view.materials[channel]->selectMaterial(tile.level, tile.x, tile.y, view.regionalLevels[channel]);
+                    auto source = tile.regional
+                        ? view.materials[channel]->selectMaterial(tile.level, tile.x, tile.y, view.regionalLevels[channel])
+                        : SurfaceRegions::MaterialSelection{};
                     if (!source.texture)
+                    {
+                        const auto slot = SurfaceParams::RegionSlot + 2 * static_cast<unsigned int>(channel);
+                        if (surface && !sphere->bindTile(surface->pass, slot, base, false))
+                        {
+                            surface->bound = false;
+                            break;
+                        }
                         continue;
+                    }
                     selected = source.texture;
                     level = source.lod;
                     if (source.resident && source.resident != selected)
@@ -426,12 +454,16 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 if (surface)
                 {
                     const bool clamp = i == groundIndex || cols > 1 || rows > 1;
-                    if (!sphere->bindTile(surface->pass, static_cast<unsigned int>(i), t.texture, clamp))
+                    const auto slot = regional ? SurfaceParams::RegionSlot + 2 * (i - textures.size()) : i;
+                    const auto* texture = regional && !t.texture ? base : t.texture;
+                    if (!sphere->bindTile(surface->pass, static_cast<unsigned int>(slot), texture, clamp))
                     {
                         surface->bound = false;
                         break;
                     }
-                    if (i == groundIndex)
+                    if (regional)
+                        params->regionTransforms[i - textures.size()] = transform;
+                    else if (i == groundIndex)
                         params->groundTransform = transform;
                     else if (i + 1 == textures.size() && program.hasCloudMap())
                         params->cloudTransform = transform;
@@ -446,6 +478,8 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 surface->result = SurfaceDraw::Rejected;
                 if (!surface->bound)
                     break;
+                if (hasRegions)
+                    params->regionLoaded.head<3>() = loaded;
                 surface->uniformsDirty = true;
                 sphere->drawSurface(*surface, program, vao, static_cast<int>(end - start), static_cast<unsigned int>(start));
                 if (surface->result == SurfaceDraw::Rejected)
