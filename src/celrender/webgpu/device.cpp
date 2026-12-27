@@ -161,7 +161,7 @@ Target::Layout Target::layout() const
     auto depthFormat = DepthFormat::None;
     if (util::is_set(attachments, Attachment::Depth))
         depthFormat = util::is_set(attachments, Attachment::Stencil) ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
-    return { format, hasMeter() ? ColorFormat::RGBA16F : ColorFormat::None, depthFormat, 1 };
+    return { format, hasMeter() ? ColorFormat::RGBA16F : ColorFormat::None, depthFormat, samples() };
 }
 
 wgpu::Texture colorTexture(const gpu::RenderTarget& target)
@@ -269,7 +269,7 @@ public:
     int maxTextureSize() const noexcept override { return static_cast<int>(m_limits.maxTextureDimension2D); }
     bool requiresUncompressedTextures() const noexcept override { return !m_bc; }
     bool supportsBlockAlignedBC() const noexcept override { return m_bc; }
-    unsigned int maxSamples() const noexcept override { return 1; }
+    unsigned int maxSamples() const noexcept override { return 4; }
     bool requiresExplicitPasses() const noexcept override { return true; }
     bool colorBufferHalfFloat() const noexcept override { return true; }
     bool needsRGBAExpansion(engine::PixelFormat format, bool) const override
@@ -342,10 +342,10 @@ public:
         if ((attachments != A::Depth && attachments != A::Color && attachments != (A::Color | A::Depth) &&
              attachments != (A::Color | A::Depth | A::Stencil) &&
              !(hdr && supportsMetering() && attachments == (A::Color | A::Depth | A::Stencil | A::Meter))) ||
-            samples != 1 || !width || !height ||
+            (samples != 1 && samples != 4) || (samples > 1 && attachments == A::Depth) || !width || !height ||
             width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
             return nullptr;
-        auto target = std::make_unique<Target>(width, height, hdr);
+        auto target = std::make_unique<Target>(width, height, hdr, samples);
         target->attachments = attachments;
         target->destination = makeBinding(reinterpret_cast<std::uintptr_t>(target.get()));
         wgpu::TextureDescriptor desc;
@@ -362,6 +362,18 @@ public:
                 if (meter)
                     target->meter = meter.CreateView();
             }
+            if (target->isMultisample())
+            {
+                desc.sampleCount = target->samples();
+                desc.usage = wgpu::TextureUsage::RenderAttachment;
+                if (auto color = m_device.CreateTexture(&desc))
+                    target->multisampleColor = color.CreateView();
+                if (target->meter)
+                {
+                    if (auto meter = m_device.CreateTexture(&desc))
+                        target->multisampleMeter = meter.CreateView();
+                }
+            }
         }
         wgpu::Texture depth;
         if (attachments != A::Color)
@@ -371,7 +383,8 @@ public:
             depth = m_device.CreateTexture(&desc);
         }
         if (!endErrorScope(m_instance, m_device) || (attachments != A::Depth && !target->texture) ||
-            (attachments != A::Color && !depth) || (util::is_set(attachments, A::Meter) && !target->meter))
+            (attachments != A::Color && !depth) || (util::is_set(attachments, A::Meter) && !target->meter) ||
+            (target->isMultisample() && (!target->multisampleColor || (target->meter && !target->multisampleMeter))))
             return nullptr;
         if (target->texture)
             target->view = target->texture.CreateView();
@@ -529,7 +542,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
 {
     if (sources.vertex.empty() || sources.fragment.empty() ||
         sources.uniformBlocks.size() > 1 || !sources.outputs.empty() || !sources.attributes.empty() ||
-        features.multisampleDepth || features.preferTextureGather)
+        features.preferTextureGather)
         return nullptr;
     auto program = std::make_unique<Program>();
     program->sceneLight = sources.sceneLight;
@@ -556,6 +569,8 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         depth.binding = program->depth.index();
         depth.visibility = wgpu::ShaderStage::Fragment;
         depth.texture.sampleType = wgpu::TextureSampleType::Depth;
+        depth.texture.multisampled = features.multisampleDepth;
+        program->multisampleDepth = features.multisampleDepth;
         depth.texture.viewDimension = wgpu::TextureViewDimension::e2D;
         if (sources.compareDepth)
         {
@@ -634,7 +649,7 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     using Depth = gpu::RenderTarget::DepthFormat;
     const bool metered = desc.target.meter != Format::None;
     auto* program = dynamic_cast<const Program*>(&desc.program);
-    if (!program || program->owner.Get() != m_device.Get() || desc.target.samples != 1 ||
+    if (!program || program->owner.Get() != m_device.Get() || (desc.target.samples != 1 && desc.target.samples != 4) ||
         (metered && !supportsMetering()) || (desc.target.maskMeter && !metered) ||
         (desc.target.color == Format::None && desc.target.depth == Depth::None) ||
         (desc.target.depth == Depth::None && (desc.state.depthTest || desc.state.depthMask)) ||
@@ -645,6 +660,7 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         if ((!rejected->meterOnly || meterBudget) && rejected->matches(desc))
             return nullptr;
     wgpu::RenderPipelineDescriptor pipeline;
+    pipeline.multisample.count = desc.target.samples;
     pipeline.layout = program->layout;
     if (desc.cullBackFaces)
         pipeline.primitive.cullMode = wgpu::CullMode::Back;

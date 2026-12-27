@@ -104,16 +104,22 @@ public:
         using A = gpu::Attachment;
         auto* target = dynamic_cast<Target*>(&desc.target);
         if (!m_encoder || m_pass || !target || !target->binding().belongsTo(m_device.targets()) ||
-            desc.store.resolve != A::None || (desc.load.clear & desc.load.discard) != A::None)
+            (desc.load.clear & desc.load.discard) != A::None)
             return nullptr;
         const auto load = desc.load.clear | desc.load.discard;
-        if (((load | desc.store.discard) & ~target->attachments) != A::None)
+        const auto resolve = desc.store.resolve;
+        const auto resolvable = target->isMultisample() ? A::Color | (load & A::Meter) : A::None;
+        if (((load | desc.store.discard) & ~target->attachments) != A::None ||
+            (resolve & (desc.store.discard | ~resolvable)) != A::None)
             return nullptr;
+        const auto discard = desc.store.discard | resolve;
         std::array<wgpu::RenderPassColorAttachment, 2> colors{};
         auto& color = colors[0];
-        color.view = target->view;
+        color.view = target->isMultisample() ? target->multisampleColor : target->view;
+        if (util::is_set(resolve, A::Color))
+            color.resolveTarget = target->view;
         color.loadOp = util::is_set(load, A::Color) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
-        color.storeOp = util::is_set(desc.store.discard, A::Color) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
+        color.storeOp = util::is_set(discard, A::Color) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
         const auto& c = desc.load.color;
         color.clearValue = { c[0], c[1], c[2], c[3] };
         wgpu::RenderPassDescriptor pass;
@@ -123,9 +129,11 @@ public:
             pass.colorAttachments = colors.data();
             if (util::is_set(load, A::Meter))
             {
-                colors[1].view = target->meter;
+                colors[1].view = target->isMultisample() ? target->multisampleMeter : target->meter;
+                if (util::is_set(resolve, A::Meter))
+                    colors[1].resolveTarget = target->meter;
                 colors[1].loadOp = wgpu::LoadOp::Clear;
-                colors[1].storeOp = wgpu::StoreOp::Store;
+                colors[1].storeOp = util::is_set(discard, A::Meter) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
                 pass.colorAttachmentCount = 2;
             }
         }
@@ -254,7 +262,8 @@ private:
     {
         auto* texture = dynamic_cast<const Target*>(&source);
         if (!m_pipeline || !m_pipeline->shader.depth.specified() || !texture || texture == m_target ||
-            !texture->sampledDepth || !texture->binding().belongsTo(m_device.targets()))
+            !texture->sampledDepth || texture->isMultisample() != m_pipeline->shader.multisampleDepth ||
+            !texture->binding().belongsTo(m_device.targets()))
             return false;
         auto& entry = m_entries[2 * m_textures.size()];
         entry.binding = m_pipeline->shader.depth.index();

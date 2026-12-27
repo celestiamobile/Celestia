@@ -13,7 +13,6 @@ struct MarkerVertex {
     @location(0) @interpolate(flat) color: vec4f,
 }
 @group(0) @binding(1) var<uniform> cursor: Crosshair;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
 
 @vertex fn vs(@location(0) vertex: vec4f, @builtin(instance_index) instance: u32) -> MarkerVertex {
     let point = vertex.xy;

@@ -71,7 +71,7 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     setup_vbo();
 
     auto& shaders = m_renderer.getShaderManager();
-    const PipelineKey key{ pass.targetLayout(), m_renderer.getTransparentBackground(), m_useTriangles };
+    const PipelineKey key{ pass.targetLayout(), m_renderer.getTransparentBackground(), m_useTriangles, m_multisampleDepth };
     auto& pipeline = pipelineOwner.m_pipeline;
     if (pipelineOwner.m_key != key)
     {
@@ -83,6 +83,8 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
             options |= StaticShaderOptions::Orbit;
         if (m_marker)
             options |= StaticShaderOptions::PreserveDepth;
+        if (m_multisampleDepth)
+            options |= StaticShaderOptions::MultisampleDepth;
         auto* program = shaders.getShader(StaticShader::SkyLine, options);
         if (!program)
             return false;

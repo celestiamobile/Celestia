@@ -132,27 +132,33 @@ private:
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty() || !addNode(code))
                 return {};
+            auto insert = [&](std::string_view key, std::string_view value)
+            {
+                auto offset = code.find(key);
+                if (offset == std::string::npos)
+                    return false;
+                code.replace(offset, key.size(), value);
+                return true;
+            };
+            if (uses(TexUsage::Scattering) && !insert("// POSITION_INTERPOLATION", "@interpolate(perspective, centroid)"))
+                return {};
             if (props.hasShadowMap())
             {
-                constexpr std::string_view marker = "// SHADOW_MATRIX";
-                auto pos = code.find(marker);
                 auto source = readShader("shaders/meshshadow.wgsl");
-                if (pos == std::string::npos || source.empty())
+                if (source.empty() || !insert("// SHADOW_MATRIX", "shadowMatrix: mat4x4f,") ||
+                    !insert("// SHADOW_IO", "@location(11) shadow: vec4f,") ||
+                    !insert("// SHADOW_INIT", ", vec4f((p.shadowMatrix * vec4f(pos, 1)).xyz, dot(normal, p.direction[0].xyz))"))
                     return {};
-                code.replace(pos, marker.size(), "shadowMatrix: mat4x4f,");
                 code += source;
             }
             else
             {
-                code += "fn meshShadow(position: vec3f, cosine: f32) -> f32 { return 1.0; }\n";
+                code += "fn meshShadow(v: Vertex, front: bool) -> f32 { return 1.0; }\n";
             }
             if (props.surfaceLayout() != 0)
             {
-                constexpr std::string_view marker = "// ENVIRONMENT";
-                auto pos = code.find(marker);
-                if (pos == std::string::npos)
+                if (!insert("// ENVIRONMENT", "env: Environment,"))
                     return {};
-                code.replace(pos, marker.size(), "env: Environment,");
                 code += "fn environment() -> Environment { return p.env; }\n";
             }
             else
@@ -175,14 +181,6 @@ private:
                 if (props.surfaceLayout() == 4)
                 {
                     auto regions = readShader("shaders/terrain_regions.wgsl");
-                    auto insert = [&](std::string_view key, std::string_view value)
-                    {
-                        auto offset = code.find(key);
-                        if (offset == std::string::npos)
-                            return false;
-                        code.replace(offset, key.size(), value);
-                        return true;
-                    };
                     if (regions.empty() ||
                         !insert("// REGIONS", "regionTransforms: array<vec4f, 3>, regionLoaded: vec4f, "
                                               "uncoveredColor: vec4f, regionalBase: array<vec4i, 16>,") ||
@@ -409,7 +407,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 code += "return sceneLight(vec4f(c.rgb * p.exposure, c.a)); }\n";
                 return scene(std::move(code));
             }
-            code += "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, v.normal";
+            code += "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, true";
             constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
             unsigned int slot = 0;
             for (auto map : SurfaceMaps)
@@ -587,14 +585,17 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             auto galaxy = readShader("shaders/galaxy.wgsl");
             return scene(std::move(galaxy));
         }
-        if (props.shader == StaticShader::Text && props.options == Options::PreserveDepth)
+        const auto annotationDepth = util::is_set(props.options, Options::MultisampleDepth)
+            ? "@group(0) @binding(5) var depthTex: texture_depth_multisampled_2d;\n"
+            : "@group(0) @binding(5) var depthTex: texture_depth_2d;\n";
+        if (props.shader == StaticShader::Text && util::is_set(props.options, Options::PreserveDepth))
         {
-            auto text = readShader("shaders/text.wgsl");
+            auto text = annotationDepth + readShader("shaders/text.wgsl");
             return { text, std::move(text) };
         }
-        if (props.shader == StaticShader::Crosshair && props.options == Options::PreserveDepth)
+        if (props.shader == StaticShader::Crosshair && util::is_set(props.options, Options::PreserveDepth))
         {
-            auto cursor = readShader("shaders/crosshair.wgsl");
+            auto cursor = annotationDepth + readShader("shaders/crosshair.wgsl");
             return { cursor, std::move(cursor) };
         }
         if (props.shader == StaticShader::SelPointer)
@@ -613,7 +614,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 return {};
             if (util::is_set(props.options, Options::PreserveDepth))
             {
-                line += readShader("shaders/marker_depth.wgsl");
+                line += annotationDepth + readShader("shaders/marker_depth.wgsl");
             }
             else
             {

@@ -115,13 +115,15 @@ struct Sampler final : gpu::SamplerState
 
 struct Target final : gpu::RenderTarget
 {
-    Target(unsigned int width, unsigned int height, bool hdr) : gpu::RenderTarget(width, height, 1, hdr) {}
+    Target(unsigned int width, unsigned int height, bool hdr, int samples = 1) :
+        gpu::RenderTarget(width, height, samples, hdr)
+    {}
     Layout layout() const override;
     bool isValid() const override { return attachments == Attachment::Depth ? depth != nullptr : texture && view; }
-    bool isMultisample() const override { return false; }
+    bool isMultisample() const override { return samples() > 1; }
     gpu::TargetBinding binding() const override { return destination; }
     bool hasMeter() const override { return meter != nullptr; }
-    bool hasMultisampleDepth() const override { return false; }
+    bool hasMultisampleDepth() const override { return isMultisample() && sampledDepth; }
 
     // No implicit pass or texture unit exists on WebGPU.
     bool beginPass(const gpu::PassLoad&) const override { return false; }
@@ -139,6 +141,8 @@ struct Target final : gpu::RenderTarget
     wgpu::Texture texture;
     wgpu::TextureView view;
     wgpu::TextureView meter;
+    wgpu::TextureView multisampleColor;
+    wgpu::TextureView multisampleMeter;
     wgpu::TextureView depth;
     wgpu::TextureView sampledDepth;
 };
@@ -153,7 +157,7 @@ struct Program final : gpu::ShaderProgram
         bool matches(const gpu::PipelineDescriptor& desc) const
         {
             // The ordinary native pipeline is shared by plain and metered layouts.
-            return target.color == desc.target.color && target.depth == desc.target.depth &&
+            return target.color == desc.target.color && target.depth == desc.target.depth && target.samples == desc.target.samples &&
                    state == desc.state && transparentBackground == desc.transparentBackground &&
                    cullBackFaces == desc.cullBackFaces && clockwise == desc.clockwise &&
                    depthBias == desc.depthBias && stencil == desc.stencil && accepts(desc.vertices);
@@ -178,6 +182,7 @@ struct Program final : gpu::ShaderProgram
     };
     std::vector<Pair> pairs;
     gpu::TextureSlot depth;
+    bool multisampleDepth{};
     wgpu::Sampler comparison;
     gpu::TextureSlot data;
     unsigned int uniform{};

@@ -47,10 +47,11 @@ public:
     }
     bool begin(gpu::RenderPassEncoder&, const Matrices&, SkyLineRenderer& pipelineOwner, std::size_t maxDraws = 1);
     void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
-    void beginMarkers()
+    void beginMarkers(bool multisampleDepth)
     {
         m_offset = 0;
         m_marker = true;
+        m_multisampleDepth = multisampleDepth;
     }
     void drawMarker(gpu::RenderPassEncoder*, const Matrices&, const Color&, const gpu::VertexObject::Draw&,
                     const gpu::RenderTarget*, const Eigen::Vector2f& origin, bool depthTest);
@@ -61,6 +62,7 @@ private:
         gpu::RenderTarget::Layout target;
         bool transparent;
         bool triangles;
+        bool multisampleDepth;
         bool operator==(const PipelineKey&) const = default;
     };
 
@@ -72,6 +74,7 @@ private:
     std::size_t m_offset{};
     std::size_t m_capacity{};
     bool m_marker{};
+    bool m_multisampleDepth{};
 };
 
 } // namespace celestia::render

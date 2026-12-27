@@ -64,17 +64,19 @@ struct Surface {
 
 struct Vertex {
     @builtin(position) clip: vec4f,
-    @location(0) normal: vec3f,
+    @location(0) @interpolate(perspective, centroid) normal: vec3f,
     @location(1) tangent: vec3f,
     @location(2) uv01: vec4f,
     @location(3) uv23: vec4f,
     @location(4) uv45: vec4f,
     @location(5) cloudUV: vec2f,
     @location(6) ringUV: vec4f,
+    // POSITION_INTERPOLATION
     @location(7) position: vec3f,
     @location(8) tint: vec4f,
     @location(9) clearance: vec4f,
     @location(10) groundUV: vec3f,
+    // SHADOW_IO
     // REGION_IO
 }
 
@@ -121,13 +123,14 @@ fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
                   vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1), vec4f(0), vec3f(0)
+                  // SHADOW_INIT
                   // REGION_INIT
                   );
 }
 
 const terrainPenumbra = 0.006;
 
-fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
+fn shade(v: Vertex, front: bool, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
          emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> SceneLight {
     let N = normalize(v.normal);
     if shell {
@@ -136,8 +139,7 @@ fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: ve
         return sceneLight(vec4f(rgb * p.exposure, 0));
     }
     var n = N;
-    var radial = N;
-    if mesh || terrain { radial = normalize(v.position); }
+    let radial = normalize(v.position);
     var position = radial;
     if displaced { position = v.position; }
     if displaced && mesh { position /= p.uv[5].w; }
@@ -218,12 +220,9 @@ fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: ve
             }
         }
         if i == 0u {
-            let cosine = dot(geometricNormal, p.direction[0].xyz);
-            if gltf || cosine > 0.0 {
-                let factor = meshShadow(v.position, cosine);
-                direct *= factor;
-                if !gltf { diff *= factor; }
-            }
+            let factor = meshShadow(v, front);
+            direct *= factor;
+            if !gltf { diff *= factor; }
         }
         if (multiple || bounce) && !clouds && (i == 0u || (planetshine && i == 1u)) {
             var sky = vec3f(0);

@@ -19,7 +19,6 @@ struct Glyph {
 @group(0) @binding(0) var atlasTex: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> text: AnnotationText;
 @group(0) @binding(2) var atlasSampler: sampler;
-@group(0) @binding(5) var depthTex: texture_depth_2d;
 
 @vertex fn vs(@location(0) corner: vec2f, @builtin(instance_index) index: u32) -> Glyph {
     let glyph = text.glyphs[index];

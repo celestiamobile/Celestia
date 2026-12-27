@@ -197,9 +197,15 @@ Renderer::drawMarkers(const MarkerBatch& batch, gpu::RenderPassEncoder& pass)
 
     auto options = StaticShaderOptions::None;
     if (m_annotationPass)
+    {
         options = StaticShaderOptions::PreserveDepth;
+        if (m_annotationDepth->hasMultisampleDepth())
+            options |= StaticShaderOptions::MultisampleDepth;
+    }
     else if (m_annotationDepth)
+    {
         options = StaticShaderOptions::MultisampleDepth;
+    }
     auto* prog = shaderManager->getShader(StaticShader::Crosshair, options);
     if (!prog)
         return;

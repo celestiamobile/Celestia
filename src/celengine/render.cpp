@@ -1775,7 +1775,7 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
     m_crosshairOffset = 0;
     if (m_annotationText)
         m_annotationText->offset = 0;
-    m_hollowMarkerRenderer->beginMarkers();
+    m_hollowMarkerRenderer->beginMarkers(pass && sceneDepth->hasMultisampleDepth());
     m_annotationDepth = sceneDepth;
     m_annotationOrigin = pass ? Eigen::Vector2f(x, top) : Eigen::Vector2f(m_viewport[0], m_viewport[1]);
     if (!pass && sceneDepth)
@@ -5521,11 +5521,15 @@ void Renderer::drawAnnotationText(gpu::VertexObject& glyphs, int count, Texture&
     auto& text = *m_annotationText;
     const auto target = pass.targetLayout();
     const bool transparent = getTransparentBackground();
-    if (!text.pipeline || text.pipeline->target != target || text.pipeline->transparentBackground != transparent)
+    auto options = StaticShaderOptions::PreserveDepth;
+    if (m_annotationDepth->hasMultisampleDepth())
+        options |= StaticShaderOptions::MultisampleDepth;
+    auto* prog = shaderManager->getShader(StaticShader::Text, options);
+    if (!prog)
+        return;
+    if (!text.pipeline || text.pipeline->target != target || text.pipeline->transparentBackground != transparent ||
+        &text.pipeline->program != &prog->shaderProgram())
     {
-        auto* prog = shaderManager->getShader(StaticShader::Text, StaticShaderOptions::PreserveDepth);
-        if (!prog)
-            return;
         text.pipeline = device().createRenderPipeline({
             prog->shaderProgram(), glyphs.layout(), target, { .blend = Blend::Alpha }, transparent });
     }

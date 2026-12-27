@@ -2735,7 +2735,11 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
             pass = encoder->beginRenderPass({
                 .target = *sceneFbo,
                 .load = load,
-                .store = { .discard = Attachment::Stencil },
+                .store = {
+                    .resolve = sceneFbo->isMultisample() ? load.clear & (Attachment::Color | Attachment::Meter)
+                                                         : Attachment::None,
+                    .discard = Attachment::Stencil,
+                },
             });
         }
         if (!pass)
@@ -3637,6 +3641,9 @@ unsigned int CelestiaCore::getMaxSceneMSAASamples() const
 void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 {
     int clampedSamples = static_cast<int>(std::clamp(samples, 1u, maxSceneSamples));
+    // WebGPU exposes only one multisampled count (4x).
+    if (clampedSamples > 1 && renderer->device().requiresExplicitPasses())
+        clampedSamples = static_cast<int>(maxSceneSamples);
     if (sceneSamples == clampedSamples)
         return;
 
