@@ -94,8 +94,7 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
 
     if (renderPass == PrimaryPass)
     {
-        if (newMaterial != material || colorSpace != materialColorSpace ||
-            (meshPass && !meshProgram && !skipDraw))
+        if (newMaterial != material || colorSpace != materialColorSpace || (!meshProgram && !skipDraw))
         {
             material = newMaterial;
             materialColorSpace = colorSpace;
@@ -339,6 +338,7 @@ Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog,
     RenderContext(r), program(prog), lightMatrix(light)
 {
     // The preceding color pass may have left the current depth attachment on unit zero.
+    meshProgram = &program;
     gpu::TextureSlot(0).clear2D();
     program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
 }
@@ -422,7 +422,15 @@ GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
     initLightingEnvironment();
 }
 
-GLSL_RenderContext::~GLSL_RenderContext() = default;
+GLSL_RenderContext::~GLSL_RenderContext()
+{
+    // The visible ring can share the shadow texture. Don't leave a transparent fringe on it.
+    if (borderTexture)
+    {
+        borderTexture->bind(0);
+        gpu::TextureSlot(0).clampToEdgeS();
+    }
+}
 
 void
 GLSL_RenderContext::initLightingEnvironment()
@@ -551,10 +559,14 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (lightingState.shadowingRingSystem)
     {
         Texture* ringsTex = renderer->getTextureManager()->findShadow(lightingState.shadowingRingSystem->texture);
-        if (ringsTex != nullptr)
+        if (ringsTex != nullptr && ringsTex->isSingleTile2D())
         {
             ringsTex->bind(nTextures);
-            gpu::TextureSlot(nTextures).clampToTransparentBorderS();
+            if (borderTexture != ringsTex)
+            {
+                gpu::TextureSlot(nTextures).clampToTransparentBorderS();
+                borderTexture = ringsTex;
+            }
             textures[nTextures++] = ringsTex;
             gpu::TextureSlot::restoreDefault();
 

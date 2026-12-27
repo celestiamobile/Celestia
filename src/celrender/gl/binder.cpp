@@ -66,6 +66,12 @@ void TextureSlot::clearMultisample() const
     gl::bindTexture(*this, GL_TEXTURE_2D_MULTISAMPLE, 0);
 }
 
+void TextureSlot::clampToEdgeS() const
+{
+    select();
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+}
+
 void TextureSlot::clampToTransparentBorderS() const
 {
 #ifdef GL_ES

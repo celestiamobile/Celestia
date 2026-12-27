@@ -22,6 +22,7 @@ public:
     void clear2D() const;
     void clearMultisample() const;
     void clampToTransparentBorderS() const;
+    void clampToEdgeS() const;
 
 private:
     unsigned int m_index{ ~0u };

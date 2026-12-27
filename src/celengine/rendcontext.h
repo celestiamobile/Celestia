@@ -22,6 +22,7 @@ struct Atmosphere;
 class Color;
 class LightingState;
 class Renderer;
+class Texture;
 
 namespace celestia::engine
 {
@@ -169,6 +170,7 @@ private:
     const Eigen::Matrix4f *projectionMatrix;
     const Eigen::Matrix4f *lightMatrix { nullptr };
     const celestia::gpu::RenderTarget* shadowMap{ nullptr };
+    Texture* borderTexture{ nullptr };
 };
 
 class GLSLUnlit_RenderContext : public RenderContext
