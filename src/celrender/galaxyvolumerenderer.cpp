@@ -75,6 +75,22 @@ CelestiaGLProgram* getGalaxyProgram(Renderer& renderer, StaticShaderOptions opti
     return renderer.getShaderManager().getShader(StaticShader::GalaxyVolume, options);
 }
 
+gpu::Sampler lightSampling(const gpu::Device& device)
+{
+    gpu::Sampler sampler;
+    sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
+    if (!device.colorBufferHalfFloat())
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+    return sampler;
+}
+
+void finishUpload(const gpu::Device& device, const gpu::SampledTexture& texture)
+{
+    // GL uploads bind the current unit, which may not be a slot used by the draw.
+    if (!device.requiresExplicitPasses())
+        gpu::SampledTexture::unbind(texture.type());
+}
+
 struct VolumeData
 {
     VolumeData(GalaxyType type, const engine::GalaxyProfile& profile, bool pointOnly) :
@@ -287,33 +303,21 @@ struct GalaxyVolumeRenderer::Volume
         }
     }
 
-    void bind(gpu::Device& device)
+    void upload(gpu::Device& device)
     {
+        if (texture)
+            return;
         auto& light = data->light;
         const bool disk = light.isSeparableDisk();
-        const gpu::TextureSlot slot(disk ? 1 : 0);
-        if (!texture)
-        {
-            using Type = gpu::SampledTexture::Type;
-            gpu::Sampler sampler;
-            sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
-            if (!device.colorBufferHalfFloat())
-                sampler.mipFilter = gpu::Sampler::MipFilter::None;
-            slot.select();
-            texture = device.createSampledTexture(disk ? Type::Image2D : Type::Volume, sampler);
-            const auto& size = light.size();
-            texture->uploadRGBA16F(size.x(), disk ? size.z() : size.y(), disk ? 1 : size.z(),
-                                   std::as_bytes(std::span(light.data())));
-            if (device.colorBufferHalfFloat())
-                texture->generateMipmaps();
-            light.releaseRaster();
-        }
-        else
-        {
-            texture->bind(slot);
-        }
-        if (disk)
-            gpu::TextureSlot::restoreDefault();
+        using Type = gpu::SampledTexture::Type;
+        texture = device.createSampledTexture(disk ? Type::Image2D : Type::Volume, lightSampling(device));
+        const auto& size = light.size();
+        texture->uploadRGBA16F(size.x(), disk ? size.z() : size.y(), disk ? 1 : size.z(),
+                               std::as_bytes(std::span(light.data())));
+        if (device.colorBufferHalfFloat())
+            texture->generateMipmaps();
+        finishUpload(device, *texture);
+        light.releaseRaster();
     }
 
     std::future<std::unique_ptr<VolumeData>> pending;
@@ -333,8 +337,8 @@ struct GalaxyVolumeRenderer::Volume
 namespace
 {
 
-std::unique_ptr<gpu::SampledTexture>
-createTileableDustNoiseTexture(gpu::Device& device, gpu::TextureSlot slot)
+void
+uploadTileableDustNoise(gpu::SampledTexture& texture)
 {
     constexpr int N = 32;
     auto hash3 = [](int x, int y, int z, int period) {
@@ -394,12 +398,7 @@ createTileableDustNoiseTexture(gpu::Device& device, gpu::TextureSlot slot)
         }
     }
 
-    gpu::Sampler sampler;
-    sampler.mipFilter = gpu::Sampler::MipFilter::None;
-    slot.select();
-    auto tex = device.createSampledTexture(gpu::SampledTexture::Type::Volume, sampler);
-    tex->uploadR8Volume(N, N, N, texels);
-    return tex;
+    texture.uploadR8Volume(N, N, N, texels);
 }
 
 } // namespace
@@ -720,6 +719,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if (!pointFlux.allFinite())
             return false;
     }
+    if (!prepareTextures(volumeWeight > 0))
+        return false;
     if (volumeWeight == 0)
     {
         if (detail == Detail::Resolved && renderer.usesCalibratedLighting())
@@ -731,7 +732,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             params.pointCenter = pointCenter;
             params.pointFlux = pointFlux;
             renderer.clearSceneIfNeeded();
-            draw(*program, quad);
+            draw(*program, quad, { noiseTexture.get(), dummy2DTexture.get() });
             return true;
         }
         points.push_back({ rect.x(), rect.y(), rect.z(), rect.w(), pointCenter.x(), pointCenter.y(),
@@ -763,28 +764,14 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     Renderer::PipelineState state;
     state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
-    if (!noiseTexture)
-        noiseTexture = createTileableDustNoiseTexture(renderer.device(), 2);
-    else
-        noiseTexture->bind(2);
-    if (!dummy2DTexture)
-    {
-        gpu::Sampler sampler;
-        sampler.minFilter = sampler.magFilter = gpu::Sampler::Filter::Nearest;
-        sampler.mipFilter = gpu::Sampler::MipFilter::None;
-        gpu::TextureSlot(1).select();
-        dummy2DTexture = renderer.device().createSampledTexture(gpu::SampledTexture::Type::Image2D, sampler);
-        constexpr std::array<std::uint8_t, 4> zero{ 0, 0, 0, 0 };
-        dummy2DTexture->uploadRGBA8(1, 1, zero);
-    }
+    Textures textures{ noiseTexture.get(), dummy2DTexture.get() };
     if (!model.isAnalytic())
-        volume->bind(renderer.device());
-    if (model.isSeparableDisk() || model.isAnalytic())
-        noiseTexture->bind(0);
-    if (!model.isSeparableDisk())
     {
-        dummy2DTexture->bind(1);
-        gpu::TextureSlot::restoreDefault();
+        volume->upload(renderer.device());
+        if (model.isSeparableDisk())
+            textures.surface = volume->texture.get();
+        else
+            textures.volume = volume->texture.get();
     }
     // Transfer the same fraction in both passes. A typical disk association
     // has sigma ~0.002 radii. Leave unresolved knots in the disk mipmaps.
@@ -818,7 +805,10 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (model.isSeparableDisk() && !fisheye && samplingGrid == 1 && volumeWeight == 1.f)
     {
         if (auto* disk = getGalaxyProgram(renderer, StaticShaderOptions::SingleSampleDisk))
+        {
             program = disk;
+            textures.volume = nullptr;
+        }
     }
     params.renderMode = 0;
     params.screenRect = rect;
@@ -1090,18 +1080,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             lastView.galaxy = nullptr;
             refine = false;
             reuseZoom = false;
-            gpu::TextureSlot(1).select();
             buffer = renderer.device().createRenderTarget(width, height, FramebufferObject::Attachment::Color, 1, true);
-            // Restore the galaxy surface before ray marching.
-            if (model.isSeparableDisk())
-            {
-                volume->bind(renderer.device());
-            }
-            else
-            {
-                dummy2DTexture->bind(1);
-                gpu::TextureSlot::restoreDefault();
-            }
             return buffer->isValid();
         };
         if (!reserve(target->field, staged ? 2 : divisor)
@@ -1156,6 +1135,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         params.spheroidCoefficients[0] = Eigen::Map<const Eigen::Vector4f>(coeff.data());
         params.spheroidCoefficients[1] = Eigen::Map<const Eigen::Vector4f>(coeff.data() + 4);
     }
+    const gpu::RenderTarget* cachedField = nullptr;
     if (useHalfRes)
     {
         // Cache linear light in units of the central pixel's solid angle.
@@ -1212,7 +1192,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                                               : static_cast<float>(halfW) / fieldW;
                 params.screenRect = fieldRect;
             }
-            draw(*program, quad);
+            draw(*program, quad, textures);
             if (border > 0)
                 params.screenRect = rect;
             if (row + rows < fieldH)
@@ -1254,8 +1234,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         const auto& cached = target->showingPreview ? target->preview : target->field;
         float halfResWidth = static_cast<float>(cached->width());
         float halfResHeight = static_cast<float>(cached->height());
-        cached->bindColor(1);
-        gpu::TextureSlot::restoreDefault();
+        cachedField = cached.get();
         params.renderMode = 3;
         params.reprojection.topRows<3>() = reprojection;
         params.halfResBorder = Eigen::Vector2f(static_cast<float>(target->border) / halfResWidth,
@@ -1273,12 +1252,12 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     }
     renderer.clearSceneIfNeeded();
     auto* composite = useHalfRes ? getGalaxyProgram(renderer, StaticShaderOptions::GalaxyComposite) : nullptr;
-    draw(composite ? *composite : *program, quad);
+    auto sceneTextures = composite ? Textures{} : textures;
+    sceneTextures.field = cachedField;
+    draw(composite ? *composite : *program, quad, sceneTextures);
 
     if (clusterWeight > 0.0f)
     {
-        if (useHalfRes)
-            volume->bind(renderer.device());
         if (refine)
             params.eyeToGalaxy.topRows<3>() = eyeToGalaxy;
         Eigen::Matrix3f galaxyToEye = eyeToWorld.transpose() * worldToGalaxy.transpose() * axes.asDiagonal();
@@ -1291,7 +1270,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         params.eyeCenter = eyeCenter.cast<float>();
         params.projectionMatrix = projection;
         volume->prepareClusters(renderer.device(), quadBuffer);
-        draw(*program, volume->clusterQuad, static_cast<int>(volume->data->clusters.size()));
+        draw(*program, volume->clusterQuad, textures, static_cast<int>(volume->data->clusters.size()));
     }
     return true;
 }
@@ -1374,7 +1353,40 @@ GalaxyVolumeRenderer::drawPoints(CelestiaGLProgram& program)
     pointBuffer->setData(std::as_bytes(std::span{ points }), gpu::Buffer::Usage::Stream);
     preparePoints(1.2f * std::max(1.0f, renderer.getScaleFactor()));
     params.renderMode = 1;
-    draw(program, pointQuad, static_cast<int>(points.size()));
+    draw(program, pointQuad, { noiseTexture.get(), dummy2DTexture.get() }, static_cast<int>(points.size()));
+}
+
+bool
+GalaxyVolumeRenderer::prepareTextures(bool resolved)
+{
+    auto& device = renderer.device();
+    if (!noiseTexture)
+    {
+        gpu::Sampler sampler;
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+        noiseSampler = device.createSampler(sampler);
+        noiseTexture = device.createSampledTexture(gpu::SampledTexture::Type::Volume, sampler);
+        constexpr std::array<std::uint8_t, 4> zero{};
+        // Point draws use the general shader but never sample the dust field.
+        if (!resolved)
+        {
+            noiseTexture->uploadR8Volume(1, 1, 1, std::span{ zero }.first<1>());
+            finishUpload(device, *noiseTexture);
+        }
+        sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
+        fieldSampler = device.createSampler(sampler);
+        dummy2DTexture = device.createSampledTexture(gpu::SampledTexture::Type::Image2D, sampler);
+        dummy2DTexture->uploadRGBA8(1, 1, zero);
+        finishUpload(device, *dummy2DTexture);
+        lightSampler = device.createSampler(lightSampling(device));
+    }
+    if (resolved && !noiseReady)
+    {
+        uploadTileableDustNoise(*noiseTexture);
+        finishUpload(device, *noiseTexture);
+        noiseReady = true;
+    }
+    return lightSampler && noiseSampler && fieldSampler;
 }
 
 void
@@ -1383,14 +1395,6 @@ GalaxyVolumeRenderer::preparePoints(float sigma)
     Renderer::PipelineState state;
     state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
-    if (noiseTexture)
-    {
-        noiseTexture->bind(0);
-        noiseTexture->bind(2);
-    }
-    if (dummy2DTexture)
-        dummy2DTexture->bind(1);
-    gpu::TextureSlot::restoreDefault();
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     params.viewport = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -1402,7 +1406,7 @@ GalaxyVolumeRenderer::preparePoints(float sigma)
 }
 
 void
-GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertices, int instances)
+GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertices, const Textures& textures, int instances)
 {
     auto& device = renderer.device();
     if (!uniform)
@@ -1433,7 +1437,11 @@ GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertic
     {
         params.cameraExposure = renderer.getEffectiveCameraExposure();
         uniform->setData(std::as_bytes(std::span{ &params, 1 }), gpu::Buffer::Usage::Stream);
-        if (pass->setUniformBuffer(GalaxyVolumeParams::Slot, *uniform))
+        if (pass->setUniformBuffer(GalaxyVolumeParams::Slot, *uniform)
+            && (!textures.volume || pass->setTexture(0, *textures.volume, *lightSampler))
+            && (textures.field ? pass->setColorTexture(1, *textures.field, *fieldSampler)
+                               : pass->setTexture(1, *textures.surface, *lightSampler))
+            && (!textures.surface || pass->setTexture(2, *noiseTexture, *noiseSampler)))
             static_cast<void>(pass->draw(vertices, instances));
     }
     static_cast<void>(pass->end());

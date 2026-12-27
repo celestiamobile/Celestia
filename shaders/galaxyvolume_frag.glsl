@@ -1,9 +1,11 @@
-uniform highp sampler3D galaxyVolume;
 uniform highp sampler2D galaxySurface;
+#ifndef GALAXY_COMPOSITE
 uniform highp sampler3D dustNoise;
 #ifdef SINGLE_SAMPLE_DISK
 #define separableDisk true
 #define analyticElliptical false
+#else
+uniform highp sampler3D galaxyVolume;
 #endif
 flat in vec2      batchCenter;
 flat in vec3      batchFlux;
@@ -14,8 +16,10 @@ const vec3 extinctionColor = vec3(0.76, 1.0, 1.34);
 vec4
 galaxyDensity(vec3 p, float mipLevel, vec3 invVerticalNorm, bool integrateBulge)
 {
+#ifndef SINGLE_SAMPLE_DISK
     if (!separableDisk)
         return textureLod(galaxyVolume, p / (2.0 * volumeBounds) + 0.5, mipLevel);
+#endif
     float r2    = dot(p, p);
     float bulge = 0.0;
     if (!integrateBulge && r2 < volumeBounds.y * volumeBounds.y)
@@ -350,6 +354,8 @@ galaxyPixel(vec2 pixel)
            * (radianceScale * logicalPixelArea * solidAngle);
 }
 
+#endif
+
 void writeGalaxyLight(vec3 radiance)
 {
     vec3 color = min(radiance * cameraExposure, vec3(65504.0));
@@ -386,6 +392,7 @@ main(void)
         writeGalaxyLight(radiance);
         return;
     }
+#ifndef GALAXY_COMPOSITE
     if (renderMode == 2)
     {
         vec3 radiance = batchFlux * pointPixel(batchCenter, batchSigma);
@@ -423,4 +430,5 @@ main(void)
         return;
     }
     writeGalaxyLight(radiance);
+#endif
 }

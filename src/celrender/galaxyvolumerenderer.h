@@ -83,9 +83,17 @@ public:
     void flush();
 
 private:
+    struct Textures
+    {
+        const gpu::SampledTexture* volume{};
+        const gpu::SampledTexture* surface{};
+        const gpu::RenderTarget* field{};
+    };
+
+    bool prepareTextures(bool resolved);
     void preparePoints(float sigma);
     void drawPoints(CelestiaGLProgram&);
-    void draw(CelestiaGLProgram&, gpu::VertexObject&, int instances = 1);
+    void draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1);
 
     GalaxyVolumeParams params{};
     gpu::Buffer::SharedPtr uniform;
@@ -114,7 +122,11 @@ private:
     std::map<VolumeKey, std::unique_ptr<Volume>>                    volumes;
     std::size_t                                                    frame{ 1 };
     std::unique_ptr<gpu::SampledTexture>                            noiseTexture;
+    bool                                                           noiseReady{};
     std::unique_ptr<gpu::SampledTexture>                            dummy2DTexture;
+    std::unique_ptr<gpu::SamplerState>                              lightSampler;
+    std::unique_ptr<gpu::SamplerState>                              noiseSampler;
+    std::unique_ptr<gpu::SamplerState>                              fieldSampler;
     struct HalfResTarget
     {
         std::unique_ptr<FramebufferObject> field, preview;

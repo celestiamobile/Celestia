@@ -367,7 +367,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         if (block.empty())
             return {};
         // Let the compiler discard ray marching and cluster work for cached fields.
-        auto mode = util::is_set(options, StaticShaderOptions::GalaxyComposite) ? "#define renderMode 3\n"sv : ""sv;
+        auto mode = util::is_set(options, StaticShaderOptions::GalaxyComposite)
+                        ? "#define GALAXY_COMPOSITE\n#define renderMode 3\n"sv : ""sv;
         return { fmt::format("{}{}{}{}{}", fisheyeDefine, block, mode, projection, vs),
                  fmt::format("{}{}{}{}{}{}{}{}", fragment, fisheyeDefine, convertToSRGBDefine,
                              surfaceBrightnessDefine, singleSampleDiskDefine, block, mode, fs) };

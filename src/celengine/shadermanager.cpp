@@ -80,7 +80,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "exposuretarget", { { "meterTex", 0 } } },
     { "bloomdownsample", {} },
     { "bloomupsample", {} },
-    { "galaxyvolume", { { "galaxyVolume", 0 }, { "galaxySurface", 1 }, { "dustNoise", 2 } } },
+    { "galaxyvolume", {} },
     { "surfacepsf", {} },
 };
 
@@ -166,6 +166,12 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (shader == StaticShader::GalaxyVolume)
     {
         using Params = celestia::render::GalaxyVolumeParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = {
+            { "galaxySurface", 1, 4 }, { "dustNoise", 2, 5, true }, { "galaxyVolume", 0, 6, true },
+        };
+        const bool composite = util::is_set(variant.options, StaticShaderOptions::GalaxyComposite);
+        const bool disk = util::is_set(variant.options, StaticShaderOptions::SingleSampleDisk);
+        sources.textureSamplers = std::span{ textures }.first(composite ? 1 : disk ? 2 : 3);
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { Params::Slot, "GalaxyVolume", sizeof(Params) },
         };

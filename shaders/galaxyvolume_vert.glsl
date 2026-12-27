@@ -27,6 +27,7 @@ diskVerticalVert(float y, float height)
 void
 main(void)
 {
+#ifndef GALAXY_COMPOSITE
     if (renderMode == 2)
     {
         vec3  p      = in_ClusterPosRadius.xyz;
@@ -130,6 +131,7 @@ main(void)
         batchSigma = sigmaPx;
         return;
     }
+#endif
 
     vec4 rect   = renderMode == 1 ? in_PointRect : screenRect;
     gl_Position = vec4(mix(rect.xy, rect.zw, in_Position * 0.5 + 0.5), 0.0, 1.0);
