@@ -29,6 +29,7 @@
 #include <celrender/capabilities.h>
 #include <celrender/device.h>
 #include <celrender/galaxyrenderer.h>
+#include <celrender/galaxyvolumerenderer.h>
 #include <celrender/globularrenderer.h>
 #include <celrender/skylinerenderer.h>
 #include <celrender/pipeline.h>
@@ -161,6 +162,14 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.uniformBlocks = blocks;
         if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
             sources.depthTexture = { "depthTex", 5 };
+    }
+    if (shader == StaticShader::GalaxyVolume)
+    {
+        using Params = celestia::render::GalaxyVolumeParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "GalaxyVolume", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Galaxy)
     {

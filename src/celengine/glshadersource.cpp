@@ -361,6 +361,17 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         return { fmt::format("{}{}", block, vs),
                  fmt::format("{}{}{}{}", preserveDepthDefine, block, fragment, fs) };
     }
+    if (props.shader == StaticShader::GalaxyVolume)
+    {
+        auto block = loadSource("galaxyvolume.glsl");
+        if (block.empty())
+            return {};
+        // Let the compiler discard ray marching and cluster work for cached fields.
+        auto mode = util::is_set(options, StaticShaderOptions::GalaxyComposite) ? "#define renderMode 3\n"sv : ""sv;
+        return { fmt::format("{}{}{}{}{}", fisheyeDefine, block, mode, projection, vs),
+                 fmt::format("{}{}{}{}{}{}{}{}", fragment, fisheyeDefine, convertToSRGBDefine,
+                             surfaceBrightnessDefine, singleSampleDiskDefine, block, mode, fs) };
+    }
     if (props.shader == StaticShader::Galaxy || props.shader == StaticShader::SelPointer ||
         props.shader == StaticShader::Tidal || props.shader == StaticShader::Globular)
     {

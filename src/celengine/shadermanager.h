@@ -78,6 +78,7 @@ enum class StaticShaderOptions : std::uint16_t
     Bloom           = 0x20,
     BloomPrefilter  = 0x40,
     BloomCoarse     = 0x80,
+    GalaxyComposite = 0x100,
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
     MultisampleDepth = 0x2000,

@@ -251,7 +251,7 @@ struct GalaxyVolumeRenderer::Volume
         return pending.valid() && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
     }
 
-    void drawClusters(gpu::Device& device, const gpu::Buffer::SharedPtr &quadBuf)
+    void prepareClusters(gpu::Device& device, const gpu::Buffer::SharedPtr &quadBuf)
     {
         const auto& clusters = data->clusters;
         if (!clusterBuffer)
@@ -285,7 +285,6 @@ struct GalaxyVolumeRenderer::Volume
                 stride,
                 4 * sizeof(float));
         }
-        clusterQuad.drawInstances(static_cast<int>(clusters.size()));
     }
 
     void bind(gpu::Device& device)
@@ -726,13 +725,13 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if (detail == Detail::Resolved && renderer.usesCalibratedLighting())
         {
             // The normal point batch shares a single fixed width.
-            preparePoints(program, pointSigma);
-            program->intParam("renderMode")   = 0;
-            program->vec4Param("screenRect")  = rect;
-            program->vec2Param("pointCenter") = pointCenter;
-            program->vec3Param("pointFlux")   = pointFlux;
+            preparePoints(pointSigma);
+            params.renderMode = 0;
+            params.screenRect = rect;
+            params.pointCenter = pointCenter;
+            params.pointFlux = pointFlux;
             renderer.clearSceneIfNeeded();
-            quad.draw();
+            draw(*program, quad);
             return true;
         }
         points.push_back({ rect.x(), rect.y(), rect.z(), rect.w(), pointCenter.x(), pointCenter.y(),
@@ -821,45 +820,42 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if (auto* disk = getGalaxyProgram(renderer, StaticShaderOptions::SingleSampleDisk))
             program = disk;
     }
-    program->use();
-    program->intParam("renderMode")        = 0;
-    program->vec4Param("screenRect")       = rect;
-    program->floatParam("patternPhase")    = definition.patternPhase;
-    program->intParam("separableDisk")      = model.isSeparableDisk() ? 1 : 0;
-    program->vec2Param("clusterFractions")  = volume->data->clusterFractions;
-    program->floatParam("clusterWeight")    = clusterWeight;
+    params.renderMode = 0;
+    params.screenRect = rect;
+    params.patternPhase = definition.patternPhase;
+    params.separableDisk = model.isSeparableDisk() ? 1 : 0;
+    params.clusterFractions = volume->data->clusterFractions;
+    params.clusterWeight = clusterWeight;
     // The resolved stellar catalog is centered on the Sun, not the camera.
     bool resolvedStars = model.isSeparableDisk() && galaxy.getPosition().norm() < radius
                          && util::is_set(renderer.getRenderFlags(), RenderFlags::ShowStars);
-    program->floatParam("catalogScale") = resolvedStars ? astro::lightYearsToParsecs(radius) / 1584.8932f : 0.f;
+    params.catalogScale = resolvedStars ? astro::lightYearsToParsecs(radius) / 1584.8932f : 0.f;
     if (resolvedStars)
-        program->vec3Param("catalogCenter") = (referencePosition / radius).cast<float>();
-    program->intParam("analyticElliptical") = model.isAnalytic() ? 1 : 0;
-    program->vec3Param("cameraGalaxy")    = camera;
-    program->mat3Param("eyeToGalaxy")     = eyeToGalaxy;
-    program->vec3Param("volumeBounds")    = model.bounds();
-    Eigen::Vector3f samplingSize          = model.size().cast<float>();
+        params.catalogCenter = (referencePosition / radius).cast<float>();
+    params.analyticElliptical = model.isAnalytic() ? 1 : 0;
+    params.cameraGalaxy = camera;
+    params.eyeToGalaxy.topRows<3>() = eyeToGalaxy;
+    params.volumeBounds = model.bounds();
+    Eigen::Vector3f samplingSize = model.size().cast<float>();
     if (model.isSeparableDisk())
         samplingSize.y() = 44;
-    program->vec3Param("volumeSize") = samplingSize;
-    program->vec4Param("viewport")
-        = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
-    program->vec2Param("projectionScale")   = Eigen::Vector2f(projection(0, 0), projection(1, 1));
-    program->vec2Param("projectionOffset")  = Eigen::Vector2f(projection(0, 2), projection(1, 2));
-    program->intParam("planeOrigin")        = planeOrigin ? 1 : 0;
-    program->vec2Param("rayCenter")         = rayCenter;
-    program->floatParam("planeDistance")    = static_cast<float>(-eyeCenter.z());
+    params.volumeSize = samplingSize;
+    params.viewport = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
+    params.projectionScale = Eigen::Vector2f(projection(0, 0), projection(1, 1));
+    params.projectionOffset = Eigen::Vector2f(projection(0, 2), projection(1, 2));
+    params.planeOrigin = planeOrigin ? 1 : 0;
+    params.rayCenter = rayCenter;
+    params.planeDistance = static_cast<float>(-eyeCenter.z());
     float diffuseFraction = irregular ? 1 - clusterWeight * volume->data->clusterFractions.x() : 1.f;
-    program->floatParam("radianceScale")    = static_cast<float>(radiance) * diffuseFraction;
-    program->floatParam("logicalPixelArea") = dpi * dpi;
-    program->floatParam("volumeWeight")     = volumeWeight;
-    program->floatParam("pointSigma")       = pointSigma;
-    program->vec2Param("pointCenter")       = pointCenter;
-    program->vec3Param("pointFlux")         = pointFlux;
-    program->floatParam("pixelAngle")       = pixelSize;
-    program->intParam("samplingGrid") = samplingGrid;
-    program->intParam("maxSteps")
-        = static_cast<int>(40 + 40 * std::clamp(galaxy.getDetail(), 0.0f, 1.0f));
+    params.radianceScale = static_cast<float>(radiance) * diffuseFraction;
+    params.logicalPixelArea = dpi * dpi;
+    params.volumeWeight = volumeWeight;
+    params.pointSigma = pointSigma;
+    params.pointCenter = pointCenter;
+    params.pointFlux = pointFlux;
+    params.pixelAngle = pixelSize;
+    params.samplingGrid = samplingGrid;
+    params.maxSteps = static_cast<int>(40 + 40 * std::clamp(galaxy.getDetail(), 0.0f, 1.0f));
 
     float rectPxW = (rect.z() - rect.x()) * 0.5f * static_cast<float>(viewport[2]);
     float rectPxH = (rect.w() - rect.y()) * 0.5f * static_cast<float>(viewport[3]);
@@ -1144,7 +1140,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         // A sech^2(z/2h) layer has sigma = pi*h/sqrt(3). Keep at least
         // half a sample of vertical dispersion; the shader renormalizes it.
         float minHeight = .276f * pixelWidth * std::sqrt(std::max(0.f, 1.f - viewDirection.y() * viewDirection.y()));
-        program->vec3Param("diskScaleHeights") = model.diskScaleHeights().cwiseMax(minHeight);
+        params.diskScaleHeights = model.diskScaleHeights().cwiseMax(minHeight);
     }
     if (!reuse && (model.isAnalytic() || model.isSeparableDisk()))
     {
@@ -1155,10 +1151,10 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         for (std::size_t i = 0; i < sigma.size(); ++i)
             peak += 2.506628f * coeff[i] * sigma[i];
         fieldScale = 1.f / std::max(1.f, peak / 16384.f);
-        program->vec4Param("spheroidSigma[0]") = Eigen::Map<const Eigen::Vector4f>(sigma.data());
-        program->vec4Param("spheroidSigma[1]") = Eigen::Map<const Eigen::Vector4f>(sigma.data() + 4);
-        program->vec4Param("spheroidCoefficients[0]") = Eigen::Map<const Eigen::Vector4f>(coeff.data());
-        program->vec4Param("spheroidCoefficients[1]") = Eigen::Map<const Eigen::Vector4f>(coeff.data() + 4);
+        params.spheroidSigma[0] = Eigen::Map<const Eigen::Vector4f>(sigma.data());
+        params.spheroidSigma[1] = Eigen::Map<const Eigen::Vector4f>(sigma.data() + 4);
+        params.spheroidCoefficients[0] = Eigen::Map<const Eigen::Vector4f>(coeff.data());
+        params.spheroidCoefficients[1] = Eigen::Map<const Eigen::Vector4f>(coeff.data() + 4);
     }
     if (useHalfRes)
     {
@@ -1168,7 +1164,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if ((reuse || refineAtAnchor) && clusterWeight != target->clusterWeight)
         {
             clusterWeight = target->clusterWeight;
-            program->floatParam("clusterWeight") = clusterWeight;
+            params.clusterWeight = clusterWeight;
         }
         if (!reuse)
         {
@@ -1181,9 +1177,9 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             {
                 // Distant disks start their rays on a camera-dependent plane.
                 // Keep the plane and filter fixed across all strips too.
-                program->mat3Param("eyeToGalaxy") = view.eyeToGalaxy;
-                program->vec2Param("rayCenter") = target->rayCenter;
-                program->floatParam("planeDistance") = target->planeDistance;
+                params.eyeToGalaxy.topRows<3>() = view.eyeToGalaxy;
+                params.rayCenter = target->rayCenter;
+                params.planeDistance = target->planeDistance;
             }
             else if (!refine)
             {
@@ -1201,13 +1197,11 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
 
             float areaRatio = static_cast<float>(halfW * halfH)
                               / static_cast<float>(viewport[2] * viewport[3]);
-            program->vec4Param("viewport")
-                = Eigen::Vector4f(border, border, halfW, halfH);
-            program->intParam("renderMode") = 4;
-            program->floatParam("radianceScale") = fieldScale / solidAngle;
-            program->floatParam("logicalPixelArea") = areaRatio;
-            program->floatParam("pixelAngle")
-                = view.pixelSize * (static_cast<float>(viewport[2]) / static_cast<float>(halfW));
+            params.viewport = Eigen::Vector4f(border, border, halfW, halfH);
+            params.renderMode = 4;
+            params.radianceScale = fieldScale / solidAngle;
+            params.logicalPixelArea = areaRatio;
+            params.pixelAngle = view.pixelSize * (static_cast<float>(viewport[2]) / static_cast<float>(halfW));
             // Cover the border even when the galaxy is clipped by the current viewport.
             if (border > 0)
             {
@@ -1216,18 +1210,18 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                     if (std::abs(rect[i]) < 1)
                         fieldRect[i] *= i % 2 ? static_cast<float>(halfH) / fieldH
                                               : static_cast<float>(halfW) / fieldW;
-                program->vec4Param("screenRect") = fieldRect;
+                params.screenRect = fieldRect;
             }
-            quad.draw();
+            draw(*program, quad);
             if (border > 0)
-                program->vec4Param("screenRect") = rect;
+                params.screenRect = rect;
             if (row + rows < fieldH)
             {
                 target->completedRows = row + rows;
                 if (reuseZoom && clusterWeight != target->clusterWeight)
                 {
                     clusterWeight = target->clusterWeight;
-                    program->floatParam("clusterWeight") = clusterWeight;
+                    params.clusterWeight = clusterWeight;
                 }
             }
             else
@@ -1262,40 +1256,42 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         float halfResHeight = static_cast<float>(cached->height());
         cached->bindColor(1);
         gpu::TextureSlot::restoreDefault();
-        program->intParam("renderMode")         = 3;
-        program->mat3Param("reprojection") = reprojection;
-        program->vec2Param("halfResBorder") = Eigen::Vector2f(static_cast<float>(target->border) / halfResWidth,
-                                                             static_cast<float>(target->border) / halfResHeight);
-        program->floatParam("radianceScale") = static_cast<float>(radiance) * diffuseFraction * solidAngle / target->fieldScale;
-        program->vec4Param("viewport")          = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
-        program->vec2Param("halfResUvScale") = Eigen::Vector2f(
+        params.renderMode = 3;
+        params.reprojection.topRows<3>() = reprojection;
+        params.halfResBorder = Eigen::Vector2f(static_cast<float>(target->border) / halfResWidth,
+                                              static_cast<float>(target->border) / halfResHeight);
+        params.radianceScale = static_cast<float>(radiance) * diffuseFraction * solidAngle / target->fieldScale;
+        params.viewport = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
+        params.halfResUvScale = Eigen::Vector2f(
             static_cast<float>(cachedW) / halfResWidth,
             static_cast<float>(cachedH) / halfResHeight);
-        program->vec2Param("halfResUvMax") = Eigen::Vector2f(
+        params.halfResUvMax = Eigen::Vector2f(
             (cachedW + padding - 0.5f) / halfResWidth,
             (cachedH + padding - 0.5f) / halfResHeight);
-        program->floatParam("logicalPixelArea") = dpi * dpi;
-        program->floatParam("pixelAngle")       = pixelSize;
+        params.logicalPixelArea = dpi * dpi;
+        params.pixelAngle = pixelSize;
     }
     renderer.clearSceneIfNeeded();
-    quad.draw();
+    auto* composite = useHalfRes ? getGalaxyProgram(renderer, StaticShaderOptions::GalaxyComposite) : nullptr;
+    draw(composite ? *composite : *program, quad);
 
     if (clusterWeight > 0.0f)
     {
         if (useHalfRes)
             volume->bind(renderer.device());
         if (refine)
-            program->mat3Param("eyeToGalaxy") = eyeToGalaxy;
+            params.eyeToGalaxy.topRows<3>() = eyeToGalaxy;
         Eigen::Matrix3f galaxyToEye = eyeToWorld.transpose() * worldToGalaxy.transpose() * axes.asDiagonal();
         if (irregular)
-            program->floatParam("radianceScale") = static_cast<float>(radiance * axes.prod());
+            params.radianceScale = static_cast<float>(radiance * axes.prod());
         else if (useHalfRes)
-            program->floatParam("radianceScale") = static_cast<float>(radiance);
-        program->intParam("renderMode")        = 2;
-        program->mat3Param("galaxyToEye")      = galaxyToEye;
-        program->vec3Param("eyeCenter")        = eyeCenter.cast<float>();
-        program->mat4Param("projectionMatrix") = projection;
-        volume->drawClusters(renderer.device(), quadBuffer);
+            params.radianceScale = static_cast<float>(radiance);
+        params.renderMode = 2;
+        params.galaxyToEye.topRows<3>() = galaxyToEye;
+        params.eyeCenter = eyeCenter.cast<float>();
+        params.projectionMatrix = projection;
+        volume->prepareClusters(renderer.device(), quadBuffer);
+        draw(*program, volume->clusterQuad, static_cast<int>(volume->data->clusters.size()));
     }
     return true;
 }
@@ -1322,14 +1318,22 @@ void
 GalaxyVolumeRenderer::flush()
 {
     ++frame;
-    if (points.empty())
-        return;
-    auto *program = getGalaxyProgram(renderer);
-    if (program == nullptr)
+    if (!points.empty())
     {
+        if (auto* program = getGalaxyProgram(renderer))
+            drawPoints(*program);
         points.clear();
-        return;
     }
+    if (encoder)
+    {
+        static_cast<void>(renderer.device().submit(encoder->finish()));
+        encoder.reset();
+    }
+}
+
+void
+GalaxyVolumeRenderer::drawPoints(CelestiaGLProgram& program)
+{
     if (!pointBuffer)
     {
         pointBuffer = renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
@@ -1368,19 +1372,17 @@ GalaxyVolumeRenderer::flush()
             6 * sizeof(float));
     }
     pointBuffer->setData(std::as_bytes(std::span{ points }), gpu::Buffer::Usage::Stream);
-    preparePoints(program, 1.2f * std::max(1.0f, renderer.getScaleFactor()));
-    program->intParam("renderMode") = 1;
-    pointQuad.drawInstances(static_cast<int>(points.size()));
-    points.clear();
+    preparePoints(1.2f * std::max(1.0f, renderer.getScaleFactor()));
+    params.renderMode = 1;
+    draw(program, pointQuad, static_cast<int>(points.size()));
 }
 
 void
-GalaxyVolumeRenderer::preparePoints(CelestiaGLProgram* program, float sigma)
+GalaxyVolumeRenderer::preparePoints(float sigma)
 {
     Renderer::PipelineState state;
     state.blend = Renderer::Blend::Additive;
     renderer.setPipelineState(state);
-    program->use();
     if (noiseTexture)
     {
         noiseTexture->bind(0);
@@ -1391,12 +1393,50 @@ GalaxyVolumeRenderer::preparePoints(CelestiaGLProgram* program, float sigma)
     gpu::TextureSlot::restoreDefault();
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
-    program->vec4Param("viewport") = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
+    params.viewport = Eigen::Vector4f(viewport[0], viewport[1], viewport[2], viewport[3]);
     const auto& projection = renderer.getProjectionMatrix();
-    program->vec2Param("projectionScale")  = Eigen::Vector2f(projection(0, 0), projection(1, 1));
-    program->vec2Param("projectionOffset") = Eigen::Vector2f(projection(0, 2), projection(1, 2));
-    program->floatParam("volumeWeight")    = 0;
-    program->floatParam("pointSigma")      = sigma;
+    params.projectionScale = Eigen::Vector2f(projection(0, 0), projection(1, 1));
+    params.projectionOffset = Eigen::Vector2f(projection(0, 2), projection(1, 2));
+    params.volumeWeight = 0;
+    params.pointSigma = sigma;
+}
+
+void
+GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertices, int instances)
+{
+    auto& device = renderer.device();
+    if (!uniform)
+        uniform = device.createBuffer(gpu::Buffer::Type::Uniform);
+    // Release each borrowed pass before the next framebuffer or viewport change.
+    if (!encoder)
+        encoder = renderer.createCommandEncoder();
+    auto* pass = encoder ? encoder->beginCurrentRenderPass() : nullptr;
+    if (!pass)
+        return;
+
+    const auto layout = vertices.layout();
+    const auto state = renderer.getPipelineState();
+    const bool transparent = renderer.getTransparentBackground();
+    const auto& shader = program.shaderProgram();
+    auto it = std::find_if(pipelines.begin(), pipelines.end(), [&](const auto& pipeline)
+    {
+        return &pipeline->program == &shader && pipeline->state == state && pipeline->target == pass->targetLayout()
+            && pipeline->transparentBackground == transparent && pipeline->accepts(layout);
+    });
+    if (it == pipelines.end())
+    {
+        auto pipeline = device.createRenderPipeline({ shader, layout, pass->targetLayout(), state, transparent });
+        if (pipeline)
+            it = pipelines.insert(it, std::move(pipeline));
+    }
+    if (uniform && it != pipelines.end() && program.bindPipeline(*pass, **it))
+    {
+        params.cameraExposure = renderer.getEffectiveCameraExposure();
+        uniform->setData(std::as_bytes(std::span{ &params, 1 }), gpu::Buffer::Usage::Stream);
+        if (pass->setUniformBuffer(GalaxyVolumeParams::Slot, *uniform))
+            static_cast<void>(pass->draw(vertices, instances));
+    }
+    static_cast<void>(pass->end());
 }
 
 } // namespace celestia::render

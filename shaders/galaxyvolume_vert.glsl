@@ -5,27 +5,8 @@ layout(location = 3) in vec3 in_PointFlux;
 layout(location = 4) in vec4 in_ClusterPosRadius;
 layout(location = 5) in vec4 in_ClusterFluxKind;
 
-uniform vec4      screenRect;
-uniform highp int renderMode;
 uniform highp sampler2D galaxySurface;
 uniform highp sampler3D dustNoise;
-uniform float     patternPhase;
-uniform vec3      diskScaleHeights;
-uniform vec3      volumeBounds;
-uniform mat3      galaxyToEye;
-uniform mat3      eyeToGalaxy;
-uniform vec3      eyeCenter;
-uniform mat4      projectionMatrix;
-uniform vec4      viewport;
-uniform vec2      projectionScale;
-uniform vec2      projectionOffset;
-uniform bool      separableDisk;
-uniform float     pixelAngle;
-uniform float     logicalPixelArea;
-uniform float     radianceScale;
-uniform float     volumeWeight;
-uniform float     clusterWeight;
-uniform float     pointSigma;
 
 flat out vec2  batchCenter;
 flat out vec3  batchFlux;

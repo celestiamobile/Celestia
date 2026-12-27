@@ -1,49 +1,13 @@
 uniform highp sampler3D galaxyVolume;
 uniform highp sampler2D galaxySurface;
 uniform highp sampler3D dustNoise;
-uniform float     patternPhase;
 #ifdef SINGLE_SAMPLE_DISK
-const bool separableDisk = true;
-const bool analyticElliptical = false;
-#else
-uniform bool      separableDisk;
-uniform bool      analyticElliptical;
-uniform int       samplingGrid;
+#define separableDisk true
+#define analyticElliptical false
 #endif
-uniform vec3      diskScaleHeights;
-uniform vec3      catalogCenter;
-uniform float     catalogScale;
-uniform vec3      cameraGalaxy;
-uniform mat3      eyeToGalaxy;
-uniform vec3      volumeBounds;
-uniform vec3      volumeSize;
-uniform vec4      viewport;
-uniform vec2      projectionScale;
-uniform vec2      projectionOffset;
-uniform bool      planeOrigin;
-uniform vec2      rayCenter;
-uniform float     planeDistance;
-uniform float     radianceScale;
-uniform float     logicalPixelArea;
-uniform float     volumeWeight;
-uniform highp float cameraExposure;
-uniform vec2      pointCenter;
-uniform float     pointSigma;
-uniform vec3      pointFlux;
-uniform highp int renderMode;
-uniform vec2      clusterFractions;
-uniform float     clusterWeight;
-uniform vec2      halfResUvScale;
-uniform vec2      halfResUvMax;
-uniform vec2      halfResBorder;
-uniform mat3      reprojection;
 flat in vec2      batchCenter;
 flat in vec3      batchFlux;
 flat in float     batchSigma;
-uniform int       maxSteps;
-uniform float     pixelAngle;
-uniform vec4      spheroidSigma[2];
-uniform vec4      spheroidCoefficients[2];
 
 const vec3 extinctionColor = vec3(0.76, 1.0, 1.34);
 

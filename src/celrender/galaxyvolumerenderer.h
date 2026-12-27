@@ -7,6 +7,8 @@
 #include <array>
 #include <celengine/galaxylight.h>
 #include <celengine/framebuffer.h>
+#include <celrender/commandencoder.h>
+#include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
 #include <map>
@@ -23,6 +25,49 @@ namespace celestia::engine { class ResourceSystem; }
 namespace celestia::render
 {
 
+struct alignas(16) GalaxyVolumeParams
+{
+    static constexpr unsigned int Slot = 3;
+    // std140 mat3 columns occupy four floats each.
+    using Matrix = Eigen::Matrix<float, 4, 3, Eigen::DontAlign>;
+    // Initialize unused modes and matrix padding as well as active coefficients.
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> projectionMatrix = Eigen::Matrix4f::Zero();
+    Matrix eyeToGalaxy = Matrix::Zero();
+    Matrix galaxyToEye = Matrix::Zero();
+    Matrix reprojection = Matrix::Zero();
+    Eigen::Vector4f screenRect = Eigen::Vector4f::Zero();
+    Eigen::Vector4f viewport = Eigen::Vector4f::Zero();
+    Eigen::Vector4f spheroidSigma[2]{ Eigen::Vector4f::Zero(), Eigen::Vector4f::Zero() };
+    Eigen::Vector4f spheroidCoefficients[2]{ Eigen::Vector4f::Zero(), Eigen::Vector4f::Zero() };
+    Eigen::Vector3f diskScaleHeights = Eigen::Vector3f::Zero();
+    float patternPhase;
+    Eigen::Vector3f volumeBounds = Eigen::Vector3f::Zero();
+    float pixelAngle;
+    Eigen::Vector3f volumeSize = Eigen::Vector3f::Zero();
+    float logicalPixelArea;
+    Eigen::Vector3f eyeCenter = Eigen::Vector3f::Zero();
+    float radianceScale;
+    Eigen::Vector3f catalogCenter = Eigen::Vector3f::Zero();
+    float catalogScale;
+    Eigen::Vector3f cameraGalaxy = Eigen::Vector3f::Zero();
+    float planeDistance;
+    Eigen::Vector3f pointFlux = Eigen::Vector3f::Zero();
+    float pointSigma;
+    Eigen::Vector2f projectionScale = Eigen::Vector2f::Zero();
+    Eigen::Vector2f projectionOffset = Eigen::Vector2f::Zero();
+    Eigen::Vector2f rayCenter = Eigen::Vector2f::Zero();
+    Eigen::Vector2f pointCenter = Eigen::Vector2f::Zero();
+    Eigen::Vector2f clusterFractions = Eigen::Vector2f::Zero();
+    Eigen::Vector2f halfResUvScale = Eigen::Vector2f::Zero();
+    Eigen::Vector2f halfResUvMax = Eigen::Vector2f::Zero();
+    Eigen::Vector2f halfResBorder = Eigen::Vector2f::Zero();
+    float volumeWeight, clusterWeight, cameraExposure;
+    int renderMode, samplingGrid, maxSteps, planeOrigin, separableDisk, analyticElliptical;
+    int padding[3];
+};
+
+static_assert(sizeof(GalaxyVolumeParams) == 528);
+
 class GalaxyVolumeRenderer
 {
     struct Volume;
@@ -38,7 +83,14 @@ public:
     void flush();
 
 private:
-    void preparePoints(CelestiaGLProgram*, float sigma);
+    void preparePoints(float sigma);
+    void drawPoints(CelestiaGLProgram&);
+    void draw(CelestiaGLProgram&, gpu::VertexObject&, int instances = 1);
+
+    GalaxyVolumeParams params{};
+    gpu::Buffer::SharedPtr uniform;
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+    std::vector<std::unique_ptr<gpu::RenderPipeline>> pipelines;
 
     struct HalfResView
     {
