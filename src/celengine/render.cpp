@@ -26,6 +26,7 @@
 #include "spheremesh.h"
 #include "lodspheremesh.h"
 #include "terrainrenderer.h"
+#include "meshpass.h"
 #include "geometry.h"
 #include "resourcesystem.h"
 #include "scatteringcache.h"
@@ -1641,6 +1642,8 @@ void Renderer::renderScene(const Observer& observer,
         m_lodSphere->beginFrame();
         m_atmosphereRenderer->beginFrame();
         m_ringRenderer->beginFrame();
+        if (m_meshResources)
+            m_meshResources->beginFrame();
     }
     // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
@@ -2917,6 +2920,13 @@ Renderer::renderObject(const Vector3f& pos,
             if (lit && ls.nLights > 0 && m_shadowFBO && m_shadowFBO->isValid())
                 ri.meshUnitsPerPixel = std::min(ri.meshUnitsPerPixel, 2.0f * radius / m_shadowFBO->width());
         }
+        std::optional<engine::MeshPass> meshPass;
+        if (auto* pass = m_starPipelineOwner->pass)
+        {
+            if (!m_meshResources)
+                m_meshResources = std::make_unique<engine::MeshResources>();
+            meshPass.emplace(engine::MeshPass{ *pass, *m_meshResources, { .depthTest = true, .depthMask = true }, {} });
+        }
         if (lit)
         {
             renderGeometry_GLSL(geometry,
@@ -2928,7 +2938,7 @@ Renderer::renderObject(const Vector3f& pos,
                                 renderFlags,
                                 obj.orientation,
                                 meshTime,
-                                planetMVP, this);
+                                planetMVP, this, meshPass ? &*meshPass : nullptr);
         }
         else
         {
@@ -2936,12 +2946,21 @@ Renderer::renderObject(const Vector3f& pos,
                                       ri,
                                       baseTexture,
                                       meshTime,
-                                      planetMVP, this);
+                                      planetMVP, this, meshPass ? &*meshPass : nullptr);
         }
-        gpu::TextureSlot::restoreDefault();
+        if (!meshPass)
+            gpu::TextureSlot::restoreDefault();
+        else if (!meshPass->drawn || meshPass->incomplete)
+            status = SurfaceDraw::Rejected;
+    }
+    else
+    {
+        status = SurfaceDraw::Rejected;
     }
 
-    if (showRings)
+    if (!m_starPipelineOwner->pass)
+        status = SurfaceDraw::Drawn;
+    if (showRings && status != SurfaceDraw::Rejected)
     {
         // calculate ring segment size in pixels, actual size is segmentSizeInPixels * tan(segmentAngle)
         float segmentSizeInPixels = 2.0f * obj.rings->outerRadius / (max(nearPlaneDistance, altitude) * pixelSize);
@@ -2955,7 +2974,7 @@ Renderer::renderObject(const Vector3f& pos,
                                     0.0f,
                                     nearPlaneDistance, farPlaneDistance, false, m_starPipelineOwner->pass);
     }
-    return { m_starPipelineOwner->pass ? status : SurfaceDraw::Drawn, ri.terrainInnerRadius };
+    return { status, ri.terrainInnerRadius };
 }
 
 
@@ -3098,7 +3117,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     RenderInfo ri;
     ri.hasAtmosphereShell = util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
                             hasVisibleAtmosphereShell(*atmosphere, distance - body.getRadius(), pixelSize);
-    if (m_starPipelineOwner->pass && (!body.isEllipsoid() || (!showClouds && !ri.hasAtmosphereShell)))
+    if (m_starPipelineOwner->pass && !showClouds && !ri.hasAtmosphereShell)
         return;
 
     double now = observer.getTime();
@@ -3796,8 +3815,7 @@ void Renderer::renderPlanet(Body& body,
     PointObjectInfo point{pos, static_cast<float>(distance), body.getRadius(), emissive};
     auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
     float pointIrradiance = irradiance;
-    const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry() &&
-                          (!m_starPipelineOwner->pass || body.isEllipsoid());
+    const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
     const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
                               util::is_set(renderFlags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) &&
                               (starStyle == StarStyle::PointSpreadFunction || discSizeInPixels < maxDiscSize + 3.0f);
@@ -3902,17 +3920,18 @@ void Renderer::renderPlanet(Body& body,
         if (filter != nullptr && filter->weights.filtered > 0.0f)
             filter->composite(*this, lights, *pointSurface, body, pos, m);
 
-        // Cache this lighting so the atmosphere entry can reuse it this frame;
-        // only atmospheric bodies have such an entry. Copy the eclipse shadows
-        // and re-point at the copies, since lights.shadows aliases the shared
-        // eclipseShadows scratch.
-        if (rp.atmosphere != nullptr &&
-            (rp.atmosphere->height > 0.0f || rp.atmosphere->cloudTexture != util::TextureHandle::Invalid))
+        // Separate ring and atmosphere entries depend on the surface for occlusion.
+        if (result.status == SurfaceDraw::Rejected && (rp.rings || rp.atmosphere))
         {
+            planetLightingCache[&body].surfaceRejected = true;
+        }
+        else if (rp.atmosphere != nullptr &&
+                 (rp.atmosphere->height > 0.0f || rp.atmosphere->cloudTexture != util::TextureHandle::Invalid))
+        {
+            // Copy the eclipse shadows for the atmosphere; lights.shadows aliases shared scratch.
             PlanetLightingCacheEntry& cache = planetLightingCache[&body];
             cache.rp = rp;
             cache.terrainInnerRadius = result.terrainInnerRadius;
-            cache.surfaceRejected = result.status == SurfaceDraw::Rejected;
             cache.q = q;
             cache.lights = lights;
             for (unsigned int li = 0; li < lights.nLights; ++li)
@@ -3974,6 +3993,8 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
 
     const RingSystem* rings = bodyFeaturesManager->getRings(&body);
     if (rings == nullptr || !util::is_set(renderFlags, RenderFlags::ShowPlanetRings))
+        return;
+    if (auto it = planetLightingCache.find(&body); it != planetLightingCache.end() && it->second.surfaceRejected)
         return;
 
     double now = observer.getTime();
@@ -4097,7 +4118,7 @@ void Renderer::renderStar(const Star& star,
     float radius = star.getRadius();
     float discSizeInPixels = radius / (distance * pixelSize);
 
-    if (discSizeInPixels > 1 && (!m_starPipelineOwner->pass || star.getGeometry() == engine::GeometryHandle::Invalid))
+    if (discSizeInPixels > 1)
     {
         Surface surface;
         RenderProperties rp;

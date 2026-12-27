@@ -238,6 +238,12 @@ struct ShaderProperties
 
     bool hasShadowsForLight(unsigned int) const;
     bool hasTextureCoordTransform() const;
+    bool isLitMesh() const
+    {
+        return !hasTextureCoordTransform() && (lightModel == LightingModel::DiffuseModel ||
+            lightModel == LightingModel::LunarLambertModel || lightModel == LightingModel::PerPixelSpecularModel ||
+            lightModel == LightingModel::ParticleDiffuseModel || lightModel == LightingModel::ParticleModel);
+    }
     bool hasSpecular() const;
     bool hasScattering() const;
     unsigned int surfaceLayout() const
@@ -273,6 +279,7 @@ struct ShaderProperties
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
+    bool defaultMeshUV{ false };
     // The body and every region supply normal maps, so slopes would be hidden.
     bool regionalSlopes{ false };
 };

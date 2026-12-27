@@ -39,6 +39,7 @@
 #include "renderinfo.h"
 #include "shadermanager.h"
 #include "surfaceparams.h"
+#include "meshpass.h"
 #include "texture.h"
 
 using namespace celestia;
@@ -506,9 +507,9 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Eigen::Quaternionf& planetOrientation,
                          double tsec,
                          const Matrices &m,
-                         Renderer* renderer)
+                         Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    auto *shadowBuffer = renderer->getShadowFBO(0);
+    auto *shadowBuffer = pass ? nullptr : renderer->getShadowFBO(0);
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
     if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
@@ -533,7 +534,10 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         targets.setDepthRange(savedRange[0], savedRange[1]);
     }
 
-    GLSL_RenderContext rc(renderer, ls, geometryScale, planetOrientation, m.modelview, m.projection);
+    celestia::engine::SurfaceParams params;
+    if (pass)
+        pass->surface = &params;
+    GLSL_RenderContext rc(renderer, ls, geometryScale, planetOrientation, m.modelview, m.projection, pass);
 
     if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))
     {
@@ -556,7 +560,8 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     Renderer::PipelineState ps;
     ps.depthMask = true;
     ps.depthTest = true;
-    renderer->setPipelineState(ps);
+    if (!pass)
+        renderer->setPipelineState(ps);
 
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
 }
@@ -571,16 +576,17 @@ void renderGeometry_GLSL_Unlit(RenderGeometry* geometry,
                                util::TextureHandle texOverride,
                                double tsec,
                                const Matrices &m,
-                               Renderer* renderer)
+                               Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    GLSLUnlit_RenderContext rc(renderer, m.modelview, m.projection);
+    GLSLUnlit_RenderContext rc(renderer, m.modelview, m.projection, pass);
     rc.setEmissiveScale(ri.emissiveScale, renderer->usesCalibratedLighting());
     rc.setPointScale(ri.pointScale);
 
     Renderer::PipelineState ps;
     ps.depthMask = true;
     ps.depthTest = true;
-    renderer->setPipelineState(ps);
+    if (!pass)
+        renderer->setPipelineState(ps);
 
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
 }

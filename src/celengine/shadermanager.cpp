@@ -137,7 +137,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(emission));
         sources.uniformBlocks = blocks;
     }
-    else if (props && (props->hasTextureCoordTransform() || props->lightModel == LightingModel::AtmosphereModel) &&
+    else if (props && (props->hasTextureCoordTransform() || props->isLitMesh() || props->lightModel == LightingModel::AtmosphereModel) &&
              device.requiresExplicitPasses())
     {
         using Params = celestia::engine::SurfaceParams;
@@ -509,6 +509,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
+    boost::hash_combine(seed, props.defaultMeshUV);
     boost::hash_combine(seed, props.regionalSlopes);
     return seed;
 }
@@ -1057,6 +1058,14 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
     }
 
     eyePosition = ls.eyePos_obj;
+    if (surface && props.isLitMesh())
+    {
+        surface->ambient << ls.ambientColor.cwiseProduct(materialDiffuse), materialOpacity;
+        if (props.effects == LightingEffects::SurfaceEmission)
+            surface->uv.back().head<3>() = materialEmissive;
+        else
+            surface->ambient.head<3>() += materialEmissive;
+    }
     if (props.effects == LightingEffects::SurfaceEmission)
     {
         ambientColor = ls.ambientColor.cwiseProduct(materialDiffuse);

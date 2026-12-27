@@ -62,6 +62,7 @@ namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
 namespace celestia::engine { class SurfacePsf; }
 namespace celestia::engine { struct MarkerBatch; }
+namespace celestia::engine { struct MeshResources; }
 namespace celestia::engine { struct AnnotationText; }
 namespace celestia::engine { struct AnnotationTextParams; }
 class Observer;
@@ -1118,6 +1119,7 @@ class Renderer
 
     std::unique_ptr<LODSphereMesh> m_lodSphere;
     std::unique_ptr<celestia::engine::TerrainRenderer> m_terrain;
+    std::unique_ptr<celestia::engine::MeshResources> m_meshResources;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;
     std::unique_ptr<celestia::gpu::SamplerState> m_starSampler;

@@ -63,7 +63,6 @@ public:
         Texture* ringShadow{};
         bool bound{};
         SurfaceDraw result{ SurfaceDraw::Rejected };
-        bool rejected{};
         bool uniformsDirty{true};
     };
 

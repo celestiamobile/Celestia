@@ -7,6 +7,7 @@
 #include <vector>
 #include <Eigen/Core>
 #include <celrender/device.h>
+#include "surfaceparams.h"
 
 namespace celestia::engine
 {
@@ -24,10 +25,20 @@ static_assert(sizeof(EmissiveParams) == 240);
 
 struct MeshResources
 {
-    std::vector<std::unique_ptr<gpu::RenderPipeline>> pipelines;
-    gpu::Buffer::SharedPtr uniform;
-    std::unique_ptr<gpu::SamplerState> sampler;
-    std::size_t next{}, capacity{};
+    std::vector<std::unique_ptr<gpu::RenderPipeline>> pipelines, rejected;
+    struct Pool
+    {
+        std::vector<gpu::Buffer::SharedPtr> pages;
+        std::size_t next{};
+    };
+    std::array<Pool, 4> uniforms;
+    std::unique_ptr<gpu::SamplerState> sampler, ringSampler;
+
+    void beginFrame()
+    {
+        for (auto& pool : uniforms)
+            pool.next = 0;
+    }
 };
 
 struct MeshPass
@@ -36,39 +47,50 @@ struct MeshPass
     MeshResources& resources;
     gpu::PipelineState state;
     EmissiveParams params;
-    std::array<const gpu::SampledTexture*, 2> textures{};
+    std::array<const gpu::SampledTexture*, 5> textures{};
+    SurfaceParams* surface{};
+    const gpu::DataTexture* scattering{};
+    const gpu::SampledTexture* ringShadow{};
     unsigned int textureCount{ 0 };
     std::size_t offset{};
+    gpu::Buffer* buffer{};
     const gpu::RenderPipeline* boundPipeline{};
     bool dirty{ true };
+    bool drawn{};
+    bool incomplete{};
     bool billboard{ false };
     bool staticSizeAttribute{ false };
 
-    bool bind(gpu::Device& device)
+    bool bind(gpu::Device& device, unsigned int layout)
     {
+        if (scattering && !encoder.setDataTexture(SurfaceParams::ScatteringSlot, *scattering))
+            return false;
+        if (ringShadow && (!resources.ringSampler || !encoder.setTexture(SurfaceParams::RingSlot, *ringShadow, *resources.ringSampler)))
+            return false;
         for (unsigned int i = 0; i < textureCount; ++i)
         {
             if (!textures[i] || !resources.sampler || !encoder.setTexture(i, *textures[i], *resources.sampler))
                 return false;
         }
-        auto& buffer = resources.uniform;
         if (dirty)
         {
             const auto alignment = device.uniformBufferOffsetAlignment();
-            const auto stride = (sizeof(params) + alignment - 1) / alignment * alignment;
-            if (resources.next == resources.capacity)
-            {
-                resources.capacity = resources.capacity ? 2 * resources.capacity : 32;
-                buffer = device.createBuffer(gpu::Buffer::Type::Uniform, stride * resources.capacity,
-                                             gpu::Buffer::Usage::Stream);
-            }
+            const auto data = surface ? std::as_bytes(std::span{ surface, 1 }).first(SurfaceParams::size(layout))
+                                      : std::as_bytes(std::span{ &params, 1 });
+            const auto stride = (data.size() + alignment - 1) / alignment * alignment;
+            constexpr std::size_t PageSize = 32;
+            auto& pool = resources.uniforms[surface ? layout : 3];
+            const auto page = pool.next / PageSize;
+            if (page == pool.pages.size())
+                pool.pages.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, stride * PageSize, gpu::Buffer::Usage::Stream));
+            buffer = pool.pages[page].get();
             if (!buffer)
                 return false;
-            offset = resources.next++ * stride;
-            buffer->setSubData(offset, std::as_bytes(std::span{ &params, 1 }));
+            offset = (pool.next++ % PageSize) * stride;
+            buffer->setSubData(offset, data);
             dirty = false;
         }
-        return encoder.setUniformBuffer(EmissiveParams::Slot, *buffer, offset);
+        return encoder.setUniformBuffer(surface ? SurfaceParams::Slot : EmissiveParams::Slot, *buffer, offset);
     }
 };
 

@@ -31,6 +31,7 @@ struct RenderInfo;
 class Texture;
 
 namespace celestia::gpu { class RenderPassEncoder; }
+namespace celestia::engine { struct MeshPass; }
 
 namespace celestia::math
 {
@@ -61,7 +62,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Eigen::Quaternionf& planetOrientation,
                          double tsec,
                          const Matrices &m,
-                         Renderer* renderer);
+                         Renderer* renderer, celestia::engine::MeshPass*);
 
 void renderClouds_GLSL(const RenderInfo& ri,
                        const LightingState& ls,
@@ -85,4 +86,4 @@ void renderGeometry_GLSL_Unlit(RenderGeometry* geometry,
                                celestia::util::TextureHandle texOverride,
                                double tsec,
                                const Matrices &m,
-                               Renderer* renderer);
+                               Renderer* renderer, celestia::engine::MeshPass*);

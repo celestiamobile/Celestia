@@ -137,7 +137,8 @@ public:
                        const Eigen::Vector3f& _objScale,
                        const Eigen::Quaternionf& orientation,
                        const Eigen::Matrix4f *_modelViewMatrix,
-                       const Eigen::Matrix4f *_projectionMatrix);
+                       const Eigen::Matrix4f *_projectionMatrix,
+                       MeshPass* = nullptr);
     ~GLSL_RenderContext() override;
 
     const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }

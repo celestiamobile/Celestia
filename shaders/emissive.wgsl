@@ -33,21 +33,6 @@ fn vertex(pos: vec4f, id: u32, tint: vec4f, size: f32, uv: vec2f) -> Vertex {
         clip = p.projection * eye;
     }
     clip.z = 0.5 * (clip.z + clip.w);
-    var v = Vertex(clip, tint, uv);
-    // Point size is mesh-wide, but only point groups expand into quads.
-    var diameter = p.pointScale * size;
-    if sized {
-        diameter /= length((p.modelView * pos).xyz);
-        v.color.a *= min(1.0, diameter * diameter);
-    }
-    if billboard {
-        let corner = vec2f(f32(id & 1u), f32(id >> 1u)) * 2.0 - 1.0;
-        if pointUV {
-            v.uv = corner * vec2f(0.5, -0.5) + 0.5;
-        }
-        diameter = clamp(floor(diameter + 0.5), 1.0, 64.0);
-        let offset = (corner * diameter - vec2f(0, 2.0 / 256.0)) * p.pixel;
-        v.position = vec4f(clip.xy + offset * clip.w, clip.zw);
-    }
-    return v;
+    let point = meshPoint(clip, pos, id, size, vec3f(p.pixel, p.pointScale), uv);
+    return Vertex(point.clip, vec4f(tint.rgb, tint.a * point.fade), point.uv);
 }

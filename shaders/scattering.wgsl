@@ -23,7 +23,7 @@ fn columnAbove(r: f32, cosine: f32, terrain: bool) -> vec2f {
 
 fn column(r: f32, mu: f32, terrain: bool) -> vec2f {
     let base = p.env.radii.y;
-    if atmospheric && (belowDatum || shell || !multiple) && r < base {
+    if needsTransmission && (belowDatum || displaced || shell || !multiple) && r < base {
         let d = r * mu;
         let q = sqrt(d * d + (base - r) * (base + r));
         return (q - d) + columnAbove(base, q / base, terrain);
@@ -68,7 +68,7 @@ fn sunlight(rr: f32, d: f32) -> f32 {
 
 fn solar(r: f32, mu: f32) -> vec3f {
     let base = p.env.radii.y;
-    if multiple && (!belowDatum || (r >= base && (p.env.radii.z == base ||
+    if multiple && ((!belowDatum && !displaced) || (r >= base && (p.env.radii.z == base ||
         r * mu + sqrt(max(0.0, r * r - base * base)) >= shadowWidth()))) {
         return table(airUV(r, mu) * (tableSize().x - 1.0) + 0.5).rgb;
     }
@@ -81,9 +81,10 @@ fn solar(r: f32, mu: f32) -> vec3f {
 }
 
 fn airVisibility(i: u32, pos: vec3f) -> vec3f {
-    var tr = visibility(i, pos);
+    let point = pos * select(1.0, p.uv[5].w, displaced);
+    var tr = visibility(i, point);
     if i == 0u && ringShadow(i) {
-        let ring = ringProjection(pos, i);
+        let ring = ringProjection(point, i);
         if ring.y >= 0.0 { tr *= ringVisibility(ring.x, i); }
     }
     return tr;
@@ -239,16 +240,17 @@ fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f {
         return exp(-opticalDepth(max(a - b, vec2f(0))));
     }
     var finish = pos;
-    if clouds && atmospheric && dot(pos, pos) > p.env.radii.x * p.env.radii.x {
+    if (displaced || (clouds && atmospheric)) && dot(pos, pos) > p.env.radii.x * p.env.radii.x {
         finish = select(origin - max(0.0, rq + distanceToEdge) * eye, start, dot(pos, eye) >= 0.0);
     }
-    let sun = scatterLight(0u, pos, eye, start, finish);
+    let radial = select(pos, normalize(pos), displaced);
+    let sun = scatterLight(0u, radial, eye, start, finish);
     var result = rgb * sun.transmission + sun.radiance;
     if planetshine {
         let reflected = max(p.diffuse[1].w, max(p.specular[1].w, p.halfVector[1].w));
         let direct = max(sun.radiance.r, max(sun.radiance.g, sun.radiance.b));
         let weight = 1.0 - smoothstep(32.0, 64.0, direct / max(reflected, 1.0e-30));
-        if weight > 0.0 { result += weight * scatterLight(1u, pos, eye, start, finish).radiance; }
+        if weight > 0.0 { result += weight * scatterLight(1u, radial, eye, start, finish).radiance; }
     }
     return result;
 }

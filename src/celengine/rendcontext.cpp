@@ -206,8 +206,12 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
 void
 RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& group)
 {
-    if (skipDraw)
+    if (skipDraw || !vao.created())
+    {
+        if (meshPass)
+            meshPass->incomplete = true;
         return;
+    }
 
     // The base texture supplies coverage in both the color and shadow passes.
     if (material->pbr)
@@ -251,31 +255,39 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
         const bool transparent = renderer->getTransparentBackground();
         const auto& program = meshProgram->shaderProgram();
-        auto it = std::find_if(pipelines.begin(), pipelines.end(), [&](const auto& pipeline)
+        auto matches = [&](const auto& pipeline)
         {
             return &pipeline->program == &program && pipeline->state == state
                 && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
                 && pipeline->accepts(layout);
-        });
-        if (it == pipelines.end())
+        };
+        auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
+        auto& rejected = meshPass->resources.rejected;
+        if (it == pipelines.end() && !std::any_of(rejected.begin(), rejected.end(), matches))
         {
-            auto pipeline = renderer->device().createRenderPipeline({
-                program, layout, pass.targetLayout(), state, transparent, explicitPass && !billboard });
+            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, explicitPass && !billboard };
+            auto pipeline = renderer->device().createRenderPipeline(desc);
             if (pipeline)
                 it = pipelines.insert(it, std::move(pipeline));
+            else if (explicitPass)
+                rejected.push_back(std::make_unique<gpu::RenderPipeline>(desc));
         }
+        bool submitted = false;
         if (it != pipelines.end())
         {
             const bool reuse = explicitPass && !meshPass->dirty && meshPass->boundPipeline == it->get();
             if (!reuse)
             {
                 meshPass->boundPipeline = nullptr;
-                if (meshProgram->bindPipeline(pass, **it) && (!explicitPass || meshPass->bind(renderer->device())))
+                if (meshProgram->bindPipeline(pass, **it) &&
+                    (!explicitPass || meshPass->bind(renderer->device(), meshProgram->surfaceLayout())))
                     meshPass->boundPipeline = it->get();
             }
             if (meshPass->boundPipeline)
-                static_cast<void>(pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset));
+                submitted = pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset);
         }
+        meshPass->drawn |= submitted;
+        meshPass->incomplete |= !submitted;
     }
     else
     {
@@ -410,7 +422,7 @@ GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
                                        const Eigen::Vector3f& _objScale,
                                        const Eigen::Quaternionf& orientation,
                                        const Eigen::Matrix4f* _modelViewMatrix,
-                                       const Eigen::Matrix4f* _projectionMatrix) :
+                                       const Eigen::Matrix4f* _projectionMatrix, MeshPass* pass) :
     RenderContext(renderer),
     lightingState(ls),
     objRadius(_objScale.maxCoeff()),
@@ -419,6 +431,7 @@ GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
+    meshPass = pass;
     initLightingEnvironment();
 }
 
@@ -456,6 +469,28 @@ void
 GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
+    auto* block = meshPass ? meshPass->surface : nullptr;
+    if (block && (m.pbr || animatedMesh))
+    {
+        skipDraw = true;
+        return;
+    }
+    if (block)
+    {
+        meshPass->dirty = true;
+        meshPass->ringShadow = nullptr;
+        meshPass->scattering = scatteringTexture;
+        block->init(*modelViewMatrix, *projectionMatrix, renderer->getEffectiveCameraExposure());
+        block->eye << lightingState.eyePos_obj, 0.0f;
+        block->shininess = m.specularPower;
+        block->emissionScale = emissiveScale;
+        block->uv.fill(Eigen::Vector4f(0, 0, 1, 1));
+        // Mesh UVs are authored, leaving the last two transform slots for point and material data.
+        block->uv[4] << Eigen::Vector2f(renderer->getPointWidth(), renderer->getPointHeight()) /
+                        (2 * renderer->getScaleFactor()),
+                        usePointSize ? getPointScale() : useStaticPointSize ? renderer->getScreenDpi() / 96.0f : 1.0f,
+                        0.0f;
+    }
     if (m.pbr && m.pbr->unlit)
     {
         bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, renderer->usesCalibratedLighting() ? emissiveScale : 1.0f);
@@ -561,14 +596,21 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         Texture* ringsTex = renderer->getTextureManager()->findShadow(lightingState.shadowingRingSystem->texture);
         if (ringsTex != nullptr && ringsTex->isSingleTile2D())
         {
-            ringsTex->bind(nTextures);
-            if (borderTexture != ringsTex)
+            if (block)
             {
-                gpu::TextureSlot(nTextures).clampToTransparentBorderS();
-                borderTexture = ringsTex;
+                meshPass->ringShadow = ringsTex->getTile(0, 0, 0).texture;
             }
-            textures[nTextures++] = ringsTex;
-            gpu::TextureSlot::restoreDefault();
+            else
+            {
+                ringsTex->bind(nTextures);
+                if (borderTexture != ringsTex)
+                {
+                    gpu::TextureSlot(nTextures).clampToTransparentBorderS();
+                    borderTexture = ringsTex;
+                }
+                textures[nTextures++] = ringsTex;
+                gpu::TextureSlot::restoreDefault();
+            }
 
             shaderProps.texUsage |= TexUsage::RingShadowTexture;
             for (unsigned int lightIndex = 0; lightIndex < shaderProps.nLights; lightIndex++)
@@ -593,6 +635,12 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
+    if (block && meshPass->billboard)
+        shaderProps.texUsage |= TexUsage::Billboard;
+    if (block && meshPass->staticSizeAttribute)
+        shaderProps.texUsage |= TexUsage::StaticSizeAttribute;
+    if (block && !useTexCoords && (bumpTex || specTex || emissiveTex))
+        shaderProps.defaultMeshUV = true;
 
     bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
     if (hasShadowMap)
@@ -611,8 +659,22 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     prog->use();
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
 
-    for (unsigned int i = 0; i < nTextures; i++)
-        textures[i]->bind(i);
+    if (block)
+    {
+        meshPass->textureCount = nTextures;
+        for (unsigned int i = 0; i < nTextures; ++i)
+            meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
+        if (meshPass->ringShadow && !meshPass->resources.ringSampler)
+            meshPass->resources.ringSampler = renderer->device().createSampler({
+                .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp, .anisotropy = engine::GetTextureAnisotropy() });
+        if (nTextures && !meshPass->resources.sampler)
+            meshPass->resources.sampler = renderer->device().createSampler({ .anisotropy = engine::GetTextureAnisotropy() });
+    }
+    else
+    {
+        for (unsigned int i = 0; i < nTextures; i++)
+            textures[i]->bind(i);
+    }
 
     if (hasShadowMap)
     {
@@ -646,27 +708,26 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                      emissive,
                                      m.opacity,
                                      true,
-                                     baseTex != nullptr ? textureCalibrationScale : 1.0f);
+                                     baseTex != nullptr ? textureCalibrationScale : 1.0f, block);
         }
         else
         {
             // Preserve the legacy 8-bit material path when sRGB rendering is disabled.
-            prog->setLightParameters(lightingState,
-                                     Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
-                                     Color(specular.toVector3()),
-                                     Color(emissive),
-                                     true,
-                                     1.0f);
+            const Color color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity);
+            prog->setLightParameters(lightingState, color.toVector3(), Color(specular.toVector3()).toVector3(),
+                                     Color(emissive).toVector3(), color.alpha(), true, 1.0f, block);
         }
     }
 
     if (shaderProps.hasEclipseShadows() != 0)
-        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation);
+        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation, block);
 
     prog->shininess = m.specularPower;
     if (shaderProps.lightModel == LightingModel::LunarLambertModel)
     {
         prog->lunarLambert = lunarLambert;
+        if (block)
+            block->eye.w() = lunarLambert;
     }
 
     // Generally, we want to disable depth writes for blend because it
@@ -684,11 +745,16 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                  renderer->getAtmosphereShellHeight(*atmosphere);
         prog->setAtmosphereParameters(*atmosphere, atmospherePlanetRadius, atmospherePlanetRadius, atmosphereRadius,
                                       renderer->getAtmosphereSegmentCount(),
-                                      extinctionThreshold, scatteringTexture);
+                                      extinctionThreshold, scatteringTexture, 1.0f, block);
         if (atmosphere->multipleScattering)
         {
             prog->modelUnitsPerRadius = atmospherePlanetRadius / objRadius;
             prog->hasAtmosphereShell = hasAtmosphereShell;
+            if (block)
+            {
+                block->uv[5].w() = atmospherePlanetRadius / objRadius;
+                block->uv[4].w() = hasAtmosphereShell ? 1.0f : 0.0f;
+            }
         }
         disableDepthWriteOnBlend = m.pbr && m.pbr->blend;
     }
@@ -706,7 +772,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (util::is_set(shaderProps.texUsage, TexUsage::RingShadowTexture))
         prog->setRingShadowParameters(
             lightingState,
-            objScale);
+            objScale, block);
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
     if (m.pbr ? m.pbr->blend :
@@ -739,7 +805,10 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
             ps.depthMask = true;
             break;
         }
-        renderer->setPipelineState(ps);
+        if (block)
+            meshPass->state = ps;
+        else
+            renderer->setPipelineState(ps);
     }
 }
 

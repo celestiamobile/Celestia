@@ -27,6 +27,22 @@ class ShaderSources final : public ShaderSourceProvider
     {
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool diffuse = uses(TexUsage::DiffuseTexture);
+        const bool sized = uses(TexUsage::PointSprite);
+        const bool sizeAttribute = sized || uses(TexUsage::StaticSizeAttribute);
+        const bool point = sized || uses(TexUsage::StaticPointSize);
+        const bool billboard = uses(TexUsage::Billboard);
+        auto appendPointShader = [&](std::string& code)
+        {
+            auto source = readShader("shaders/meshpoint.wgsl");
+            if (source.empty())
+                return false;
+            code += source;
+            code += billboard ? "const billboard = true;\n" : "const billboard = false;\n";
+            code += point || props.lightModel == LightingModel::ParticleModel
+                ? "const pointUV = true;\n" : "const pointUV = false;\n";
+            code += sized ? "const sized = true;\n" : "const sized = false;\n";
+            return true;
+        };
         const auto model = props.lightModel & ~LightingModel::LunarLambertModel;
         if (model == LightingModel::RingIllumModel)
         {
@@ -48,7 +64,7 @@ class ShaderSources final : public ShaderSourceProvider
             return { code, std::move(code) };
         }
         const bool shell = model == LightingModel::AtmosphereModel;
-        if (shell || (uses(TexUsage::TextureCoordTransform) &&
+        if (shell || props.isLitMesh() || (uses(TexUsage::TextureCoordTransform) &&
             (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
              model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel)))
         {
@@ -57,6 +73,9 @@ class ShaderSources final : public ShaderSourceProvider
                              TexUsage::RingShadowTexture | TexUsage::Scattering | TexUsage::ScatteringFallback |
                              TexUsage::TerrainScattering | TexUsage::BelowDatum | TexUsage::PlanetshineScattering;
             const bool cloudShadow = uses(TexUsage::CloudShadowTexture);
+            if (props.isLitMesh())
+                supported |= TexUsage::VertexColors | TexUsage::PointSprite | TexUsage::StaticPointSize |
+                             TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering;
             bool textured = cloudShadow;
             for (auto map : SurfaceMaps)
             {
@@ -106,8 +125,12 @@ class ShaderSources final : public ShaderSourceProvider
                 code += std::string("const ") + name + (enabled ? " = true;\n" : " = false;\n");
             };
             flag("shell", shell);
+            flag("mesh", props.isLitMesh());
+            flag("displaced", uses(TexUsage::MeshScattering));
+            flag("particleDiffuse", model == LightingModel::ParticleDiffuseModel);
             flag("transmissionOnly", props.effects == LightingEffects::AtmosphereTransmission);
             flag("atmospheric", props.usesAtmosphericLighting());
+            flag("needsTransmission", props.needsTransmission());
             flag("multiple", props.multipleScattering);
             flag("planetshine", props.usesPlanetshine());
             flag("terrainView", uses(TexUsage::TerrainScattering));
@@ -144,7 +167,23 @@ fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f { return rgb; }
 @group(0) @binding(20) var ringSampler: sampler;
 fn ringVisibility(u: f32, i: u32) -> f32 {
     if u < 0.0 || u > 1.0 { return 1.0; }
-    return 1.0 - textureSampleLevel(ringTex, ringSampler, vec2f(u, 0), p.env.ringLOD[i]).a;
+    let lod = p.env.ringLOD[i];
+    let uv = vec2f(u, 0);
+    if mesh {
+        // GL meshes use a transparent radial border. Weight each mip's edge texel before blending.
+        let last = textureNumLevels(ringTex) - 1u;
+        let lo = min(u32(lod), last);
+        let hi = min(lo + 1u, last);
+        let edge = min(u, 1.0 - u);
+        let highWeight = 0.5 + edge * f32(textureDimensions(ringTex, hi).x);
+        if highWeight < 1.0 {
+            let lowWeight = min(1.0, 0.5 + edge * f32(textureDimensions(ringTex, lo).x));
+            let a = textureSampleLevel(ringTex, ringSampler, uv, f32(lo)).a;
+            let b = textureSampleLevel(ringTex, ringSampler, uv, f32(hi)).a;
+            return 1.0 - mix(a * lowWeight, b * highWeight, fract(lod));
+        }
+    }
+    return 1.0 - textureSampleLevel(ringTex, ringSampler, uv, lod).a;
 }
 )";
             else
@@ -166,14 +205,50 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             code += normal ? "const bump = true;\n" : "const bump = false;\n";
             code += uses(TexUsage::CompressedNormalTexture)
                 ? "const compressed = true;\n" : "const compressed = false;\n";
+            const bool particle = model == LightingModel::ParticleModel;
+            const bool normals = props.isLitMesh() && !particle && model != LightingModel::ParticleDiffuseModel;
+            if ((point || billboard) && !appendPointShader(code))
+                return {};
+            const bool authoredUV = textured && !props.defaultMeshUV && !particle &&
+                                    (!point || normal || uses(TexUsage::EmissiveTexture | TexUsage::SpecularTexture));
             code += "@vertex fn vs(@location(0) pos: vec3f";
-            if (textured)
+            if (normals)
+                code += ", @location(1) normal: vec3f";
+            if (authoredUV)
                 code += ", @location(2) uv: vec2f";
             if (normal)
                 code += ", @location(6) tangent: vec3f";
-            code += ") -> Vertex { return vertex(pos, ";
-            code += textured ? "uv, " : "vec2f(0), ";
-            code += normal ? "tangent); }\n" : "vec3f(0)); }\n";
+            if (particle)
+                code += ", @location(8) color: vec4f";
+            if (sizeAttribute)
+                code += ", @location(7) size: f32";
+            if (point || billboard)
+                code += ", @builtin(vertex_index) id: u32";
+            code += ") -> Vertex { var v = vertex(pos, ";
+            code += normals ? "normal, " : props.isLitMesh() ? "vec3f(0,0,1), " : "pos, ";
+            code += authoredUV ? "uv, " : "vec2f(0), ";
+            code += normal ? "tangent);\n" : "vec3f(0));\n";
+            if (particle)
+                code += "v.tint = color;\n";
+            if (point || billboard)
+            {
+                code += "let pt = meshPoint(v.clip, vec4f(pos, 1), id, ";
+                code += sizeAttribute ? "size, " : "1.0, ";
+                code += "p.uv[4].xyz, v.uv01.xy);\nv.clip = pt.clip;\n";
+                if (diffuse)
+                    code += "v.uv01 = vec4f(pt.uv, v.uv01.zw);\n";
+                if (!particle)
+                    code += "v.tint.a = pt.fade;\n";
+            }
+            code += "return v; }\n";
+            if (particle)
+            {
+                code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { var c = v.tint;\n";
+                if (diffuse)
+                    code += "c *= textureSample(tex0, sampler0, v.uv01.xy);\n";
+                code += "return vec4f(c.rgb * p.exposure, c.a); }\n";
+                return { code, std::move(code) };
+            }
             code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v";
             constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
             unsigned int slot = 0;
@@ -186,7 +261,8 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 }
                 else
                 {
-                    code += map == TexUsage::DiffuseTexture ? ", vec4f(1)" : ", vec4f(0)";
+                    code += map == TexUsage::DiffuseTexture || (map == TexUsage::SpecularTexture && props.isLitMesh())
+                        ? ", vec4f(1)" : ", vec4f(0)";
                 }
             }
             if (cloudShadow)
@@ -205,16 +281,10 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         if (!sky && props.lightModel != LightingModel::EmissiveModel)
             return {};
         auto code = readShader("shaders/emissive.wgsl");
-        if (code.empty())
+        if (code.empty() || !appendPointShader(code))
             return {};
-        const bool sprite = uses(TexUsage::PointSprite);
-        const bool sizeAttribute = sprite || uses(TexUsage::StaticSizeAttribute);
-        const bool point = sprite || uses(TexUsage::StaticPointSize);
         const bool emission = uses(TexUsage::EmissiveTexture);
         code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
-        code += uses(TexUsage::Billboard) ? "const billboard = true;\n" : "const billboard = false;\n";
-        code += point ? "const pointUV = true;\n" : "const pointUV = false;\n";
-        code += sprite ? "const sized = true;\n" : "const sized = false;\n";
         code += "@vertex fn vs(@location(0) pos: vec4f, @builtin(vertex_index) id: u32";
         if (uses(TexUsage::VertexColors))
             code += ", @location(8) color: vec4f";

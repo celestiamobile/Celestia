@@ -97,17 +97,18 @@ convert(cmod::VertexAttributeSemantic semantic)
 
 void
 setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc,
-                bool emissive, bool instances = false, std::size_t base = 0)
+                bool explicitPass, bool instances = false, std::size_t base = 0)
 {
     auto add = instances ? &gpu::VertexObject::addInstanceBuffer : &gpu::VertexObject::addVertexBuffer;
     auto attributes = desc.attributes();
     for (const auto &attribute : attributes)
     {
         using Semantic = cmod::VertexAttributeSemantic;
-        // Explicit pipelines use a buffer slot per attribute. Bind only emissive inputs.
-        if (emissive)
+        // Explicit pipelines use a buffer slot per attribute.
+        if (explicitPass)
         {
             if (attribute.semantic != Semantic::Position && attribute.semantic != Semantic::Color0 &&
+                attribute.semantic != Semantic::Normal && attribute.semantic != Semantic::Tangent &&
                 attribute.semantic != Semantic::PointSize && attribute.semantic != Semantic::Texture0)
                 continue;
             if (&desc.getAttribute(attribute.semantic) != &attribute)
@@ -165,8 +166,7 @@ private:
 
 ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<const cmod::Model> model) :
     m_model(model),
-    // Explicit mesh passes currently render nebulae only, without a LOD threshold.
-    m_hasLods(!device.requiresExplicitPasses() && !model->lods.empty())
+    m_hasLods(!model->lods.empty())
 {
     // The first time the mesh is rendered, we will try and place the
     // vertex data in a vertex buffer object and potentially get a huge
@@ -222,6 +222,8 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
                 {
                     if (!instances)
                         instances = device.createBuffer(gpu::Buffer::Type::Vertex);
+                    if (!instances)
+                        continue;
                     quad = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
                     setVertexArrays(quad, instances, vertexDesc, true, true, base * sizeof(cmod::VWord));
                 }
@@ -260,6 +262,13 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         if (m_hasLods)
         {
             const auto& lods = model->lods[i];
+            const int shift = static_cast<int>(indices.size()) - static_cast<int>(mesh->getIndexCount());
+            if (expand && shift != 0)
+            {
+                for (const auto& levels : lods.groups)
+                    for (const auto& level : levels)
+                        remap(level.draw, level.draw.indicesOffset + shift);
+            }
             indices.insert(indices.end(), lods.indices.begin(), lods.indices.end());
         }
 
@@ -273,6 +282,8 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         }
         indices.clear();
 
+        if (!vbo || !indexBuffer)
+            continue;
         vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
         setVertexArrays(vao, vbo, vertexDesc, expand);
         vao.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedInt);
@@ -372,7 +383,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                     group = &it->second.draw;
             }
             // Even empty groups can change the depth state of the next material.
-            if (group->indicesCount != 0 && vertices->created())
+            if (group->indicesCount != 0)
                 rc.drawGroup(*vertices, *group);
         }
         if (mirrored)

@@ -31,6 +31,25 @@ fn eclipseRadius(center: vec2f) -> f32 {
 }
 
 fn transmission(center: vec2f, geometry: vec4f, source: f32) -> vec3f {
+    if geometry.x < 0.0 {
+        // Near a planet's limb keep the small signed offset separate from its radius.
+        let axial = source / -geometry.x;
+        let angular = asin(min(-geometry.x, 1.0));
+        let radius = geometry.y;
+        let limb = geometry.w + center.x;
+        let offset = eclipseRadius(vec2f(radius + limb, center.y));
+        let delta = limb * (2.0 * radius + limb) + center.y * center.y;
+        let tangent = sqrt(max(0.0, axial * axial + delta));
+        let caster = atan2(radius, tangent);
+        let separation = atan2(max(offset, 1e-10), axial);
+        var elevation = separation - caster;
+        if axial > 0.0 && tangent > 0.0 {
+            elevation = atan2(delta, axial * offset + radius * tangent);
+        }
+        let fraction = segment(acos(clamp(-elevation / angular, -1.0, 1.0))) / 3.14159265359;
+        let blend = saturate(2.0 - caster / (64.0 * angular));
+        return vec3f(mix(fraction, discVisibility(angular, caster, separation), blend));
+    }
     if geometry.z <= 0.0 {
         return vec3f(discVisibility(source, geometry.y, eclipseRadius(center)));
     }

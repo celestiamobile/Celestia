@@ -320,14 +320,6 @@ void LODSphereMesh::render(unsigned int attributes,
                            CelestiaGLProgram *program, Surface* surface)
 {
     assert(program || (tex.empty() && !surface));
-    if (surface && surface->params)
-    {
-        const auto& pool = uniformPools[program->surfaceLayout()];
-        const auto page = pool.next / uniformPageSize;
-        if (page < pool.pages.size() && !pool.pages[page])
-            return;
-    }
-
     int step = maxDivisions / sphereDivisions(pixWidth);
     int thetaExtent = maxDivisions;
     int phiExtent = thetaExtent / 2;
@@ -474,7 +466,7 @@ LODSphereMesh::renderPatches(int phi0, int theta0,
                              const RenderInfo& ri,
                              CelestiaGLProgram *program)
 {
-    if (ri.surface && ri.surface->rejected)
+    if (ri.surface && ri.surface->result == SurfaceDraw::Rejected)
         return;
 
     int thetaExtent = extent;
@@ -556,8 +548,18 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
                              const RenderInfo& ri, CelestiaGLProgram *program)
 
 {
-    if (ri.surface && ri.surface->result == SurfaceDraw::Culled)
+    // A failed visible patch leaves the surface incomplete even if earlier patches drew.
+    if (ri.surface)
+    {
         ri.surface->result = SurfaceDraw::Rejected;
+        if (ri.surface->params && !ri.surface->bound)
+        {
+            const auto& pool = uniformPools[program->surfaceLayout()];
+            const auto page = pool.next / uniformPageSize;
+            if (page < pool.pages.size() && !pool.pages[page])
+                return;
+        }
+    }
 
     // Calculate the index buffer configuration for this section
     int thetaExtent = extent;
@@ -596,10 +598,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         }
         auto& page = cachedIB->pages[pageIndex];
         if (!page.vertices)
-        {
-            ri.surface->rejected = true;
             return;
-        }
         inputSlot = &page.input;
         vertexBuffer = &page.vertices;
         vertexOffset = (cachedIB->nextPatch++ % perPage) * patchSize;
@@ -665,10 +664,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     }
 
     if (ri.surface && !ri.surface->bound && !bindSurface(*ri.surface, *program, input, inputLayout))
-    {
-        ri.surface->rejected = true;
         return;
-    }
     // Set the current texture.  This is necessary because the texture
     // may be split into subtextures.
     for (int tex = 0; tex < nTexturesUsed; tex++)
@@ -764,10 +760,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             pool.pages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
         const auto& uniforms = pool.pages[page];
         if (!uniforms)
-        {
-            ri.surface->rejected = true;
             return;
-        }
         const auto offset = (pool.next++ % uniformPageSize) * stride;
         uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }).first(size));
         if (!pass.setUniformBuffer(params->Slot, *uniforms, offset))

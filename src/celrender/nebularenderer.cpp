@@ -66,7 +66,7 @@ NebulaRenderer::add(const Nebula *nebula, const Eigen::Vector3f &offset, float /
 void
 NebulaRenderer::render(gpu::RenderPassEncoder& pass)
 {
-    m_resources->next = 0;
+    m_resources->beginFrame();
     // draw more distant objects first
     std::sort(m_objects.begin(), m_objects.end(),
         [](const auto &o1, const auto &o2){ return o1.offset.squaredNorm() > o2.offset.squaredNorm(); });

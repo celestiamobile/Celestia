@@ -67,6 +67,8 @@ struct Vertex {
     @location(4) uv45: vec4f,
     @location(5) cloudUV: vec2f,
     @location(6) ringUV: vec4f,
+    @location(7) position: vec3f,
+    @location(8) tint: vec4f,
 }
 
 fn ringShadow(i: u32) -> bool {
@@ -90,7 +92,7 @@ fn transformUV(slot: u32, uv: vec2f) -> vec2f {
     return coord;
 }
 
-fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
+fn vertex(pos: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
     var clip = p.mvp * vec4f(pos, 1);
     if fisheye {
         var eye = p.modelView * vec4f(pos, 1);
@@ -108,10 +110,10 @@ fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
     // Cloud shadows use a continuous map over the LOD sphere's theta/phi grid.
     var cloudUV = vec2f(1) - uv / vec2f(16384, 8192);
     cloudUV.x += p.cloudOffset;
-    return Vertex(clip, pos, tangent,
+    return Vertex(clip, normal, tangent,
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
-                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV);
+                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1));
 }
 
 fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
@@ -123,7 +125,11 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
         return vec4f(rgb * p.exposure, 0);
     }
     var n = N;
-    var eye = normalize(p.eye.xyz - N);
+    var radial = N;
+    if mesh { radial = normalize(v.position); }
+    var position = radial;
+    if displaced { position = v.position / p.uv[5].w; }
+    var eye = normalize(p.eye.xyz - position);
     var toTangent: mat3x3f;
     if bump {
         let T = normalize(v.tangent);
@@ -146,7 +152,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             L = toTangent * L;
             facing = saturate(L.z * 8.0);
         }
-        let NL = max(0.0, dot(L, n));
+        let NL = select(max(0.0, dot(L, n)), 1.0, particleDiffuse);
         var cosine = NL;
         if p.eye.w != 0.0 {
             // McEwen lunar-Lambert phase law, as in surface_lighting.glsl.
@@ -160,9 +166,9 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             let twilight = max(0.0, (dot(N, p.direction[i].xyz) + p.cloudHorizon) / (1.0 + p.cloudHorizon));
             direct = select(twilight, max(direct, twilight), bump);
         }
-        var shadow = visibility(i, v.normal);
+        var shadow = visibility(i, v.position);
         let e = environment();
-        if ringShadow(i) && (dot(v.normal * e.ringScale.xyz, e.ringPlane.xyz) + e.ringPlane.w) *
+        if ringShadow(i) && (dot(v.position * e.ringScale.xyz, e.ringPlane.xyz) + e.ringPlane.w) *
                               dot(p.direction[i].xyz, e.ringPlane.xyz) <= 0.0 {
             shadow *= ringVisibility(v.ringUV[i], i);
         }
@@ -170,17 +176,18 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             shadow *= 1.0 - cloudAlpha * 0.75;
         }
         var beam = vec3f(1);
-        let mu = dot(N, p.direction[i].xyz);
+        let mu = dot(radial, p.direction[i].xyz);
+        let radius = select(1.0, length(position), displaced);
         if (atmospheric && i == 0u) || (planetshine && i == 1u) {
-            if !clouds || e.radii.x >= 1.0 {
-                beam = solar(1.0, mu);
+            if (!clouds && !displaced) || e.radii.x >= radius {
+                beam = solar(radius, mu);
             } else {
-                let entry = mu * mu - (1.0 - e.radii.x * e.radii.x);
+                let entry = radius * radius * mu * mu - (radius * radius - e.radii.x * e.radii.x);
                 if mu < 0.0 && entry > 0.0 { beam = solar(e.radii.x, -sqrt(entry) / e.radii.x); }
             }
         }
         if multiple && !clouds && (i == 0u || (planetshine && i == 1u)) {
-            var sky = ground(1.0, mu) * p.diffuse[i].rgb;
+            var sky = ground(radius, mu) * p.diffuse[i].rgb;
             if i == 0u { sky *= shadow; }
             diff += sky;
         }
@@ -200,9 +207,9 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     }
     let color = mix(base.rgb, overlay.rgb, overlay.a);
     var rgb = color * diff;
-    var alpha = base.a * p.ambient.a;
+    var alpha = base.a * p.ambient.a * v.tint.a;
     if alphaGloss {
-        rgb += base.a * spec;
+        rgb += base.a * v.tint.a * spec;
         alpha = p.ambient.a;
     } else {
         rgb += gloss.rgb * spec;
@@ -211,13 +218,16 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     let weight = darkness * darkness * darkness * darkness;
     if emission {
         rgb += night.rgb * (weight * p.nightScale) + emissive.rgb * p.emissionScale;
+        if mesh { rgb += p.uv[5].rgb; }
     } else {
-        rgb += night.rgb * weight;
-        alpha += night.a * weight;
+        rgb += night.rgb * weight + emissive.rgb;
+        alpha += night.a * weight + emissive.a;
     }
     if star {
         rgb *= vec3f(1.0) - (1.0 - NV) * vec3f(0.56, 0.61, 0.72);
     }
-    rgb = atmosphere(N, rgb);
+    if !displaced || p.uv[4].w == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
+        rgb = atmosphere(position, rgb);
+    }
     return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);
 }
