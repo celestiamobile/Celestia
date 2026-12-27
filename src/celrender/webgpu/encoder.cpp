@@ -149,6 +149,7 @@ public:
 
 private:
     gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
+    const gpu::RenderTarget* target() const override { return m_target; }
 
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
 

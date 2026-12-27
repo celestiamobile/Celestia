@@ -54,7 +54,7 @@ public:
 
     void preload(const Galaxy&, engine::ResourceSystem&);
     void purgeStale(const engine::ResourceSystem&);
-    bool prepareSprites(engine::ResourceSystem&);
+    bool prepareSprites(engine::ResourceSystem&, gpu::RenderPassEncoder*);
     void renderSprites(gpu::RenderPassEncoder&);
 
 private:

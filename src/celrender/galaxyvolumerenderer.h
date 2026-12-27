@@ -63,7 +63,8 @@ struct alignas(16) GalaxyVolumeParams
     Eigen::Vector2f halfResBorder = Eigen::Vector2f::Zero();
     float volumeWeight, clusterWeight, cameraExposure;
     int renderMode, samplingGrid, maxSteps, planeOrigin, separableDisk, analyticElliptical;
-    int padding[3];
+    float targetHeight;
+    int padding[2];
 };
 
 static_assert(sizeof(GalaxyVolumeParams) == 528);
@@ -78,6 +79,7 @@ public:
 
     enum class Detail { Point, Prewarm, Resolved };
     Volume* request(const Galaxy&, engine::ResourceSystem&, Detail = Detail::Resolved);
+    void begin(gpu::RenderPassEncoder*);
     bool render(const Galaxy& galaxy, const Eigen::Vector3f& offset, const Eigen::Matrix4f& projection, float pixelSize, float legacyBrightness, engine::ResourceSystem& system);
     void purgeStale(const engine::ResourceSystem&);
     void flush();
@@ -90,13 +92,17 @@ private:
         const gpu::RenderTarget* field{};
     };
 
-    bool prepareTextures(bool resolved);
+    bool prepareResources(bool resolved);
     void preparePoints(float sigma);
     void drawPoints(CelestiaGLProgram&);
-    void draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1);
+    void draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1,
+              gpu::RenderPassEncoder* fieldPass = nullptr);
 
     GalaxyVolumeParams params{};
-    gpu::Buffer::SharedPtr uniform;
+    static constexpr std::size_t DrawsPerBuffer = 32;
+    std::vector<gpu::Buffer::SharedPtr> uniforms;
+    gpu::RenderPassEncoder* scenePass{};
+    std::size_t uniformStride{}, drawIndex{};
     std::unique_ptr<gpu::CommandEncoder> encoder;
     std::vector<std::unique_ptr<gpu::RenderPipeline>> pipelines;
 
@@ -122,7 +128,7 @@ private:
     std::map<VolumeKey, std::unique_ptr<Volume>>                    volumes;
     std::size_t                                                    frame{ 1 };
     std::unique_ptr<gpu::SampledTexture>                            noiseTexture;
-    bool                                                           noiseReady{};
+    bool                                                           noiseReady{}, noiseFailed{};
     std::unique_ptr<gpu::SampledTexture>                            dummy2DTexture;
     std::unique_ptr<gpu::SamplerState>                              lightSampler;
     std::unique_ptr<gpu::SamplerState>                              noiseSampler;

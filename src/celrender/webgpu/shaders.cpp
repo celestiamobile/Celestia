@@ -68,6 +68,43 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::GalaxyVolume)
+        {
+            auto uses = [&](Options option) { return util::is_set(props.options, option); };
+            const bool composite = uses(Options::GalaxyComposite);
+            const bool disk = uses(Options::SingleSampleDisk);
+            auto code = readShader("shaders/galaxyvolume.wgsl");
+            auto fragment = readShader(composite ? "shaders/galaxyvolume_composite.wgsl" : "shaders/galaxyvolume_frag.wgsl");
+            if (code.empty() || fragment.empty())
+                return {};
+            code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+            code += uses(Options::ConvertToSRGB) ? "const convertToSRGB = true;\n" : "const convertToSRGB = false;\n";
+            code += uses(Options::SurfaceBrightness) ? "const surfaceBrightness = true;\n" : "const surfaceBrightness = false;\n";
+            code += disk ? "const singleDisk = true;\n" : "const singleDisk = false;\n";
+            // Disk-only programs omit the volume texture from their bind group.
+            code += "fn sampleVolume(uv: vec3f, level: f32) -> vec4f { return ";
+            code += disk ? "vec4f(0); }\n" : "textureSampleLevel(galaxyVolume, volumeSampler, uv, level); }\n";
+            if (uses(Options::GalaxyClusters))
+            {
+                auto cluster = readShader("shaders/galaxyvolume_cluster.wgsl");
+                if (cluster.empty())
+                    return {};
+                code += cluster;
+            }
+            else if (uses(Options::GalaxyPoints))
+            {
+                code += "@vertex fn vs(@location(0) pos: vec2f, @location(1) rect: vec4f, "
+                        "@location(2) center: vec2f, @location(3) flux: vec3f) -> Vertex {\n"
+                        "return Vertex(screenPosition(pos, rect), center, flux, g.pointSigma); }\n";
+            }
+            else
+            {
+                code += "@vertex fn vs(@location(0) pos: vec2f) -> Vertex {\n"
+                        "return Vertex(screenPosition(pos, g.screenRect), vec2f(0), vec3f(0), g.pointSigma); }\n";
+            }
+            code += fragment;
+            return { code, std::move(code) };
+        }
         if (props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
         {
             const bool calibrated = util::is_set(props.options, Options::CalibratedLighting);

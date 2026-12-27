@@ -133,15 +133,15 @@ GalaxyRenderer::purgeStale(const engine::ResourceSystem& system)
 }
 
 bool
-GalaxyRenderer::prepareSprites(engine::ResourceSystem& system)
+GalaxyRenderer::prepareSprites(engine::ResourceSystem& system, gpu::RenderPassEncoder* pass)
 {
-    // Until volume passes are available, keep their catalog sprites.
-    if (m_renderer.device().requiresExplicitPasses())
+    if (pass && !pass->target())
         return !m_objects.empty();
 
     bool drawVolumes = !m_objects.empty() && m_renderer.usesVolumetricGalaxies();
     if (drawVolumes)
     {
+        m_volumeRenderer->begin(pass);
         std::erase_if(m_objects, [&](const Object& obj) {
             if (!obj.galaxy->hasVolume())
                 return false;

@@ -28,6 +28,7 @@ class RenderPassEncoder : private util::NoMove
 {
 public:
     virtual RenderTarget::Layout targetLayout() const = 0;
+    virtual const RenderTarget* target() const { return nullptr; }
     virtual void setDepthRange(float nearDepth, float farDepth) = 0;
     virtual bool trySetLineWidth(float) { return false; }
     // The pipeline and its resources must remain alive until replaced or the pass ends.

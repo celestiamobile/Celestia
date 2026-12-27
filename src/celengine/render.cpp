@@ -5238,7 +5238,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
 
-    if (m_galaxyRenderer->prepareSprites(*m_resourceSystem))
+    if (m_galaxyRenderer->prepareSprites(*m_resourceSystem, pass))
         withCurrentPass(*this, pass, [&](auto& skyPass) { m_galaxyRenderer->renderSprites(skyPass); });
     withCurrentPass(*this, pass, [&](auto& skyPass) { m_globularRenderer->render(skyPass); });
     withCurrentPass(*this, pass, [&](auto& skyPass) { m_nebulaRenderer->render(skyPass); });

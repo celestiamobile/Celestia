@@ -71,6 +71,7 @@ enum class StaticShader
 enum class StaticShaderOptions : std::uint16_t
 {
     None            = 0,
+    GalaxyPoints    = 0x01,
     Billboard       = 0x02,
     ConvertToSRGB   = 0x04,
     PreserveDepth   = 0x08,
@@ -79,6 +80,7 @@ enum class StaticShaderOptions : std::uint16_t
     BloomPrefilter  = 0x40,
     BloomCoarse     = 0x80,
     GalaxyComposite = 0x100,
+    GalaxyClusters  = 0x200,
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
     MultisampleDepth = 0x2000,
