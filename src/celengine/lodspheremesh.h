@@ -77,6 +77,11 @@ public:
         Tangents   = 0x02,
     };
 
+    bool bindSurface(Surface&, const CelestiaGLProgram&, const celestia::gpu::VertexObject&, int layout);
+    bool bindTile(celestia::gpu::RenderPassEncoder&, unsigned int, const celestia::gpu::SampledTexture*, bool clamp);
+    void drawSurface(Surface&, const CelestiaGLProgram&, celestia::gpu::VertexObject&, int instances = 1,
+                     unsigned int firstInstance = 0);
+
  private:
     celestia::gpu::Device& m_device;
     struct RenderInfo
@@ -124,8 +129,6 @@ public:
     CachedIndexBuffer* getOrCreateIndexBuffer(int nSlices);
 
     void renderSection(int phi0, int theta0, int extent, const RenderInfo&, CelestiaGLProgram *);
-    bool bindSurface(Surface&, const CelestiaGLProgram&, const celestia::gpu::VertexObject&, int layout);
-    bool bindTile(celestia::gpu::RenderPassEncoder&, unsigned int, const celestia::gpu::SampledTexture*, bool tiled);
 
     int vertexSize{ 0 };
 
@@ -156,7 +159,7 @@ public:
         std::vector<celestia::gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
-    std::array<UniformPool, 3> uniformPools;
+    std::array<UniformPool, 4> uniformPools;
     std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
     std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

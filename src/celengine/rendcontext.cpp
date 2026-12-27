@@ -144,16 +144,19 @@ RenderContext::getCameraOrientation() const
     return cameraOrientation;
 }
 
-void
+bool
 RenderContext::setAnimatedMesh(bool enabled)
 {
     if (animatedMesh == enabled)
-        return;
+        return true;
+    if (enabled && meshPass && renderer->device().requiresExplicitPasses())
+        return false;
     if (!enabled)
         setNodeTransform(Eigen::Affine3f::Identity());
     animatedMesh = enabled;
     if (material != &defaultMaterial || locked)
         makeCurrent(*material);
+    return true;
 }
 
 void
@@ -470,7 +473,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
     auto* block = meshPass ? meshPass->surface : nullptr;
-    if (block && (m.pbr || animatedMesh))
+    if (block && m.pbr)
     {
         skipDraw = true;
         return;
@@ -879,7 +882,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
     const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
-    if (explicitPass && (m.pbr || animatedMesh))
+    if (explicitPass && m.pbr)
     {
         skipDraw = true;
         return;

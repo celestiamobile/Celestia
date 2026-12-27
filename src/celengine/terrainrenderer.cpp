@@ -16,6 +16,7 @@
 #include "resourcesystem.h"
 #include "shadermanager.h"
 #include "surface.h"
+#include "surfaceparams.h"
 #include "surfaceregions.h"
 #include "terrain.h"
 #include "texmanager.h"
@@ -101,6 +102,8 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
     if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
+    if (system.device().requiresExplicitPasses() && (map->tiles || surface.regionalMaterials))
+        return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
     // texture can always fall back to a coarser resident ancestor after this.
@@ -141,7 +144,7 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
 }
 
 void
-TerrainRenderer::init(gpu::Device& device)
+TerrainRenderer::initIndices(gpu::Device& device)
 {
     std::array<std::uint16_t, IndexCount> elements;
     auto it = elements.begin();
@@ -155,11 +158,7 @@ TerrainRenderer::init(gpu::Device& device)
                 *it++ = static_cast<std::uint16_t>(i);
         }
     }
-    vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto indices = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
-    buffer = device.createBuffer(gpu::Buffer::Type::Vertex);
-    vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
-    vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
+    indices = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
 }
 
 TerrainMaterialUsage
@@ -192,7 +191,8 @@ TerrainRenderer::groundAlbedo(TextureManager& manager) const
 
 void
 TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::span<Texture* const> textures,
-                        CelestiaGLProgram& program, std::size_t groundIndex)
+                        CelestiaGLProgram& program, std::size_t groundIndex, LODSphereMesh* sphere,
+                        LODSphereMesh::Surface* surface)
 {
     constexpr auto capacity = LODSphereMesh::MAX_SPHERE_MESH_TEXTURES + 3;
     std::array<int, capacity> levels{};
@@ -242,7 +242,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
     if (view.detail.level > 0)
         heightMap->tiles->bind(view, program, historyObserver, historySurface);
-    else
+    else if (!surface)
     {
         heightMap->bind(9);
         program.heightTile = Eigen::Vector4f::Zero();
@@ -286,19 +286,57 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             instances.push_back(draw.instance);
     }
 
-    if (!instances.empty())
+    if (surface && instances.empty())
+        surface->result = SurfaceDraw::Culled;
+    const auto stream = surface && !instances.empty() ? nextStream++ : 0;
+    if (!instances.empty() && stream == streams.size())
     {
-        if (!vao.created())
-            init(device);
-        buffer->setData(std::as_bytes(std::span{instances}), gpu::Buffer::Usage::Stream);
-        heightMap->bind(8);
-        program.heightRange = Eigen::Vector2f(low, high - low);
-        program.wideHeights = heightMap->wide ? 1 : 0;
-        program.heightLevels = heightMap->levels;
-        program.terrainAxes = axes;
-        program.terrainEye = eye;
+        if (streams.empty())
+            initIndices(device);
+        auto& [vao, buffer] = streams.emplace_back();
+        if (indices)
+            buffer = surface ? device.createBuffer(gpu::Buffer::Type::Vertex, TerrainLOD::MaxLeaves * sizeof(Instance),
+                                                    gpu::Buffer::Usage::Stream)
+                             : device.createBuffer(gpu::Buffer::Type::Vertex);
+        if (buffer)
+        {
+            vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+            vao.setCount(IndexCount);
+            vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
+            vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
+        }
+    }
+    if (!instances.empty() && streams[stream].buffer)
+    {
+        auto& [vao, buffer] = streams[stream];
+        const auto data = std::as_bytes(std::span{instances});
+        auto* params = surface ? surface->params : nullptr;
+        if (surface)
+        {
+            buffer->setSubData(0, data);
+            if (!program.hasEclipseShadows())
+                params->clearEclipses();
+            params->heightRange << low, high - low, heightMap->levels, float(heightMap->wide);
+            params->terrainAxes << axes, 0.0f;
+            params->terrainEye << eye, 0.0f;
+            params->groundTransform.setZero();
+            params->cloudTransform.setZero();
+            surface->bound = sphere->bindSurface(*surface, program, vao, 0) &&
+                             sphere->bindTile(surface->pass, SurfaceParams::HeightSlot,
+                                              heightMap->getTile(0, 0, 0).texture, false);
+        }
+        else
+        {
+            buffer->setData(data, gpu::Buffer::Usage::Stream);
+            heightMap->bind(8);
+            program.heightRange = Eigen::Vector2f(low, high - low);
+            program.wideHeights = heightMap->wide ? 1 : 0;
+            program.heightLevels = heightMap->levels;
+            program.terrainAxes = axes;
+            program.terrainEye = eye;
+        }
 
-        for (std::size_t start = 0; start < instances.size();)
+        for (std::size_t start = 0; start < instances.size() && (!surface || surface->bound);)
         {
             Tile tile = tiled ? draws[start].tile : Tile{};
             std::size_t end = tiled ? start + 1 : instances.size();
@@ -345,24 +383,55 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 else if (level > 0 && nearTransition[i] &&
                          (regional ? tileLevel(*selected, level) == view.regionalLevels[i - textures.size()] : level == levels[i]))
                     selected->getTile(level - 1, x >> 1, y >> 1);
-                t.bind(regional ? RegionMapUnits[i - textures.size()] : static_cast<unsigned int>(i));
+                if (!surface)
+                    t.bind(regional ? RegionMapUnits[i - textures.size()] : static_cast<unsigned int>(i));
                 // Zero scale signals missing coverage while a virtual albedo tile loads.
                 if (!t.texture && i == groundIndex)
                     t.du = t.dv = 0.0f;
                 if (t.texture && regional)
                     loaded[i - textures.size()] = 1.0f;
-                auto& transform = regional ? program.regionTransforms[i - textures.size()] : program.texCoordTransforms[i];
-                transform = Eigen::Vector4f(t.u - x * t.du, t.v - y * t.dv, cols * t.du, rows * t.dv);
+                Eigen::Vector4f transform(t.u - x * t.du, t.v - y * t.dv, cols * t.du, rows * t.dv);
+                if (surface)
+                {
+                    const bool clamp = i == groundIndex || cols > 1 || rows > 1;
+                    if (!sphere->bindTile(surface->pass, static_cast<unsigned int>(i), t.texture, clamp))
+                    {
+                        surface->bound = false;
+                        break;
+                    }
+                    if (i == groundIndex)
+                        params->groundTransform = transform;
+                    else if (i + 1 == textures.size() && program.hasCloudMap())
+                        params->cloudTransform = transform;
+                    else
+                        params->uv[i] = transform;
+                }
+                else
+                    (regional ? program.regionTransforms[i - textures.size()] : program.texCoordTransforms[i]) = transform;
             }
-            program.regionLoaded = loaded;
-            vao.draw({gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
-                      static_cast<int>(end - start), start});
+            if (surface)
+            {
+                surface->result = SurfaceDraw::Rejected;
+                if (!surface->bound)
+                    break;
+                surface->uniformsDirty = true;
+                sphere->drawSurface(*surface, program, vao, static_cast<int>(end - start), static_cast<unsigned int>(start));
+                if (surface->result == SurfaceDraw::Rejected)
+                    break;
+            }
+            else
+            {
+                program.regionLoaded = loaded;
+                vao.draw({gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
+                          static_cast<int>(end - start), start});
+            }
             start = end;
         }
     }
     for (auto* texture : maps)
         if (texture)
             texture->endUsage();
-    gpu::TextureSlot::restoreDefault();
+    if (!surface)
+        gpu::TextureSlot::restoreDefault();
 }
 }

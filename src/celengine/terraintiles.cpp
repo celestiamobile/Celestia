@@ -170,9 +170,9 @@ TerrainTiles::loadBase()
 bool
 TerrainTiles::attach(ResourceSystem& resources)
 {
-    if (4 * size > gpu::SampledTexture::maxSize())
+    if (4 * size > resources.device().maxTextureSize())
     {
-        util::GetLogger()->warn("Height tile atlas exceeds GL texture limit; using base elevations only.\n");
+        util::GetLogger()->warn("Height tile atlas exceeds texture limit; using base elevations only.\n");
         allocationFailed = true;
         return regionalHeights();
     }

@@ -238,7 +238,7 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances, int first) override
+    bool draw(gpu::VertexObject& vertices, int instances, int first, unsigned int firstInstance) override
     {
         const auto layout = vertices.layout();
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
@@ -254,7 +254,7 @@ private:
         const bool points = layout.primitive == gpu::VertexObject::Primitive::Points;
         if (points)
             gpu::setProgramPointSize(true);
-        bool drawn = instances > 0 && vertices.draw({ layout.primitive, vertices.count(), first, instances });
+        bool drawn = instances > 0 && vertices.draw({ layout.primitive, vertices.count(), first, instances, firstInstance });
         if (points)
             gpu::setProgramPointSize(false);
         return drawn;

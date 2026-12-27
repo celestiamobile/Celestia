@@ -24,6 +24,7 @@ struct alignas(16) SurfaceParams
     static constexpr unsigned int Slot = 16;
     static constexpr unsigned int ScatteringSlot = 17;
     static constexpr unsigned int RingSlot = 19;
+    static constexpr unsigned int HeightSlot = 21;
     Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
@@ -37,12 +38,21 @@ struct alignas(16) SurfaceParams
         Eigen::Vector4f s, t, geometry, source;
     };
     std::array<Eclipse, 12> eclipses;
+    Eigen::Vector4f terrainAxes, terrainEye, heightRange, groundTransform, cloudTransform;
+
+    void clearEclipses()
+    {
+        const auto zero = Eigen::Vector4f::Zero();
+        eclipses.fill({ zero, zero, zero, zero });
+    }
 
     static constexpr std::size_t size(unsigned int layout)
     {
         if (layout == 0)
             return offsetof(SurfaceParams, radii);
-        return layout == 1 ? offsetof(SurfaceParams, eclipses) : sizeof(SurfaceParams);
+        if (layout == 1)
+            return offsetof(SurfaceParams, eclipses);
+        return layout == 2 ? offsetof(SurfaceParams, terrainAxes) : sizeof(SurfaceParams);
     }
 
     void init(const Eigen::Matrix4f& mv, const Eigen::Matrix4f& proj, float cameraExposure)
@@ -65,7 +75,8 @@ struct alignas(16) SurfaceParams
     }
 };
 
-static_assert(sizeof(SurfaceParams) == 1520);
+static_assert(sizeof(SurfaceParams) == 1600);
+static_assert(SurfaceParams::size(2) == 1520);
 static_assert(SurfaceParams::size(0) == 608);
 static_assert(SurfaceParams::size(1) == 752);
 

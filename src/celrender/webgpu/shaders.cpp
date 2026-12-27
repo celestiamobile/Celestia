@@ -73,6 +73,10 @@ class ShaderSources final : public ShaderSourceProvider
                              TexUsage::RingShadowTexture | TexUsage::Scattering | TexUsage::ScatteringFallback |
                              TexUsage::TerrainScattering | TexUsage::BelowDatum | TexUsage::PlanetshineScattering;
             const bool cloudShadow = uses(TexUsage::CloudShadowTexture);
+            const bool terrain = uses(TexUsage::Terrain);
+            const bool bounce = uses(TexUsage::GroundAlbedoTexture);
+            if (terrain)
+                supported |= TexUsage::Terrain | TexUsage::GroundAlbedoTexture;
             if (props.isLitMesh())
                 supported |= TexUsage::VertexColors | TexUsage::PointSprite | TexUsage::StaticPointSize |
                              TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering;
@@ -83,7 +87,8 @@ class ShaderSources final : public ShaderSourceProvider
                 textured |= uses(map);
             }
             if ((props.texUsage & ~supported) != TexUsage::None ||
-                (props.shadowCounts & ~(ShadowMask::AnyEclipse | ShadowMask::AnyCloud | ShadowMask::AnyRing)) != ShadowMask::None ||
+                (props.shadowCounts & ~(ShadowMask::AnyEclipse | ShadowMask::AnyCloud | ShadowMask::AnyRing |
+                                        (terrain ? ShadowMask::AnySelf : ShadowMask::None))) != ShadowMask::None ||
                 (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
                  props.effects != LightingEffects::AtmosphereTransmission &&
                  props.effects != LightingEffects::SurfaceEmission && props.effects != LightingEffects::CloudLighting))
@@ -104,14 +109,40 @@ class ShaderSources final : public ShaderSourceProvider
             {
                 code += "fn environment() -> Environment { return Environment(); }\n";
             }
+            if (terrain)
+            {
+                auto source = readShader("shaders/terrain.wgsl");
+                constexpr std::string_view marker = "// TERRAIN";
+                auto pos = code.find(marker);
+                if (source.empty() || pos == std::string::npos)
+                    return {};
+                code.replace(pos, marker.size(), "terrainAxes: vec4f, terrainEye: vec4f, heightRange: vec4f, "
+                                                 "groundTransform: vec4f, cloudTransform: vec4f,");
+                code += source;
+                code += props.derivesTerrainNormals() ? "const deriveNormals = true;\n" : "const deriveNormals = false;\n";
+                if (props.hasSelfShadows())
+                {
+                    auto shadows = readShader("shaders/terrain_shadow.wgsl");
+                    if (shadows.empty())
+                        return {};
+                    code += shadows;
+                }
+                else
+                    code += "fn terrainLight(uv: vec2f, texel: vec2f, up: vec3f, east: vec3f, c: f32, h: f32) -> f32 { return 0.0; }\n";
+            }
+            if (props.hasEclipseShadows() || terrain)
+            {
+                constexpr std::string_view marker = "// ECLIPSE_ROWS";
+                auto pos = code.find(marker);
+                if (pos == std::string::npos)
+                    return {};
+                code.replace(pos, marker.size(), "eclipses: array<Eclipse, 12>,");
+            }
             if (props.hasEclipseShadows())
             {
                 auto eclipse = readShader("shaders/eclipse.wgsl");
-                constexpr std::string_view marker = "// ECLIPSE_ROWS";
-                auto pos = code.find(marker);
-                if (eclipse.empty() || pos == std::string::npos)
+                if (eclipse.empty())
                     return {};
-                code.replace(pos, marker.size(), "eclipses: array<Eclipse, 12>,");
                 code += eclipse;
                 code += "const eclipseMask = " + std::to_string(static_cast<unsigned>(props.shadowCounts)) + "u;\n";
             }
@@ -126,15 +157,17 @@ class ShaderSources final : public ShaderSourceProvider
             };
             flag("shell", shell);
             flag("mesh", props.isLitMesh());
-            flag("displaced", uses(TexUsage::MeshScattering));
+            flag("terrain", terrain);
+            flag("bounce", bounce);
+            flag("displaced", props.usesDisplacedAtmosphere());
             flag("particleDiffuse", model == LightingModel::ParticleDiffuseModel);
             flag("transmissionOnly", props.effects == LightingEffects::AtmosphereTransmission);
             flag("atmospheric", props.usesAtmosphericLighting());
-            flag("needsTransmission", props.needsTransmission());
+            flag("solarLutOnly", props.usesSolarLutOnly());
             flag("multiple", props.multipleScattering);
             flag("planetshine", props.usesPlanetshine());
             flag("terrainView", uses(TexUsage::TerrainScattering));
-            flag("belowDatum", uses(TexUsage::BelowDatum));
+            flag("extendBelowDatum", props.extendsBelowDatum());
             flag("separateHeights", props.separateRayleighMieScaleHeights);
             if (props.hasScattering())
             {
@@ -211,36 +244,39 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 return {};
             const bool authoredUV = textured && !props.defaultMeshUV && !particle &&
                                     (!point || normal || uses(TexUsage::EmissiveTexture | TexUsage::SpecularTexture));
-            code += "@vertex fn vs(@location(0) pos: vec3f";
-            if (normals)
-                code += ", @location(1) normal: vec3f";
-            if (authoredUV)
-                code += ", @location(2) uv: vec2f";
-            if (normal)
-                code += ", @location(6) tangent: vec3f";
-            if (particle)
-                code += ", @location(8) color: vec4f";
-            if (sizeAttribute)
-                code += ", @location(7) size: f32";
-            if (point || billboard)
-                code += ", @builtin(vertex_index) id: u32";
-            code += ") -> Vertex { var v = vertex(pos, ";
-            code += normals ? "normal, " : props.isLitMesh() ? "vec3f(0,0,1), " : "pos, ";
-            code += authoredUV ? "uv, " : "vec2f(0), ";
-            code += normal ? "tangent);\n" : "vec3f(0));\n";
-            if (particle)
-                code += "v.tint = color;\n";
-            if (point || billboard)
+            if (!terrain)
             {
-                code += "let pt = meshPoint(v.clip, vec4f(pos, 1), id, ";
-                code += sizeAttribute ? "size, " : "1.0, ";
-                code += "p.uv[4].xyz, v.uv01.xy);\nv.clip = pt.clip;\n";
-                if (diffuse)
-                    code += "v.uv01 = vec4f(pt.uv, v.uv01.zw);\n";
-                if (!particle)
-                    code += "v.tint.a = pt.fade;\n";
+                code += "@vertex fn vs(@location(0) pos: vec3f";
+                if (normals)
+                    code += ", @location(1) normal: vec3f";
+                if (authoredUV)
+                    code += ", @location(2) uv: vec2f";
+                if (normal)
+                    code += ", @location(6) tangent: vec3f";
+                if (particle)
+                    code += ", @location(8) color: vec4f";
+                if (sizeAttribute)
+                    code += ", @location(7) size: f32";
+                if (point || billboard)
+                    code += ", @builtin(vertex_index) id: u32";
+                code += ") -> Vertex { var v = vertex(pos, pos, ";
+                code += normals ? "normal, " : props.isLitMesh() ? "vec3f(0,0,1), " : "pos, ";
+                code += authoredUV ? "uv, " : "vec2f(0), ";
+                code += normal ? "tangent);\n" : "vec3f(0));\n";
+                if (particle)
+                    code += "v.tint = color;\n";
+                if (point || billboard)
+                {
+                    code += "let pt = meshPoint(v.clip, vec4f(pos, 1), id, ";
+                    code += sizeAttribute ? "size, " : "1.0, ";
+                    code += "p.uv[4].xyz, v.uv01.xy);\nv.clip = pt.clip;\n";
+                    if (diffuse)
+                        code += "v.uv01 = vec4f(pt.uv, v.uv01.zw);\n";
+                    if (!particle)
+                        code += "v.tint.a = pt.fade;\n";
+                }
+                code += "return v; }\n";
             }
-            code += "return v; }\n";
             if (particle)
             {
                 code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { var c = v.tint;\n";
@@ -265,6 +301,13 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                         ? ", vec4f(1)" : ", vec4f(0)";
                 }
             }
+            if (bounce)
+            {
+                auto index = std::to_string(slot++);
+                code += ", textureSample(tex" + index + ", sampler" + index + ", v.groundUV.xy) * v.groundUV.z";
+            }
+            else
+                code += ", vec4f(0)";
             if (cloudShadow)
             {
                 auto index = std::to_string(slot);

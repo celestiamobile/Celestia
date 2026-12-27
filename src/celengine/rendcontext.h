@@ -59,7 +59,7 @@ public:
     bool hasAlphaTexture() const;
     float meshUnitsPerPixel{ -1.0f };
     void setMaterial(const cmod::Material*, MaterialColorSpace);
-    void setAnimatedMesh(bool);
+    [[nodiscard]] bool setAnimatedMesh(bool);
     virtual void setNodeTransform(const Eigen::Affine3f&, bool mirrored = false);
     void lock() { locked = true; }
     void unlock() { locked = false; }

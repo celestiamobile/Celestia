@@ -90,21 +90,6 @@ needsNormalizedPosition(const ShaderProperties& props)
 }
 
 
-bool
-usesSolarLutOnly(const ShaderProperties& props)
-{
-    return props.multipleScattering &&
-           !util::is_set(props.texUsage, TexUsage::BelowDatum | TexUsage::MeshScattering);
-}
-
-
-bool
-usesDisplacedAtmosphere(const ShaderProperties& props)
-{
-    return util::is_set(props.texUsage, TexUsage::MeshScattering) ||
-           (util::is_set(props.texUsage, TexUsage::Terrain) && props.usesAtmosphericLighting());
-}
-
 std::string_view
 shaderName(LightingModel model)
 {
@@ -184,11 +169,10 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
     define("ATMOSPHERIC_LIGHTING", props.usesAtmosphericLighting());
     define("SEPARATE_HEIGHTS", props.separateRayleighMieScaleHeights);
     define("MULTIPLE_SCATTERING", props.multipleScattering);
-    define("DISPLACED_ATMOSPHERE", usesDisplacedAtmosphere(props));
+    define("DISPLACED_ATMOSPHERE", props.usesDisplacedAtmosphere());
     define("NEEDS_TRANSMISSION", props.needsTransmission());
-    define("SOLAR_LUT_ONLY", usesSolarLutOnly(props));
-    define("EXTEND_BELOW_DATUM", props.needsTransmission() &&
-                                (!usesSolarLutOnly(props) || props.lightModel == LightingModel::AtmosphereModel));
+    define("SOLAR_LUT_ONLY", props.usesSolarLutOnly());
+    define("EXTEND_BELOW_DATUM", props.extendsBelowDatum());
     define("PLANETSHINE", props.usesPlanetshine());
     number("SCATTER_LUT_SIZE", celestia::engine::ScatterLutSize);
 

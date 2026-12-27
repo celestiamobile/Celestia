@@ -40,6 +40,7 @@ struct Surface {
     cloudHorizon: f32,
     // ENVIRONMENT
     // ECLIPSE_ROWS
+    // TERRAIN
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -69,6 +70,8 @@ struct Vertex {
     @location(6) ringUV: vec4f,
     @location(7) position: vec3f,
     @location(8) tint: vec4f,
+    @location(9) clearance: vec4f,
+    @location(10) groundUV: vec3f,
 }
 
 fn ringShadow(i: u32) -> bool {
@@ -92,10 +95,10 @@ fn transformUV(slot: u32, uv: vec2f) -> vec2f {
     return coord;
 }
 
-fn vertex(pos: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
-    var clip = p.mvp * vec4f(pos, 1);
+fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
+    var clip = p.mvp * vec4f(offset, 1);
     if fisheye {
-        var eye = p.modelView * vec4f(pos, 1);
+        var eye = p.modelView * vec4f(offset, 1);
         let l = length(eye.xy);
         if l > 0 {
             eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
@@ -113,11 +116,13 @@ fn vertex(pos: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
     return Vertex(clip, normal, tangent,
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
-                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1));
+                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV, pos, vec4f(1), vec4f(0), vec3f(0));
 }
 
+const terrainPenumbra = 0.006;
+
 fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
-         emissive: vec4f, overlay: vec4f, cloudAlpha: f32) -> vec4f {
+         emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32) -> vec4f {
     let N = normalize(v.normal);
     if shell {
         let rgb = atmosphere(N, vec3f(0));
@@ -126,9 +131,10 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     }
     var n = N;
     var radial = N;
-    if mesh { radial = normalize(v.position); }
+    if mesh || terrain { radial = normalize(v.position); }
     var position = radial;
-    if displaced { position = v.position / p.uv[5].w; }
+    if displaced { position = v.position; }
+    if displaced && mesh { position /= p.uv[5].w; }
     var eye = normalize(p.eye.xyz - position);
     var toTangent: mat3x3f;
     if bump {
@@ -186,10 +192,21 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
                 if mu < 0.0 && entry > 0.0 { beam = solar(e.radii.x, -sqrt(entry) / e.radii.x); }
             }
         }
-        if multiple && !clouds && (i == 0u || (planetshine && i == 1u)) {
-            var sky = ground(radius, mu) * p.diffuse[i].rgb;
+        if (multiple || bounce) && !clouds && (i == 0u || (planetshine && i == 1u)) {
+            var sky = vec3f(0);
+            if multiple { sky = ground(radius, mu) * p.diffuse[i].rgb; }
+            if bounce {
+                let groundLight = sky + max(mu, 0.0) * p.diffuse[i].rgb * beam;
+                let groundView = 0.5 * (1.0 - clamp(dot(N, radial), -1.0, 1.0));
+                sky += groundView * (groundLight * albedo.rgb - sky * albedo.a);
+            }
             if i == 0u { sky *= shadow; }
             diff += sky;
+        }
+        if terrain && (shadowBits & (8u << (8u * i))) != 0u {
+            let weight = saturate(v.clearance.z / max(v.clearance.w, 1e-6));
+            let horizon = smoothstep(vec2f(-terrainPenumbra), vec2f(terrainPenumbra), v.clearance.xy);
+            direct *= mix(horizon.x, horizon.y, weight);
         }
         let illum = direct * shadow * beam;
         diff += illum * p.diffuse[i].rgb;
@@ -226,7 +243,8 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     if star {
         rgb *= vec3f(1.0) - (1.0 - NV) * vec3f(0.56, 0.61, 0.72);
     }
-    if !displaced || p.uv[4].w == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
+    let hasShell = select(p.uv[4].w, p.cloudHorizon, terrain);
+    if !displaced || hasShell == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
         rgb = atmosphere(position, rgb);
     }
     return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);

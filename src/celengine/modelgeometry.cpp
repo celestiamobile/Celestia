@@ -332,8 +332,9 @@ void
 ModelRenderGeometry::render(RenderContext& rc, double t)
 {
     const auto* animation = m_model->animation.get();
+    if (!rc.setAnimatedMesh(animation != nullptr))
+        return;
     poseRadius(t);
-    rc.setAnimatedMesh(animation != nullptr);
     // Iterate over all meshes in the model
     m_blends.sort(rc.getModelView(), animation, m_pose);
     for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)

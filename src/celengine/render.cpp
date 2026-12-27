@@ -1642,6 +1642,8 @@ void Renderer::renderScene(const Observer& observer,
         m_lodSphere->beginFrame();
         m_atmosphereRenderer->beginFrame();
         m_ringRenderer->beginFrame();
+        if (m_terrain)
+            m_terrain->beginFrame();
         if (m_meshResources)
             m_meshResources->beginFrame();
     }
@@ -2214,7 +2216,10 @@ static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
         params.nightScale = ri.nightEmissiveScale;
         params.eye << ri.eyePos_obj, 0.0f;
         LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params };
-        lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);
+        if (ri.terrain)
+            ri.terrain->render(r->device(), frustum, maps, *prog, std::dynamic_extent, lodSphere, &surface);
+        else
+            lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);
         return surface.result;
     }
 
@@ -3864,7 +3869,7 @@ void Renderer::renderPlanet(Body& body,
             point.surfacePointWeight = filter->weights.point;
             lights.meshWeights.x() = filter->weights.mesh;
         }
-        if (drawMesh && !m_starPipelineOwner->pass && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+        if (drawMesh && util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             rp.geometry == engine::GeometryHandle::Invalid && rp.surface->heightTexture != util::TextureHandle::Invalid)
         {
             // Reconstructing the axes from normalized floats can shift the ground by half a meter.

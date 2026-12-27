@@ -286,7 +286,7 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances, int first) override
+    bool draw(gpu::VertexObject& vertices, int instances, int first, unsigned int firstInstance) override
     {
         auto layout = vertices.layout();
         if (!m_pipeline || !vertices.created() || !m_pipeline->accepts(layout) || vertices.count() <= 0 || instances <= 0)
@@ -334,10 +334,10 @@ private:
                 verticesRead.last == (shortIndices ? UINT16_MAX : UINT32_MAX))
                 return false;
         }
-        auto vertexRange = [instances, verticesRead](const auto& attr)
+        auto vertexRange = [instances, firstInstance, verticesRead](const auto& attr)
         {
             const auto width = attributeWidth(attr);
-            const auto last = attr.perInstance ? static_cast<std::size_t>(instances - 1) : verticesRead.last;
+            const auto last = attr.perInstance ? static_cast<std::size_t>(instances - 1) + firstInstance : verticesRead.last;
             const auto stride = attr.stride ? attr.stride : width;
             return std::tuple{ width, last, stride };
         };
@@ -355,13 +355,14 @@ private:
         {
             const auto& buffer = static_cast<const Buffer&>(*attr.buffer);
             const auto [width, last, stride] = vertexRange(attr);
-            const auto firstRecord = attr.perInstance ? 0 : verticesRead.first;
+            const auto firstRecord = attr.perInstance ? firstInstance : verticesRead.first;
             // Include trailing vertex padding so consecutive strips share one read interval.
             auto end = attr.offset + last * stride + width;
             if (layout.primitive == gpu::VertexObject::Primitive::LineStrip && stride > width)
                 end += std::min(buffer.size - end, stride - width);
             m_commands->recordRead(buffer, attr.offset + firstRecord * stride, end);
-            m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
+            // Match GL's record offset without biasing the shader's instance index.
+            m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset + (attr.perInstance ? firstInstance * stride : 0));
         }
         // Keep the previous group until a rebind or storage change.
         if (texturesChanged || shader.depth.specified() || m_dataChanged ||

@@ -747,11 +747,19 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         return;
     }
 
-    auto& pass = ri.surface->pass;
-    if (params && ri.surface->uniformsDirty)
+    drawSurface(*ri.surface, *program, input);
+}
+
+void
+LODSphereMesh::drawSurface(Surface& surface, const CelestiaGLProgram& program, gpu::VertexObject& input,
+                           int instances, unsigned int firstInstance)
+{
+    auto& pass = surface.pass;
+    auto* params = surface.params;
+    if (params && surface.uniformsDirty)
     {
         const auto alignment = m_device.uniformBufferOffsetAlignment();
-        const auto layout = program->surfaceLayout();
+        const auto layout = program.surfaceLayout();
         const auto size = params->size(layout);
         const auto stride = (size + alignment - 1) / alignment * alignment;
         auto& pool = uniformPools[layout];
@@ -765,19 +773,19 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }).first(size));
         if (!pass.setUniformBuffer(params->Slot, *uniforms, offset))
             return;
-        ri.surface->uniformsDirty = false;
+        surface.uniformsDirty = false;
     }
-    if (pass.draw(input))
-        ri.surface->result = SurfaceDraw::Drawn;
+    if (pass.draw(input, instances, 0, firstInstance))
+        surface.result = SurfaceDraw::Drawn;
 }
 
 bool
-LODSphereMesh::bindTile(gpu::RenderPassEncoder& pass, unsigned int slot, const gpu::SampledTexture* texture, bool tiled)
+LODSphereMesh::bindTile(gpu::RenderPassEncoder& pass, unsigned int slot, const gpu::SampledTexture* texture, bool clamp)
 {
-    auto& sampler = samplers[tiled];
+    auto& sampler = samplers[clamp];
     if (!sampler)
     {
-        const auto wrap = tiled ? Texture::EdgeClamp : Texture::Wrap;
+        const auto wrap = clamp ? Texture::EdgeClamp : Texture::Wrap;
         sampler = m_device.createSampler({ .wrapS = wrap, .wrapT = wrap,
                                            .anisotropy = celestia::engine::GetTextureAnisotropy() });
     }

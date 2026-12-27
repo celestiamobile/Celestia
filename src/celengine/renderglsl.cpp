@@ -463,7 +463,11 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
                                           renderer->getAtmosphereSegmentCount(),
                                           extinctionThreshold, scatteringTexture, ri.terrainInnerRadius, block);
             if (ri.terrain && atmosphere->multipleScattering)
+            {
                 prog->hasAtmosphereShell = ri.hasAtmosphereShell;
+                if (block)
+                    block->cloudHorizon = ri.hasAtmosphereShell ? 1.0f : 0.0f;
+            }
         }
     }
 
@@ -479,15 +483,20 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     // Version of Boost in Ubuntu 22.04 is too old to have the built-in
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
+    LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
+    surface.scattering = scatteringTexture;
+    surface.ringShadow = ringsTex;
     if (ri.terrain)
     {
+        if (block)
+        {
+            ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex, lodSphere, &surface);
+            return surface.result;
+        }
         renderer->setPipelineState({ .depthTest = true, .depthMask = true });
         ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex);
         return SurfaceDraw::Drawn;
     }
-    LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
-    surface.scattering = scatteringTexture;
-    surface.ringShadow = ringsTex;
     lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
     return surface.result;
 }

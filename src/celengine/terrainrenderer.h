@@ -12,6 +12,7 @@
 
 #include <celrender/device.h>
 #include <celrender/vertexobject.h>
+#include "lodspheremesh.h"
 #include "terrainlod.h"
 
 class Body;
@@ -48,25 +49,33 @@ public:
     TerrainRenderer(const TerrainRenderer&) = delete;
     TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
+    void beginFrame() { nextStream = 0; }
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
     void render(gpu::Device&, const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
-                std::size_t groundIndex = std::dynamic_extent);
+                std::size_t groundIndex = std::dynamic_extent, LODSphereMesh* sphere = nullptr,
+                LODSphereMesh::Surface* surface = nullptr);
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
 
 private:
-    void init(gpu::Device&);
+    void initIndices(gpu::Device&);
     struct Instance { float u, v, step, stitch; };
     struct Tile { int level, x, y; bool regional; auto operator<=>(const Tile&) const = default; };
     struct Draw { Tile tile; Instance instance; };
     TerrainLOD lod;
     std::vector<Draw> draws;
     std::vector<Instance> instances;
-    gpu::VertexObject vao;
-    gpu::Buffer::SharedPtr buffer;
+    struct Stream
+    {
+        gpu::VertexObject vao;
+        gpu::Buffer::SharedPtr buffer;
+    };
+    gpu::Buffer::SharedPtr indices;
+    std::vector<Stream> streams;
+    std::size_t nextStream{};
     TerrainTexture* heightMap{ nullptr };
     const Observer* historyObserver{ nullptr };
     const Surface* historySurface{ nullptr };

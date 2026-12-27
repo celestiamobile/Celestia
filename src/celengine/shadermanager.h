@@ -248,11 +248,16 @@ struct ShaderProperties
     bool hasScattering() const;
     unsigned int surfaceLayout() const
     {
+        if (celestia::util::is_set(texUsage, TexUsage::Terrain))
+            return 3;
         if (hasEclipseShadows())
             return 2;
         return celestia::util::is_set(texUsage, TexUsage::Scattering | TexUsage::RingShadowTexture) ? 1 : 0;
     }
     bool usesAtmosphericLighting() const;
+    bool usesDisplacedAtmosphere() const;
+    bool usesSolarLutOnly() const;
+    bool extendsBelowDatum() const;
     bool usesPlanetshine() const;
     bool needsTransmission() const;
     bool isViewDependent() const;
@@ -326,6 +331,8 @@ public:
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
+    bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
+    bool hasCloudMap() const { return celestia::util::is_set(props.texUsage, TexUsage::CloudShadowTexture); }
     unsigned int surfaceLayout() const { return props.surfaceLayout(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }

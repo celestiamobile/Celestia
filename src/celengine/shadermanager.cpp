@@ -112,7 +112,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
-    std::array<gpu::ShaderProgram::TextureSampler, 9> surfaceTextures;
+    std::array<gpu::ShaderProgram::TextureSampler, 10> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
     {
@@ -151,15 +151,19 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             { Params::Slot, "Surface", Params::size(0) },
             { Params::Slot, "Surface", Params::size(1) },
             { Params::Slot, "Surface", Params::size(2) },
+            { Params::Slot, "Surface", Params::size(3) },
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
-        std::size_t n = count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture);
+        std::size_t n = count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture) +
+                        util::is_set(props->texUsage, TexUsage::GroundAlbedoTexture);
         std::copy_n(textures, n, surfaceTextures.begin());
         if (props->multipleScattering)
             surfaceTextures[n++] = { "multipleScatteringTex", Params::ScatteringSlot, 18 };
         if (util::is_set(props->texUsage, TexUsage::RingShadowTexture))
             surfaceTextures[n++] = { "ringTex", Params::RingSlot, 20 };
+        if (util::is_set(props->texUsage, TexUsage::Terrain))
+            surfaceTextures[n++] = { "heightMap", Params::HeightSlot, 22 };
         sources.textureSamplers = std::span{ surfaceTextures }.first(n);
         sources.uniformBlocks = std::span{ blocks }.subspan(props->surfaceLayout(), 1);
         if (props->hasEclipseShadows())
@@ -316,7 +320,8 @@ ShaderManager::loadShader(const ShaderProperties& props)
 {
     auto sources = sourceProvider().load(props, m_fisheyeEnabled);
     return compileProgram(m_renderer.device(), sources,
-                          { .preferTextureGather = util::is_set(props.texUsage, TexUsage::Terrain) && props.hasSelfShadows() },
+                          { .preferTextureGather = util::is_set(props.texUsage, TexUsage::Terrain) &&
+                                                   props.hasSelfShadows() && !m_renderer.device().requiresExplicitPasses() },
                           &props);
 }
 
@@ -324,6 +329,25 @@ bool
 ShaderProperties::usesAtmosphericLighting() const
 {
     return multipleScattering || util::is_set(texUsage, TexUsage::ScatteringFallback);
+}
+
+bool
+ShaderProperties::usesDisplacedAtmosphere() const
+{
+    return util::is_set(texUsage, TexUsage::MeshScattering) ||
+           (util::is_set(texUsage, TexUsage::Terrain) && usesAtmosphericLighting());
+}
+
+bool
+ShaderProperties::usesSolarLutOnly() const
+{
+    return multipleScattering && !util::is_set(texUsage, TexUsage::BelowDatum | TexUsage::MeshScattering);
+}
+
+bool
+ShaderProperties::extendsBelowDatum() const
+{
+    return needsTransmission() && (!usesSolarLutOnly() || lightModel == LightingModel::AtmosphereModel);
 }
 
 bool
@@ -1098,8 +1122,7 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
     if (surface)
     {
         surface->eclipseLinear = linearOutput;
-        const auto zero = Eigen::Vector4f::Zero();
-        surface->eclipses.fill({ zero, zero, zero, zero });
+        surface->clearEclipses();
     }
     std::array<celestia::engine::EclipseTexture::Row, MaxShaderLights * MaxShaderEclipseShadows> rows;
     const auto lightCount = std::min(ls.nLights, MaxShaderLights);

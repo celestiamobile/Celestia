@@ -23,7 +23,7 @@ fn columnAbove(r: f32, cosine: f32, terrain: bool) -> vec2f {
 
 fn column(r: f32, mu: f32, terrain: bool) -> vec2f {
     let base = p.env.radii.y;
-    if needsTransmission && (belowDatum || displaced || shell || !multiple) && r < base {
+    if extendBelowDatum && r < base {
         let d = r * mu;
         let q = sqrt(d * d + (base - r) * (base + r));
         return (q - d) + columnAbove(base, q / base, terrain);
@@ -32,13 +32,18 @@ fn column(r: f32, mu: f32, terrain: bool) -> vec2f {
 }
 
 fn signedColumn(r: f32, mu: f32, terrain: bool) -> vec2f {
-    if !atmospheric || mu >= 0.0 || r < p.env.radii.y { return column(r, mu, terrain); }
+    if mu >= 0.0 || r < p.env.radii.y { return column(r, mu, terrain); }
     let tangent = r * sqrt(max(0.0, 1.0 - mu * mu));
     return 2.0 * column(tangent, 0.0, terrain) - column(r, -mu, terrain);
 }
 
-fn sunColumn(r: f32, mu: f32) -> vec2f {
-    if p.env.radii.z < p.env.radii.y { return signedColumn(r, mu, false); }
+fn viewColumn(r: f32, mu: f32) -> vec2f {
+    if atmospheric { return signedColumn(r, mu, terrainView); }
+    return column(r, mu, false);
+}
+
+fn sunColumn(r: f32, mu: f32, solid: f32) -> vec2f {
+    if solid < p.env.radii.y { return signedColumn(r, mu, false); }
     return column(r, mu, false);
 }
 
@@ -60,28 +65,27 @@ fn shadowWidth() -> f32 {
     return 0.5 * (p.env.radii.x + p.env.radii.y) * min(0.2, sqrt(2.0 / (p.env.radii.y * p.env.mie.w)));
 }
 
-fn sunlight(rr: f32, d: f32) -> f32 {
-    let solid = select(p.env.radii.y, p.env.radii.z, atmospheric);
+fn sunlight(rr: f32, d: f32, solid: f32) -> f32 {
     let width = shadowWidth();
     return smoothstep(-width, width, d + sqrt(max(0.0, rr - solid * solid)));
 }
 
 fn solar(r: f32, mu: f32) -> vec3f {
     let base = p.env.radii.y;
-    if multiple && ((!belowDatum && !displaced) || (r >= base && (p.env.radii.z == base ||
+    if multiple && (solarLutOnly || (r >= base && (p.env.radii.z == base ||
         r * mu + sqrt(max(0.0, r * r - base * base)) >= shadowWidth()))) {
         return table(airUV(r, mu) * (tableSize().x - 1.0) + 0.5).rgb;
     }
-    let visible = sunlight(r * r, r * mu);
+    let visible = sunlight(r * r, r * mu, p.env.radii.z);
     if visible == 0.0 { return vec3f(0); }
     let top = p.env.radii.x;
     let topMu = sqrt(max(0.0, top * top - r * r * (1.0 - mu * mu))) / top;
-    let depth = max(sunColumn(r, mu) - column(top, topMu, false), vec2f(0));
+    let depth = max(sunColumn(r, mu, p.env.radii.z) - column(top, topMu, false), vec2f(0));
     return visible * exp(-opticalDepth(depth));
 }
 
 fn airVisibility(i: u32, pos: vec3f) -> vec3f {
-    let point = pos * select(1.0, p.uv[5].w, displaced);
+    let point = pos * select(1.0, p.uv[5].w, mesh && displaced);
     var tr = visibility(i, point);
     if i == 0u && ringShadow(i) {
         let ring = ringProjection(point, i);
@@ -182,6 +186,8 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
         let grazing = sqrt(1.57079632679 * top * heights());
         let density = select(vec2f(p.env.extinction.w), exp(min((p.env.radii.y - top) * heights(), vec2f(0))), separateHeights);
         let boundary = density / heights() * grazing;
+        // The single-scattering integral uses the datum even when direct planetshine sees lower terrain.
+        let solid = select(p.env.radii.y, p.env.radii.z, atmospheric);
         var previousSign = 0.0;
         var previousColumn = vec2f(0);
         for (var j = 0; j < i32(segments); j++) {
@@ -191,20 +197,20 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
             let signView = select(1.0, -1.0, nextSq < rr);
             var first = previousColumn;
             if signView != previousSign {
-                first = signedColumn(r, signView * projection / r, terrainView);
+                first = viewColumn(r, signView * projection / r);
             }
-            let last = signedColumn(radius, signView * next / radius, terrainView);
+            let last = viewColumn(radius, signView * next / radius);
             previousSign = signView;
             previousColumn = last;
             let span = max(signView * (first - last), vec2f(0));
             let mid = point + delta * 0.5;
             let rq = dot(mid, L);
             let sampleSq = dot(mid, mid);
-            let visible = sunlight(sampleSq, rq) * airVisibility(i, mid);
+            let visible = sunlight(sampleSq, rq, solid) * airVisibility(i, mid);
             if any(visible > vec3f(0)) {
                 let localR = sqrt(sampleSq);
                 let mu = saturate(sqrt(max(rq * rq - (sampleSq - top * top), 0.0)) / top);
-                let sun = max(sunColumn(localR, rq / localR) - boundary / ((grazing - 1.0) * mu + 1.0), vec2f(0));
+                let sun = max(sunColumn(localR, rq / localR, solid) - boundary / ((grazing - 1.0) * mu + 1.0), vec2f(0));
                 let tau = opticalDepth(span);
                 let integral = select((1.0 - exp(-tau)) / max(tau, vec3f(1.0e-18)),
                                       1.0 - tau * 0.5 + tau * tau / 6.0, tau < vec3f(1.0e-3));
@@ -235,8 +241,8 @@ fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f {
     if transmissionOnly {
         let r = max(length(start), 1.0e-6);
         let endR = max(length(pos), 1.0e-6);
-        let a = signedColumn(r, dot(start, -eye) / r, terrainView);
-        let b = signedColumn(endR, dot(pos, -eye) / endR, terrainView);
+        let a = viewColumn(r, dot(start, -eye) / r);
+        let b = viewColumn(endR, dot(pos, -eye) / endR);
         return exp(-opticalDepth(max(a - b, vec2f(0))));
     }
     var finish = pos;
