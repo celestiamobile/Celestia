@@ -230,10 +230,9 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
     return Air(tr, select(1.0, 0.25, atmospheric || i != 0u) * color * light);
 }
 
-fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f {
+fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f {
     let origin = p.eye.xyz;
     if clouds && atmospheric && p.env.radii.x <= 1.0 && dot(origin, origin) >= 1.0 { return rgb; }
-    let eye = normalize(origin - pos);
     let rq = dot(origin, eye);
     let qq = dot(origin, origin) - p.env.radii.x * p.env.radii.x;
     let distanceToEdge = sqrt(max(0.0, rq * rq - qq));

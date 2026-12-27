@@ -13,6 +13,7 @@
 #include "gltfmaterial.h"
 
 #include <algorithm>
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <fstream>
@@ -157,7 +158,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
-        std::size_t n = count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture) +
+        std::size_t n = count + std::popcount(props->gltfMaps) + util::is_set(props->texUsage, TexUsage::CloudShadowTexture) +
                         util::is_set(props->texUsage, TexUsage::GroundAlbedoTexture);
         std::copy_n(textures, n, surfaceTextures.begin());
         if (props->multipleScattering)
@@ -551,6 +552,8 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
+    boost::hash_combine(seed, props.gltfMaps);
+    boost::hash_combine(seed, props.gltfSecondaryUV);
     boost::hash_combine(seed, props.defaultMeshUV);
     boost::hash_combine(seed, props.streamedTerrain);
     boost::hash_combine(seed, props.regionalSlopes);
@@ -744,12 +747,13 @@ void CelestiaGLProgram::use() const
     updateParameters();
 }
 
-bool CelestiaGLProgram::bindPipeline(gpu::RenderPassEncoder& pass, const gpu::RenderPipeline& pipeline) const
+bool CelestiaGLProgram::bindPipeline(gpu::RenderPassEncoder& pass, const gpu::RenderPipeline& pipeline,
+                                     const celestia::engine::EclipseTexture* profiles) const
 {
     if (&pipeline.program != program.get() || !pass.setPipeline(pipeline))
         return false;
     updateParameters();
-    return !props.hasEclipseShadows() || eclipseTexture.bind(pass);
+    return !props.hasEclipseShadows() || (profiles ? *profiles : eclipseTexture).bind(pass);
 }
 
 void CelestiaGLProgram::bindPipeline(gpu::PipelineStateCache& cache, const gpu::VertexObject& vertices,
@@ -1130,7 +1134,8 @@ void
 CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                                               const Eigen::Vector3f& scaleFactors,
                                               const Eigen::Quaternionf& orientation,
-                                              celestia::engine::SurfaceParams* surface)
+                                              celestia::engine::SurfaceParams* surface,
+                                              celestia::engine::EclipseTexture* profiles)
 {
     // Compute the transformation from model to world coordinates
     Eigen::Affine3f rotation(orientation.conjugate());
@@ -1153,7 +1158,7 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
         for (unsigned int i = 0; i < MaxShaderEclipseShadows && i < eclipses.size(); ++i)
             rows[li * MaxShaderEclipseShadows + i] = eclipses[i].profile;
     }
-    const bool profilesBound = eclipseTexture.bind(rows);
+    const bool profilesBound = (profiles ? *profiles : eclipseTexture).bind(rows);
 
     for (unsigned int li = 0; li < lightCount; ++li)
     {

@@ -135,6 +135,7 @@ class ImageTexture : public Texture
 public:
     ImageTexture(celestia::gpu::Device& device, const celestia::engine::Image& img, AddressMode, MipMapMode);
     ImageTexture(celestia::gpu::Device& device, const celestia::engine::Image&, celestia::gpu::Sampler, MipMapMode);
+    const celestia::gpu::Sampler& sampler() const { return m_sampler; }
 
     template<typename F>
     static std::unique_ptr<ImageTexture> createProcedural(celestia::gpu::Device& device, int width, int height,
@@ -153,6 +154,7 @@ public:
     }
 
 private:
+    celestia::gpu::Sampler m_sampler;
     std::unique_ptr<celestia::gpu::SampledTexture> texture;
 };
 

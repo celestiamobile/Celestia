@@ -64,6 +64,7 @@ class ShaderSources final : public ShaderSourceProvider
             return { code, std::move(code) };
         }
         const bool shell = model == LightingModel::AtmosphereModel;
+        const bool gltf = model == LightingModel::GltfModel;
         if (shell || props.isLitMesh() || (uses(TexUsage::TextureCoordTransform) &&
             (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
              model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel)))
@@ -92,7 +93,8 @@ class ShaderSources final : public ShaderSourceProvider
                                         (terrain ? ShadowMask::AnySelf : ShadowMask::None))) != ShadowMask::None ||
                 (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
                  props.effects != LightingEffects::AtmosphereTransmission &&
-                 props.effects != LightingEffects::SurfaceEmission && props.effects != LightingEffects::CloudLighting))
+                 props.effects != LightingEffects::SurfaceEmission && props.effects != LightingEffects::CloudLighting &&
+                 !(gltf && props.effects == LightingEffects::CalibratedEmission)))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty())
@@ -184,6 +186,7 @@ class ShaderSources final : public ShaderSourceProvider
                 code += std::string("const ") + name + (enabled ? " = true;\n" : " = false;\n");
             };
             flag("shell", shell);
+            flag("gltf", gltf);
             flag("mesh", props.isLitMesh());
             flag("terrain", terrain);
             flag("bounce", bounce || uses(TexUsage::RegionAlbedo));
@@ -220,7 +223,7 @@ fn table(pixel: vec2f) -> vec4f { return textureSampleLevel(lut, lutSampler, pix
                 code += R"(
 fn solar(r: f32, mu: f32) -> vec3f { return vec3f(1); }
 fn ground(r: f32, mu: f32) -> vec3f { return vec3f(0); }
-fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f { return rgb; }
+fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
 )";
             }
             if (uses(TexUsage::RingShadowTexture))
@@ -267,6 +270,39 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             code += normal ? "const bump = true;\n" : "const bump = false;\n";
             code += uses(TexUsage::CompressedNormalTexture)
                 ? "const compressed = true;\n" : "const compressed = false;\n";
+            if (gltf)
+            {
+                auto source = readShader("shaders/gltf.wgsl");
+                if (source.empty())
+                    return {};
+                code += source;
+                flag("unlit", props.effects == LightingEffects::CalibratedEmission);
+                flag("mapped", (props.gltfMaps & 4) != 0);
+                code += "@vertex fn vs(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,"
+                        " @location(6) tangent: vec4f, @location(8) color: vec4f";
+                if (props.gltfSecondaryUV)
+                    code += ", @location(3) a: vec4f, @location(4) b: vec4f, @location(5) c: vec2f";
+                code += ") -> Vertex { return gltfVertex(pos, normal, uv, tangent, color, ";
+                code += props.gltfSecondaryUV ? "a, b, c); }\n" : "vec4f(0), vec4f(0), vec2f(0)); }\n";
+                code += "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4f { return gltfShade(v, front";
+                constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy" };
+                unsigned int slot = 0;
+                for (unsigned int i = 0; i < coords.size(); ++i)
+                {
+                    if ((props.gltfMaps & (1u << i)) == 0)
+                    {
+                        code += ", vec4f(1)";
+                    }
+                    else
+                    {
+                        auto id = std::to_string(slot++);
+                        code += ", textureSample(tex" + id + ", sampler" + id + ", " + coords[i] + ")";
+                    }
+                }
+                code += "); }\n";
+                return { code, std::move(code) };
+            }
+            code += "fn gltfBRDF(n: vec3f, v: vec3f, l: vec3f, base: vec3f, mr: vec2f) -> vec3f { return vec3f(1); }\n";
             const bool particle = model == LightingModel::ParticleModel;
             const bool normals = props.isLitMesh() && !particle && model != LightingModel::ParticleDiffuseModel;
             if ((point || billboard) && !appendPointShader(code))

@@ -396,6 +396,7 @@ ImageTexture::ImageTexture(gpu::Device& device, const Image& img, gpu::Sampler s
     if (mipmaps == Mipmaps::None)
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
     sampler.anisotropy = PreferredTextureAnisotropy;
+    m_sampler = sampler;
     texture = device.createSampledTexture(SampledTexture::Type::Image2D, sampler);
     if (!texture)
         return;

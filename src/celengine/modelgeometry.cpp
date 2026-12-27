@@ -97,7 +97,7 @@ convert(cmod::VertexAttributeSemantic semantic)
 
 void
 setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc,
-                bool explicitPass, bool instances = false, std::size_t base = 0)
+                bool explicitPass, bool instances = false, std::size_t base = 0, bool gltf = false)
 {
     auto add = instances ? &gpu::VertexObject::addInstanceBuffer : &gpu::VertexObject::addVertexBuffer;
     auto attributes = desc.attributes();
@@ -107,7 +107,7 @@ setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const
         // Explicit pipelines use a buffer slot per attribute.
         if (explicitPass)
         {
-            if (attribute.semantic != Semantic::Position && attribute.semantic != Semantic::Color0 &&
+            if (!gltf && attribute.semantic != Semantic::Position && attribute.semantic != Semantic::Color0 &&
                 attribute.semantic != Semantic::Normal && attribute.semantic != Semantic::Tangent &&
                 attribute.semantic != Semantic::PointSize && attribute.semantic != Semantic::Texture0)
                 continue;
@@ -274,10 +274,12 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
 
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
         auto indexBuffer = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
+        bool gltf = false;
         if (mesh->getGroupCount() == 1)
         {
             auto* material = model->getMaterial(mesh->getGroup(0)->materialIndex);
-            if (material && material->pbr && material->pbr->blend)
+            gltf = material && material->pbr;
+            if (gltf && material->pbr->blend)
                 m_blends.add(i, bounds.center());
         }
         indices.clear();
@@ -285,7 +287,7 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         if (!vbo || !indexBuffer)
             continue;
         vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-        setVertexArrays(vao, vbo, vertexDesc, expand);
+        setVertexArrays(vao, vbo, vertexDesc, expand, false, 0, gltf);
         vao.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedInt);
     }
 

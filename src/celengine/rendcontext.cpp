@@ -186,6 +186,21 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
     props.animatedMesh = animatedMesh;
     props.lightModel = LightingModel::GltfModel;
     props.effects = LightingEffects::CalibratedEmission;
+    auto* pass = renderer->device().requiresExplicitPasses() ? meshPass : nullptr;
+    if (pass)
+    {
+        pass->surface.init(modelView, projection, renderer->getEffectiveCameraExposure());
+        pass->surface.ambient.setZero();
+        pass->surface.eye.setZero();
+        pass->surface.emissionScale = scale;
+        pass->scattering = nullptr;
+        pass->ringShadow = nullptr;
+        if (!engine::prepareGltfMaps(props, *pass, renderer->device(), m, false, *renderer->getTextureManager()))
+        {
+            skipDraw = true;
+            return;
+        }
+    }
     auto* prog = renderer->getShaderManager().getShader(props);
     meshProgram = prog;
     if (!prog)
@@ -195,33 +210,36 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
     }
     prog->use();
     prog->setMVPMatrices(projection, modelView);
-    engine::bindGltfMaterial(*prog, m, nullptr, *renderer->getTextureManager(), 1.0f);
+    engine::bindGltfMaterial(*prog, m, nullptr, *renderer->getTextureManager(), 1.0f, pass);
     prog->emissiveScale = scale;
     Renderer::PipelineState ps;
     ps.depthTest = true;
     ps.depthMask = !m.pbr->blend;
     if (m.pbr->blend)
         ps.blend = Renderer::Blend::Alpha;
-    renderer->setPipelineState(ps);
+    if (pass)
+        pass->state = ps;
+    else
+        renderer->setPipelineState(ps);
     blendMode = m.pbr->blend ? cmod::BlendMode::NormalBlend : cmod::BlendMode::InvalidBlend;
 }
 
 void
 RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& group)
 {
-    if (skipDraw || !vao.created())
-    {
-        if (meshPass)
-            meshPass->incomplete = true;
-        return;
-    }
-
     // The base texture supplies coverage in both the color and shadow passes.
     if (material->pbr)
     {
         auto base = material->getMap(cmod::TextureSemantic::DiffuseMap);
         if (base != util::TextureHandle::Invalid && renderer->getTextureManager()->isLoading(base))
             return;
+    }
+
+    if (skipDraw || !vao.created())
+    {
+        if (meshPass)
+            meshPass->incomplete = true;
+        return;
     }
 
     // Skip rendering if this is the emissive pass but there's no
@@ -244,14 +262,15 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         gpu::TextureSlot::restoreDefault();
     }
 
-    bool twoSided = material && material->pbr && material->pbr->doubleSided && gpu::cullingEnabled();
-    if (twoSided)
+    const bool twoSided = material && material->pbr && material->pbr->doubleSided;
+    const bool disableCulling = twoSided && !explicitPass && gpu::cullingEnabled();
+    if (disableCulling)
         gpu::setCulling(false);
     if (meshPass)
     {
         auto& pass = meshPass->encoder;
-        auto& pipelines = meshPass->resources.pipelines;
         const bool billboard = drawPoints && explicitPass;
+        const bool cull = explicitPass && !billboard && !twoSided;
         vao.setPrimitive(billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim));
         vao.setCount(billboard ? 4 : group.indicesCount);
         const auto layout = vao.layout();
@@ -262,13 +281,13 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         {
             return &pipeline->program == &program && pipeline->state == state
                 && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
-                && pipeline->accepts(layout);
+                && pipeline->cullBackFaces == cull && pipeline->accepts(layout);
         };
+        auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
         auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
-        auto& rejected = meshPass->resources.rejected;
         if (it == pipelines.end() && !std::any_of(rejected.begin(), rejected.end(), matches))
         {
-            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, explicitPass && !billboard };
+            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull };
             auto pipeline = renderer->device().createRenderPipeline(desc);
             if (pipeline)
                 it = pipelines.insert(it, std::move(pipeline));
@@ -282,7 +301,8 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
             if (!reuse)
             {
                 meshPass->boundPipeline = nullptr;
-                if (meshProgram->bindPipeline(pass, **it) &&
+                const auto& profiles = meshPass->resources.eclipseProfiles;
+                if (meshProgram->bindPipeline(pass, **it, profiles ? &*profiles : nullptr) &&
                     (!explicitPass || meshPass->bind(renderer->device(), meshProgram->surfaceLayout())))
                     meshPass->boundPipeline = it->get();
             }
@@ -296,7 +316,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     {
         vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
     }
-    if (twoSided)
+    if (disableCulling)
         gpu::setCulling(true);
 
     if (drawPoints && !meshPass)
@@ -472,12 +492,7 @@ void
 GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
-    auto* block = meshPass ? meshPass->surface : nullptr;
-    if (block && m.pbr)
-    {
-        skipDraw = true;
-        return;
-    }
+    auto* block = meshPass ? &meshPass->surface : nullptr;
     if (block)
     {
         meshPass->dirty = true;
@@ -515,6 +530,11 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (m.pbr)
     {
         shaderProps.lightModel = LightingModel::GltfModel;
+        if (block && !engine::prepareGltfMaps(shaderProps, *meshPass, renderer->device(), m, true, *renderer->getTextureManager()))
+        {
+            skipDraw = true;
+            return;
+        }
     }
     else if (useNormals)
     {
@@ -664,14 +684,17 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     if (block)
     {
-        meshPass->textureCount = nTextures;
-        for (unsigned int i = 0; i < nTextures; ++i)
-            meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
-        if (meshPass->ringShadow && !meshPass->resources.ringSampler)
-            meshPass->resources.ringSampler = renderer->device().createSampler({
+        if (!m.pbr)
+        {
+            meshPass->textureCount = nTextures;
+            for (unsigned int i = 0; i < nTextures; ++i)
+                meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
+        }
+        if (meshPass->ringShadow)
+            meshPass->ringSampler = meshPass->resources.sampler(renderer->device(), {
                 .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp, .anisotropy = engine::GetTextureAnisotropy() });
-        if (nTextures && !meshPass->resources.sampler)
-            meshPass->resources.sampler = renderer->device().createSampler({ .anisotropy = engine::GetTextureAnisotropy() });
+        if (nTextures)
+            meshPass->samplers.fill(meshPass->resources.sampler(renderer->device(), { .anisotropy = engine::GetTextureAnisotropy() }));
     }
     else
     {
@@ -693,7 +716,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     if (m.pbr)
     {
-        engine::bindGltfMaterial(*prog, m, &lightingState, *renderer->getTextureManager(), calibrated ? emissiveScale : 1.0f);
+        engine::bindGltfMaterial(*prog, m, &lightingState, *renderer->getTextureManager(), calibrated ? emissiveScale : 1.0f, meshPass);
     }
     else
     {
@@ -723,7 +746,18 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (shaderProps.hasEclipseShadows() != 0)
-        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation, block);
+    {
+        // All material variants of this mesh use the same ordered eclipse rows.
+        engine::EclipseTexture* profiles = nullptr;
+        if (meshPass)
+        {
+            auto& cache = meshPass->resources.eclipseProfiles;
+            if (!cache)
+                cache.emplace(renderer->device());
+            profiles = &*cache;
+        }
+        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation, block, profiles);
+    }
 
     prog->shininess = m.specularPower;
     if (shaderProps.lightModel == LightingModel::LunarLambertModel)
@@ -882,11 +916,6 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
     const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
-    if (explicitPass && m.pbr)
-    {
-        skipDraw = true;
-        return;
-    }
     if (m.pbr)
     {
         bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, calibrated ? emissiveScale : 1.0f);
@@ -961,6 +990,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     const float scale = usePointSize ? getPointScale() : renderer->getScreenDpi() / 96.0f;
     if (explicitPass)
     {
+        meshPass->emissive = true;
         meshPass->dirty = true;
         auto& params = meshPass->params;
         params.modelView = *modelViewMatrix;
@@ -974,8 +1004,8 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         meshPass->textureCount = nTextures;
         for (unsigned int i = 0; i < nTextures; ++i)
             meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
-        if (nTextures && !meshPass->resources.sampler)
-            meshPass->resources.sampler = renderer->device().createSampler({ .anisotropy = engine::GetTextureAnisotropy() });
+        if (nTextures)
+            meshPass->samplers.fill(meshPass->resources.sampler(renderer->device(), { .anisotropy = engine::GetTextureAnisotropy() }));
     }
     else
     {

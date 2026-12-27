@@ -3,10 +3,14 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <memory>
+#include <optional>
+#include <unordered_map>
 #include <vector>
 #include <Eigen/Core>
 #include <celrender/device.h>
+#include "eclipsetexture.h"
 #include "surfaceparams.h"
 
 namespace celestia::engine
@@ -25,14 +29,27 @@ static_assert(sizeof(EmissiveParams) == 240);
 
 struct MeshResources
 {
-    std::vector<std::unique_ptr<gpu::RenderPipeline>> pipelines, rejected;
+    struct Pipelines
+    {
+        std::vector<std::unique_ptr<gpu::RenderPipeline>> ready, rejected;
+    };
+    std::unordered_map<const gpu::ShaderProgram*, Pipelines> pipelines;
     struct Pool
     {
         std::vector<gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
     std::array<Pool, 4> uniforms;
-    std::unique_ptr<gpu::SamplerState> sampler, ringSampler;
+    std::map<gpu::Sampler, std::unique_ptr<gpu::SamplerState>> samplers;
+    std::optional<EclipseTexture> eclipseProfiles;
+
+    const gpu::SamplerState* sampler(gpu::Device& device, const gpu::Sampler& desc)
+    {
+        auto [it, inserted] = samplers.try_emplace(desc);
+        if (inserted)
+            it->second = device.createSampler(desc);
+        return it->second.get();
+    }
 
     void beginFrame()
     {
@@ -48,9 +65,12 @@ struct MeshPass
     gpu::PipelineState state;
     EmissiveParams params;
     std::array<const gpu::SampledTexture*, 5> textures{};
-    SurfaceParams* surface{};
+    std::array<const gpu::SamplerState*, 5> samplers{};
+    SurfaceParams surface{};
+    bool emissive{};
     const gpu::DataTexture* scattering{};
     const gpu::SampledTexture* ringShadow{};
+    const gpu::SamplerState* ringSampler{};
     unsigned int textureCount{ 0 };
     std::size_t offset{};
     gpu::Buffer* buffer{};
@@ -65,21 +85,21 @@ struct MeshPass
     {
         if (scattering && !encoder.setDataTexture(SurfaceParams::ScatteringSlot, *scattering))
             return false;
-        if (ringShadow && (!resources.ringSampler || !encoder.setTexture(SurfaceParams::RingSlot, *ringShadow, *resources.ringSampler)))
+        if (ringShadow && (!ringSampler || !encoder.setTexture(SurfaceParams::RingSlot, *ringShadow, *ringSampler)))
             return false;
         for (unsigned int i = 0; i < textureCount; ++i)
         {
-            if (!textures[i] || !resources.sampler || !encoder.setTexture(i, *textures[i], *resources.sampler))
+            if (!textures[i] || !samplers[i] || !encoder.setTexture(i, *textures[i], *samplers[i]))
                 return false;
         }
         if (dirty)
         {
             const auto alignment = device.uniformBufferOffsetAlignment();
-            const auto data = surface ? std::as_bytes(std::span{ surface, 1 }).first(SurfaceParams::size(layout))
-                                      : std::as_bytes(std::span{ &params, 1 });
+            const auto data = emissive ? std::as_bytes(std::span{ &params, 1 })
+                                       : std::as_bytes(std::span{ &surface, 1 }).first(SurfaceParams::size(layout));
             const auto stride = (data.size() + alignment - 1) / alignment * alignment;
             constexpr std::size_t PageSize = 32;
-            auto& pool = resources.uniforms[surface ? layout : 3];
+            auto& pool = resources.uniforms[emissive ? 3 : layout];
             const auto page = pool.next / PageSize;
             if (page == pool.pages.size())
                 pool.pages.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, stride * PageSize, gpu::Buffer::Usage::Stream));
@@ -90,7 +110,7 @@ struct MeshPass
             buffer->setSubData(offset, data);
             dirty = false;
         }
-        return encoder.setUniformBuffer(surface ? SurfaceParams::Slot : EmissiveParams::Slot, *buffer, offset);
+        return encoder.setUniformBuffer(emissive ? EmissiveParams::Slot : SurfaceParams::Slot, *buffer, offset);
     }
 };
 

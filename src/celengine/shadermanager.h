@@ -242,7 +242,8 @@ struct ShaderProperties
     {
         return !hasTextureCoordTransform() && (lightModel == LightingModel::DiffuseModel ||
             lightModel == LightingModel::LunarLambertModel || lightModel == LightingModel::PerPixelSpecularModel ||
-            lightModel == LightingModel::ParticleDiffuseModel || lightModel == LightingModel::ParticleModel);
+            lightModel == LightingModel::ParticleDiffuseModel || lightModel == LightingModel::ParticleModel ||
+            lightModel == LightingModel::GltfModel);
     }
     bool hasSpecular() const;
     bool hasScattering() const;
@@ -284,6 +285,8 @@ struct ShaderProperties
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
+    std::uint8_t gltfMaps{};
+    bool gltfSecondaryUV{};
     bool defaultMeshUV{ false };
     bool streamedTerrain{ false };
     // The body and every region supply normal maps, so slopes would be hidden.
@@ -327,7 +330,8 @@ public:
 
     void use() const;
     const celestia::gpu::ShaderProgram& shaderProgram() const { return *program; }
-    [[nodiscard]] bool bindPipeline(celestia::gpu::RenderPassEncoder&, const celestia::gpu::RenderPipeline&) const;
+    [[nodiscard]] bool bindPipeline(celestia::gpu::RenderPassEncoder&, const celestia::gpu::RenderPipeline&,
+                                    const celestia::engine::EclipseTexture* profiles = nullptr) const;
     void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
@@ -358,7 +362,8 @@ public:
     void setEclipseShadowParameters(const LightingState& ls,
                                     const Eigen::Vector3f& scale,
                                     const Eigen::Quaternionf& orientation,
-                                    celestia::engine::SurfaceParams* surface = nullptr);
+                                    celestia::engine::SurfaceParams* surface = nullptr,
+                                    celestia::engine::EclipseTexture* profiles = nullptr);
     void setRingShadowParameters(const LightingState& ls,
                                  const Eigen::Vector3f& scale,
                                  celestia::engine::SurfaceParams* surface = nullptr);

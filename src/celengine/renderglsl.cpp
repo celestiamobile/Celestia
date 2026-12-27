@@ -549,9 +549,6 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         targets.setDepthRange(savedRange[0], savedRange[1]);
     }
 
-    celestia::engine::SurfaceParams params;
-    if (pass)
-        pass->surface = &params;
     GLSL_RenderContext rc(renderer, ls, geometryScale, planetOrientation, m.modelview, m.projection, pass);
 
     if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))

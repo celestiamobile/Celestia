@@ -129,7 +129,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
          emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> vec4f {
     let N = normalize(v.normal);
     if shell {
-        let rgb = atmosphere(N, vec3f(0));
+        let rgb = atmosphere(N, normalize(p.eye.xyz - N), vec3f(0));
         if transmissionOnly { return vec4f(rgb, 1); }
         return vec4f(rgb * p.exposure, 0);
     }
@@ -139,7 +139,8 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     var position = radial;
     if displaced { position = v.position; }
     if displaced && mesh { position /= p.uv[5].w; }
-    var eye = normalize(p.eye.xyz - position);
+    let viewDir = normalize(p.eye.xyz - select(position, v.position, gltf && !displaced));
+    var eye = viewDir;
     let authored = regional.z;
     let derived = regional.w;
     let localNormal = vec3f(regional.xy, sqrt(max(0.0, 1.0 - dot(regional.xy, regional.xy))));
@@ -163,6 +164,11 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     }
     let NV = dot(n, normalize(eye));
     var diff = p.ambient.rgb;
+    var indirect = vec3f(1);
+    if gltf {
+        indirect = base.rgb * ((1.0 - gloss.x) * gloss.z);
+        diff *= indirect;
+    }
     var spec = vec3f(0);
     var totalLight = 0.0;
     for (var i = 0u; i < lightCount; i++) {
@@ -219,7 +225,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
                 sky += groundView * (groundLight * groundMap.rgb - sky * groundMap.a);
             }
             if i == 0u { sky *= shadow; }
-            diff += sky;
+            diff += sky * indirect;
         }
         if terrain && (shadowBits & (8u << (8u * i))) != 0u {
             let weight = saturate(v.clearance.z / max(v.clearance.w, 1e-6));
@@ -227,7 +233,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             direct *= mix(horizon.x, horizon.y, weight);
         }
         let illum = direct * shadow * beam;
-        diff += illum * p.diffuse[i].rgb;
+        diff += illum * p.diffuse[i].rgb * gltfBRDF(n, eye, L, base.rgb, gloss.xy);
         if glossy {
             var H = p.halfVector[i].xyz;
             if bump {
@@ -240,7 +246,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             spec += illum * highlight * p.specular[i].rgb;
         }
     }
-    let color = mix(base.rgb, overlay.rgb, overlay.a);
+    let color = select(mix(base.rgb, overlay.rgb, overlay.a), vec3f(1), gltf);
     var rgb = color * diff;
     var alpha = base.a * p.ambient.a * v.tint.a;
     if alphaGloss {
@@ -263,7 +269,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     }
     let hasShell = select(p.uv[4].w, p.cloudHorizon, terrain);
     if !displaced || hasShell == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
-        rgb = atmosphere(position, rgb);
+        rgb = atmosphere(position, viewDir, rgb);
     }
     return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);
 }
