@@ -28,6 +28,7 @@ struct DataTexture final : gpu::DataTexture
     wgpu::Device owner;
     wgpu::Texture texture;
     wgpu::TextureView view;
+    std::unique_ptr<gpu::SamplerState> sampler;
 };
 
 struct SampledTexture final : gpu::SampledTexture

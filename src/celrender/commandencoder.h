@@ -38,6 +38,7 @@ public:
     [[nodiscard]] virtual bool setColorTexture(TextureSlot, const RenderTarget&, const SamplerState&) = 0;
     [[nodiscard]] virtual bool setDepthTexture(const RenderTarget&) { return false; }
     [[nodiscard]] virtual bool setDataTexture(const DataTexture&) { return false; }
+    [[nodiscard]] virtual bool setDataTexture(TextureSlot, const DataTexture&) { return false; }
     [[nodiscard]] virtual bool setTexture(TextureSlot, const SampledTexture&, const SamplerState&) = 0;
     // After setPipeline, bind the block's declared byte range at a device-aligned offset.
     [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;

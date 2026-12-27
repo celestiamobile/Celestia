@@ -11,6 +11,17 @@
 
 namespace celestia::webgpu
 {
+static std::vector<Eigen::half> halfPixels(std::span<const std::byte> pixels, std::size_t count)
+{
+    std::vector<Eigen::half> data(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        float value;
+        std::memcpy(&value, pixels.data() + i * sizeof(float), sizeof(float));
+        data[i] = Eigen::half(value);
+    }
+    return data;
+}
 
 void DataTexture::update(const Region& region)
 {
@@ -25,6 +36,13 @@ void DataTexture::update(const Region& region)
     wgpu::TexelCopyBufferLayout layout;
     layout.bytesPerRow = static_cast<unsigned>(region.width) * 4 * sizeof(float);
     wgpu::Extent3D size{ static_cast<unsigned>(region.width), static_cast<unsigned>(region.height), 1 };
+    if (texture.GetFormat() == wgpu::TextureFormat::RGBA16Float)
+    {
+        auto data = halfPixels(region.pixels, static_cast<std::size_t>(region.width) * region.height * 4);
+        layout.bytesPerRow = size.width * 4 * sizeof(Eigen::half);
+        owner.GetQueue().WriteTexture(&dest, data.data(), data.size() * sizeof(Eigen::half), &layout, &size);
+        return;
+    }
     owner.GetQueue().WriteTexture(&dest, region.pixels.data(), region.pixels.size(), &layout, &size);
 }
 
@@ -144,13 +162,7 @@ void SampledTexture::uploadRGBA16F(int width, int height, int depth, std::span<c
     if (!allocate(width, height, levels, wgpu::TextureFormat::RGBA16Float, levels > 1, depth))
         return;
 
-    std::vector<Eigen::half> data(static_cast<std::size_t>(width) * height * depth * 4);
-    for (std::size_t i = 0; i < data.size(); ++i)
-    {
-        float value;
-        std::memcpy(&value, pixels.data() + i * sizeof(float), sizeof(float));
-        data[i] = Eigen::half(value);
-    }
+    auto data = halfPixels(pixels, static_cast<std::size_t>(width) * height * depth * 4);
     write(0, data.data(), data.size() * sizeof(Eigen::half));
     wgpu::TextureViewDescriptor base;
     base.mipLevelCount = 1;

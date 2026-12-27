@@ -12,21 +12,27 @@ namespace celestia::engine
 struct alignas(16) SurfaceParams
 {
     static constexpr unsigned int Slot = 16;
+    static constexpr unsigned int ScatteringSlot = 17;
+    static constexpr unsigned int RingSlot = 19;
     Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
     std::array<Eigen::Vector4f, 6> uv;
     float exposure, meshWeight, shininess, nightScale;
     float emissionScale, eclipseLinear, cloudOffset, cloudHorizon;
+    Eigen::Vector4f radii, mie, rayleigh, mieExtinction, extinction;
+    Eigen::Vector4f ringPlane, ringCenter, ringScale, ringLOD;
     struct Eclipse
     {
         Eigen::Vector4f s, t, geometry, source;
     };
     std::array<Eclipse, 12> eclipses;
 
-    static constexpr std::size_t size(bool shadowed)
+    static constexpr std::size_t size(unsigned int layout)
     {
-        return shadowed ? sizeof(SurfaceParams) : offsetof(SurfaceParams, eclipses);
+        if (layout == 0)
+            return offsetof(SurfaceParams, radii);
+        return layout == 1 ? offsetof(SurfaceParams, eclipses) : sizeof(SurfaceParams);
     }
 
     void init(const Eigen::Matrix4f& mv, const Eigen::Matrix4f& proj, float cameraExposure)
@@ -44,10 +50,13 @@ struct alignas(16) SurfaceParams
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
         eclipseLinear = cloudOffset = cloudHorizon = 0.0f;
+        radii = mie = rayleigh = mieExtinction = extinction = Eigen::Vector4f::Zero();
+        ringPlane = ringCenter = ringScale = ringLOD = Eigen::Vector4f::Zero();
     }
 };
 
-static_assert(sizeof(SurfaceParams) == 1376);
-static_assert(SurfaceParams::size(false) == 608);
+static_assert(sizeof(SurfaceParams) == 1520);
+static_assert(SurfaceParams::size(0) == 608);
+static_assert(SurfaceParams::size(1) == 752);
 
 } // namespace celestia::engine

@@ -112,8 +112,11 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
+    std::array<gpu::ShaderProgram::TextureSampler, 9> surfaceTextures;
     const auto shader = variant.shader;
-    if (props && props->lightModel == LightingModel::EmissiveModel && device.requiresExplicitPasses())
+    if (props && (props->lightModel == LightingModel::EmissiveModel ||
+                  (props->lightModel == LightingModel::UnlitModel && props->texUsage == TexUsage::VertexColors)) &&
+        device.requiresExplicitPasses())
     {
         using Params = celestia::engine::EmissiveParams;
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 3 }, { "emissiveTex", 1, 4 } };
@@ -125,7 +128,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(emission));
         sources.uniformBlocks = blocks;
     }
-    else if (props && props->hasTextureCoordTransform() && device.requiresExplicitPasses())
+    else if (props && (props->hasTextureCoordTransform() || props->lightModel == LightingModel::AtmosphereModel) &&
+             device.requiresExplicitPasses())
     {
         using Params = celestia::engine::SurfaceParams;
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = {
@@ -135,13 +139,20 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         static_assert(std::size(textures) == SurfaceMaps.size() + 1);
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
-            { Params::Slot, "Surface", Params::size(false) },
-            { Params::Slot, "Surface", Params::size(true) },
+            { Params::Slot, "Surface", Params::size(0) },
+            { Params::Slot, "Surface", Params::size(1) },
+            { Params::Slot, "Surface", Params::size(2) },
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
-        sources.textureSamplers = std::span{ textures }.first(count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture));
-        sources.uniformBlocks = std::span{ blocks }.subspan(props->hasEclipseShadows(), 1);
+        std::size_t n = count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture);
+        std::copy_n(textures, n, surfaceTextures.begin());
+        if (props->multipleScattering)
+            surfaceTextures[n++] = { "multipleScatteringTex", Params::ScatteringSlot, 18 };
+        if (util::is_set(props->texUsage, TexUsage::RingShadowTexture))
+            surfaceTextures[n++] = { "ringTex", Params::RingSlot, 20 };
+        sources.textureSamplers = std::span{ surfaceTextures }.first(n);
+        sources.uniformBlocks = std::span{ blocks }.subspan(props->surfaceLayout(), 1);
         if (props->hasEclipseShadows())
             sources.dataTexture = { "eclipseProfileTex", celestia::engine::EclipseTextureUnit };
     }
@@ -1028,9 +1039,11 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
         {
             static_assert(MaxShaderLights == std::tuple_size_v<decltype(surface->direction)>);
             surface->direction[i] << light.direction_obj, brightness;
-            surface->diffuse[i] << diffuse, 0.0f;
-            surface->specular[i] << specular, 0.0f;
-            surface->halfVector[i] << halfAngle_obj, 0.0f;
+            // Pack the source radiance in unused lanes to keep the ordinary page stride.
+            const auto& source = ls.calibrated ? lightColor : tint;
+            surface->diffuse[i] << diffuse, source.x();
+            surface->specular[i] << specular, source.y();
+            surface->halfVector[i] << halfAngle_obj, source.z();
         }
     }
 
@@ -1146,7 +1159,8 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
 
 void
 CelestiaGLProgram::setRingShadowParameters(const LightingState& ls,
-                                           const Eigen::Vector3f& scale)
+                                           const Eigen::Vector3f& scale,
+                                           celestia::engine::SurfaceParams* surface)
 {
     const RingSystem& rings = *ls.shadowingRingSystem;
     ringRadius = rings.innerRadius;
@@ -1154,11 +1168,21 @@ CelestiaGLProgram::setRingShadowParameters(const LightingState& ls,
     ringPlane = Eigen::Hyperplane<float, 3>(ls.ringPlaneNormal, ls.ringCenter).coeffs();
     ringCenter = ls.ringCenter;
     ringScale = scale;
+    if (surface)
+    {
+        surface->ringCenter << ls.ringCenter, rings.innerRadius;
+        surface->ringScale << scale, 1.0f / (rings.outerRadius - rings.innerRadius);
+        surface->ringPlane = Eigen::Hyperplane<float, 3>(ls.ringPlaneNormal, ls.ringCenter).coeffs();
+    }
 
     for (unsigned int lightIndex = 0; lightIndex < props.nLights; ++lightIndex)
     {
         if (props.hasRingShadowForLight(lightIndex))
+        {
             ringShadowLOD[lightIndex] = ls.ringShadows[lightIndex].texLod;
+            if (surface)
+                surface->ringLOD[lightIndex] = ls.ringShadows[lightIndex].texLod;
+        }
     }
 }
 
@@ -1175,7 +1199,8 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
                                            unsigned int segmentCount,
                                            float extinctionThreshold,
                                            const gpu::DataTexture* scatteringTexture,
-                                           float terrainInnerRadius)
+                                           float terrainInnerRadius,
+                                           celestia::engine::SurfaceParams* surface)
 {
     float sourceMieScaleHeight = props.separateRayleighMieScaleHeights
         ? atmosphere.mieScaleHeight : atmosphere.getLegacyScaleHeight();
@@ -1200,7 +1225,7 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
 
     mieCoeff = tMieCoeff;
     mieExtinction = tMieExtinction;
-    if (props.multipleScattering)
+    if (props.multipleScattering && !surface)
     {
         scatteringTexture->bind(scatterUnit);
         gpu::TextureSlot::restoreDefault();
@@ -1212,14 +1237,25 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
     // to compute. Convert the HG asymmetry parameter to the Schlick
     // parameter.
     float g = atmosphere.miePhaseAsymmetry;
-    miePhaseAsymmetry = atmosphere.multipleScattering ? celestia::engine::schlickParameter(g)
-                                                     : 1.55f * g - 0.55f * g * g * g;
+    const float phase = atmosphere.multipleScattering ? celestia::engine::schlickParameter(g)
+                                                      : 1.55f * g - 0.55f * g * g * g;
+    miePhaseAsymmetry = phase;
 
     rayleighCoeff = tRayleighCoeff;
     if (props.separateRayleighMieScaleHeights)
         rayleighScaleHeight = objRadius / atmosphere.rayleighScaleHeight;
 
     extinctionCoeff = tRayleighCoeff + tMieExtinction + tAbsorptionCoeff;
+    if (surface)
+    {
+        const float base = atmPlanetRadius / objRadius;
+        surface->radii << r, base, terrainInnerRadius * base, static_cast<float>(segmentCount);
+        surface->mie << tMieCoeff, objRadius / sourceMieScaleHeight;
+        surface->rayleigh << tRayleighCoeff, objRadius / (props.separateRayleighMieScaleHeights
+                                                         ? atmosphere.rayleighScaleHeight : sourceMieScaleHeight);
+        surface->mieExtinction << tMieExtinction, phase;
+        surface->extinction << tRayleighCoeff + tMieExtinction + tAbsorptionCoeff, extinctionThreshold;
+    }
 }
 
 void

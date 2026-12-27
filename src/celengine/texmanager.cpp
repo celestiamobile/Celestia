@@ -20,6 +20,7 @@
 
 #include <boost/container_hash/hash.hpp>
 
+#include <celrender/device.h>
 #include <celutil/logger.h>
 #include "asyncresourcecache.h"
 #include "resourcesystem.h"
@@ -315,19 +316,21 @@ TextureManager::isLoading(util::TextureHandle handle) const
 Texture*
 TextureManager::findShadow(util::TextureHandle handle)
 {
-    if (!m_system.deviceIfBound())
+    const auto* device = m_system.deviceIfBound();
+    if (!device)
         return nullptr;
 
     // If the shadow resolution matches the active one (already at lores/medres,
     // or the handle resolves to the same file at both), route through the main
     // cache to avoid loading the same texture into GPU memory twice.
-    if (m_resolution <= ShadowResolution ||
-        m_paths->samePath(handle, m_resolution, ShadowResolution))
-    {
-        return m_cache->find(handle);
-    }
-
-    return m_shadowCache->find(handle);
+    const bool shared = m_resolution <= ShadowResolution ||
+                        m_paths->samePath(handle, m_resolution, ShadowResolution);
+    auto* texture = (shared ? m_cache : m_shadowCache)->find(handle);
+    // Dawn samples projected ring coordinates from one continuous radial map.
+    if (texture && device->requiresExplicitPasses() &&
+        (texture->getLODCount() != 1 || texture->getUTileCount(0) != 1 || texture->getVTileCount(0) != 1))
+        return nullptr;
+    return texture;
 }
 
 void

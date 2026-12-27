@@ -226,6 +226,13 @@ private:
         return true;
     }
 
+    bool setDataTexture(gpu::TextureSlot slot, const gpu::DataTexture& source) override
+    {
+        auto* texture = dynamic_cast<const DataTexture*>(&source);
+        return texture && texture->sampler && texture->owner.Get() == m_native.Get() &&
+               bindTexture(slot, texture->view, *texture->sampler);
+    }
+
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& sampler) override
     {
         const auto* texture = dynamic_cast<const SampledTexture*>(&source);
@@ -247,6 +254,9 @@ private:
             if ((source ? source->type() : Type::Image2D) != (pairs[i].volume ? Type::Volume : Type::Image2D))
                 return false;
             m_entries[2 * i].binding = slot.index();
+            if (!source)
+                m_dataChanged |= m_entries[2 * i].textureView.Get() != view.Get() ||
+                                 m_entries[2 * i + 1].sampler.Get() != state->handle.Get();
             m_textures[i] = source;
             m_entries[2 * i].textureView = source ? nullptr : view;
             m_entries[2 * i + 1].binding = pairs[i].sampler;
@@ -299,7 +309,7 @@ private:
             const auto& view = m_entries[2 * i].textureView;
             if (!(source ? source->view : view))
                 return false;
-            texturesChanged |= !source || view.Get() != source->view.Get();
+            texturesChanged |= source && view.Get() != source->view.Get();
         }
         if (first < 0)
             return false;

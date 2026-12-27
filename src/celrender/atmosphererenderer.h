@@ -12,6 +12,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #include <Eigen/Core>
@@ -19,6 +21,7 @@
 
 #include <celutil/color.h>
 #include "buffer.h"
+#include "rendertarget.h"
 #include "vertexobject.h"
 
 struct Atmosphere;
@@ -26,6 +29,11 @@ class Renderer;
 struct RenderInfo;
 class LightingState;
 struct Matrices;
+namespace celestia::gpu
+{
+class RenderPassEncoder;
+class RenderPipeline;
+}
 
 namespace celestia::math
 {
@@ -54,7 +62,8 @@ public:
         const Eigen::Vector3f    &sunDirection,
         float                     pixSize,
         bool                      lit,
-        const Matrices           &m);
+        const Matrices           &m,
+        gpu::RenderPassEncoder   *pass);
 
     void render(
         const RenderInfo         &ri,
@@ -63,11 +72,20 @@ public:
         const Eigen::Quaternionf &planetOrientation,
         const Eigen::Vector3f    &bodyScale,
         const math::Frustum      &frustum,
-        const Matrices           &m);
+        const Matrices           &m,
+        gpu::RenderPassEncoder   *pass);
 
     void initGL();
+    void beginFrame() { m_nextSky = 0; }
 
 private:
+    struct SkyBuffers
+    {
+        gpu::VertexObject vertices;
+        gpu::Buffer::SharedPtr positions, indices, uniform;
+    };
+    SkyBuffers& createSkyBuffers();
+
     void computeLegacy(
         const Atmosphere         &atmosphere,
         const LightingState      &ls,
@@ -97,9 +115,11 @@ private:
     std::vector<SkyVertex>        m_skyVertices;
     std::vector<std::uint16_t>    m_skyIndices;
     std::vector<SkyContourPoint>  m_skyContour;
-    gpu::Buffer::SharedPtr         m_bo;
-    gpu::Buffer::SharedPtr         m_ibo;
-    gpu::VertexObject              m_vo;
+    std::vector<SkyBuffers>        m_skies;
+    std::size_t                    m_nextSky{};
+    std::optional<gpu::RenderTarget::Layout> m_target;
+    bool m_transparent{};
+    std::unique_ptr<gpu::RenderPipeline> m_pipeline;
     bool                          m_initialized{ false };
 };
 

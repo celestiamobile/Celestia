@@ -370,9 +370,10 @@ private:
         return std::make_unique<SampledTexture>(m_instance, m_device, type, limit, m_mipmaps);
     }
     std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format format, int width, int height,
-                                                       gpu::Sampler, std::span<const gpu::DataTexture::Region> initial) override
+                                                       gpu::Sampler sampler, std::span<const gpu::DataTexture::Region> initial) override
     {
-        if (format != gpu::DataTexture::Format::RGBA32F || width <= 0 || height <= 0 ||
+        const bool filtered = format == gpu::DataTexture::Format::RGBA16F;
+        if ((!filtered && format != gpu::DataTexture::Format::RGBA32F) || width <= 0 || height <= 0 ||
             static_cast<unsigned>(width) > m_limits.maxTextureDimension2D ||
             static_cast<unsigned>(height) > m_limits.maxTextureDimension2D)
             return nullptr;
@@ -380,7 +381,13 @@ private:
         result->owner = m_device;
         wgpu::TextureDescriptor desc;
         desc.size = { static_cast<unsigned>(width), static_cast<unsigned>(height), 1 };
-        desc.format = wgpu::TextureFormat::RGBA32Float;
+        desc.format = filtered ? wgpu::TextureFormat::RGBA16Float : wgpu::TextureFormat::RGBA32Float;
+        if (filtered)
+        {
+            result->sampler = createSampler(sampler);
+            if (!result->sampler)
+                return nullptr;
+        }
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
         m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
         result->texture = m_device.CreateTexture(&desc);
@@ -568,10 +575,16 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         const bool alpha = desc.state.blend == gpu::Blend::Alpha;
         const bool over = alpha || desc.state.blend == gpu::Blend::PremultipliedAlpha;
         const bool additiveAlpha = desc.state.blend == gpu::Blend::AdditiveAlpha;
-        if (!over && !additiveAlpha && desc.state.blend != gpu::Blend::Additive)
+        const bool multiply = desc.state.blend == gpu::Blend::Multiply;
+        if (!over && !additiveAlpha && !multiply && desc.state.blend != gpu::Blend::Additive)
             return nullptr;
         blend.color.srcFactor = alpha || additiveAlpha ? Factor::SrcAlpha : Factor::One;
         blend.color.dstFactor = over ? Factor::OneMinusSrcAlpha : Factor::One;
+        if (multiply)
+        {
+            blend.color.srcFactor = Factor::Zero;
+            blend.color.dstFactor = Factor::Src;
+        }
         blend.alpha.srcFactor = over && desc.transparentBackground ? Factor::One : Factor::Zero;
         blend.alpha.dstFactor = over && desc.transparentBackground ? Factor::OneMinusSrcAlpha : Factor::One;
         target.blend = &blend;

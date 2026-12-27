@@ -49,14 +49,15 @@ struct ScatteringCache::Entry
         };
         texture = device.createDataTexture(gpu::DataTexture::Format::RGBA16F, TransmissionSize,
                                            TransmissionSize + ScatterLutRows, sampler, tables);
-        if (texture)
+        // Keep the analytic fallback until eviction after a failed Dawn allocation.
+        if (texture || device.requiresExplicitPasses())
             pending.reset();
     }
 
     Entry(const Entry&) = delete;
     Entry& operator=(const Entry&) = delete;
 
-    // Failed allocations keep their CPU tables for retry but remain evictable.
+    // GL keeps failed uploads for retry, but they remain evictable.
     bool loading() const { return pending && retryFrame == 0; }
 
     ScatteringMedium key;
@@ -149,7 +150,7 @@ ScatteringCache::drainReady(std::size_t byteBudget)
             entry->upload(m_system.device());
             if (entry->texture)
                 entry->uploadedFrame = m_system.currentFrame();
-            else
+            else if (entry->pending)
                 entry->retryFrame = m_system.currentFrame() + 60;
             uploaded += TransmissionSize * (TransmissionSize + ScatterLutRows) * 4 * sizeof(std::uint16_t);
         }

@@ -7,6 +7,18 @@ struct Eclipse {
     source: vec4f,
 }
 
+struct Environment {
+    radii: vec4f,
+    mie: vec4f,
+    rayleigh: vec4f,
+    mieExtinction: vec4f,
+    extinction: vec4f,
+    ringPlane: vec4f,
+    ringCenter: vec4f,
+    ringScale: vec4f,
+    ringLOD: vec4f,
+}
+
 struct Surface {
     modelView: mat4x4f,
     projection: mat4x4f,
@@ -26,6 +38,7 @@ struct Surface {
     eclipseLinear: f32,
     cloudOffset: f32,
     cloudHorizon: f32,
+    // ENVIRONMENT
     // ECLIPSE_ROWS
 }
 
@@ -53,6 +66,20 @@ struct Vertex {
     @location(3) uv23: vec4f,
     @location(4) uv45: vec4f,
     @location(5) cloudUV: vec2f,
+    @location(6) ringUV: vec4f,
+}
+
+fn ringShadow(i: u32) -> bool {
+    return (shadowBits & (4u << (8u * i))) != 0u;
+}
+
+fn ringProjection(pos: vec3f, i: u32) -> vec2f {
+    let e = environment();
+    let point = pos * e.ringScale.xyz;
+    let L = p.direction[i].xyz;
+    let distanceToRing = -(dot(point, e.ringPlane.xyz) + e.ringPlane.w) / dot(L, e.ringPlane.xyz);
+    let projected = point + distanceToRing * L;
+    return vec2f((length(projected - e.ringCenter.xyz) - e.ringCenter.w) * e.ringScale.w, distanceToRing);
 }
 
 fn transformUV(slot: u32, uv: vec2f) -> vec2f {
@@ -74,18 +101,27 @@ fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
         clip = p.projection * eye;
     }
     clip.z = 0.5 * (clip.z + clip.w);
+    var ringUV = vec4f(0);
+    for (var i = 0u; i < lightCount; i++) {
+        if ringShadow(i) { ringUV[i] = ringProjection(pos, i).x; }
+    }
     // Cloud shadows use a continuous map over the LOD sphere's theta/phi grid.
     var cloudUV = vec2f(1) - uv / vec2f(16384, 8192);
     cloudUV.x += p.cloudOffset;
     return Vertex(clip, pos, tangent,
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
-                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV);
+                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV, ringUV);
 }
 
 fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
          emissive: vec4f, overlay: vec4f, cloudAlpha: f32) -> vec4f {
     let N = normalize(v.normal);
+    if shell {
+        let rgb = atmosphere(N, vec3f(0));
+        if transmissionOnly { return vec4f(rgb, 1); }
+        return vec4f(rgb * p.exposure, 0);
+    }
     var n = N;
     var eye = normalize(p.eye.xyz - N);
     var toTangent: mat3x3f;
@@ -124,10 +160,31 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             let twilight = max(0.0, (dot(N, p.direction[i].xyz) + p.cloudHorizon) / (1.0 + p.cloudHorizon));
             direct = select(twilight, max(direct, twilight), bump);
         }
-        if (cloudMask & (1u << i)) != 0u {
-            direct *= 1.0 - cloudAlpha * 0.75;
+        var shadow = visibility(i, v.normal);
+        let e = environment();
+        if ringShadow(i) && (dot(v.normal * e.ringScale.xyz, e.ringPlane.xyz) + e.ringPlane.w) *
+                              dot(p.direction[i].xyz, e.ringPlane.xyz) <= 0.0 {
+            shadow *= ringVisibility(v.ringUV[i], i);
         }
-        let illum = direct * visibility(i, v.normal);
+        if (cloudMask & (1u << i)) != 0u {
+            shadow *= 1.0 - cloudAlpha * 0.75;
+        }
+        var beam = vec3f(1);
+        let mu = dot(N, p.direction[i].xyz);
+        if (atmospheric && i == 0u) || (planetshine && i == 1u) {
+            if !clouds || e.radii.x >= 1.0 {
+                beam = solar(1.0, mu);
+            } else {
+                let entry = mu * mu - (1.0 - e.radii.x * e.radii.x);
+                if mu < 0.0 && entry > 0.0 { beam = solar(e.radii.x, -sqrt(entry) / e.radii.x); }
+            }
+        }
+        if multiple && !clouds && (i == 0u || (planetshine && i == 1u)) {
+            var sky = ground(1.0, mu) * p.diffuse[i].rgb;
+            if i == 0u { sky *= shadow; }
+            diff += sky;
+        }
+        let illum = direct * shadow * beam;
         diff += illum * p.diffuse[i].rgb;
         if glossy {
             var H = p.halfVector[i].xyz;
@@ -161,5 +218,6 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
     if star {
         rgb *= vec3f(1.0) - (1.0 - NV) * vec3f(0.56, 0.61, 0.72);
     }
+    rgb = atmosphere(N, rgb);
     return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);
 }

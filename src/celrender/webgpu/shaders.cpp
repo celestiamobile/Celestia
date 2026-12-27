@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <celengine/shadermanager.h>
+#include <celengine/multiscattering.h>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -27,12 +28,15 @@ class ShaderSources final : public ShaderSourceProvider
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool diffuse = uses(TexUsage::DiffuseTexture);
         const auto model = props.lightModel & ~LightingModel::LunarLambertModel;
-        if (uses(TexUsage::TextureCoordTransform) &&
+        const bool shell = model == LightingModel::AtmosphereModel;
+        if (shell || (uses(TexUsage::TextureCoordTransform) &&
             (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
-             model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel))
+             model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel)))
         {
             auto supported = TexUsage::TextureCoordTransform | TexUsage::SpecularInDiffuseAlpha |
-                             TexUsage::CompressedNormalTexture | TexUsage::CloudShadowTexture;
+                             TexUsage::CompressedNormalTexture | TexUsage::CloudShadowTexture |
+                             TexUsage::RingShadowTexture | TexUsage::Scattering | TexUsage::ScatteringFallback |
+                             TexUsage::TerrainScattering | TexUsage::BelowDatum | TexUsage::PlanetshineScattering;
             const bool cloudShadow = uses(TexUsage::CloudShadowTexture);
             bool textured = cloudShadow;
             for (auto map : SurfaceMaps)
@@ -41,13 +45,27 @@ class ShaderSources final : public ShaderSourceProvider
                 textured |= uses(map);
             }
             if ((props.texUsage & ~supported) != TexUsage::None ||
-                (props.shadowCounts & ~(ShadowMask::AnyEclipse | ShadowMask::AnyCloud)) != ShadowMask::None ||
+                (props.shadowCounts & ~(ShadowMask::AnyEclipse | ShadowMask::AnyCloud | ShadowMask::AnyRing)) != ShadowMask::None ||
                 (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
+                 props.effects != LightingEffects::AtmosphereTransmission &&
                  props.effects != LightingEffects::SurfaceEmission && props.effects != LightingEffects::CloudLighting))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty())
                 return {};
+            if (props.surfaceLayout() != 0)
+            {
+                constexpr std::string_view marker = "// ENVIRONMENT";
+                auto pos = code.find(marker);
+                if (pos == std::string::npos)
+                    return {};
+                code.replace(pos, marker.size(), "env: Environment,");
+                code += "fn environment() -> Environment { return p.env; }\n";
+            }
+            else
+            {
+                code += "fn environment() -> Environment { return Environment(); }\n";
+            }
             if (props.hasEclipseShadows())
             {
                 auto eclipse = readShader("shaders/eclipse.wgsl");
@@ -64,6 +82,55 @@ class ShaderSources final : public ShaderSourceProvider
                 code += "fn visibility(light: u32, pos: vec3f) -> vec3f { return vec3f(1); }\n";
             }
             const bool normal = uses(TexUsage::NormalTexture);
+            auto flag = [&](const char* name, bool enabled)
+            {
+                code += std::string("const ") + name + (enabled ? " = true;\n" : " = false;\n");
+            };
+            flag("shell", shell);
+            flag("transmissionOnly", props.effects == LightingEffects::AtmosphereTransmission);
+            flag("atmospheric", props.usesAtmosphericLighting());
+            flag("multiple", props.multipleScattering);
+            flag("planetshine", props.usesPlanetshine());
+            flag("terrainView", uses(TexUsage::TerrainScattering));
+            flag("belowDatum", uses(TexUsage::BelowDatum));
+            flag("separateHeights", props.separateRayleighMieScaleHeights);
+            if (props.hasScattering())
+            {
+                auto scatter = readShader("shaders/scattering.wgsl");
+                if (scatter.empty())
+                    return {};
+                code += scatter;
+                code += "const lutSize = " + std::to_string(engine::ScatterLutSize) + ".0;\n";
+                if (props.multipleScattering)
+                    code += R"(
+@group(0) @binding(17) var lut: texture_2d<f32>;
+@group(0) @binding(18) var lutSampler: sampler;
+fn tableSize() -> vec2f { return vec2f(textureDimensions(lut)); }
+fn table(pixel: vec2f) -> vec4f { return textureSampleLevel(lut, lutSampler, pixel / tableSize(), 0.0); }
+)";
+                else
+                    code += "fn tableSize() -> vec2f { return vec2f(1); }\nfn table(pixel: vec2f) -> vec4f { return vec4f(0); }\n";
+            }
+            else
+            {
+                code += R"(
+fn solar(r: f32, mu: f32) -> vec3f { return vec3f(1); }
+fn ground(r: f32, mu: f32) -> vec3f { return vec3f(0); }
+fn atmosphere(pos: vec3f, rgb: vec3f) -> vec3f { return rgb; }
+)";
+            }
+            if (uses(TexUsage::RingShadowTexture))
+                code += R"(
+@group(0) @binding(19) var ringTex: texture_2d<f32>;
+@group(0) @binding(20) var ringSampler: sampler;
+fn ringVisibility(u: f32, i: u32) -> f32 {
+    if u < 0.0 || u > 1.0 { return 1.0; }
+    return 1.0 - textureSampleLevel(ringTex, ringSampler, vec2f(u, 0), p.env.ringLOD[i]).a;
+}
+)";
+            else
+                code += "fn ringVisibility(u: f32, i: u32) -> f32 { return 1.0; }\n";
+            code += "const shadowBits = " + std::to_string(static_cast<unsigned>(props.shadowCounts)) + "u;\n";
             code += props.effects == LightingEffects::CloudLighting || model == LightingModel::UnlitModel
                 ? "const clouds = true;\n" : "const clouds = false;\n";
             unsigned int cloudMask = 0;
@@ -115,7 +182,8 @@ class ShaderSources final : public ShaderSourceProvider
             code += "); }\n";
             return { code, std::move(code) };
         }
-        if (props.lightModel != LightingModel::EmissiveModel)
+        const bool sky = props.lightModel == LightingModel::UnlitModel && props.texUsage == TexUsage::VertexColors;
+        if (!sky && props.lightModel != LightingModel::EmissiveModel)
             return {};
         auto code = readShader("shaders/emissive.wgsl");
         if (code.empty())
@@ -137,7 +205,7 @@ class ShaderSources final : public ShaderSourceProvider
         if (authoredUV)
             code += ", @location(2) uv: vec2f";
         code += ") -> Vertex {\nreturn vertex(pos, id, ";
-        code += uses(TexUsage::VertexColors) ? "color.rgb, " : "p.diffuse.rgb, ";
+        code += sky ? "color, " : uses(TexUsage::VertexColors) ? "vec4f(color.rgb, p.diffuse.a), " : "p.diffuse, ";
         code += sizeAttribute ? "size, " : "1.0, ";
         code += authoredUV ? "uv); }\n" : "vec2f(0)); }\n";
         code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f {\nvar c = v.color;\n";

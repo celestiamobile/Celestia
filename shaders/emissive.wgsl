@@ -22,7 +22,7 @@ struct Vertex {
     @location(1) uv: vec2f,
 }
 
-fn vertex(pos: vec4f, id: u32, tint: vec3f, size: f32, uv: vec2f) -> Vertex {
+fn vertex(pos: vec4f, id: u32, tint: vec4f, size: f32, uv: vec2f) -> Vertex {
     var clip = p.mvp * pos;
     if fisheye {
         var eye = p.modelView * pos;
@@ -33,7 +33,7 @@ fn vertex(pos: vec4f, id: u32, tint: vec3f, size: f32, uv: vec2f) -> Vertex {
         clip = p.projection * eye;
     }
     clip.z = 0.5 * (clip.z + clip.w);
-    var v = Vertex(clip, vec4f(tint, p.diffuse.a), uv);
+    var v = Vertex(clip, tint, uv);
     // Point size is mesh-wide, but only point groups expand into quads.
     var diameter = p.pointScale * size;
     if sized {

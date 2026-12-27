@@ -1634,7 +1634,10 @@ void Renderer::renderScene(const Observer& observer,
 
     m_starPipelineOwner->pass = pass;
     if (pass)
+    {
         m_lodSphere->beginFrame();
+        m_atmosphereRenderer->beginFrame();
+    }
     // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
     {
@@ -2977,8 +2980,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
     // due to aliasing.  To avoid popping, we gradually fade in the
     // atmosphere as it grows from two to three pixels thick.
     auto* pass = m_starPipelineOwner->pass;
-    if (!pass && util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
-        hasVisibleAtmosphereShell(*atmosphere, distance - radius, pixelSize))
+    if (ri.hasAtmosphereShell)
     {
         // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
         // TODO: convert old style atmopshere parameters
@@ -2991,7 +2993,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
                 obj.orientation,
                 scaleFactors,
                 viewFrustum,
-                planetMVP);
+                planetMVP, pass);
         }
         else
         {
@@ -3008,7 +3010,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
                 ri.sunDir_eye,
                 thicknessInPixels,
                 lit,
-                mvp);
+                mvp, pass);
         }
     }
 
@@ -3090,7 +3092,10 @@ void Renderer::renderPlanetAtmosphere(Body& body,
         return;
     const bool showClouds = util::is_set(renderFlags, RenderFlags::ShowCloudMaps) &&
                             atmosphere->cloudTexture != util::TextureHandle::Invalid;
-    if (m_starPipelineOwner->pass && (!body.isEllipsoid() || !showClouds))
+    RenderInfo ri;
+    ri.hasAtmosphereShell = util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
+                            hasVisibleAtmosphereShell(*atmosphere, distance - body.getRadius(), pixelSize);
+    if (m_starPipelineOwner->pass && (!body.isEllipsoid() || (!showClouds && !ri.hasAtmosphereShell)))
         return;
 
     double now = observer.getTime();
@@ -3102,7 +3107,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     // Use optional to avoid unnecessary initialization if we load from the cache
     std::optional<LightingState> lsOpt;
     Quaterniond q;
-    RenderInfo ri;
     // Reuse the surface pass's lighting if it ran this frame; otherwise compute
     // it (the body disc may have been too small for renderPlanet to draw, e.g.
     // under the ScaledDiscStars star style).
@@ -3194,14 +3198,14 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     {
         cloudTex = m_textureManager->find(atmosphere->cloudTexture);
         const bool available = cloudTex != nullptr || m_textureManager->isLoading(atmosphere->cloudTexture);
-        if (!available && m_starPipelineOwner->pass)
+        if (!available && !ri.hasAtmosphereShell && m_starPipelineOwner->pass)
             return;
         if (available && lit && atmosphere->cloudNormalMap != util::TextureHandle::Invalid)
             cloudNormalMap = m_textureManager->find(atmosphere->cloudNormalMap);
     }
 
     // Only resolve the ground map if its availability can change the tint.
-    if ((lit || !m_starPipelineOwner->pass) && rp.surface->color != ri.color)
+    if (((lit && cloudTex) || !m_starPipelineOwner->pass) && rp.surface->color != ri.color)
     {
         if (!util::is_set(rp.surface->appearanceFlags, Surface::Flags::BlendTexture) &&
             rp.surface->baseTexture != util::TextureHandle::Invalid)

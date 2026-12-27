@@ -240,6 +240,12 @@ struct ShaderProperties
     bool hasTextureCoordTransform() const;
     bool hasSpecular() const;
     bool hasScattering() const;
+    unsigned int surfaceLayout() const
+    {
+        if (hasEclipseShadows())
+            return 2;
+        return celestia::util::is_set(texUsage, TexUsage::Scattering | TexUsage::RingShadowTexture) ? 1 : 0;
+    }
     bool usesAtmosphericLighting() const;
     bool usesPlanetshine() const;
     bool needsTransmission() const;
@@ -313,7 +319,7 @@ public:
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
-    bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
+    unsigned int surfaceLayout() const { return props.surfaceLayout(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
     void setCameraExposure(float exposure);
@@ -338,7 +344,8 @@ public:
                                     const Eigen::Quaternionf& orientation,
                                     celestia::engine::SurfaceParams* surface = nullptr);
     void setRingShadowParameters(const LightingState& ls,
-                                 const Eigen::Vector3f& scale);
+                                 const Eigen::Vector3f& scale,
+                                 celestia::engine::SurfaceParams* surface = nullptr);
     void setAtmosphereParameters(const Atmosphere& atmosphere,
                                  float atmPlanetRadius,
                                  float objRadius,
@@ -346,7 +353,8 @@ public:
                                  unsigned int segmentCount,
                                  float extinctionThreshold,
                                  const celestia::gpu::DataTexture* scatteringTexture,
-                                 float terrainInnerRadius = 1.0f);
+                                 float terrainInnerRadius = 1.0f,
+                                 celestia::engine::SurfaceParams* surface = nullptr);
     void setMVPMatrices(const Eigen::Matrix4f& p, const Eigen::Matrix4f& m = Eigen::Matrix4f::Identity());
 
     enum

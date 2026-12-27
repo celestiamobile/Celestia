@@ -51,7 +51,7 @@ public:
     static float innerRadius(float pixWidth);
     void beginFrame();
 
-    enum class Layer { Solid, Interior, Clouds, CloudsInside };
+    enum class Layer { Solid, Interior, Clouds, CloudsInside, Transmission, Scattering };
     struct Surface
     {
         celestia::gpu::RenderPassEncoder& pass;
@@ -59,6 +59,8 @@ public:
         celestia::engine::SurfaceParams* params;
         Layer layer{ Layer::Solid };
         bool bias{};
+        const celestia::gpu::DataTexture* scattering{};
+        Texture* ringShadow{};
         bool bound{};
         SurfaceDraw result{ SurfaceDraw::Rejected };
         bool rejected{};
@@ -155,7 +157,7 @@ public:
         std::vector<celestia::gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
-    std::array<UniformPool, 2> uniformPools;
+    std::array<UniformPool, 3> uniformPools;
     std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
     std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

@@ -322,7 +322,7 @@ void LODSphereMesh::render(unsigned int attributes,
     assert(program || (tex.empty() && !surface));
     if (surface && surface->params)
     {
-        const auto& pool = uniformPools[program->hasEclipseShadows()];
+        const auto& pool = uniformPools[program->surfaceLayout()];
         const auto page = pool.next / uniformPageSize;
         if (page < pool.pages.size() && !pool.pages[page])
             return;
@@ -755,10 +755,10 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     if (params && ri.surface->uniformsDirty)
     {
         const auto alignment = m_device.uniformBufferOffsetAlignment();
-        const bool shadowed = program->hasEclipseShadows();
-        const auto size = params->size(shadowed);
+        const auto layout = program->surfaceLayout();
+        const auto size = params->size(layout);
         const auto stride = (size + alignment - 1) / alignment * alignment;
-        auto& pool = uniformPools[shadowed];
+        auto& pool = uniformPools[layout];
         const auto page = pool.next / uniformPageSize;
         if (page == pool.pages.size())
             pool.pages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
@@ -815,17 +815,27 @@ LODSphereMesh::bindSurface(Surface& surface, const CelestiaGLProgram& program, c
     });
     if (it == surfacePipelines.end())
     {
-        const bool clouds = surface.layer == Layer::Clouds || surface.layer == Layer::CloudsInside;
+        const bool shell = surface.layer == Layer::Transmission || surface.layer == Layer::Scattering;
+        auto blend = gpu::Blend::Disabled;
+        if (surface.layer == Layer::Clouds || surface.layer == Layer::CloudsInside)
+            blend = gpu::Blend::Alpha;
+        else if (shell)
+            blend = surface.layer == Layer::Transmission ? gpu::Blend::Multiply : gpu::Blend::Additive;
         auto pipeline = m_device.createRenderPipeline({
             shader, input.layout(), target,
-            { .blend = clouds ? gpu::Blend::Alpha : gpu::Blend::Disabled, .depthTest = true, .depthMask = !clouds },
-            surface.transparent, surface.layer != Layer::Interior, surface.layer == Layer::CloudsInside,
+            { .blend = blend, .depthTest = true, .depthMask = blend == gpu::Blend::Disabled },
+            surface.transparent, surface.layer != Layer::Interior, shell || surface.layer == Layer::CloudsInside,
             surface.bias ? -1 : 0 });
         it = surfacePipelines.insert(it, { &shader, target, surface.transparent, layout, surface.layer,
                                           surface.bias, std::move(pipeline) });
     }
     // All visible patches of one sphere have the same layout and material.
     surface.bound = it->pipeline && program.bindPipeline(surface.pass, *it->pipeline);
+    using Params = celestia::engine::SurfaceParams;
+    if (surface.bound && m_device.requiresExplicitPasses() && surface.scattering)
+        surface.bound = surface.pass.setDataTexture(Params::ScatteringSlot, *surface.scattering);
+    if (surface.bound && m_device.requiresExplicitPasses() && surface.ringShadow)
+        surface.bound = bindTile(surface.pass, Params::RingSlot, surface.ringShadow->getTile(0, 0, 0).texture, true);
     return surface.bound;
 }
 

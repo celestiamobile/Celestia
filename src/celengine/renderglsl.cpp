@@ -349,8 +349,6 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
                 atmosphereRadius = planetRadius + renderer->getAtmosphereShellHeight(*atmosphere);
                 if (planetRadius == radius || atmosphereRadius / radius > planetRadius / radius)
                 {
-                    if (renderer->device().requiresExplicitPasses())
-                        return SurfaceDraw::Rejected;
                     scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius, ri.terrainScattering);
                 }
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
@@ -400,11 +398,9 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
 
     setEclipseShadowProperties(ls, shadprop);
 
-    if (Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
-        ringsTex != nullptr)
+    Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
+    if (ringsTex && !renderer->device().requiresExplicitPasses())
     {
-        if (renderer->device().requiresExplicitPasses())
-            return SurfaceDraw::Rejected;
         ringsTex->bind(static_cast<unsigned int>(textures.size()));
         gpu::TextureSlot::restoreDefault();
         if (textures.size() == RegionMapUnits[2])
@@ -447,7 +443,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
         prog->lunarLambert = ri.lunarLambert;
 
     if (util::is_set(shadprop.texUsage, TexUsage::RingShadowTexture))
-        prog->setRingShadowParameters(ls, semiAxes);
+        prog->setRingShadowParameters(ls, semiAxes, block);
 
     if (atmosphere != nullptr)
     {
@@ -464,7 +460,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
             prog->setAtmosphereParameters(*atmosphere, planetRadius, radius, atmosphereRadius,
                                           renderer->getAtmosphereSegmentCount(),
-                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius);
+                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius, block);
             if (ri.terrain && atmosphere->multipleScattering)
                 prog->hasAtmosphereShell = ri.hasAtmosphereShell;
         }
@@ -489,6 +485,8 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
         return SurfaceDraw::Drawn;
     }
     LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
+    surface.scattering = scatteringTexture;
+    surface.ringShadow = ringsTex;
     lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
     return surface.result;
 }
@@ -647,8 +645,6 @@ void renderClouds_GLSL(const RenderInfo& ri,
              ? atmosphereRadius / cloudRadius > cloudPlanetRadius
              : cloudRadius < atmosphereRadius || insideCloudLayer))
     {
-        if (pass)
-            return;
         scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius, ri.terrainScattering);
         if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f || cloudRadius < radius))
             shadprop.texUsage |= TexUsage::BelowDatum;
@@ -656,8 +652,8 @@ void renderClouds_GLSL(const RenderInfo& ri,
 
     setEclipseShadowProperties(ls, shadprop);
 
-    if (Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
-        ringsTex != nullptr)
+    Texture* ringsTex = setupRingShadowTexture(ls, shadprop, renderer);
+    if (ringsTex && !pass)
     {
         textures.push_back(ringsTex);
     }
@@ -703,12 +699,12 @@ void renderClouds_GLSL(const RenderInfo& ri,
             float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
             prog->setAtmosphereParameters(*atmosphere, radius, cloudRadius, atmosphereRadius,
                                           renderer->getCloudSegmentCount(),
-                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius);
+                                          extinctionThreshold, scatteringTexture, ri.terrainInnerRadius, block);
         }
     }
 
     if (util::is_set(shadprop.texUsage, TexUsage::RingShadowTexture))
-        prog->setRingShadowParameters(ls, semiAxes * (cloudRadius / radius));
+        prog->setRingShadowParameters(ls, semiAxes * (cloudRadius / radius), block);
 
     if (shadprop.hasEclipseShadows())
     {
@@ -736,6 +732,8 @@ void renderClouds_GLSL(const RenderInfo& ri,
     {
         auto layer = insideCloudLayer ? LODSphereMesh::Layer::CloudsInside : LODSphereMesh::Layer::Clouds;
         LODSphereMesh::Surface surface{ *pass, renderer->getTransparentBackground(), block, layer, depthBias };
+        surface.scattering = scatteringTexture;
+        surface.ringShadow = ringsTex;
         lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
     }
     else
