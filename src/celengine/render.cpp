@@ -1366,16 +1366,6 @@ void Renderer::renderItem(const RenderListEntry& rle,
                           float farPlaneDistance,
                           const Matrices& m)
 {
-    if (m_starPipelineOwner->pass && rle.renderableType != RenderListEntry::RenderableStar &&
-        rle.renderableType != RenderListEntry::RenderableBody &&
-        rle.renderableType != RenderListEntry::RenderableRingSystem &&
-        rle.renderableType != RenderListEntry::RenderableRingSystemNear &&
-        rle.renderableType != RenderListEntry::RenderableRingSystemFar &&
-        rle.renderableType != RenderListEntry::RenderableCometTail &&
-        rle.renderableType != RenderListEntry::RenderableReferenceMark &&
-        rle.renderableType != RenderListEntry::RenderableAtmosphere)
-        return;
-
     switch (rle.renderableType)
     {
     case RenderListEntry::RenderableStar:
