@@ -62,7 +62,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "crosshair", {} },
     { "depth", { { "baseMap", 0 } } },
     { "galaxy", {} },
-    { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
+    { "globular", {} },
     { "psfstarglow", {} },
     { "psfstarpoint", {} },
     { "srgb", {} },
@@ -168,6 +168,17 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         if (!util::is_set(variant.options, StaticShaderOptions::CalibratedLighting))
             sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+    }
+    if (shader == StaticShader::Globular)
+    {
+        using Params = celestia::render::GlobularParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "colorTex", 0, 3 }, { "starTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Globular", sizeof(Params) },
+        };
+        const bool calibrated = util::is_set(variant.options, StaticShaderOptions::CalibratedLighting);
+        sources.textureSamplers = std::span{ textures }.first(calibrated ? 1 : 2);
         sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Star)

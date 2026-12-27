@@ -1,5 +1,4 @@
 uniform sampler2D starTex;
-uniform highp float cameraExposure;
 in vec4 color;
 #ifdef CALIBRATED_LIGHTING
 in vec2 starCoord;

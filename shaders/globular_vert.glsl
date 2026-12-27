@@ -2,16 +2,8 @@ layout(location = 0) in vec3 in_Position;
 layout(location = 2) in vec3 in_TexCoord0; // reuse it for starSize, relStarDensity and colorIndex
 
 uniform sampler2D colorTex;
-uniform mat3 m;
-uniform vec3 offset;
-uniform float brightness;
-uniform float pixelWeight;
-uniform float scale;
 #ifdef CALIBRATED_LIGHTING
 layout(location = 3) in vec2 corner;
-uniform float samples;
-uniform vec2 starRadius;
-uniform vec3 starLight;
 out vec2 starCoord;
 #endif
 
