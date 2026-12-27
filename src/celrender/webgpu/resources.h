@@ -97,8 +97,18 @@ struct Buffer final : gpu::Buffer
     std::size_t size{};
 };
 
+struct MeterState
+{
+    static constexpr unsigned int Binding = 33;
+    wgpu::Buffer scale;
+    bool enabled{};
+    bool writes{ true };
+    bool failed{};
+};
+
 struct Sampler final : gpu::SamplerState
 {
+    bool isValid() const override { return handle != nullptr; }
     wgpu::Device owner;
     wgpu::Sampler handle;
 };
@@ -110,7 +120,7 @@ struct Target final : gpu::RenderTarget
     bool isValid() const override { return attachments == Attachment::Depth ? depth != nullptr : texture && view; }
     bool isMultisample() const override { return false; }
     gpu::TargetBinding binding() const override { return destination; }
-    bool hasMeter() const override { return false; }
+    bool hasMeter() const override { return meter != nullptr; }
     bool hasMultisampleDepth() const override { return false; }
 
     // No implicit pass or texture unit exists on WebGPU.
@@ -128,12 +138,33 @@ struct Target final : gpu::RenderTarget
     Attachment attachments{ Attachment::Color };
     wgpu::Texture texture;
     wgpu::TextureView view;
+    wgpu::TextureView meter;
     wgpu::TextureView depth;
     wgpu::TextureView sampledDepth;
 };
 
 struct Program final : gpu::ShaderProgram
 {
+    struct RejectedPipeline : gpu::RenderPipeline
+    {
+        RejectedPipeline(const gpu::PipelineDescriptor& desc, bool meterOnly) :
+            gpu::RenderPipeline(desc), depthBias(desc.depthBias), stencil(desc.stencil), meterOnly(meterOnly) {}
+
+        bool matches(const gpu::PipelineDescriptor& desc) const
+        {
+            // The ordinary native pipeline is shared by plain and metered layouts.
+            return target.color == desc.target.color && target.depth == desc.target.depth &&
+                   state == desc.state && transparentBackground == desc.transparentBackground &&
+                   cullBackFaces == desc.cullBackFaces && clockwise == desc.clockwise &&
+                   depthBias == desc.depthBias && stencil == desc.stencil && accepts(desc.vertices);
+        }
+
+        int depthBias;
+        gpu::StencilMode stencil;
+        bool meterOnly;
+    };
+    mutable std::vector<std::unique_ptr<RejectedPipeline>> rejected;
+    bool sceneLight{};
     wgpu::Device owner;
     wgpu::ShaderModule vertex;
     wgpu::ShaderModule fragment;
@@ -184,6 +215,7 @@ struct Pipeline final : gpu::RenderPipeline
         gpu::RenderPipeline(desc), shader(shader) {}
     const Program& shader;
     wgpu::RenderPipeline handle;
+    wgpu::RenderPipeline metered;
 };
 
 struct Commands final : gpu::CommandBuffer
@@ -195,6 +227,6 @@ struct Commands final : gpu::CommandBuffer
     wgpu::CommandBuffer handle;
 };
 
-std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device&, const wgpu::Device&, bool);
+std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device&, const wgpu::Device&, bool, MeterState&);
 
 } // namespace celestia::webgpu

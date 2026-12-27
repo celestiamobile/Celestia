@@ -52,7 +52,7 @@ fn gltfBRDF(n: vec3f, v: vec3f, l: vec3f, base: vec3f, mr: vec2f) -> vec3f {
 }
 
 fn gltfShade(input: Vertex, front: bool, albedo: vec4f, metalRough: vec4f, normal: vec4f,
-             occlusion: vec4f, emissionMap: vec4f) -> vec4f {
+             occlusion: vec4f, emissionMap: vec4f) -> SceneLight {
     let base = p.uv[0] * input.tint * albedo;
     let mr = p.uv[1].xy * metalRough.bg;
     let ao = mix(1.0, occlusion.r, p.uv[1].w);
@@ -67,7 +67,7 @@ fn gltfShade(input: Vertex, front: bool, albedo: vec4f, metalRough: vec4f, norma
     if mapped { n = mappedNormal(input, n, front, normal.xyz); }
     if base.a < p.uv[2].w || (blend && base.a == 0.0) { discard; }
     let alpha = select(1.0, base.a, blend);
-    if unlit { return vec4f((base.rgb + light) * p.emissionScale * p.exposure, alpha); }
+    if unlit { return sceneLight(vec4f((base.rgb + light) * p.emissionScale * p.exposure, alpha)); }
     var v = input;
     v.normal = select(-n, n, front);
     v.tint = vec4f(1);

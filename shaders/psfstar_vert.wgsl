@@ -22,6 +22,7 @@ struct Billboard {
     @location(1) @interpolate(flat) tintPeak: vec4f,
     @location(2) @interpolate(flat) profile: vec4f,
     @location(3) @interpolate(flat) limbFade: vec4f,
+    @location(4) @interpolate(flat) meterPeak: f32,
 }
 
 @vertex fn vs(@location(0) corner: vec2f, @location(2) uv: vec2f,
@@ -65,5 +66,6 @@ struct Billboard {
     let extent = max(2.0 * radius * psf.pointScale, 1.0) * psf.viewportRcp;
     return Billboard(vec4f(clip.xy + corner * extent * clip.w, clip.zw),
                      (uv - 0.5) * 2.0 * radius, vec4f(color.rgb, peaks.x),
-                     vec4f(radius, p04, psf.a, psf.b), vec4f(limbFade, valLimb, alphaFade));
+                     vec4f(radius, p04, psf.a, psf.b), vec4f(limbFade, valLimb, alphaFade),
+                     select(0.0, peaks.y, psf.glow == 0.0));
 }

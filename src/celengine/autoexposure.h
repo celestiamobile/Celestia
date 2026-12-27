@@ -9,11 +9,23 @@
 
 #include "framebuffer.h"
 
+#include <array>
+#include <celrender/buffer.h>
+#include <celrender/commandencoder.h>
+#include <celrender/pipeline.h>
 #include <celrender/readback.h>
+#include <celrender/sampledtexture.h>
 #include <celrender/vertexobject.h>
 #include <memory>
 
 class Renderer;
+
+struct alignas(16) ExposureParams
+{
+    static constexpr unsigned int Slot = 1;
+    float cameraEV, whiteRadiance, maxEV, middleGray;
+    float radiancePerNit, compensationEV, pointArea, weightedTotal;
+};
 
 // Owned by a view. Completed GPU measurements drive the next scene's CPU and GPU exposure.
 class AutoExposure
@@ -34,7 +46,8 @@ public:
     bool  needsMetering(const Renderer &) const;
     // Call after advance() when needsMetering() is true and the physical-light attachment
     // has been resolved. Caller restores destination, viewport and scissor.
-    bool meter(Renderer &, const FramebufferObject &scene);
+    bool meter(Renderer &, const FramebufferObject &scene, celestia::gpu::CommandEncoder &);
+    bool startReadback();
 
 private:
     bool initialize(celestia::gpu::Device&);
@@ -45,6 +58,9 @@ private:
     std::unique_ptr<FramebufferObject> m_histogram;
     std::unique_ptr<FramebufferObject> m_target;
     celestia::gpu::VertexObject         m_quad;
+    celestia::gpu::Buffer::SharedPtr    m_params;
+    std::unique_ptr<celestia::gpu::SamplerState> m_sampler;
+    std::array<std::unique_ptr<celestia::gpu::RenderPipeline>, 4> m_pipelines;
     std::unique_ptr<celestia::gpu::PixelReadback> m_readback;
     double                             m_ev;
     double                             m_targetEV;

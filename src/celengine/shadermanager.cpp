@@ -38,6 +38,7 @@
 #include <celrender/sampledtexture.h>
 #include <celutil/flag.h>
 #include "atmosphere.h"
+#include "autoexposure.h"
 #include "bloom.h"
 #include "meshpass.h"
 #include "surfaceparams.h"
@@ -80,7 +81,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "exposuresample", { { "tex", 0 } } },
     { "exposurehistogram", { { "tex", 0 } } },
     { "exposurereduce", { { "tex", 0 } } },
-    { "exposuretarget", { { "meterTex", 0 } } },
+    { "exposuretarget", { { "tex", 0 } } },
     { "bloomdownsample", {} },
     { "bloomupsample", {} },
     { "galaxyvolume", {} },
@@ -114,6 +115,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
+    sources.sceneLight = stages.sceneLight;
     std::array<gpu::ShaderProgram::TextureSampler, 15> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
@@ -309,6 +311,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
             sources.depthTexture = { "depthTex", 5 };
         sources.uniformBlocks = blocks;
+    }
+    if (variant.isExposure())
+    {
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { ExposureParams::Slot, "ExposureParams", sizeof(ExposureParams) },
+        };
+        sources.textureSamplers = textures;
+        if (shader == StaticShader::ExposureHistogram || shader == StaticShader::ExposureTarget)
+            sources.uniformBlocks = blocks;
     }
     if (isBloomShader(shader))
     {
@@ -682,6 +694,8 @@ void ShaderManager::setCameraExposure(float exposure)
         return;
 
     m_cameraExposure = exposure;
+    if (m_renderer.device().requiresExplicitPasses())
+        return;
     auto updateExposure = [exposure](const auto& shaders)
     {
         for (const auto& [props, shader] : shaders)
@@ -700,6 +714,8 @@ void ShaderManager::setPhysicalLightScale(float scale)
         return;
 
     m_physicalLightScale = scale;
+    if (m_renderer.device().requiresExplicitPasses())
+        return;
     auto updateScale = [scale](const auto& shaders)
     {
         for (const auto& [props, shader] : shaders)

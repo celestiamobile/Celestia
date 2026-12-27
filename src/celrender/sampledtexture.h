@@ -43,6 +43,7 @@ class SamplerState : private util::NoMove
 {
 public:
     virtual ~SamplerState() = default;
+    virtual bool isValid() const { return true; }
 
 protected:
     SamplerState() = default;

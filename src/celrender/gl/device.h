@@ -32,6 +32,7 @@ public:
 
     gpu::Buffer::SharedPtr createBuffer(gpu::Buffer::Type) override;
     gpu::Buffer::SharedPtr createBuffer(gpu::Buffer::Type, std::size_t, gpu::Buffer::Usage) override;
+    gpu::Buffer::SharedPtr createCheckedBuffer(gpu::Buffer::Type, std::size_t, gpu::Buffer::Usage) override;
     gpu::VertexObject createVertexObject(gpu::VertexObject::Primitive) override;
     void setVertexConstant(unsigned int, float, float, float, float) override;
     void setVertexConstant(unsigned int, const Color&) override;

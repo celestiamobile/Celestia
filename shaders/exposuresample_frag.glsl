@@ -1,5 +1,5 @@
 uniform highp sampler2D tex;
-uniform highp int outputSize;
+const int outputSize = 256;
 
 const float NormalizedScreenArea = 16384.0;
 const float EmptyLogFlux = -60.0;

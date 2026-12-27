@@ -15,6 +15,7 @@ public:
     {
         std::string vertex;
         std::string fragment;
+        bool sceneLight{};
     };
 
     virtual ~ShaderSourceProvider() = default;

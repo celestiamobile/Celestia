@@ -37,6 +37,7 @@ public:
     [[nodiscard]] virtual bool setPipeline(const RenderPipeline&) = 0;
     // Bind the texture and its paired sampler declared by the current shader.
     [[nodiscard]] virtual bool setColorTexture(TextureSlot, const RenderTarget&, const SamplerState&) = 0;
+    [[nodiscard]] virtual bool setMeterTexture(TextureSlot, const RenderTarget&, const SamplerState&) { return false; }
     [[nodiscard]] virtual bool setDepthTexture(const RenderTarget&) { return false; }
     [[nodiscard]] virtual bool setDataTexture(const DataTexture&) { return false; }
     [[nodiscard]] virtual bool setDataTexture(TextureSlot, const DataTexture&) { return false; }

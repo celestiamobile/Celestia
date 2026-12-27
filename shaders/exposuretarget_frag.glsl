@@ -1,12 +1,5 @@
-uniform highp sampler2D meterTex;
-uniform float maxEV;
-uniform float middleGray;
-uniform float cameraEV;
-uniform float whiteRadiance;
-uniform float radiancePerNit;
-uniform float compensationEV;
-uniform float pointArea;
-uniform float weightedTotal;
+uniform highp sampler2D tex;
+#include "exposureparams.glsl"
 
 const int HistogramColumns = 16;
 const int HistogramSize = 4 * HistogramColumns;
@@ -64,7 +57,7 @@ float thresholdEV(float luminanceEV)
 void main(void)
 {
     meterColor = vec4(0.0);
-    vec4 stats = texelFetch(meterTex, ivec2(HistogramColumns, 0), 0);
+    vec4 stats = texelFetch(tex, ivec2(HistogramColumns, 0), 0);
     float logWeightedFlux = stats.b;
     float peak = stats.a;
     // Meter the subject and its white point with the same center weighting.
@@ -77,7 +70,7 @@ void main(void)
         float histogram[HistogramSize];
         for (int col = HistogramColumns - 1; col >= 0; --col)
         {
-            vec4 bins = texelFetch(meterTex, ivec2(col, 0), 0);
+            vec4 bins = texelFetch(tex, ivec2(col, 0), 0);
             for (int channel = 3; channel >= 0; --channel)
             {
                 int i = col * 4 + channel;

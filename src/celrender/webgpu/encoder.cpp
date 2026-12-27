@@ -95,8 +95,9 @@ Buffer::IndexBounds indexBounds(const Buffer& buffer, std::size_t offset, std::s
 class Encoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
 {
 public:
-    Encoder(gpu::Device& device, const wgpu::Device& native, bool transparent) :
-        m_device(device), m_native(native), m_encoder(native.CreateCommandEncoder()), m_transparent(transparent) {}
+    Encoder(gpu::Device& device, const wgpu::Device& native, bool transparent, MeterState& meter) :
+        m_device(device), m_native(native), m_encoder(native.CreateCommandEncoder()), m_transparent(transparent),
+        m_meter(meter) {}
 
     gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& desc) override
     {
@@ -108,7 +109,8 @@ public:
         const auto load = desc.load.clear | desc.load.discard;
         if (((load | desc.store.discard) & ~target->attachments) != A::None)
             return nullptr;
-        wgpu::RenderPassColorAttachment color;
+        std::array<wgpu::RenderPassColorAttachment, 2> colors{};
+        auto& color = colors[0];
         color.view = target->view;
         color.loadOp = util::is_set(load, A::Color) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
         color.storeOp = util::is_set(desc.store.discard, A::Color) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
@@ -118,7 +120,14 @@ public:
         if (target->view)
         {
             pass.colorAttachmentCount = 1;
-            pass.colorAttachments = &color;
+            pass.colorAttachments = colors.data();
+            if (util::is_set(load, A::Meter))
+            {
+                colors[1].view = target->meter;
+                colors[1].loadOp = wgpu::LoadOp::Clear;
+                colors[1].storeOp = wgpu::StoreOp::Store;
+                pass.colorAttachmentCount = 2;
+            }
         }
         wgpu::RenderPassDepthStencilAttachment depth;
         if (target->depth)
@@ -136,6 +145,9 @@ public:
         }
         m_pass = m_encoder.BeginRenderPass(&pass);
         m_target = target;
+        m_meterActive = pass.colorAttachmentCount == 2;
+        m_writeScale = m_meterActive;
+        m_scale = desc.load.physicalLightScale;
         m_viewport = { 0, 0, target->width(), target->height() };
         return this;
     }
@@ -151,7 +163,12 @@ public:
     }
 
 private:
-    gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
+    gpu::RenderTarget::Layout targetLayout() const override
+    {
+        auto layout = m_target->layout();
+        layout.maskMeter = m_target->hasMeter() && !m_meter.writes;
+        return layout;
+    }
     const gpu::RenderTarget* target() const override { return m_target; }
 
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
@@ -180,17 +197,31 @@ private:
     {
         auto* native = dynamic_cast<const Pipeline*>(&pipeline);
         if (!m_pass || !native || native->shader.owner.Get() != m_native.Get() ||
-            pipeline.target != m_target->layout() || pipeline.transparentBackground != m_transparent)
+            pipeline.target != targetLayout() || pipeline.transparentBackground != m_transparent ||
+            (m_meterActive && !native->metered))
             return false;
         m_pipeline = native;
-        m_pass.SetPipeline(native->handle);
+        m_pass.SetPipeline(m_meterActive ? native->metered : native->handle);
         m_uniform = nullptr;
         m_dataChanged = false;
         m_textures.assign(native->shader.pairs.size(), nullptr);
         m_entries.clear();
         m_entries.resize(m_textures.size() * 2 + native->shader.depth.specified() +
                          native->shader.data.specified() + (native->shader.comparison != nullptr) +
-                         (native->shader.uniformSize != 0));
+                         native->shader.sceneLight + (native->shader.uniformSize != 0));
+        if (native->shader.sceneLight)
+        {
+            if (m_writeScale)
+            {
+                m_native.GetQueue().WriteBuffer(m_meter.scale, 0, &m_scale, sizeof(m_scale));
+                m_writeScale = false;
+            }
+            auto& entry = m_entries[m_entries.size() - 1 - (native->shader.uniformSize != 0)];
+            entry.binding = MeterState::Binding;
+            entry.buffer = m_meter.scale;
+            entry.size = sizeof(float);
+            m_dataChanged = true;
+        }
         if (native->shader.comparison)
         {
             auto& entry = m_entries[2 * m_textures.size() + 1 + native->shader.data.specified()];
@@ -209,6 +240,14 @@ private:
             !texture->binding().belongsTo(m_device.targets()))
             return false;
         return bindTexture(slot, texture->view, sampler);
+    }
+
+    bool setMeterTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source,
+                         const gpu::SamplerState& sampler) override
+    {
+        auto* texture = dynamic_cast<const Target*>(&source);
+        return m_target && texture && texture != m_target && texture->hasMeter()
+            && texture->binding().belongsTo(m_device.targets()) && bindTexture(slot, texture->meter, sampler);
     }
 
     bool setDepthTexture(const gpu::RenderTarget& source) override
@@ -255,7 +294,7 @@ private:
                      const SampledTexture* source = nullptr)
     {
         auto* state = dynamic_cast<const Sampler*>(&sampler);
-        if (!m_pipeline || !slot.specified() || !view || !state || state->owner.Get() != m_native.Get())
+        if (!m_pipeline || !slot.specified() || !view || !state || !state->handle || state->owner.Get() != m_native.Get())
             return false;
         const auto& pairs = m_pipeline->shader.pairs;
         for (std::size_t i = 0; i < pairs.size(); ++i)
@@ -433,6 +472,10 @@ private:
     wgpu::CommandEncoder m_encoder;
     wgpu::RenderPassEncoder m_pass;
     bool m_transparent;
+    MeterState& m_meter;
+    bool m_meterActive{};
+    bool m_writeScale{};
+    float m_scale{};
     const Target* m_target{};
     struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
@@ -445,9 +488,10 @@ private:
 
 } // namespace
 
-std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device& device, const wgpu::Device& native, bool transparent)
+std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device& device, const wgpu::Device& native, bool transparent,
+                                                   MeterState& meter)
 {
-    return std::make_unique<Encoder>(device, native, transparent);
+    return std::make_unique<Encoder>(device, native, transparent, meter);
 }
 
 } // namespace celestia::webgpu

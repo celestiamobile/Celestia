@@ -344,6 +344,7 @@ View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<Viewport
             attachments |= FramebufferObject::Attachment::Stencil;
         if (needsMeter)
             attachments |= FramebufferObject::Attachment::Meter;
+        fbo.reset();
         fbo = device.createRenderTarget(newWidth, newHeight, attachments, samples, useFloat);
         if (!fbo)
             return false;

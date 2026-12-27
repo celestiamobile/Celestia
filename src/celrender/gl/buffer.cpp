@@ -109,4 +109,17 @@ Device::createBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
     return Buffer::SharedPtr(buffer, false);
 }
 
+Buffer::SharedPtr
+Device::createCheckedBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
+{
+    auto buffer = createBuffer(type, size, usage);
+    const auto target = type == Buffer::Type::Uniform ? GL_UNIFORM_BUFFER
+                      : type == Buffer::Type::Index ? GL_COPY_WRITE_BUFFER : GL_ARRAY_BUFFER;
+    GLint allocated = 0;
+    glGetBufferParameteriv(target, GL_BUFFER_SIZE, &allocated);
+    if (allocated < 0 || static_cast<std::size_t>(allocated) != size)
+        return {};
+    return buffer;
+}
+
 } // namespace celestia::gl

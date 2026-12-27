@@ -1,6 +1,5 @@
 uniform highp sampler2D tex;
-uniform float cameraEV;
-uniform float whiteRadiance;
+#include "exposureparams.glsl"
 
 const float MinimumHistogramEV = -24.0;
 const float InvBinWidth = 1.0; // 1 EV per bin across [-24, +40) EV

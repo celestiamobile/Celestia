@@ -95,8 +95,10 @@ private:
     bool prepareResources(const engine::GalaxyLightModel* resolved);
     void preparePoints(float sigma);
     void drawPoints(CelestiaGLProgram&);
-    void draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1,
-              gpu::RenderPassEncoder* fieldPass = nullptr);
+    gpu::RenderPipeline* getPipeline(CelestiaGLProgram&, gpu::VertexObject&, gpu::RenderTarget::Layout,
+                                     gpu::PipelineState);
+    bool draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1,
+              gpu::RenderPassEncoder* fieldPass = nullptr, gpu::RenderPipeline* pipeline = nullptr);
 
     GalaxyVolumeParams params{};
     static constexpr std::size_t DrawsPerBuffer = 32;

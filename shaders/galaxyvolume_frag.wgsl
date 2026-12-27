@@ -319,10 +319,10 @@ fn galaxyPixel(pixel: vec2f, fragment: vec2f) -> vec3f {
         * (g.radianceScale * g.logicalPixelArea * solidAngle);
 }
 
-@fragment fn fs(v: Vertex) -> @location(0) vec4f {
+@fragment fn fs(v: Vertex) -> SceneLight {
     let pixel = vec2f(v.position.x, g.targetHeight - v.position.y);
     if fisheye && length(pixel - g.viewport.xy - 0.5 * g.viewport.zw) > 0.5 * g.viewport.w {
-        return vec4f(0);
+        return sceneLight(vec4f(0));
     }
     if g.renderMode == 3 {
         return fieldLight(pixel);
@@ -351,7 +351,7 @@ fn galaxyPixel(pixel: vec2f, fragment: vec2f) -> vec3f {
         }
     }
     if g.renderMode == 4 {
-        return vec4f(min(radiance, vec3f(65504)), 1);
+        return sceneLight(vec4f(min(radiance, vec3f(65504)), 1));
     }
     return displayLight(radiance);
 }

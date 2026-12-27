@@ -60,16 +60,16 @@ fn screenPosition(pos: vec2f, rect: vec4f) -> vec4f {
     return vec4f(mix(rect.xy, rect.zw, pos * 0.5 + 0.5), 0, 1);
 }
 
-fn displayLight(radiance: vec3f) -> vec4f {
+fn displayLight(radiance: vec3f) -> SceneLight {
     var color = min(radiance * g.cameraExposure, vec3f(65504));
     if convertToSRGB {
         color = select(12.92 * color, 1.055 * pow(max(color, vec3f(0)), vec3f(1.0 / 2.4)) - 0.055,
                        color >= vec3f(0.0031308));
     }
-    return vec4f(color, 1);
+    return SceneLight(vec4f(color, 1), vec4f(min(radiance * (g.cameraExposure * physicalLightScale), vec3f(65504)), 1));
 }
 
-fn fieldLight(pixel: vec2f) -> vec4f {
+fn fieldLight(pixel: vec2f) -> SceneLight {
     let ndc = 2.0 * (pixel - g.viewport.xy) / g.viewport.zw - 1.0;
     let q = g.reprojection * vec3f(ndc, 1);
     let uv = min(g.halfResBorder + (0.5 * q.xy / q.z + 0.5) * g.halfResUvScale, g.halfResUvMax);

@@ -7521,14 +7521,15 @@ Renderer::renderDynamicModel(DynamicModelId id,
         setupRingShadows(lights, rp.orientation, max(nearPlaneDistance, altitude) * pixelSize);
 
     // Keep the existing meter samples behind an excluded model, even for blended meshes.
-    const bool skipMeter = m_meteringScene && !model->exposureMetering;
+    const bool skipMeter = !model->exposureMetering &&
+        (m_meteringScene || (device().requiresExplicitPasses() && exposureMode == ExposureMode::Auto));
     if (skipMeter)
-        device().targets().setMetering(false);
+        device().targets().setMeterWrites(false);
 
     renderObject(pos, distance, observer,
                  nearPlaneDistance, farPlaneDistance,
                  rp, lights, m);
 
     if (skipMeter)
-        device().targets().setMetering(true);
+        device().targets().setMeterWrites(true);
 }

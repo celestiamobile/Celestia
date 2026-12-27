@@ -744,8 +744,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             params.pointCenter = pointCenter;
             params.pointFlux = pointFlux;
             renderer.clearSceneIfNeeded();
-            draw(*program, quad, { noiseTexture.get(), dummy2DTexture.get() });
-            return true;
+            return draw(*program, quad, { noiseTexture.get(), dummy2DTexture.get() });
         }
         if (scenePass && points.empty() && !getGalaxyProgram(renderer, StaticShaderOptions::GalaxyPoints))
             return false;
@@ -914,6 +913,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 target = &candidate;
         }
         useHalfRes = target != nullptr;
+        if (useHalfRes && (!fieldSampler || !fieldSampler->isValid()))
+            return false;
         if (!target)
             target = &targets.front();
     }
@@ -1177,8 +1178,17 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         params.spheroidCoefficients[1] = Eigen::Map<const Eigen::Vector4f>(coeff.data() + 4);
     }
     const gpu::RenderTarget* cachedField = nullptr;
+    auto* composite = useHalfRes ? getGalaxyProgram(renderer, StaticShaderOptions::GalaxyComposite) : nullptr;
+    gpu::RenderPipeline* compositePipeline = nullptr;
     if (useHalfRes)
     {
+        if (scenePass)
+        {
+            compositePipeline = getPipeline(composite ? *composite : *program, quad, scenePass->targetLayout(),
+                                            { Renderer::Blend::Additive });
+            if (!compositePipeline)
+                return false;
+        }
         // Cache linear light in units of the central pixel's solid angle.
         // Exposure, display gain and metering all apply at composition.
         float solidAngle = 4.f / (viewport[2] * static_cast<float>(viewport[3]) * std::abs(projection(0, 0) * projection(1, 1)));
@@ -1211,8 +1221,12 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
             }
             int rows = refine ? std::min(fieldH - row, rowsPerFrame(fieldW)) : fieldH;
             gpu::RenderPassEncoder* fieldPass = nullptr;
+            gpu::RenderPipeline* fieldPipeline = nullptr;
             if (scenePass)
             {
+                fieldPipeline = getPipeline(*program, quad, field.layout(), {});
+                if (!fieldPipeline)
+                    return false;
                 if (!encoder)
                     encoder = renderer.createCommandEncoder();
                 gpu::PassLoad load;
@@ -1252,11 +1266,25 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                                               : static_cast<float>(halfW) / fieldW;
                 params.screenRect = fieldRect;
             }
-            draw(*program, quad, textures, 1, fieldPass);
+            bool drawn = draw(*program, quad, textures, 1, fieldPass, fieldPipeline);
             if (fieldPass)
-                static_cast<void>(fieldPass->end());
+                drawn = fieldPass->end() && drawn;
             if (border > 0)
                 params.screenRect = rect;
+            if (!scenePass)
+            {
+                scene.bindForDrawing();
+                if (scissorEnabled)
+                    gpu::setScissorEnabled(true);
+                renderer.device().targets().setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+                renderer.setPipelineState(state);
+            }
+            if (!drawn)
+            {
+                lastView.galaxy = nullptr;
+                target->completedRows = 0;
+                return false;
+            }
             if (row + rows < fieldH)
             {
                 target->completedRows = row + rows;
@@ -1281,15 +1309,6 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 target->border = border;
                 target->fieldScale = fieldScale;
                 target->clusterWeight = clusterWeight;
-            }
-
-            if (!scenePass)
-            {
-                scene.bindForDrawing();
-                if (scissorEnabled)
-                    gpu::setScissorEnabled(true);
-                renderer.device().targets().setViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-                renderer.setPipelineState(state);
             }
         }
         // Composite only the last complete field, even while drawing new strips.
@@ -1319,10 +1338,10 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (!clustersReady())
         return false;
     renderer.clearSceneIfNeeded();
-    auto* composite = useHalfRes ? getGalaxyProgram(renderer, StaticShaderOptions::GalaxyComposite) : nullptr;
     auto sceneTextures = composite ? Textures{} : textures;
     sceneTextures.field = cachedField;
-    draw(composite ? *composite : *program, quad, sceneTextures);
+    if (!draw(composite ? *composite : *program, quad, sceneTextures, 1, nullptr, compositePipeline))
+        return false;
 
     if (clusterWeight > 0.0f)
     {
@@ -1455,6 +1474,8 @@ GalaxyVolumeRenderer::prepareResources(const engine::GalaxyLightModel* resolved)
         finishUpload(device, *dummy2DTexture);
         lightSampler = device.createSampler(lightSampling(device));
     }
+    if (!lightSampler || !lightSampler->isValid() || !noiseSampler || !noiseSampler->isValid())
+        return false;
     if (resolved && resolved->isSeparableDisk() && !noiseReady)
     {
         if (noiseFailed)
@@ -1479,8 +1500,7 @@ GalaxyVolumeRenderer::prepareResources(const engine::GalaxyLightModel* resolved)
         noiseTexture->uploadR8Volume(1, 1, 1, std::span{ &zero, 1 });
         finishUpload(device, *noiseTexture);
     }
-    return lightSampler && noiseSampler && fieldSampler
-        && noiseTexture && noiseTexture->isSampleable() && dummy2DTexture->isSampleable();
+    return noiseTexture && noiseTexture->isSampleable() && dummy2DTexture->isSampleable();
 }
 
 void
@@ -1500,11 +1520,27 @@ GalaxyVolumeRenderer::preparePoints(float sigma)
     params.pointSigma = sigma;
 }
 
-void
-GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertices, const Textures& textures,
-                           int instances, gpu::RenderPassEncoder* fieldPass)
+gpu::RenderPipeline*
+GalaxyVolumeRenderer::getPipeline(CelestiaGLProgram& program, gpu::VertexObject& vertices,
+                                  gpu::RenderTarget::Layout target, gpu::PipelineState state)
 {
-    auto& device = renderer.device();
+    const auto layout = vertices.layout();
+    const bool transparent = renderer.getTransparentBackground();
+    const auto& shader = program.shaderProgram();
+    for (const auto& pipeline : pipelines)
+        if (&pipeline->program == &shader && pipeline->state == state && pipeline->target == target
+            && pipeline->transparentBackground == transparent && pipeline->accepts(layout))
+            return pipeline.get();
+    auto pipeline = renderer.device().createRenderPipeline({ shader, layout, target, state, transparent });
+    if (!pipeline)
+        return nullptr;
+    return pipelines.emplace_back(std::move(pipeline)).get();
+}
+
+bool
+GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertices, const Textures& textures,
+                           int instances, gpu::RenderPassEncoder* fieldPass, gpu::RenderPipeline* pipeline)
+{
     const auto uniformOffset = (drawIndex % DrawsPerBuffer) * uniformStride;
     auto& uniform = *uniforms[drawIndex / DrawsPerBuffer];
     // Release each borrowed pass before the next framebuffer or viewport change.
@@ -1516,25 +1552,15 @@ GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertic
         pass = encoder ? encoder->beginCurrentRenderPass() : nullptr;
     }
     if (!pass)
-        return;
+        return false;
 
-    const auto layout = vertices.layout();
-    const auto state = scenePass ? Renderer::PipelineState{ fieldPass ? Renderer::Blend::Disabled : Renderer::Blend::Additive }
-                                 : renderer.getPipelineState();
-    const bool transparent = renderer.getTransparentBackground();
-    const auto& shader = program.shaderProgram();
-    auto it = std::find_if(pipelines.begin(), pipelines.end(), [&](const auto& pipeline)
+    if (!pipeline)
     {
-        return &pipeline->program == &shader && pipeline->state == state && pipeline->target == pass->targetLayout()
-            && pipeline->transparentBackground == transparent && pipeline->accepts(layout);
-    });
-    if (it == pipelines.end())
-    {
-        auto pipeline = device.createRenderPipeline({ shader, layout, pass->targetLayout(), state, transparent });
-        if (pipeline)
-            it = pipelines.insert(it, std::move(pipeline));
+        const auto state = scenePass ? Renderer::PipelineState{ Renderer::Blend::Additive } : renderer.getPipelineState();
+        pipeline = getPipeline(program, vertices, pass->targetLayout(), state);
     }
-    if (it != pipelines.end() && program.bindPipeline(*pass, **it))
+    bool drawn = false;
+    if (pipeline && program.bindPipeline(*pass, *pipeline))
     {
         params.cameraExposure = renderer.getEffectiveCameraExposure();
         const auto bytes = std::as_bytes(std::span{ &params, 1 });
@@ -1553,10 +1579,11 @@ GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertic
             && (textures.field ? pass->setColorTexture(1, *textures.field, *fieldSampler)
                                : pass->setTexture(1, *textures.surface, *lightSampler))
             && (!textures.surface || pass->setTexture(2, *noiseTexture, *noiseSampler)))
-            static_cast<void>(pass->draw(vertices, instances));
+            drawn = pass->draw(vertices, instances);
     }
     if (!scenePass)
-        static_cast<void>(pass->end());
+        drawn = pass->end() && drawn;
+    return drawn;
 }
 
 } // namespace celestia::render

@@ -78,6 +78,8 @@ bool PassthroughViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassE
         const gpu::PipelineState state{ .depthTest = depth, .depthMask = depth };
         m_pipeline = device.createRenderPipeline({ shader.shaderProgram(), vo.layout(), destination, state, transparent });
     }
+    if (m_sampler && !m_sampler->isValid() && source.hasMeter())
+        m_sampler.reset();
     if (!m_sampler || !m_pipeline)
         return false;
 

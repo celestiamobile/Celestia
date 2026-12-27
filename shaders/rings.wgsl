@@ -42,8 +42,8 @@ fn vertex(pos: vec3f, u: f32) -> Vertex {
     return Vertex(clip, point, u);
 }
 
-@fragment fn fs(v: Vertex) -> @location(0) vec4f {
-    if p.settings.y > 0 { return vec4f(0); }
+@fragment fn fs(v: Vertex) -> SceneLight {
+    if p.settings.y > 0 { return sceneLight(vec4f(0)); }
     var point = v.position;
     var u = v.u;
     if screen {
@@ -81,5 +81,5 @@ fn vertex(pos: vec3f, u: f32) -> Vertex {
         }
         diff += intensity * p.diffuse[i].rgb;
     }
-    return vec4f(color.rgb * diff * p.ambient.w, alpha);
+    return sceneLight(vec4f(color.rgb * diff * p.ambient.w, alpha));
 }

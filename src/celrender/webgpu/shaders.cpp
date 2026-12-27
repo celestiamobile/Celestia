@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include "resources.h"
 
 namespace celestia::webgpu
 {
@@ -23,6 +24,25 @@ namespace
 {
 class ShaderSources final : public ShaderSourceProvider
 {
+public:
+    explicit ShaderSources(bool meter) : m_meter(meter) {}
+
+private:
+    const bool m_meter;
+
+    Sources scene(std::string code, std::string vertex = {}) const
+    {
+        if (code.empty())
+            return {};
+        code += readShader("shaders/fragment.wgsl");
+        code += m_meter ? "@group(0) @binding(" + std::to_string(MeterState::Binding) +
+                          ") var<uniform> physicalLightScale: f32;\n"
+                        : "const physicalLightScale = 1.0;\n";
+        if (vertex.empty())
+            vertex = code;
+        return { std::move(vertex), std::move(code), m_meter };
+    }
+
     Sources load(const ShaderProperties& props, bool fisheye) override
     {
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
@@ -73,7 +93,7 @@ class ShaderSources final : public ShaderSourceProvider
             }
             code += diffuse ? "fn sampleRing(u: f32) -> vec4f { return textureSample(diffTex, ringSampler, vec2f(u, 0)); }\n"
                             : "fn sampleRing(u: f32) -> vec4f { return vec4f(1); }\n";
-            return { code, std::move(code) };
+            return scene(std::move(code));
         }
         const bool shell = model == LightingModel::AtmosphereModel;
         const bool gltf = model == LightingModel::GltfModel;
@@ -316,7 +336,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                       " vec4f(unitOrZero((p.node * vec4f(tangent.xyz, 0)).xyz), tangent.w * sign(determinant(p.nodeNormal))), color, "
                     : "pos, normal, uv, tangent, color, ";
                 code += props.gltfSecondaryUV ? "a, b, c); }\n" : "vec4f(0), vec4f(0), vec2f(0)); }\n";
-                code += "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4f { return gltfShade(v, front";
+                code += "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> SceneLight { return gltfShade(v, front";
                 constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy" };
                 unsigned int slot = 0;
                 for (unsigned int i = 0; i < coords.size(); ++i)
@@ -332,7 +352,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                     }
                 }
                 code += "); }\n";
-                return { code, std::move(code) };
+                return scene(std::move(code));
             }
             code += "fn gltfBRDF(n: vec3f, v: vec3f, l: vec3f, base: vec3f, mr: vec2f) -> vec3f { return vec3f(1); }\n";
             const bool particle = model == LightingModel::ParticleModel;
@@ -383,13 +403,13 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             }
             if (particle)
             {
-                code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { var c = v.tint;\n";
+                code += "@fragment fn fs(v: Vertex) -> SceneLight { var c = v.tint;\n";
                 if (diffuse)
                     code += "c *= textureSample(tex0, sampler0, v.uv01.xy);\n";
-                code += "return vec4f(c.rgb * p.exposure, c.a); }\n";
-                return { code, std::move(code) };
+                code += "return sceneLight(vec4f(c.rgb * p.exposure, c.a)); }\n";
+                return scene(std::move(code));
             }
-            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v, v.normal";
+            code += "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, v.normal";
             constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
             unsigned int slot = 0;
             for (auto map : SurfaceMaps)
@@ -439,7 +459,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 code += ", 0.0";
             }
             code += uses(TexUsage::RegionNormal) ? ", regionNormal(v)); }\n" : ", vec4f(0)); }\n";
-            return { code, std::move(code) };
+            return scene(std::move(code));
         }
         const bool sky = props.lightModel == LightingModel::UnlitModel && props.texUsage == TexUsage::VertexColors;
         if (!sky && props.lightModel != LightingModel::EmissiveModel)
@@ -462,7 +482,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         code += sky ? "color, " : uses(TexUsage::VertexColors) ? "vec4f(color.rgb, p.diffuse.a), " : "p.diffuse, ";
         code += sizeAttribute ? "size, " : "1.0, ";
         code += authoredUV ? "uv); }\n" : "vec2f(0)); }\n";
-        code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f {\nvar c = v.color;\n";
+        code += "@fragment fn fs(v: Vertex) -> SceneLight {\nvar c = v.color;\n";
         if (diffuse)
             code += "c *= textureSample(tex0, sampler0, v.uv);\n";
         if (props.effects == LightingEffects::CalibratedEmission)
@@ -472,11 +492,11 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 code += diffuse ? "c += vec4f(textureSample(tex1, sampler1, v.uv).rgb, 0);\n"
                                 : "c += vec4f(textureSample(tex0, sampler0, v.uv).rgb, 0);\n";
         }
-        code += "return vec4f(c.rgb * p.emission.w * p.exposure, c.a); }\n";
-        return { code, std::move(code) };
+        code += "return sceneLight(vec4f(c.rgb * p.emission.w * p.exposure, c.a)); }\n";
+        return scene(std::move(code));
     }
     Sources error() const override { return {}; }
-    Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
+    Sources load(StaticShaderProperties props, std::string_view name, bool fisheye) override
     {
         using Options = StaticShaderOptions;
         if (props.shader == StaticShader::Depth)
@@ -510,7 +530,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             if (code.empty())
                 return {};
             code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
-            return { code, std::move(code) };
+            return scene(std::move(code));
         }
         if (props.shader == StaticShader::GalaxyVolume)
         {
@@ -547,7 +567,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                         "return Vertex(screenPosition(pos, g.screenRect), vec2f(0), vec3f(0), g.pointSigma); }\n";
             }
             code += fragment;
-            return { code, std::move(code) };
+            return scene(std::move(code));
         }
         if (props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
         {
@@ -560,12 +580,12 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 return {};
             common += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             common += variant;
-            return { common, std::move(common) };
+            return scene(std::move(common));
         }
         if (props.shader == StaticShader::Galaxy)
         {
             auto galaxy = readShader("shaders/galaxy.wgsl");
-            return { galaxy, std::move(galaxy) };
+            return scene(std::move(galaxy));
         }
         if (props.shader == StaticShader::Text && props.options == Options::PreserveDepth)
         {
@@ -600,18 +620,25 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 line += "fn checkDepth(position: vec4f) {}\n";
             }
             line += variant;
-            return { line, std::move(line) };
+            return scene(std::move(line));
         }
         if (props.shader == StaticShader::Star && props.options == Options::Billboard)
         {
             auto star = readShader("shaders/star.wgsl");
-            return { star, std::move(star) };
+            return scene(std::move(star));
         }
         if ((props.shader == StaticShader::PsfStarPoint || props.shader == StaticShader::PsfStarGlow) &&
             props.options == Options::Billboard)
-            return { readShader("shaders/psfstar_vert.wgsl"), readShader("shaders/psfstar_frag.wgsl") };
+            return scene(readShader("shaders/psfstar_frag.wgsl"), readShader("shaders/psfstar_vert.wgsl"));
 
         auto vertex = readShader("shaders/quad_vert.wgsl");
+        if (props.isExposure())
+        {
+            auto fragment = readShader(("shaders/" + std::string(name) + "_frag.wgsl").c_str());
+            if (props.shader == StaticShader::ExposureHistogram || props.shader == StaticShader::ExposureTarget)
+                fragment = readShader("shaders/exposureparams.wgsl") + fragment;
+            return { std::move(vertex), std::move(fragment) };
+        }
         if (props.shader == StaticShader::sRGB && props.options == Options::Bloom)
             return { std::move(vertex), readShader("shaders/srgb_frag.wgsl") };
         if (props.shader == StaticShader::BloomDownsample && props.options == Options::BloomPrefilter)
@@ -630,9 +657,9 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
 };
 } // namespace
 
-std::unique_ptr<ShaderSourceProvider> createShaderSources()
+std::unique_ptr<ShaderSourceProvider> createShaderSources(bool meter)
 {
-    return std::make_unique<ShaderSources>();
+    return std::make_unique<ShaderSources>(meter);
 }
 
 } // namespace celestia::webgpu

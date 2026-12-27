@@ -92,6 +92,7 @@ public:
         TextureBinding depthTexture{};
         TextureBinding dataTexture{};
         bool compareDepth{};
+        bool sceneLight{};
     };
 
     struct Features

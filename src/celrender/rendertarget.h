@@ -31,6 +31,7 @@ struct PassLoad
     Attachment clear{ Attachment::None };
     Attachment discard{ Attachment::None };
     std::array<float, 4> color{};
+    float physicalLightScale{ 1.0f };
 };
 
 struct PassStore
@@ -71,7 +72,9 @@ public:
     virtual ~TargetOperations() = default;
     virtual TargetBinding current() { return {}; }
     virtual int currentSamples() const { return 1; }
+    virtual bool supportsMetering() const { return true; }
     virtual void setMetering(bool) = 0;
+    virtual void setMeterWrites(bool enabled) { setMetering(enabled); }
     virtual void setViewport(int x, int y, int width, int height) = 0;
     virtual std::array<float, 2> depthRange() const = 0;
     virtual void setDepthRange(float nearDepth, float farDepth) = 0;
@@ -134,6 +137,7 @@ public:
         ColorFormat meter;
         DepthFormat depth;
         int samples;
+        bool maskMeter{};
 
         bool operator==(const Layout&) const = default;
     };

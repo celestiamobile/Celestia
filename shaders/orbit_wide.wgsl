@@ -10,6 +10,6 @@ struct OrbitVertex {
     return OrbitVertex(widePosition(point, other, scale), color, side);
 }
 
-@fragment fn fs(input: OrbitVertex) -> @location(0) vec4f {
-    return wideColor(input.color, input.side);
+@fragment fn fs(input: OrbitVertex) -> SceneLight {
+    return SceneLight(wideColor(input.color, input.side), vec4f(0));
 }

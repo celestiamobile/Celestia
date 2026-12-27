@@ -23,7 +23,7 @@ celestia::engine::initializeFullscreenQuad(gpu::Device& device, gpu::VertexObjec
         -1.0f, -1.0f, 0.0f, 0.0f, 1.0f, -1.0f, 1.0f, 0.0f,
         -1.0f, 1.0f,  0.0f, 1.0f, 1.0f, 1.0f,  1.0f, 1.0f,
     };
-    auto buffer = device.createBuffer(gpu::Buffer::Type::Vertex, sizeof(vertices), gpu::Buffer::Usage::Static);
+    auto buffer = device.createCheckedBuffer(gpu::Buffer::Type::Vertex, sizeof(vertices), gpu::Buffer::Usage::Static);
     if (!buffer)
         return false;
     buffer->setSubData(0, std::as_bytes(std::span{ vertices }));

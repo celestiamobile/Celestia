@@ -128,12 +128,12 @@ fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -
 const terrainPenumbra = 0.006;
 
 fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
-         emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> vec4f {
+         emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> SceneLight {
     let N = normalize(v.normal);
     if shell {
         let rgb = atmosphere(N, normalize(p.eye.xyz - N), vec3f(0));
-        if transmissionOnly { return vec4f(rgb, 1); }
-        return vec4f(rgb * p.exposure, 0);
+        if transmissionOnly { return SceneLight(vec4f(rgb, 1), vec4f(rgb, 1)); }
+        return sceneLight(vec4f(rgb * p.exposure, 0));
     }
     var n = N;
     var radial = N;
@@ -281,5 +281,5 @@ fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: ve
     if !displaced || hasShell == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
         rgb = atmosphere(position, viewDir, rgb);
     }
-    return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);
+    return sceneLight(vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha));
 }

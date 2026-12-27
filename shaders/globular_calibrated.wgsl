@@ -12,7 +12,8 @@
     return Sprite(vec4f(clip.xy + corner * g.starRadius * clip.w, clip.zw), corner * 4.0, color);
 }
 
-@fragment fn fs(input: Sprite) -> @location(0) vec4f {
+@fragment fn fs(input: Sprite) -> SceneLight {
     let light = input.color.rgb * (input.color.a * exp(-0.5 * dot(input.uv, input.uv)));
-    return halfLight(light * g.exposure, input.position.xy);
+    return SceneLight(halfLight(light * g.exposure, input.position.xy),
+                      halfLight(light * (g.exposure * physicalLightScale), input.position.xy));
 }

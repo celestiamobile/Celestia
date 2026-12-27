@@ -8,6 +8,6 @@ struct OrbitVertex {
     return OrbitVertex(nativePosition(point), color);
 }
 
-@fragment fn fs(input: OrbitVertex) -> @location(0) vec4f {
-    return input.color;
+@fragment fn fs(input: OrbitVertex) -> SceneLight {
+    return SceneLight(input.color, vec4f(0));
 }

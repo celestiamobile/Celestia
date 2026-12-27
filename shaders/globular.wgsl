@@ -18,7 +18,7 @@
     return Sprite(vec4f(xy, clip.zw), corner * vec2f(0.5, -0.5) + 0.5, vec4f(tint, alpha));
 }
 
-@fragment fn fs(input: Sprite) -> @location(0) vec4f {
+@fragment fn fs(input: Sprite) -> SceneLight {
     let alpha = input.color.a * textureSample(maskTex, maskSampler, input.uv).r;
-    return vec4f(input.color.rgb * g.exposure, alpha);
+    return sceneLight(vec4f(input.color.rgb * g.exposure, alpha));
 }

@@ -75,12 +75,13 @@ struct Sprite {
     return Sprite(vec4f(xy, z, clip.w), uv, color);
 }
 
-@fragment fn fs(input: Sprite) -> @location(0) vec4f {
+@fragment fn fs(input: Sprite) -> SceneLight {
     if galaxy.calibratedSamples > 0 {
         let mask = max(0.0, 1.0 - length(2.0 * input.uv - 1.0));
         let light = input.color.rgb * (mask * (3.0 / 3.14159265) * galaxy.cameraExposure);
-        return vec4f(min(light, vec3f(65504)), 0);
+        return SceneLight(vec4f(min(light, vec3f(65504)), 0),
+                          vec4f(min(light * physicalLightScale, vec3f(65504)), 0));
     }
     let alpha = input.color.a * textureSample(galaxyTex, galaxySampler, input.uv).r;
-    return vec4f(input.color.rgb * galaxy.cameraExposure, alpha);
+    return sceneLight(vec4f(input.color.rgb * galaxy.cameraExposure, alpha));
 }

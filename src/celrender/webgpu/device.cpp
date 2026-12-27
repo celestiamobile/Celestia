@@ -14,18 +14,23 @@
 namespace celestia::webgpu
 {
 
-std::unique_ptr<ShaderSourceProvider> createShaderSources();
+std::unique_ptr<ShaderSourceProvider> createShaderSources(bool);
 
-bool endErrorScope(const wgpu::Instance& instance, const wgpu::Device& device)
+static wgpu::Future popErrorScope(const wgpu::Device& device, bool& valid)
 {
-    bool valid = false;
-    auto request = device.PopErrorScope(wgpu::CallbackMode::WaitAnyOnly,
+    return device.PopErrorScope(wgpu::CallbackMode::WaitAnyOnly,
         [&](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView message)
         {
             valid = status == wgpu::PopErrorScopeStatus::Success && type == wgpu::ErrorType::NoError;
             if (!valid)
                 std::cerr << "Dawn error: " << std::string_view(message) << '\n';
         });
+}
+
+bool endErrorScope(const wgpu::Instance& instance, const wgpu::Device& device)
+{
+    bool valid = false;
+    auto request = popErrorScope(device, valid);
     return instance.WaitAny(request, UINT64_MAX) == wgpu::WaitStatus::Success && valid;
 }
 
@@ -156,7 +161,7 @@ Target::Layout Target::layout() const
     auto depthFormat = DepthFormat::None;
     if (util::is_set(attachments, Attachment::Depth))
         depthFormat = util::is_set(attachments, Attachment::Stencil) ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
-    return { format, ColorFormat::None, depthFormat, 1 };
+    return { format, hasMeter() ? ColorFormat::RGBA16F : ColorFormat::None, depthFormat, 1 };
 }
 
 wgpu::Texture colorTexture(const gpu::RenderTarget& target)
@@ -182,12 +187,84 @@ wgpu::TextureFormat depthFormat(gpu::RenderTarget::DepthFormat format)
         ? wgpu::TextureFormat::Depth24PlusStencil8 : wgpu::TextureFormat::Depth24Plus;
 }
 
+class PixelReadback final : public gpu::PixelReadback
+{
+public:
+    PixelReadback(gpu::Device& owner, const wgpu::Instance& instance, const wgpu::Device& device,
+                  wgpu::Buffer buffer) :
+        m_owner(owner), m_instance(instance), m_device(device), m_buffer(std::move(buffer)) {}
+
+    ~PixelReadback() override
+    {
+        if (pending())
+        {
+            // Unmapping cancels the request, but WaitAnyOnly events still need to be retired.
+            m_buffer.Unmap();
+            m_instance.WaitAny(m_future, UINT64_MAX);
+        }
+    }
+
+    bool start(const gpu::RenderTarget& source) override
+    {
+        auto texture = colorTexture(source);
+        if (pending() || !source.binding().belongsTo(m_owner.targets()) || !texture ||
+            texture.GetFormat() != wgpu::TextureFormat::RGBA8Unorm ||
+            !(texture.GetUsage() & wgpu::TextureUsage::CopySrc))
+            return false;
+        auto encoder = m_device.CreateCommandEncoder();
+        wgpu::TexelCopyTextureInfo src;
+        src.texture = texture;
+        wgpu::TexelCopyBufferInfo dst;
+        dst.buffer = m_buffer;
+        const wgpu::Extent3D size{ 1, 1, 1 };
+        encoder.CopyTextureToBuffer(&src, &dst, &size);
+        auto commands = encoder.Finish();
+        m_device.GetQueue().Submit(1, &commands);
+        m_future = m_buffer.MapAsync(wgpu::MapMode::Read, 0, sizeof(Pixel), wgpu::CallbackMode::WaitAnyOnly,
+                                     [](wgpu::MapAsyncStatus, wgpu::StringView) {});
+        return pending();
+    }
+
+    bool pending() const override { return m_future.id != 0; }
+
+    Status poll(Pixel& pixel) override
+    {
+        if (!pending())
+            return Status::Failed;
+        const auto status = m_instance.WaitAny(m_future, 0);
+        if (status == wgpu::WaitStatus::TimedOut)
+            return Status::Pending;
+        m_future = {};
+        if (status != wgpu::WaitStatus::Success || m_buffer.GetMapState() != wgpu::BufferMapState::Mapped)
+            return Status::Failed;
+        std::memcpy(pixel.data(), m_buffer.GetConstMappedRange(), sizeof(pixel));
+        m_buffer.Unmap();
+        return Status::Ready;
+    }
+
+private:
+    gpu::Device& m_owner;
+    wgpu::Instance m_instance;
+    wgpu::Device m_device;
+    wgpu::Buffer m_buffer;
+    wgpu::Future m_future{};
+};
+
 class Device final : public gpu::Device, private gpu::TargetOperations
 {
 public:
     Device(const Context& context, const wgpu::Limits& limits) :
         m_instance(context.instance), m_device(context.device), m_limits(limits),
-        m_bc(m_device.HasFeature(wgpu::FeatureName::TextureCompressionBC)) {}
+        m_bc(m_device.HasFeature(wgpu::FeatureName::TextureCompressionBC))
+    {
+        wgpu::BufferDescriptor desc;
+        desc.size = sizeof(float);
+        desc.usage = wgpu::BufferUsage::Uniform | wgpu::BufferUsage::CopyDst;
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+        m_meter.scale = m_device.CreateBuffer(&desc);
+        if (!endErrorScope(m_instance, m_device))
+            m_meter.scale = nullptr;
+    }
 
     int maxTextureSize() const noexcept override { return static_cast<int>(m_limits.maxTextureDimension2D); }
     bool requiresUncompressedTextures() const noexcept override { return !m_bc; }
@@ -231,7 +308,7 @@ public:
 
     std::unique_ptr<gpu::CommandEncoder> createCommandEncoder(gpu::PipelineStateCache&, bool transparent) override
     {
-        return createEncoder(*this, m_device, transparent);
+        return createEncoder(*this, m_device, transparent, m_meter);
     }
 
     bool submit(std::unique_ptr<gpu::CommandBuffer> commands) override
@@ -263,7 +340,9 @@ public:
     {
         using A = gpu::Attachment;
         if ((attachments != A::Depth && attachments != A::Color && attachments != (A::Color | A::Depth) &&
-             attachments != (A::Color | A::Depth | A::Stencil)) || samples != 1 || !width || !height ||
+             attachments != (A::Color | A::Depth | A::Stencil) &&
+             !(hdr && supportsMetering() && attachments == (A::Color | A::Depth | A::Stencil | A::Meter))) ||
+            samples != 1 || !width || !height ||
             width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
             return nullptr;
         auto target = std::make_unique<Target>(width, height, hdr);
@@ -277,6 +356,12 @@ public:
             desc.format = colorFormat(target->layout().color);
             desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
             target->texture = m_device.CreateTexture(&desc);
+            if (util::is_set(attachments, A::Meter))
+            {
+                auto meter = m_device.CreateTexture(&desc);
+                if (meter)
+                    target->meter = meter.CreateView();
+            }
         }
         wgpu::Texture depth;
         if (attachments != A::Color)
@@ -286,7 +371,7 @@ public:
             depth = m_device.CreateTexture(&desc);
         }
         if (!endErrorScope(m_instance, m_device) || (attachments != A::Depth && !target->texture) ||
-            (attachments != A::Color && !depth))
+            (attachments != A::Color && !depth) || (util::is_set(attachments, A::Meter) && !target->meter))
             return nullptr;
         if (target->texture)
             target->view = target->texture.CreateView();
@@ -344,11 +429,17 @@ public:
         }
         auto result = std::make_unique<Sampler>();
         result->owner = m_device;
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
         result->handle = m_device.CreateSampler(&desc);
+        if (!endErrorScope(m_instance, m_device))
+            result->handle = nullptr;
         return result;
     }
 
-    std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override { return createShaderSources(); }
+    std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override
+    {
+        return createShaderSources(m_meter.scale != nullptr);
+    }
     std::unique_ptr<gpu::ShaderProgram> createShaderProgram(const gpu::ShaderProgram::Sources&,
                                                            gpu::ShaderProgram::Features) override;
     std::unique_ptr<gpu::RenderPipeline> createRenderPipeline(const gpu::PipelineDescriptor&) override;
@@ -362,7 +453,9 @@ private:
     // Offscreen encoders have no legacy immediate state or implicit framebuffer.
     bool bind(std::uintptr_t, bool) override { return false; }
     bool beginPass(std::uintptr_t, const gpu::PassLoad&) override { return false; }
-    void setMetering(bool) override {}
+    bool supportsMetering() const override { return m_meter.scale && !m_meter.failed; }
+    void setMetering(bool enabled) override { m_meter.enabled = enabled; }
+    void setMeterWrites(bool enabled) override { m_meter.writes = enabled; }
     void setViewport(int, int, int, int) override {}
     std::array<float, 2> depthRange() const override { return { 0, 1 }; }
     void setDepthRange(float, float) override {}
@@ -398,7 +491,7 @@ private:
         if (format != Format::RGBA32F)
         {
             result->sampler = createSampler(sampler);
-            if (!result->sampler)
+            if (!result->sampler || !result->sampler->isValid())
                 return nullptr;
         }
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
@@ -411,11 +504,22 @@ private:
             result->update(region);
         return result;
     }
-    std::unique_ptr<gpu::PixelReadback> createPixelReadback() override { return nullptr; }
+    std::unique_ptr<gpu::PixelReadback> createPixelReadback() override
+    {
+        wgpu::BufferDescriptor desc;
+        desc.size = sizeof(gpu::PixelReadback::Pixel);
+        desc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::MapRead;
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+        auto buffer = m_device.CreateBuffer(&desc);
+        if (!endErrorScope(m_instance, m_device) || !buffer)
+            return nullptr;
+        return std::make_unique<PixelReadback>(*this, m_instance, m_device, std::move(buffer));
+    }
 
     wgpu::Instance m_instance;
     wgpu::Device m_device;
     wgpu::Limits m_limits;
+    MeterState m_meter;
     bool m_bc;
     std::shared_ptr<MipmapCache> m_mipmaps = std::make_shared<MipmapCache>();
 };
@@ -428,6 +532,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         features.multisampleDepth || features.preferTextureGather)
         return nullptr;
     auto program = std::make_unique<Program>();
+    program->sceneLight = sources.sceneLight;
     program->owner = m_device;
     std::vector<wgpu::BindGroupLayoutEntry> entries;
     for (const auto& pair : sources.textureSamplers)
@@ -468,6 +573,14 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         data.visibility = wgpu::ShaderStage::Fragment;
         data.texture.sampleType = wgpu::TextureSampleType::UnfilterableFloat;
         data.texture.viewDimension = wgpu::TextureViewDimension::e2D;
+    }
+    if (sources.sceneLight)
+    {
+        auto& scale = entries.emplace_back();
+        scale.binding = MeterState::Binding;
+        scale.visibility = wgpu::ShaderStage::Fragment;
+        scale.buffer.type = wgpu::BufferBindingType::Uniform;
+        scale.buffer.minBindingSize = sizeof(float);
     }
     if (!sources.uniformBlocks.empty())
     {
@@ -519,12 +632,18 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
 {
     using V = gpu::VertexObject;
     using Depth = gpu::RenderTarget::DepthFormat;
+    const bool metered = desc.target.meter != Format::None;
     auto* program = dynamic_cast<const Program*>(&desc.program);
     if (!program || program->owner.Get() != m_device.Get() || desc.target.samples != 1 ||
-        (desc.target.color == Format::None && desc.target.depth == Depth::None) || desc.target.meter != Format::None ||
+        (metered && !supportsMetering()) || (desc.target.maskMeter && !metered) ||
+        (desc.target.color == Format::None && desc.target.depth == Depth::None) ||
         (desc.target.depth == Depth::None && (desc.state.depthTest || desc.state.depthMask)) ||
         desc.vertices.attributes.size() > m_limits.maxVertexBuffers)
         return nullptr;
+    const bool meterBudget = metered || m_meter.enabled;
+    for (const auto& rejected : program->rejected)
+        if ((!rejected->meterOnly || meterBudget) && rejected->matches(desc))
+            return nullptr;
     wgpu::RenderPipelineDescriptor pipeline;
     pipeline.layout = program->layout;
     if (desc.cullBackFaces)
@@ -611,7 +730,8 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     pipeline.vertex.module = program->vertex;
     pipeline.vertex.bufferCount = layouts.size();
     pipeline.vertex.buffers = layouts.data();
-    wgpu::ColorTargetState target;
+    std::array<wgpu::ColorTargetState, 2> targets{};
+    auto& target = targets[0];
     if (desc.stencil == gpu::StencilMode::Write)
         target.writeMask = wgpu::ColorWriteMask::None;
     wgpu::BlendState blend;
@@ -641,14 +761,54 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     {
         target.format = colorFormat(desc.target.color);
         fragment.targetCount = 1;
-        fragment.targets = &target;
+        fragment.targets = targets.data();
     }
     pipeline.fragment = &fragment;
+    auto createPipeline = [&]()
+    {
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+        m_device.PushErrorScope(wgpu::ErrorFilter::Internal);
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        auto handle = m_device.CreateRenderPipeline(&pipeline);
+        // Collect all three results in one wait when the native compiler completes synchronously.
+        bool valid{}, compiled{}, allocated{};
+        wgpu::FutureWaitInfo scopes[] = {
+            { popErrorScope(m_device, valid) },
+            { popErrorScope(m_device, compiled) },
+            { popErrorScope(m_device, allocated) },
+        };
+        auto* end = std::end(scopes);
+        while (end != scopes)
+        {
+            if (m_instance.WaitAny(end - scopes, scopes, UINT64_MAX) != wgpu::WaitStatus::Success)
+                return wgpu::RenderPipeline{};
+            end = std::remove_if(scopes, end, [](const auto& scope) { return scope.completed; });
+        }
+        if (!allocated || !compiled || !valid)
+            handle = nullptr;
+        // Dropping the meter frees memory, but cannot fix an ordinary shader rejection.
+        if (!handle && metered && !program->comparison && (!allocated || fragment.targetCount == 2))
+            m_meter.failed = true;
+        else if (!handle && fragment.targetCount == 1)
+            program->rejected.push_back(std::make_unique<Program::RejectedPipeline>(desc, !allocated && meterBudget));
+        return handle;
+    };
     auto result = std::make_unique<Pipeline>(desc, *program);
-    m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
-    result->handle = m_device.CreateRenderPipeline(&pipeline);
-    if (!endErrorScope(m_instance, m_device) || !result->handle)
+    result->handle = createPipeline();
+    if (!result->handle)
         return nullptr;
+    // One logical scene layout alternates between ordinary and measurement frames.
+    if (metered)
+    {
+        targets[1] = target;
+        targets[1].format = colorFormat(desc.target.meter);
+        if (!program->sceneLight || desc.target.maskMeter)
+            targets[1].writeMask = wgpu::ColorWriteMask::None;
+        fragment.targetCount = 2;
+        result->metered = createPipeline();
+        if (!result->metered)
+            return nullptr;
+    }
     return result;
 }
 } // namespace

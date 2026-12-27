@@ -7,6 +7,7 @@
 
 #include "autoexposure.h"
 
+#include "bloom.h"
 #include "radiometry.h"
 #include "render.h"
 #include "shadermanager.h"
@@ -77,8 +78,8 @@ AutoExposure::initialize(gpu::Device& device)
         1,
         true);
     m_target = device.createRenderTarget(1, 1, FramebufferObject::Attachment::Color);
-    if (!m_samples->isValid() || !m_histogramStrips->isValid() || !m_histogram->isValid()
-        || !m_target->isValid())
+    if (!m_samples || !m_samples->isValid() || !m_histogramStrips || !m_histogramStrips->isValid()
+        || !m_histogram || !m_histogram->isValid() || !m_target || !m_target->isValid())
     {
         GetLogger()->error("Unable to allocate auto camera exposure buffers.\n");
         return false;
@@ -91,25 +92,9 @@ AutoExposure::initialize(gpu::Device& device)
         return false;
     }
 
-    static constexpr std::array vertices = {
-        -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
-        -1.0f, 1.0f,  1.0f, -1.0f, 1.0f,  1.0f,
-    };
-    m_quad      = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-    auto buffer = device.createBuffer(
-        gpu::Buffer::Type::Vertex,
-        std::as_bytes(std::span{ vertices }),
-        gpu::Buffer::Usage::Static);
-    m_quad.setCount(6);
-    m_quad.addVertexBuffer(
-        buffer,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        2 * sizeof(float),
-        0);
-    return true;
+    m_sampler = device.createSampler({ .mipFilter = gpu::Sampler::MipFilter::None });
+    m_params = device.createCheckedBuffer(gpu::Buffer::Type::Uniform, sizeof(ExposureParams), gpu::Buffer::Usage::Dynamic);
+    return m_sampler && m_sampler->isValid() && m_params && celestia::engine::initializeFullscreenQuad(device, m_quad);
 }
 
 bool
@@ -197,7 +182,7 @@ AutoExposure::needsMetering(const Renderer &renderer) const
 }
 
 bool
-AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
+AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene, gpu::CommandEncoder &encoder)
 {
     assert(needsMetering(renderer));
     assert(scene.useFloatColor());
@@ -219,62 +204,51 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene)
     if (!initialize(renderer.device()))
         return false;
 
-    renderer.removeScissor();
-    float cameraEV = std::log2(m_meterExposure);
-    if (!m_samples->beginPass({}))
-    {
-        GetLogger()->error("Unable to bind auto camera exposure samples.\n");
-        return false;
-    }
-    renderer.bindPipeline(*sample, m_quad, *m_samples);
-    sample->intParam("outputSize") = SampleSize;
-    scene.bindMeter(0);
-    m_quad.draw();
-
-    if (!m_histogramStrips->beginPass({}))
-    {
-        GetLogger()->error("Unable to bind auto camera exposure histogram strips.\n");
-        return false;
-    }
-    renderer.bindPipeline(*histogram, m_quad, *m_histogramStrips);
-    histogram->floatParam("cameraEV") = cameraEV;
     const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
         WhiteLuminance, renderer.getLogicalPixelAngularWidth());
-    histogram->floatParam("whiteRadiance") = whiteRadiance;
-    m_samples->bindColor(0);
-    m_quad.draw();
-
-    if (!m_histogram->beginPass({}))
-    {
-        GetLogger()->error("Unable to bind auto camera exposure histogram.\n");
-        return false;
-    }
-    renderer.bindPipeline(*reduce, m_quad, *m_histogram);
-    m_histogramStrips->bindColor(0);
-    m_quad.draw();
-    m_histogram->bindColor(0);
-
-    if (!m_target->beginPass({ .clear = gpu::Attachment::Color }))
-    {
-        GetLogger()->error("Unable to bind auto camera exposure target.\n");
-        return false;
-    }
     const float compensationEV = renderer.getAutoExposureCompensation();
-    renderer.bindPipeline(*target, m_quad, *m_target);
-    target->floatParam("maxEV")      = std::log2(MaximumExposure) + compensationEV;
-    target->floatParam("middleGray") = MiddleGray * std::exp2(compensationEV);
-    target->floatParam("cameraEV")   = cameraEV;
     static const float weightedTotal = weightedScreenArea();
-    target->floatParam("weightedTotal") = weightedTotal;
-    target->floatParam("whiteRadiance") = whiteRadiance;
-    target->floatParam("radiancePerNit") = whiteRadiance / WhiteLuminance;
-    target->floatParam("compensationEV") = compensationEV;
     const float diameter = 2.0f * renderer.getStarPointRadius() * renderer.getScaleFactor();
-    target->floatParam("pointArea") = NormalizedScreenArea * diameter * diameter /
-                                     (static_cast<float>(scene.width()) * scene.height());
-    m_quad.draw();
-    gpu::TextureSlot(0).clear2D();
+    const ExposureParams params{
+        std::log2(m_meterExposure), whiteRadiance, std::log2(MaximumExposure) + compensationEV,
+        MiddleGray * std::exp2(compensationEV), whiteRadiance / WhiteLuminance, compensationEV,
+        NormalizedScreenArea * diameter * diameter / (static_cast<float>(scene.width()) * scene.height()),
+        weightedTotal,
+    };
+    m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
 
+    const std::array programs{ sample, histogram, reduce, target };
+    const std::array outputs{ m_samples.get(), m_histogramStrips.get(), m_histogram.get(), m_target.get() };
+    const bool transparent = renderer.getTransparentBackground();
+    for (std::size_t i = 0; i < programs.size(); ++i)
+    {
+        auto& pipeline = m_pipelines[i];
+        const auto& program = programs[i]->shaderProgram();
+        if (!pipeline || &pipeline->program != &program || pipeline->transparentBackground != transparent)
+            pipeline = renderer.device().createRenderPipeline(
+                { program, m_quad.layout(), outputs[i]->layout(), {}, transparent });
+        if (!pipeline)
+            return false;
+        const auto load = outputs[i] == m_target.get() ? gpu::PassLoad{ .clear = gpu::Attachment::Color }
+                                                     : gpu::PassLoad{ .discard = gpu::Attachment::Color };
+        auto* pass = encoder.beginRenderPass({ *outputs[i], load });
+        if (!pass)
+            return false;
+        const bool usesParams = programs[i] == histogram || programs[i] == target;
+        const bool drawn = pass->setPipeline(*pipeline)
+            && (!usesParams || pass->setUniformBuffer(ExposureParams::Slot, *m_params))
+            && (i == 0 ? pass->setMeterTexture(0, scene, *m_sampler)
+                       : pass->setColorTexture(0, *outputs[i - 1], *m_sampler))
+            && pass->draw(m_quad);
+        if (!pass->end() || !drawn)
+            return false;
+    }
+    return true;
+}
+
+bool
+AutoExposure::startReadback()
+{
     if (!m_readback->start(*m_target))
     {
         GetLogger()->error("Unable to fence auto camera exposure measurement.\n");

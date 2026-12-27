@@ -193,6 +193,16 @@ private:
         return true;
     }
 
+    bool setMeterTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source,
+                         const gpu::SamplerState& sampler) override
+    {
+        if (m_target == &source || !source.hasMeter() || !source.binding().belongsTo(targetOperations())
+            || !bindSampler(slot, sampler, gpu::SampledTexture::Type::Image2D))
+            return false;
+        source.bindMeter(slot);
+        return true;
+    }
+
     bool setDepthTexture(const gpu::RenderTarget& source) override
     {
         const auto slot = m_required.depthTexture;

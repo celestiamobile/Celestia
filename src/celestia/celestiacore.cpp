@@ -2680,12 +2680,28 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 
     auto screenFbo = output.binding;
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
-    // Metering and composition both belong to the immediate display path.
-    bool autoExposure = !explicitPasses && renderer->getExposureMode() == ExposureMode::Auto;
+    bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
     bool needsComposition = !explicitPasses && (!presentationEffect->isIdentity() || output.depthBits < 24);
-    sceneDisplayEffect->setMetering(autoExposure);
+    auto disableMeter = [&]()
+    {
+        renderer->setExposureMode(ExposureMode::Legacy);
+        view->autoExposure.reset();
+        autoExposure = false;
+    };
+    if (autoExposure)
+    {
+        if (view->autoExposure == nullptr)
+            view->autoExposure = std::make_unique<AutoExposure>(renderer->getCameraExposure());
+        if (!renderer->device().targets().supportsMetering() || !view->autoExposure->advance(timer->getTime()))
+            disableMeter();
+    }
+    else
+    {
+        view->autoExposure.reset();
+    }
     auto updateFBOs = [&]()
     {
+        sceneDisplayEffect->setMetering(autoExposure);
         return view->updateFBOs(renderer->device(), viewportEffects, viewWidth, viewHeight,
                                needsComposition, sceneSamples, output.samples);
     };
@@ -2693,10 +2709,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     {
         if (!autoExposure)
             return;
-        renderer->setExposureMode(ExposureMode::Legacy);
-        view->autoExposure.reset();
-        autoExposure = false;
-        sceneDisplayEffect->setMetering(false);
+        disableMeter();
         if (!updateFBOs())
             return;
     }
@@ -2704,24 +2717,10 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
 
     if (autoExposure)
-    {
-        if (view->autoExposure == nullptr)
-            view->autoExposure = std::make_unique<AutoExposure>(renderer->getCameraExposure());
-        if (!view->autoExposure->advance(timer->getTime()))
-        {
-            renderer->setExposureMode(ExposureMode::Legacy);
-            view->autoExposure.reset();
-            screenFbo.bind();
-            return;
-        }
         renderer->setAutoCameraExposure(view->autoExposure->exposure());
-    }
-    else
-    {
-        view->autoExposure.reset();
-    }
 
     const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
+    const float lightScale = meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f;
     auto* sceneFbo = view->getFBO(0);
     using gpu::Attachment;
     std::unique_ptr<gpu::CommandEncoder> encoder;
@@ -2731,9 +2730,11 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         encoder = renderer->createCommandEncoder();
         if (encoder)
         {
+            auto load = renderer->scenePassLoad(meterScene);
+            load.physicalLightScale = lightScale;
             pass = encoder->beginRenderPass({
                 .target = *sceneFbo,
-                .load = renderer->scenePassLoad(meterScene),
+                .load = load,
                 .store = { .discard = Attachment::Stencil },
             });
         }
@@ -2751,10 +2752,9 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         return;
     }
     // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
-    renderer->device().targets().setMetering(meterScene);
+    renderer->device().targets().setMetering(explicitPasses ? autoExposure : meterScene);
     sceneDisplayEffect->setMetering(meterScene);
-    renderer->getShaderManager().setPhysicalLightScale(
-        meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f);
+    renderer->getShaderManager().setPhysicalLightScale(lightScale);
 
     renderer->setRingStencilEnabled(true);
     renderer->setMeteringScene(meterScene);
@@ -2770,7 +2770,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     bool sampleDepth = false;
     if (pass)
     {
-        ok = pass->end();
+        ok = pass->end() && (!autoExposure || renderer->device().targets().supportsMetering());
     }
     else
     {
@@ -2788,10 +2788,20 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         });
     }
     sceneDisplayEffect->setBloomSource(nullptr);
-    if (ok && meterScene && !view->autoExposure->meter(*renderer, *sceneFbo))
+    if (ok && meterScene)
     {
-        renderer->setExposureMode(ExposureMode::Legacy);
-        view->autoExposure.reset();
+        if (encoder)
+        {
+            if (!view->autoExposure->meter(*renderer, *sceneFbo, *encoder))
+                disableMeter();
+        }
+        else
+        {
+            auto immediate = renderer->createCommandEncoder();
+            if (!immediate || !view->autoExposure->meter(*renderer, *sceneFbo, *immediate)
+                || !renderer->device().submit(immediate->finish()) || !view->autoExposure->startReadback())
+                disableMeter();
+        }
     }
     const bool bloom = renderer->getBloomStrength() > 0.0f;
     if (!bloom)
@@ -2820,10 +2830,25 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         auto* display = ok ? encoder->beginRenderPass({ *target }) : nullptr;
         ok = display && display->setRenderRegion(x, y, viewWidth, viewHeight) &&
              sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout());
+        if (!ok && sceneFbo->hasMeter())
+        {
+            // Discard the incomplete recording and free the meter before drawing without it.
+            encoder.reset();
+            renderer->discardAnnotations();
+            disableMeter();
+            drawView(view, output);
+            return;
+        }
         if (ok)
             renderer->renderAnnotations(sceneFbo, display, x, output.height - y - viewHeight);
         if (!ok || !display->end() || !renderer->device().submit(encoder->finish()))
+        {
             GetLogger()->error("Unable to present scene render pass.\n");
+        }
+        else if (meterScene && view->autoExposure && !view->autoExposure->startReadback())
+        {
+            disableMeter();
+        }
         return;
     }
 

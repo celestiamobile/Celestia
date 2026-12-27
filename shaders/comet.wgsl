@@ -27,6 +27,6 @@ struct Vertex {
     return Vertex(clip, brightness * p.colorFade.a);
 }
 
-@fragment fn fs(v: Vertex) -> @location(0) vec4f {
-    return vec4f(p.colorFade.rgb, v.shade);
+@fragment fn fs(v: Vertex) -> SceneLight {
+    return sceneLight(vec4f(p.colorFade.rgb, v.shade));
 }

@@ -41,6 +41,10 @@ public:
 
     virtual Buffer::SharedPtr createBuffer(Buffer::Type) = 0;
     virtual Buffer::SharedPtr createBuffer(Buffer::Type, std::size_t, Buffer::Usage) = 0;
+    virtual Buffer::SharedPtr createCheckedBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
+    {
+        return createBuffer(type, size, usage);
+    }
 
     Buffer::SharedPtr createBuffer(Buffer::Type type, std::span<const std::byte> data,
                                    Buffer::Usage usage = Buffer::Usage::Static)

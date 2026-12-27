@@ -54,10 +54,10 @@ struct Billboard {
 @group(0) @binding(0) var starTex: texture_2d<f32>;
 @group(0) @binding(2) var starSampler: sampler;
 
-@fragment fn fs(input: Billboard) -> @location(0) vec4f {
+@fragment fn fs(input: Billboard) -> SceneLight {
     var result = input.color;
     if star.pointScale == 0.0 {
         result *= textureSample(starTex, starSampler, input.uv);
     }
-    return vec4f(result.rgb * star.exposure, result.a);
+    return sceneLight(vec4f(result.rgb * star.exposure, result.a));
 }
