@@ -622,6 +622,8 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             line += variant;
             return scene(std::move(line));
         }
+        if (props.shader == StaticShader::SurfacePsf)
+            return scene(readShader("shaders/surfacepsf.wgsl"));
         if (props.shader == StaticShader::Star && props.options == Options::Billboard)
         {
             auto star = readShader("shaders/star.wgsl");

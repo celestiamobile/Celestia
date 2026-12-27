@@ -109,13 +109,22 @@ void SurfacePsf::prepareLighting(const LightingState& lights, float radius, floa
     weights.point *= visibleFlux / total;
 }
 
-void SurfacePsf::composite(Renderer& renderer, const LightingState& lights, const Surface& surface,
-                           const Body& body, const Eigen::Vector3f& position, const Matrices& m)
+bool SurfacePsf::prepare(Renderer& renderer, gpu::RenderPassEncoder& pass)
 {
-    Renderer::PipelineState state;
-    state.blend = Renderer::Blend::Additive;
-    state.depthTest = true;
-    renderer.setPipelineState(state);
+    const auto target = pass.targetLayout();
+    const bool transparent = renderer.getTransparentBackground();
+    if (!m_pipeline || m_pipeline->target != target || m_pipeline->transparentBackground != transparent)
+        m_pipeline = renderer.device().createRenderPipeline({
+            m_shader.shaderProgram(), m_quad.layout(), target,
+            { .blend = gpu::Blend::Additive, .depthTest = true }, transparent });
+    return m_pipeline != nullptr;
+}
+
+void SurfacePsf::composite(Renderer& renderer, gpu::RenderPassEncoder& pass, const LightingState& lights,
+                           const Surface& surface, const Body& body, const Eigen::Vector3f& position, const Matrices& m)
+{
+    if (!prepare(renderer, pass) || !pass.setPipeline(*m_pipeline))
+        return;
 
     const auto& projection = *m.projection;
     Eigen::Vector4f eye = *m.modelview * position.homogeneous();
@@ -130,12 +139,11 @@ void SurfacePsf::composite(Renderer& renderer, const LightingState& lights, cons
     float disc = radius * projection(1, 1) / (-eye.z() * scale.y());
     float cosView = -eye.z() / position.norm();
     float extent = (disc + 15.0f) / cosView;
-    m_shader.use();
-    m_shader.vec4Param("rect") = Eigen::Vector4f(center.x() - extent * scale.x(), center.y() - extent * scale.y(),
-                                                 2.0f * extent * scale.x(), 2.0f * extent * scale.y());
-    m_shader.floatParam("depth") = std::clamp(depth, -1.0f, 1.0f);
-    m_shader.floatParam("radius") = disc;
-    m_shader.floatParam("extent") = extent;
+    SurfacePsfParams params;
+    params.rect << center - extent * scale, 2.0f * extent * scale;
+    params.depth = std::clamp(depth, -1.0f, 1.0f);
+    params.radius = disc;
+    params.extent = extent;
 
     const Eigen::Vector3f view = -position.normalized();
     auto tint = surface.color.linearize(gpu::sRGBRendering());
@@ -164,12 +172,25 @@ void SurfacePsf::composite(Renderer& renderer, const LightingState& lights, cons
         // Project pixel offsets onto the body's tangent plane, not the
         // screen plane, so the terminator follows the perspective mesh.
         auto rotation = m.modelview->topLeftCorner<2, 3>();
-        m_shader.vec2Param("axis") = rotation * tangent;
-        m_shader.vec2Param("across") = rotation * view.cross(tangent);
-        m_shader.floatParam("cosPhase") = cosine;
-        m_shader.vec3Param("radiance") = color.cwiseProduct(light.color.toVector3())
-                                         * (scaleFactor * m_flux[i]);
-        m_quad.draw(4);
+        params.axis = rotation * tangent;
+        params.across = rotation * view.cross(tangent);
+        params.cosPhase = cosine;
+        params.radiance = color.cwiseProduct(light.color.toVector3()) * (scaleFactor * m_flux[i]);
+
+        auto& device = renderer.device();
+        const auto index = device.requiresExplicitPasses() ? m_next++ : 0;
+        if (index == m_uniforms.size())
+            m_uniforms.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(params), gpu::Buffer::Usage::Stream));
+        if (auto& buffer = m_uniforms[index])
+        {
+            const auto bytes = std::as_bytes(std::span{ &params, 1 });
+            if (device.requiresExplicitPasses())
+                buffer->setSubData(0, bytes);
+            else
+                buffer->setData(bytes, gpu::Buffer::Usage::Stream);
+            if (pass.setUniformBuffer(SurfacePsfParams::Slot, *buffer))
+                static_cast<void>(pass.draw(m_quad.setCount(4)));
+        }
     }
 }
 

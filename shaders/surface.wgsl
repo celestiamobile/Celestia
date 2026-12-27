@@ -30,8 +30,8 @@ struct Surface {
     specular: array<vec4f, 4>,
     halfVector: array<vec4f, 4>,
     uv: array<vec4f, 6>,
+    meshWeights: vec2f,
     exposure: f32,
-    meshWeight: f32,
     shininess: f32,
     nightScale: f32,
     emissionScale: f32,
@@ -281,5 +281,8 @@ fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: ve
     if !displaced || hasShell == 0.0 || dot(position, position) <= environment().radii.x * environment().radii.x {
         rgb = atmosphere(position, viewDir, rgb);
     }
-    return sceneLight(vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha));
+    let ambient = color * p.ambient.rgb;
+    let display = mix(ambient, rgb, p.meshWeights.x) * p.exposure;
+    let meter = mix(ambient, rgb, p.meshWeights.y) * p.exposure;
+    return SceneLight(vec4f(display, alpha), vec4f(meter * physicalLightScale, alpha));
 }

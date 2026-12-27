@@ -42,6 +42,7 @@
 #include "bloom.h"
 #include "meshpass.h"
 #include "surfaceparams.h"
+#include "surfacepsf.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
 #include "annotationtext.h"
@@ -211,6 +212,12 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.uniformBlocks = blocks;
         if (features.multisampleDepth || util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
             sources.depthTexture = { "depthTex", 5 };
+    }
+    if (shader == StaticShader::SurfacePsf)
+    {
+        using Params = celestia::engine::SurfacePsfParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { Params::Slot, "SurfacePsf", sizeof(Params) } };
+        sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::SelPointer)
     {

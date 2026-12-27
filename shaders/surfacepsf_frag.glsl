@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-uniform highp vec3 radiance;
-uniform highp vec2 axis;
-uniform highp vec2 across;
-uniform highp float cosPhase;
-uniform highp float radius;
-uniform highp float extent;
 in vec2 uv;
 
 const float pi = 3.14159265;

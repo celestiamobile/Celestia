@@ -358,7 +358,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
                              surfaceBrightnessDefine, singleSampleDiskDefine, block, mode, fs) };
     }
     if (props.shader == StaticShader::Galaxy || props.shader == StaticShader::SelPointer ||
-        props.shader == StaticShader::Tidal || props.shader == StaticShader::Globular)
+        props.shader == StaticShader::Tidal || props.shader == StaticShader::Globular ||
+        props.shader == StaticShader::SurfacePsf)
     {
         auto block = loadSource(fmt::format("{}.glsl", name));
         if (block.empty())

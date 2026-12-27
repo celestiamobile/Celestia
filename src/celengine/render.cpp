@@ -1641,6 +1641,8 @@ void Renderer::renderScene(const Observer& observer,
             m_terrain->beginFrame();
         if (m_meshResources)
             m_meshResources->beginFrame();
+        if (m_surfacePsf)
+            m_surfacePsf->beginFrame();
     }
     // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
@@ -3818,6 +3820,8 @@ void Renderer::renderPlanet(Body& body,
     float maxDiscSize = (starStyle == StarStyle::ScaledDiscStars) ? MaxScaledDiscStarSize : 1.0f;
     PointObjectInfo point{pos, static_cast<float>(distance), body.getRadius(), emissive};
     auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
+    if (filter && m_starPipelineOwner->pass && !filter->prepare(*this, *m_starPipelineOwner->pass))
+        filter = nullptr;
     float pointIrradiance = irradiance;
     const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry();
     const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
@@ -3922,7 +3926,12 @@ void Renderer::renderPlanet(Body& body,
             result = renderObject(pos, distance, observer, nearPlaneDistance, farPlaneDistance,
                                   rp, lights, m);
         if (filter != nullptr && filter->weights.filtered > 0.0f)
-            filter->composite(*this, lights, *pointSurface, body, pos, m);
+        {
+            withCurrentPass(*this, m_starPipelineOwner->pass, [&](auto& pass)
+            {
+                filter->composite(*this, pass, lights, *pointSurface, body, pos, m);
+            });
+        }
 
         // Separate ring and atmosphere entries depend on the surface for occlusion.
         if (result.status == SurfaceDraw::Rejected && (rp.rings || rp.atmosphere))

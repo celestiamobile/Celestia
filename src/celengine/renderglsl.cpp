@@ -245,7 +245,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     ShaderProperties shadprop;
     shadprop.texUsage = TexUsage::TextureCoordTransform;
     shadprop.nLights = std::min(ls.nLights, MaxShaderLights);
-    if (ls.meshWeights != Eigen::Vector2f::Ones())
+    if (ls.meshWeights != Eigen::Vector2f::Ones() && !renderer->device().requiresExplicitPasses())
         shadprop.effects = LightingEffects::SurfacePsf;
 
     // Inside the planet, draw the surface as an opaque black shell; low detail avoids patch-culling holes.
@@ -455,8 +455,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
         params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
         params.uncoveredColor << ri.uncoveredColor.toVector3(), 1.0f;
         params.eye << ri.eyePos_obj, ri.lunarLambert;
-        if (shadprop.effects == LightingEffects::SurfacePsf)
-            params.meshWeight = ls.meshWeights.x();
+        params.meshWeights = ls.meshWeights;
         params.shininess = ri.specularPower;
         params.nightScale = ri.nightEmissiveScale;
         params.emissionScale = ri.materialEmissiveScale;

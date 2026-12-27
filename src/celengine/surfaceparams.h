@@ -32,8 +32,10 @@ struct alignas(16) SurfaceParams
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
     std::array<Eigen::Vector4f, 6> uv;
-    float exposure, meshWeight, shininess, nightScale;
-    float emissionScale, eclipseLinear, cloudOffset, cloudHorizon;
+    Eigen::Vector2f meshWeights;
+    float exposure, shininess, nightScale, emissionScale;
+    float eclipseLinear, cloudOffset, cloudHorizon;
+    std::array<float, 3> padding{};
     Eigen::Vector4f radii, mie, rayleigh, mieExtinction, extinction;
     Eigen::Vector4f ringPlane, ringCenter, ringScale, ringLOD;
     struct Eclipse
@@ -76,7 +78,7 @@ struct alignas(16) SurfaceParams
         halfVector.fill(Eigen::Vector4f::Zero());
         uv.fill(Eigen::Vector4f::Zero());
         exposure = cameraExposure;
-        meshWeight = 1.0f;
+        meshWeights.setOnes();
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
         eclipseLinear = cloudOffset = cloudHorizon = 0.0f;
@@ -85,10 +87,10 @@ struct alignas(16) SurfaceParams
     }
 };
 
-static_assert(sizeof(SurfaceParams) == 2000);
-static_assert(SurfaceParams::size(3) == 1664);
-static_assert(SurfaceParams::size(2) == 1520);
-static_assert(SurfaceParams::size(0) == 608);
-static_assert(SurfaceParams::size(1) == 752);
+static_assert(sizeof(SurfaceParams) == 2016);
+static_assert(SurfaceParams::size(3) == 1680);
+static_assert(SurfaceParams::size(2) == 1536);
+static_assert(SurfaceParams::size(0) == 624);
+static_assert(SurfaceParams::size(1) == 768);
 
 } // namespace celestia::engine

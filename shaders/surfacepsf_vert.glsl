@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-uniform vec4 rect;
-uniform float depth;
 out vec2 uv;
 
 void main()
