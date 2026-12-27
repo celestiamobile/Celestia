@@ -27,6 +27,11 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::Galaxy)
+        {
+            auto galaxy = readShader("shaders/galaxy.wgsl");
+            return { galaxy, std::move(galaxy) };
+        }
         if (props.shader == StaticShader::Text && props.options == Options::PreserveDepth)
         {
             auto text = readShader("shaders/text.wgsl");

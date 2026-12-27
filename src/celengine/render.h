@@ -575,7 +575,8 @@ class Renderer
                           const Observer& observer);
     void renderDeepSkyObjects(const Universe&,
                               const Observer&,
-                              float faintestMagNight);
+                              float faintestMagNight,
+                              celestia::gpu::RenderPassEncoder*);
     void renderSkyGrids(const Observer& observer, celestia::gpu::RenderPassEncoder&);
 
     void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);

@@ -1626,7 +1626,7 @@ void Renderer::renderScene(const Observer& observer,
         withCurrentPass(*this, pass, [&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
     }
     if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
-        renderDeepSkyObjects(universe, observer, faintestMag);
+        renderDeepSkyObjects(universe, observer, faintestMag, pass);
     else if (!pass)
         clearSceneIfNeeded();
 
@@ -5165,13 +5165,13 @@ void Renderer::clearSceneIfNeeded()
 
 void Renderer::renderDeepSkyObjects(const Universe& universe,
                                     const Observer& observer,
-                                    const float     faintestMagNight)
+                                    const float     faintestMagNight,
+                                    gpu::RenderPassEncoder* pass)
 {
-    // Explicit passes share catalog selection and labels, but not the GL geometry draws.
     constexpr auto labels = RenderLabels::GalaxyLabels | RenderLabels::GlobularLabels |
                             RenderLabels::NebulaLabels | RenderLabels::OpenClusterLabels;
-    const bool labelsOnly = device().requiresExplicitPasses();
-    if (labelsOnly && !util::is_set(labelMode, labels))
+    const auto geometry = pass ? renderFlags & RenderFlags::ShowGalaxies : renderFlags;
+    if (pass && geometry == RenderFlags::ShowNothing && !util::is_set(labelMode, labels))
         return;
 
     DSORenderer dsoRenderer;
@@ -5204,7 +5204,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     dsoRenderer.averageLogIrradiance = -static_cast<double>(dsoDB->getAverageAbsoluteMagnitude()) / astro::LN_MAG;
     dsoRenderer.minimumLogIrradiance = -static_cast<double>(faintestMag) / astro::LN_MAG;
     dsoRenderer.brightnessCorrection = 2.3f * (faintestMag - 4.75f) / getFaintestAM45deg();
-    dsoRenderer.renderFlags      = labelsOnly ? RenderFlags::ShowNothing : renderFlags;
+    dsoRenderer.renderFlags      = geometry;
     dsoRenderer.labelMode        = labelMode;
 
     dsoRenderer.frustum = projectionMode->getInfiniteFrustum(MinNearPlaneDistance, observer.getZoom());
@@ -5237,11 +5237,10 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
 
-    if (labelsOnly)
-        return;
-
     if (m_galaxyRenderer->prepareSprites(*m_resourceSystem))
-        withCurrentPass(*this, nullptr, [&](auto& pass) { m_galaxyRenderer->renderSprites(pass); });
+        withCurrentPass(*this, pass, [&](auto& skyPass) { m_galaxyRenderer->renderSprites(skyPass); });
+    if (pass)
+        return;
     m_globularRenderer->render();
     m_nebulaRenderer->render();
     m_openClusterRenderer->render();

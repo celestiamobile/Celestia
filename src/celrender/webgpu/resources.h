@@ -155,7 +155,10 @@ struct Program final : gpu::ShaderProgram
 // Validated pipeline attributes are float vectors or packed unorm8 colors.
 inline std::size_t attributeWidth(const gpu::VertexObject::AttributeFormat& attr)
 {
-    return attr.components * (attr.type == gpu::VertexObject::DataType::Float ? sizeof(float) : 1u);
+    using Type = gpu::VertexObject::DataType;
+    if (attr.type == Type::Short || attr.type == Type::UnsignedShort)
+        return attr.components * sizeof(std::uint16_t);
+    return attr.components * (attr.type == Type::Float ? sizeof(float) : 1u);
 }
 
 struct Pipeline final : gpu::RenderPipeline

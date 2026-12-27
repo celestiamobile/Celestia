@@ -19,7 +19,6 @@
 #include <celrender/buffer.h>
 #include <celrender/commandencoder.h>
 
-class CelestiaGLProgram;
 class Galaxy;
 class Renderer;
 class Texture;
@@ -64,7 +63,7 @@ private:
 
     bool getRenderInfo(const Object &obj, GalaxyParams& params, int &nPoints) const;
 
-    void initializeGL(const CelestiaGLProgram *prog);
+    void initialize();
 
     std::vector<RenderData>  m_renderData;
     std::unique_ptr<GalaxyVolumeRenderer> m_volumeRenderer;
@@ -77,6 +76,7 @@ private:
     std::unique_ptr<gpu::RenderPipeline> m_alphaPipeline;
     std::unique_ptr<gpu::RenderPipeline> m_additivePipeline;
     gpu::Buffer::SharedPtr m_uniform;
+    std::size_t m_uniformCapacity{};
     std::vector<Object>      m_objects;
     Renderer                &m_renderer;
 

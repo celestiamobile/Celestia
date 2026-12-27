@@ -1,8 +1,6 @@
 layout(location = 0) in vec4 in_Position;
 layout(location = 2) in vec2 in_TexCoord0;
-in float in_Size;
-in float in_ColorIndex;
-in float in_Brightness;
+layout(location = 8) in vec4 in_Attributes;
 
 uniform sampler2D colorTex;
 
@@ -25,6 +23,9 @@ float projectedRadius(float angularRadius)
 
 void main(void)
 {
+    float in_Size = in_Attributes.x;
+    float in_ColorIndex = in_Attributes.y;
+    float in_Brightness = in_Attributes.z;
     bool calibrated = calibratedSamples > 0.0;
     float extent = calibrated ? min(in_Size, maxSpriteRadius) : in_Size;
     float s = size * extent;

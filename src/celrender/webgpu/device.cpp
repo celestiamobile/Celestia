@@ -396,12 +396,12 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         const auto slot = pair.texture.index();
         auto& texture = entries.emplace_back();
         texture.binding = slot;
-        texture.visibility = wgpu::ShaderStage::Fragment;
+        texture.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         texture.texture.sampleType = wgpu::TextureSampleType::Float;
         texture.texture.viewDimension = wgpu::TextureViewDimension::e2D;
         auto& sampler = entries.emplace_back();
         sampler.binding = pair.sampler;
-        sampler.visibility = wgpu::ShaderStage::Fragment;
+        sampler.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         sampler.sampler.type = wgpu::SamplerBindingType::Filtering;
         program->pairs.push_back({ slot, pair.sampler });
     }
@@ -499,6 +499,14 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         if (attr.type == V::DataType::UnsignedByte && attr.normalized && attr.components == 4)
         {
             attributes[i].format = wgpu::VertexFormat::Unorm8x4;
+        }
+        else if (attr.type == V::DataType::Short && attr.normalized && attr.components == 4)
+        {
+            attributes[i].format = wgpu::VertexFormat::Snorm16x4;
+        }
+        else if (attr.type == V::DataType::UnsignedShort && attr.normalized && attr.components == 4)
+        {
+            attributes[i].format = wgpu::VertexFormat::Unorm16x4;
         }
         else if (attr.type == V::DataType::Float && !attr.normalized && attr.components >= 1 && attr.components <= 4)
         {
