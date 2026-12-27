@@ -289,7 +289,8 @@ createVertices(std::vector<float>& vertices,
 void
 LODSphereMesh::beginFrame()
 {
-    nextUniform = 0;
+    for (auto& pool : uniformPools)
+        pool.next = 0;
     for (auto& entry : indexBufferCache)
         entry.second.nextPatch = 0;
 }
@@ -319,9 +320,13 @@ void LODSphereMesh::render(unsigned int attributes,
                            CelestiaGLProgram *program, Surface* surface)
 {
     assert(program || (tex.empty() && !surface));
-    if (surface && surface->params && nextUniform / uniformPageSize < uniformPages.size() &&
-        !uniformPages[nextUniform / uniformPageSize])
-        return;
+    if (surface && surface->params)
+    {
+        const auto& pool = uniformPools[program->hasEclipseShadows()];
+        const auto page = pool.next / uniformPageSize;
+        if (page < pool.pages.size() && !pool.pages[page])
+            return;
+    }
 
     int step = maxDivisions / sphereDivisions(pixWidth);
     int thetaExtent = maxDivisions;
@@ -570,6 +575,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     auto* inputSlot = &cachedIB->inputs[inputLayout][slot];
     auto* vertexBuffer = fullSphere ? &cachedIB->fullSphereVertices[layout] : &vertexBuffers[currentVB];
     std::size_t vertexOffset = 0;
+    bool reusePatch = false;
     // Queue writes precede submission. Pack small patches into disjoint ranges
     // instead of rotating the GL buffers or allocating a buffer per tile.
     if (!fullSphere && params)
@@ -591,9 +597,16 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         inputSlot = &page.input;
         vertexBuffer = &page.vertices;
         vertexOffset = (cachedIB->nextPatch++ % perPage) * patchSize;
+        // A dedicated page keeps its entire grid. The index cache already keys nSlices.
+        if (perPage == 1)
+        {
+            const std::array patch{ phi0, theta0, ri.step, layout };
+            reusePatch = page.patch == patch;
+            page.patch = patch;
+        }
     }
     auto& buffer = *vertexBuffer;
-    if (!fullSphere || !buffer)
+    if (!reusePatch && (!fullSphere || !buffer))
     {
         assert(nSlices <= maxThetaSteps && phiExtent / ri.step <= maxPhiSteps);
         vertices.resize((phiExtent / ri.step + 1) * (nSlices + 1) * vertexSize);
@@ -735,18 +748,21 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     if (params && ri.surface->uniformsDirty)
     {
         const auto alignment = m_device.uniformBufferOffsetAlignment();
-        const auto stride = (sizeof(*params) + alignment - 1) / alignment * alignment;
-        const auto page = nextUniform / uniformPageSize;
-        if (page == uniformPages.size())
-            uniformPages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
-        const auto& uniforms = uniformPages[page];
+        const bool shadowed = program->hasEclipseShadows();
+        const auto size = params->size(shadowed);
+        const auto stride = (size + alignment - 1) / alignment * alignment;
+        auto& pool = uniformPools[shadowed];
+        const auto page = pool.next / uniformPageSize;
+        if (page == pool.pages.size())
+            pool.pages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
+        const auto& uniforms = pool.pages[page];
         if (!uniforms)
         {
             ri.surface->rejected = true;
             return;
         }
-        const auto offset = (nextUniform++ % uniformPageSize) * stride;
-        uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }));
+        const auto offset = (pool.next++ % uniformPageSize) * stride;
+        uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }).first(size));
         if (!pass.setUniformBuffer(params->Slot, *uniforms, offset))
             return;
         ri.surface->uniformsDirty = false;

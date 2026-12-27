@@ -91,6 +91,7 @@ public:
         std::span<const TextureSampler> textureSamplers{};
         // Depth is read by texel fetch, without a filtering sampler.
         TextureBinding depthTexture{};
+        TextureBinding dataTexture{};
     };
 
     struct Features

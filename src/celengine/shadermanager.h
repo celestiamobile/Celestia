@@ -313,6 +313,7 @@ public:
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
+    bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
     void setCameraExposure(float exposure);
@@ -334,7 +335,8 @@ public:
                             celestia::engine::SurfaceParams* surface = nullptr);
     void setEclipseShadowParameters(const LightingState& ls,
                                     const Eigen::Vector3f& scale,
-                                    const Eigen::Quaternionf& orientation);
+                                    const Eigen::Quaternionf& orientation,
+                                    celestia::engine::SurfaceParams* surface = nullptr);
     void setRingShadowParameters(const LightingState& ls,
                                  const Eigen::Vector3f& scale);
     void setAtmosphereParameters(const Atmosphere& atmosphere,

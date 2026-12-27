@@ -103,6 +103,7 @@ public:
         {
             celestia::gpu::Buffer::SharedPtr vertices;
             celestia::gpu::VertexObject input;
+            std::array<int, 4> patch{};
         };
         std::vector<PatchPage> pages;
         std::size_t nextPatch{};
@@ -142,8 +143,12 @@ public:
         std::unique_ptr<celestia::gpu::RenderPipeline> pipeline;
     };
     std::vector<SurfacePipeline> surfacePipelines;
-    std::vector<celestia::gpu::Buffer::SharedPtr> uniformPages;
-    std::size_t nextUniform{};
+    struct UniformPool
+    {
+        std::vector<celestia::gpu::Buffer::SharedPtr> pages;
+        std::size_t next{};
+    };
+    std::array<UniformPool, 2> uniformPools;
     std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
     std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

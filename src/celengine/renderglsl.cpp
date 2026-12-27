@@ -459,7 +459,7 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
     }
 
     if (shadprop.hasEclipseShadows())
-        prog->setEclipseShadowParameters(ls, semiAxes, planetOrientation);
+        prog->setEclipseShadowParameters(ls, semiAxes, planetOrientation, block);
 
     unsigned int attributes = LODSphereMesh::Normals;
     if (ri.bumpTex != nullptr)

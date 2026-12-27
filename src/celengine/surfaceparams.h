@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <Eigen/Core>
 
 namespace celestia::engine
@@ -16,7 +17,17 @@ struct alignas(16) SurfaceParams
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
     std::array<Eigen::Vector4f, 6> uv;
     float exposure, meshWeight, shininess, nightScale;
-    float emissionScale, padding[3];
+    float emissionScale, eclipseLinear, padding[2];
+    struct Eclipse
+    {
+        Eigen::Vector4f s, t, geometry, source;
+    };
+    std::array<Eclipse, 12> eclipses;
+
+    static constexpr std::size_t size(bool shadowed)
+    {
+        return shadowed ? sizeof(SurfaceParams) : offsetof(SurfaceParams, eclipses);
+    }
 
     void init(const Eigen::Matrix4f& mv, const Eigen::Matrix4f& proj, float cameraExposure)
     {
@@ -32,10 +43,11 @@ struct alignas(16) SurfaceParams
         meshWeight = 1.0f;
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
-        padding[0] = padding[1] = padding[2] = 0.0f;
+        eclipseLinear = padding[0] = padding[1] = 0.0f;
     }
 };
 
-static_assert(sizeof(SurfaceParams) == 608);
+static_assert(sizeof(SurfaceParams) == 1376);
+static_assert(SurfaceParams::size(false) == 608);
 
 } // namespace celestia::engine

@@ -134,12 +134,15 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         static_assert(std::size(textures) == SurfaceMaps.size() && Params::Slot == SurfaceMaps.size());
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
-            { Params::Slot, "Surface", sizeof(Params) },
+            { Params::Slot, "Surface", Params::size(false) },
+            { Params::Slot, "Surface", Params::size(true) },
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
         sources.textureSamplers = std::span{ textures }.first(count);
-        sources.uniformBlocks = blocks;
+        sources.uniformBlocks = std::span{ blocks }.subspan(props->hasEclipseShadows(), 1);
+        if (props->hasEclipseShadows())
+            sources.dataTexture = { "eclipseProfileTex", celestia::engine::EclipseTextureUnit };
     }
     if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
     {
@@ -681,7 +684,7 @@ bool CelestiaGLProgram::bindPipeline(gpu::RenderPassEncoder& pass, const gpu::Re
     if (&pipeline.program != program.get() || !pass.setPipeline(pipeline))
         return false;
     updateParameters();
-    return true;
+    return !props.hasEclipseShadows() || eclipseTexture.bind(pass);
 }
 
 void CelestiaGLProgram::bindPipeline(gpu::PipelineStateCache& cache, const gpu::VertexObject& vertices,
@@ -1051,13 +1054,21 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
 void
 CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                                               const Eigen::Vector3f& scaleFactors,
-                                              const Eigen::Quaternionf& orientation)
+                                              const Eigen::Quaternionf& orientation,
+                                              celestia::engine::SurfaceParams* surface)
 {
     // Compute the transformation from model to world coordinates
     Eigen::Affine3f rotation(orientation.conjugate());
     Eigen::Matrix4f modelToWorld = (rotation * Eigen::Scaling(scaleFactors)).matrix();
 
-    floatParam("eclipseLinearOutput") = gpu::sRGBRendering() ? 1.f : 0.f;
+    const float linearOutput = gpu::sRGBRendering() ? 1.f : 0.f;
+    floatParam("eclipseLinearOutput") = linearOutput;
+    if (surface)
+    {
+        surface->eclipseLinear = linearOutput;
+        const auto zero = Eigen::Vector4f::Zero();
+        surface->eclipses.fill({ zero, zero, zero, zero });
+    }
     std::array<celestia::engine::EclipseTexture::Row, MaxShaderLights * MaxShaderEclipseShadows> rows;
     const auto lightCount = std::min(ls.nLights, MaxShaderLights);
     for (unsigned int li = 0; li < lightCount; ++li)
@@ -1122,6 +1133,11 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
                 Eigen::Vector4f source = m.row(2).transpose() * shadow.sunAngularRadius;
                 source.w() = shadow.sourceRadius;
                 shadowParams.sourceRadius = source;
+                if (surface)
+                {
+                    static_assert(std::tuple_size_v<decltype(surface->eclipses)> == MaxShaderLights * MaxShaderEclipseShadows);
+                    surface->eclipses[row] = { m.row(0).transpose(), m.row(1).transpose(), geometry, source };
+                }
             }
         }
     }

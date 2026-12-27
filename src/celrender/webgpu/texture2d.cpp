@@ -12,6 +12,22 @@
 namespace celestia::webgpu
 {
 
+void DataTexture::update(const Region& region)
+{
+    if (region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 ||
+        static_cast<unsigned>(region.x) + region.width > texture.GetWidth() ||
+        static_cast<unsigned>(region.y) + region.height > texture.GetHeight() ||
+        region.pixels.size() / (4 * sizeof(float)) / region.width < static_cast<unsigned>(region.height))
+        return;
+    wgpu::TexelCopyTextureInfo dest;
+    dest.texture = texture;
+    dest.origin = { static_cast<unsigned>(region.x), static_cast<unsigned>(region.y), 0 };
+    wgpu::TexelCopyBufferLayout layout;
+    layout.bytesPerRow = static_cast<unsigned>(region.width) * 4 * sizeof(float);
+    wgpu::Extent3D size{ static_cast<unsigned>(region.width), static_cast<unsigned>(region.height), 1 };
+    owner.GetQueue().WriteTexture(&dest, region.pixels.data(), region.pixels.size(), &layout, &size);
+}
+
 void SampledTexture::setBorderColor(Color) {}
 
 bool SampledTexture::allocate(unsigned int width, unsigned int height, unsigned int levels,

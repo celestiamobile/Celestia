@@ -181,9 +181,11 @@ private:
         m_pipeline = native;
         m_pass.SetPipeline(native->handle);
         m_uniform = nullptr;
+        m_dataChanged = false;
         m_textures.assign(native->shader.pairs.size(), nullptr);
         m_entries.clear();
-        m_entries.resize(m_textures.size() * 2 + native->shader.depth.specified() + (native->shader.uniformSize != 0));
+        m_entries.resize(m_textures.size() * 2 + native->shader.depth.specified() +
+                         native->shader.data.specified() + (native->shader.uniformSize != 0));
         return true;
     }
 
@@ -207,6 +209,20 @@ private:
         auto& entry = m_entries[2 * m_textures.size()];
         entry.binding = m_pipeline->shader.depth.index();
         entry.textureView = texture->sampledDepth;
+        return true;
+    }
+
+    bool setDataTexture(const gpu::DataTexture& source) override
+    {
+        auto* texture = dynamic_cast<const DataTexture*>(&source);
+        if (!m_pipeline || !m_pipeline->shader.data.specified() || !texture ||
+            texture->owner.Get() != m_native.Get() || !texture->view)
+            return false;
+        const auto& shader = m_pipeline->shader;
+        auto& entry = m_entries[2 * m_textures.size() + shader.depth.specified()];
+        entry.binding = shader.data.index();
+        m_dataChanged |= entry.textureView.Get() != texture->view.Get();
+        entry.textureView = texture->view;
         return true;
     }
 
@@ -266,6 +282,8 @@ private:
             return false;
         const auto& shader = m_pipeline->shader;
         if (shader.depth.specified() && !m_entries[2 * m_textures.size()].textureView)
+            return false;
+        if (shader.data.specified() && !m_entries[2 * m_textures.size() + shader.depth.specified()].textureView)
             return false;
         if (shader.uniformSize)
         {
@@ -335,7 +353,7 @@ private:
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
         }
         // Keep the previous group until a rebind or storage change.
-        if (texturesChanged || shader.depth.specified() ||
+        if (texturesChanged || shader.depth.specified() || m_dataChanged ||
             (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get()))
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)
@@ -359,6 +377,7 @@ private:
             group.entryCount = m_entries.size();
             group.entries = m_entries.data();
             m_pass.SetBindGroup(0, m_native.CreateBindGroup(&group));
+            m_dataChanged = false;
         }
         if (indices)
         {
@@ -395,6 +414,7 @@ private:
     struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
     const Buffer* m_uniform{};
+    bool m_dataChanged{};
     std::vector<const SampledTexture*> m_textures;
     std::vector<wgpu::BindGroupEntry> m_entries;
     std::unique_ptr<Commands> m_commands = std::make_unique<Commands>();

@@ -9,6 +9,8 @@
 
 #include <celrender/device.h>
 
+namespace celestia::gpu { class RenderPassEncoder; }
+
 namespace celestia::engine
 {
 struct EclipseProfile;
@@ -22,10 +24,26 @@ public:
 
     using Row = std::shared_ptr<const EclipseProfile>;
     bool bind(std::span<const Row> rows);
+    bool bind(gpu::RenderPassEncoder&) const;
 
 private:
+    const gpu::DataTexture* findProfiles(std::span<const Row>);
+
     gpu::Device& m_device;
-    std::unique_ptr<gpu::DataTexture> m_texture;
+    std::shared_ptr<gpu::DataTexture> m_texture;
     std::vector<Row> m_rows;
+    struct ProfileSet
+    {
+        struct Source
+        {
+            unsigned int row;
+            std::weak_ptr<const EclipseProfile> profile;
+        };
+        std::vector<Source> sources;
+        std::shared_ptr<gpu::DataTexture> texture;
+    };
+    std::vector<ProfileSet> m_profiles;
+    const gpu::DataTexture* m_selected{};
+    bool m_triedFallback{};
 };
 }

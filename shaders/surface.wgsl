@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+struct Eclipse {
+    s: vec4f,
+    t: vec4f,
+    geometry: vec4f,
+    source: vec4f,
+}
+
 struct Surface {
     modelView: mat4x4f,
     projection: mat4x4f,
@@ -16,6 +23,8 @@ struct Surface {
     shininess: f32,
     nightScale: f32,
     emissionScale: f32,
+    eclipseLinear: f32,
+    eclipses: EclipseData,
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -98,7 +107,7 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             cosine = mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), p.eye.w * max(limb, 0.0));
         }
         totalLight += select(NL, cosine, bump) * facing * p.direction[i].w;
-        let illum = cosine * facing;
+        let illum = cosine * facing * visibility(i, v.normal);
         diff += illum * p.diffuse[i].rgb;
         if glossy {
             var H = p.halfVector[i].xyz;

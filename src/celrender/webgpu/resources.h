@@ -20,6 +20,16 @@ struct MipmapCache
     wgpu::ComputePipeline volumePipeline;
 };
 
+struct DataTexture final : gpu::DataTexture
+{
+    void bind(gpu::TextureSlot) const override {}
+    void update(const Region&) override;
+
+    wgpu::Device owner;
+    wgpu::Texture texture;
+    wgpu::TextureView view;
+};
+
 struct SampledTexture final : gpu::SampledTexture
 {
     SampledTexture(const wgpu::Instance& instance, const wgpu::Device& device, Type type, unsigned int limit,
@@ -136,6 +146,7 @@ struct Program final : gpu::ShaderProgram
     };
     std::vector<Pair> pairs;
     gpu::TextureSlot depth;
+    gpu::TextureSlot data;
     unsigned int uniform{};
     std::size_t uniformSize{};
 

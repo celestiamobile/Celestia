@@ -39,13 +39,28 @@ class ShaderSources final : public ShaderSourceProvider
                 supported |= map;
                 textured |= uses(map);
             }
-            if ((props.texUsage & ~supported) != TexUsage::None || props.shadowCounts != ShadowMask::None ||
+            if ((props.texUsage & ~supported) != TexUsage::None ||
+                (props.shadowCounts & ~ShadowMask::AnyEclipse) != ShadowMask::None ||
                 (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
                  props.effects != LightingEffects::SurfaceEmission))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty())
                 return {};
+            if (props.hasEclipseShadows())
+            {
+                auto eclipse = readShader("shaders/eclipse.wgsl");
+                if (eclipse.empty())
+                    return {};
+                code += eclipse;
+                code += "const eclipseMask = " + std::to_string(static_cast<unsigned>(props.shadowCounts)) + "u;\n";
+            }
+            else
+            {
+                // Only the two padding floats at the end of the ordinary surface block.
+                code += "alias EclipseData = vec2f;\n";
+                code += "fn visibility(light: u32, pos: vec3f) -> vec3f { return vec3f(1); }\n";
+            }
             const bool normal = uses(TexUsage::NormalTexture);
             code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";

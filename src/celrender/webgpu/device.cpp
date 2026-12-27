@@ -369,10 +369,27 @@ private:
         auto limit = type == gpu::SampledTexture::Type::Volume ? m_limits.maxTextureDimension3D : m_limits.maxTextureDimension2D;
         return std::make_unique<SampledTexture>(m_instance, m_device, type, limit, m_mipmaps);
     }
-    std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format, int, int, gpu::Sampler,
-                                                       std::span<const gpu::DataTexture::Region>) override
+    std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format format, int width, int height,
+                                                       gpu::Sampler, std::span<const gpu::DataTexture::Region> initial) override
     {
-        return nullptr;
+        if (format != gpu::DataTexture::Format::RGBA32F || width <= 0 || height <= 0 ||
+            static_cast<unsigned>(width) > m_limits.maxTextureDimension2D ||
+            static_cast<unsigned>(height) > m_limits.maxTextureDimension2D)
+            return nullptr;
+        auto result = std::make_unique<DataTexture>();
+        result->owner = m_device;
+        wgpu::TextureDescriptor desc;
+        desc.size = { static_cast<unsigned>(width), static_cast<unsigned>(height), 1 };
+        desc.format = wgpu::TextureFormat::RGBA32Float;
+        desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+        result->texture = m_device.CreateTexture(&desc);
+        if (!endErrorScope(m_instance, m_device) || !result->texture)
+            return nullptr;
+        result->view = result->texture.CreateView();
+        for (const auto& region : initial)
+            result->update(region);
+        return result;
     }
     std::unique_ptr<gpu::PixelReadback> createPixelReadback() override { return nullptr; }
 
@@ -415,6 +432,15 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         depth.visibility = wgpu::ShaderStage::Fragment;
         depth.texture.sampleType = wgpu::TextureSampleType::Depth;
         depth.texture.viewDimension = wgpu::TextureViewDimension::e2D;
+    }
+    if (sources.dataTexture.slot.specified())
+    {
+        program->data = sources.dataTexture.slot;
+        auto& data = entries.emplace_back();
+        data.binding = program->data.index();
+        data.visibility = wgpu::ShaderStage::Fragment;
+        data.texture.sampleType = wgpu::TextureSampleType::UnfilterableFloat;
+        data.texture.viewDimension = wgpu::TextureViewDimension::e2D;
     }
     if (!sources.uniformBlocks.empty())
     {
