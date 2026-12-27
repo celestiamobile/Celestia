@@ -39,6 +39,8 @@ bool endErrorScope(const wgpu::Instance& instance, const wgpu::Device& device)
 void Buffer::allocate(std::size_t bytes)
 {
     size = bytes;
+    uniformLayout = nullptr;
+    uniformGroup = nullptr;
     handle = nullptr;
     indexData.reset();
     pending.clear();
@@ -125,6 +127,8 @@ void Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
         // Queue writes precede submission. Preserve storage already referenced by a draw.
         pending.clear();
         auto previous = std::move(handle);
+        uniformLayout = nullptr;
+        uniformGroup = nullptr;
         wgpu::BufferDescriptor desc;
         desc.size = previous.GetSize();
         desc.usage = previous.GetUsage();

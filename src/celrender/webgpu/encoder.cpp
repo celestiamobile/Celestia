@@ -3,6 +3,7 @@
 #include "resources.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iterator>
 #include <tuple>
@@ -437,7 +438,15 @@ private:
                 end += std::min(buffer.size - end, stride - width);
             m_commands->recordRead(buffer, attr.offset + firstRecord * stride, end);
             // Match GL's record offset without biasing the shader's instance index.
-            m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset + (attr.perInstance ? firstInstance * stride : 0));
+            const auto offset = attr.offset + (attr.perInstance ? firstInstance * stride : 0);
+            const auto binding = std::pair{ buffer.handle.Get(), offset };
+            if (slot >= m_vertexBindings.size() || m_vertexBindings[slot] != binding)
+            {
+                m_pass.SetVertexBuffer(slot, buffer.handle, offset);
+                if (slot < m_vertexBindings.size())
+                    m_vertexBindings[slot] = binding;
+            }
+            ++slot;
         }
         // Keep the previous group until a rebind or storage change.
         if (texturesChanged || m_dataChanged ||
@@ -463,7 +472,20 @@ private:
             group.layout = shader.bindings;
             group.entryCount = m_entries.size();
             group.entries = m_entries.data();
-            m_pass.SetBindGroup(0, m_native.CreateBindGroup(&group));
+            if (m_uniform && m_entries.size() == 1 && m_entries.front().offset == 0)
+            {
+                // The layout fixes both the binding slot and the uniform block size.
+                if (m_uniform->uniformLayout.Get() != group.layout.Get())
+                {
+                    m_uniform->uniformGroup = m_native.CreateBindGroup(&group);
+                    m_uniform->uniformLayout = group.layout;
+                }
+                m_pass.SetBindGroup(0, m_uniform->uniformGroup);
+            }
+            else
+            {
+                m_pass.SetBindGroup(0, m_native.CreateBindGroup(&group));
+            }
             m_dataChanged = false;
         }
         if (indices)
@@ -487,6 +509,7 @@ private:
         m_pass.End();
         m_target->clearOnFirstPass = false;
         m_pass = nullptr;
+        m_vertexBindings = {};
         m_target = nullptr;
         m_pipeline = nullptr;
         m_entries.clear();
@@ -509,6 +532,7 @@ private:
     bool m_dataChanged{};
     std::vector<const SampledTexture*> m_textures;
     std::vector<wgpu::BindGroupEntry> m_entries;
+    std::array<std::pair<WGPUBuffer, std::size_t>, 8> m_vertexBindings{};
     std::unique_ptr<Commands> m_commands = std::make_unique<Commands>();
 };
 

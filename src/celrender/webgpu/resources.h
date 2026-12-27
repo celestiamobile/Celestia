@@ -82,6 +82,8 @@ struct Buffer final : gpu::Buffer
     wgpu::Instance instance;
     wgpu::Device owner;
     wgpu::Buffer handle;
+    mutable wgpu::BindGroupLayout uniformLayout;
+    mutable wgpu::BindGroup uniformGroup;
     std::unique_ptr<std::byte[]> indexData;
     using Ranges = std::map<std::size_t, std::size_t>;
     mutable std::vector<std::weak_ptr<Ranges>> pending;
