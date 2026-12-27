@@ -24,7 +24,9 @@ struct Surface {
     nightScale: f32,
     emissionScale: f32,
     eclipseLinear: f32,
-    eclipses: EclipseData,
+    cloudOffset: f32,
+    cloudHorizon: f32,
+    // ECLIPSE_ROWS
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -33,13 +35,15 @@ struct Surface {
 @group(0) @binding(3) var tex3: texture_2d<f32>;
 @group(0) @binding(4) var tex4: texture_2d<f32>;
 @group(0) @binding(5) var tex5: texture_2d<f32>;
-@group(0) @binding(6) var<uniform> p: Surface;
+@group(0) @binding(6) var tex6: texture_2d<f32>;
+@group(0) @binding(16) var<uniform> p: Surface;
 @group(0) @binding(7) var sampler0: sampler;
 @group(0) @binding(8) var sampler1: sampler;
 @group(0) @binding(9) var sampler2: sampler;
 @group(0) @binding(10) var sampler3: sampler;
 @group(0) @binding(11) var sampler4: sampler;
 @group(0) @binding(12) var sampler5: sampler;
+@group(0) @binding(13) var sampler6: sampler;
 
 struct Vertex {
     @builtin(position) clip: vec4f,
@@ -48,10 +52,15 @@ struct Vertex {
     @location(2) uv01: vec4f,
     @location(3) uv23: vec4f,
     @location(4) uv45: vec4f,
+    @location(5) cloudUV: vec2f,
 }
 
 fn transformUV(slot: u32, uv: vec2f) -> vec2f {
-    return p.uv[slot].xy + p.uv[slot].zw * uv;
+    var coord = p.uv[slot].xy + p.uv[slot].zw * uv;
+    if clouds {
+        coord.x += p.cloudOffset;
+    }
+    return coord;
 }
 
 fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
@@ -65,14 +74,17 @@ fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
         clip = p.projection * eye;
     }
     clip.z = 0.5 * (clip.z + clip.w);
+    // Cloud shadows use a continuous map over the LOD sphere's theta/phi grid.
+    var cloudUV = vec2f(1) - uv / vec2f(16384, 8192);
+    cloudUV.x += p.cloudOffset;
     return Vertex(clip, pos, tangent,
                   vec4f(transformUV(0, uv), transformUV(1, uv)),
                   vec4f(transformUV(2, uv), transformUV(3, uv)),
-                  vec4f(transformUV(4, uv), transformUV(5, uv)));
+                  vec4f(transformUV(4, uv), transformUV(5, uv)), cloudUV);
 }
 
 fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
-         emissive: vec4f, overlay: vec4f) -> vec4f {
+         emissive: vec4f, overlay: vec4f, cloudAlpha: f32) -> vec4f {
     let N = normalize(v.normal);
     var n = N;
     var eye = normalize(p.eye.xyz - N);
@@ -107,7 +119,15 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             cosine = mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), p.eye.w * max(limb, 0.0));
         }
         totalLight += select(NL, cosine, bump) * facing * p.direction[i].w;
-        let illum = cosine * facing * visibility(i, v.normal);
+        var direct = cosine * facing;
+        if clouds {
+            let twilight = max(0.0, (dot(N, p.direction[i].xyz) + p.cloudHorizon) / (1.0 + p.cloudHorizon));
+            direct = select(twilight, max(direct, twilight), bump);
+        }
+        if (cloudMask & (1u << i)) != 0u {
+            direct *= 1.0 - cloudAlpha * 0.75;
+        }
+        let illum = direct * visibility(i, v.normal);
         diff += illum * p.diffuse[i].rgb;
         if glossy {
             var H = p.halfVector[i].xyz;

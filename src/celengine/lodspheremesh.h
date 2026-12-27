@@ -33,6 +33,8 @@ class Frustum;
 
 class CelestiaGLProgram;
 
+enum class SurfaceDraw { Rejected, Culled, Drawn };
+
 class LODSphereMesh
 {
 public:
@@ -49,13 +51,16 @@ public:
     static float innerRadius(float pixWidth);
     void beginFrame();
 
+    enum class Layer { Solid, Interior, Clouds, CloudsInside };
     struct Surface
     {
         celestia::gpu::RenderPassEncoder& pass;
         bool transparent;
         celestia::engine::SurfaceParams* params;
+        Layer layer{ Layer::Solid };
+        bool bias{};
         bool bound{};
-        bool drawn{};
+        SurfaceDraw result{ SurfaceDraw::Rejected };
         bool rejected{};
         bool uniformsDirty{true};
     };
@@ -140,6 +145,8 @@ public:
         celestia::gpu::RenderTarget::Layout target;
         bool transparent;
         int layout;
+        Layer layer;
+        bool bias;
         std::unique_ptr<celestia::gpu::RenderPipeline> pipeline;
     };
     std::vector<SurfacePipeline> surfacePipelines;

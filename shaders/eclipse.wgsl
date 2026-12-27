@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-alias EclipseData = array<Eclipse, 12>;
 @group(0) @binding(15) var eclipseProfileTex: texture_2d<f32>;
 
 fn segment(angle: f32) -> f32 {

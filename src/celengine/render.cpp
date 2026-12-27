@@ -1366,7 +1366,8 @@ void Renderer::renderItem(const RenderListEntry& rle,
                           const Matrices& m)
 {
     if (m_starPipelineOwner->pass && rle.renderableType != RenderListEntry::RenderableStar &&
-        rle.renderableType != RenderListEntry::RenderableBody)
+        rle.renderableType != RenderListEntry::RenderableBody &&
+        rle.renderableType != RenderListEntry::RenderableAtmosphere)
         return;
 
     switch (rle.renderableType)
@@ -2130,7 +2131,7 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
 }
 
 
-static bool renderSphereUnlit(const RenderInfo& ri,
+static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
                               const math::Frustum& frustum,
                               const Matrices &m,
                               Renderer *r,
@@ -2173,7 +2174,7 @@ static bool renderSphereUnlit(const RenderInfo& ri,
     // Get a shader for the current rendering configuration
     auto* prog = r->getShaderManager().getShader(shadprop);
     if (prog == nullptr)
-        return false;
+        return SurfaceDraw::Rejected;
     prog->use();
 
     prog->setMVPMatrices(*m.projection, *m.modelview);
@@ -2204,7 +2205,7 @@ static bool renderSphereUnlit(const RenderInfo& ri,
         params.eye << ri.eyePos_obj, 0.0f;
         LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params };
         lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);
-        return surface.drawn;
+        return surface.result;
     }
 
     r->setPipelineState({ .depthTest = true, .depthMask = true });
@@ -2212,7 +2213,7 @@ static bool renderSphereUnlit(const RenderInfo& ri,
         ri.terrain->render(r->device(), frustum, maps, *prog);
     else
         lodSphere->render(frustum, ri.pixWidth, maps, prog);
-    return true;
+    return SurfaceDraw::Drawn;
 }
 
 
@@ -2222,7 +2223,8 @@ static void renderCloudsUnlit(const RenderInfo& ri,
                               float cloudTexOffset,
                               const Matrices &m,
                               Renderer *r,
-                              LODSphereMesh *lodSphere)
+                              LODSphereMesh *lodSphere,
+                              gpu::RenderPassEncoder* pass, bool inside, bool depthBias)
 {
     ShaderProperties shadprop;
     shadprop.texUsage = TexUsage::DiffuseTexture | TexUsage::TextureCoordTransform;
@@ -2235,6 +2237,19 @@ static void renderCloudsUnlit(const RenderInfo& ri,
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->textureOffset = cloudTexOffset;
+
+    if (pass)
+    {
+        engine::SurfaceParams params;
+        params.init(*m.modelview, *m.projection, r->getEffectiveCameraExposure());
+        params.ambient.setOnes();
+        params.eye.setZero();
+        params.cloudOffset = cloudTexOffset;
+        auto layer = inside ? LODSphereMesh::Layer::CloudsInside : LODSphereMesh::Layer::Clouds;
+        LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params, layer, depthBias };
+        lodSphere->render(0, frustum, ri.pixWidth, std::span{&cloudTex, 1}, prog, &surface);
+        return;
+    }
 
     Renderer::PipelineState ps;
     ps.blend = Renderer::Blend::Alpha;
@@ -2596,7 +2611,7 @@ setupObjectLighting(const vector<LightSource>& suns,
 }
 
 
-std::optional<float>
+Renderer::ObjectRenderResult
 Renderer::renderObject(const Vector3f& pos,
                        double distance,
                        const Observer& observer,
@@ -2855,6 +2870,7 @@ Renderer::renderObject(const Vector3f& pos,
     if (atmosphere != nullptr && atmosphere->cloudSpeed != 0.0f)
         cloudTexOffset = static_cast<float>(-math::pfmod(now * atmosphere->cloudSpeed * 0.5 * std::numbers::inv_pi, 1.0));
 
+    auto status = SurfaceDraw::Drawn;
     if (obj.geometry == engine::GeometryHandle::Invalid)
     {
         // The body's color fills in around regional photos, but doesn't tint them.
@@ -2865,21 +2881,18 @@ Renderer::renderObject(const Vector3f& pos,
         // A null model indicates that this body is a sphere
         if (lit)
         {
-            bool drawn = false;
+            status = SurfaceDraw::Rejected;
             withCurrentPass(*this, m_starPipelineOwner->pass, [&](auto& pass)
             {
-                drawn = renderEllipsoid_GLSL(ri, ls, atmosphere, cloudTexOffset, scaleFactors,
+                status = renderEllipsoid_GLSL(ri, ls, atmosphere, cloudTexOffset, scaleFactors,
                                              renderFlags, obj.orientation, insidePlanet, viewFrustum,
                                              planetMVP, this, m_lodSphere.get(), pass);
             });
-            if (m_starPipelineOwner->pass && !drawn)
-                return std::nullopt;
         }
         else
         {
             auto* pass = m_starPipelineOwner->pass;
-            if (!renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get(), pass) && pass)
-                return std::nullopt;
+            status = renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get(), pass);
         }
         if (regional)
             std::swap(ri.color, ri.uncoveredColor);
@@ -2936,7 +2949,7 @@ Renderer::renderObject(const Vector3f& pos,
                                     0.0f,
                                     nearPlaneDistance, farPlaneDistance);
     }
-    return ri.terrainInnerRadius;
+    return { m_starPipelineOwner->pass ? status : SurfaceDraw::Drawn, ri.terrainInnerRadius };
 }
 
 
@@ -2949,7 +2962,6 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
                                 double distance,
                                 float radius,
                                 const Vector3f& scaleFactors,
-                                bool insidePlanet,
                                 bool lit,
                                 Texture* cloudTex,
                                 Texture* cloudNormalMap,
@@ -2964,7 +2976,8 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
     // If it's only one pixel thick, it can look quite unsightly
     // due to aliasing.  To avoid popping, we gradually fade in the
     // atmosphere as it grows from two to three pixels thick.
-    if (!insidePlanet && util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
+    auto* pass = m_starPipelineOwner->pass;
+    if (!pass && util::is_set(renderFlags, RenderFlags::ShowAtmospheres) &&
         hasVisibleAtmosphereShell(*atmosphere, distance - radius, pixelSize))
     {
         // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
@@ -3000,7 +3013,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
     }
 
     // If there's a cloud layer, we'll render it now.
-    if (cloudTex != nullptr && !insidePlanet)
+    if (cloudTex != nullptr)
     {
         const bool useAtmosphericLighting = usesMultipleScattering(atmosphere, renderFlags);
         const float bodyRadius = scaleFactors.maxCoeff();
@@ -3015,16 +3028,18 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
         const bool insideCloudLayer = useAtmosphericLighting
             ? (obj.orientation * pos).cwiseQuotient(scaleFactors).squaredNorm() < cloudScale * cloudScale
             : distance - radius < atmosphere->cloudHeight;
-        if (insideCloudLayer)
+        if (!pass && insideCloudLayer)
             gpu::setFrontFace(gpu::Winding::Clockwise);
 
-        cloudTex->bind();
+        if (!pass)
+            cloudTex->bind();
 
         // Cloud layers can be trouble for the depth buffer, since they tend
         // to be very close to the surface of a planet relative to the radius
         // of the planet. We'll help out by offsetting the cloud layer toward
         // the viewer.
-        if (distance > radius * 1.1f)
+        const bool depthBias = distance > radius * 1.1f;
+        if (!pass && depthBias)
             gpu::setDepthBias(-1.0f, -1.0f);
 
         if (lit)
@@ -3041,15 +3056,19 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
                               viewFrustum,
                               mvp,
                               this,
-                              m_lodSphere.get());
+                              m_lodSphere.get(), pass, depthBias);
         }
         else
         {
-            renderCloudsUnlit(ri, viewFrustum, cloudTex, cloudTexOffset, mvp, this, m_lodSphere.get());
+            renderCloudsUnlit(ri, viewFrustum, cloudTex, cloudTexOffset, mvp, this, m_lodSphere.get(),
+                              pass, insideCloudLayer, depthBias);
         }
 
-        gpu::disableDepthBias();
-        gpu::setFrontFace(gpu::Winding::CounterClockwise);
+        if (!pass)
+        {
+            gpu::disableDepthBias();
+            gpu::setFrontFace(gpu::Winding::CounterClockwise);
+        }
     }
 }
 
@@ -3069,6 +3088,10 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(&body);
     if (atmosphere == nullptr)
         return;
+    const bool showClouds = util::is_set(renderFlags, RenderFlags::ShowCloudMaps) &&
+                            atmosphere->cloudTexture != util::TextureHandle::Invalid;
+    if (m_starPipelineOwner->pass && (!body.isEllipsoid() || !showClouds))
+        return;
 
     double now = observer.getTime();
     float radius = body.getRadius();
@@ -3085,6 +3108,9 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     // under the ScaledDiscStars star style).
     if (auto it = planetLightingCache.find(&body); it != planetLightingCache.end())
     {
+        if (it->second.surfaceRejected)
+            return;
+
         rp = it->second.rp;
         ri.terrainInnerRadius = it->second.terrainInnerRadius;
         lsOpt = it->second.lights;
@@ -3116,10 +3142,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     const RenderGeometry* geometry = nullptr;
     if (rp.geometry != engine::GeometryHandle::Invalid)
         geometry = m_geometryManager->find(rp.geometry);
-
-    if (rp.surface->baseTexture != util::TextureHandle::Invalid)
-        ri.baseTex = m_textureManager->find(ri.isMesh ? m_textureManager->meshHandle(rp.surface->baseTexture)
-                                                     : rp.surface->baseTexture);
 
     Vector3f scaleFactors;
     Matrix4f invMV;
@@ -3159,20 +3181,41 @@ void Renderer::renderPlanetAtmosphere(Body& body,
         float inner = engine::terrainInnerRadius(*rp.surface, scaleFactors);
         insidePlanet = (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < inner * inner;
     }
+    if (insidePlanet)
+        return;
+
     ri.orientation = getCameraOrientationf() * rp.orientation.conjugate();
     ri.pixWidth = discSizeInPixels;
 
-    if (ri.baseTex == nullptr ||
-        util::is_set(rp.surface->appearanceFlags, Surface::Flags::BlendTexture))
+    const bool lit = !util::is_set(rp.surface->appearanceFlags, Surface::Flags::Emissive);
+    Texture* cloudTex = nullptr;
+    Texture* cloudNormalMap = nullptr;
+    if (showClouds)
     {
-        ri.color = rp.surface->color.linearize(gpu::sRGBRendering());
+        cloudTex = m_textureManager->find(atmosphere->cloudTexture);
+        const bool available = cloudTex != nullptr || m_textureManager->isLoading(atmosphere->cloudTexture);
+        if (!available && m_starPipelineOwner->pass)
+            return;
+        if (available && lit && atmosphere->cloudNormalMap != util::TextureHandle::Invalid)
+            cloudNormalMap = m_textureManager->find(atmosphere->cloudNormalMap);
+    }
+
+    // Only resolve the ground map if its availability can change the tint.
+    if ((lit || !m_starPipelineOwner->pass) && rp.surface->color != ri.color)
+    {
+        if (!util::is_set(rp.surface->appearanceFlags, Surface::Flags::BlendTexture) &&
+            rp.surface->baseTexture != util::TextureHandle::Invalid)
+        {
+            ri.baseTex = m_textureManager->find(ri.isMesh ? m_textureManager->meshHandle(rp.surface->baseTexture)
+                                                         : rp.surface->baseTexture);
+        }
+        if (ri.baseTex == nullptr)
+            ri.color = rp.surface->color.linearize(gpu::sRGBRendering());
     }
     ri.ambientColor = ambientColor;
     ri.specularColor = rp.surface->specularColor.linearize(gpu::sRGBRendering());
     ri.specularPower = rp.surface->specularPower;
     ri.lunarLambert = rp.surface->lunarLambert;
-
-    bool lit = !util::is_set(rp.surface->appearanceFlags, Surface::Flags::Emissive);
 
     // Match renderObject's far plane so the atmosphere and clouds aren't clipped.
     float frustumFarPlane = farPlaneDistance;
@@ -3195,21 +3238,12 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     auto viewFrustum = projectionMode->getFrustum(nearPlaneDistance / radius, frustumFarPlane / radius, observer.getZoom());
     viewFrustum.transform(invMV);
 
-    Texture* cloudTex       = nullptr;
-    Texture* cloudNormalMap = nullptr;
-    float cloudTexOffset    = 0.0f;
-    if (util::is_set(renderFlags, RenderFlags::ShowCloudMaps))
-    {
-        if (atmosphere->cloudTexture != util::TextureHandle::Invalid)
-            cloudTex = m_textureManager->find(atmosphere->cloudTexture);
-        if (atmosphere->cloudNormalMap != util::TextureHandle::Invalid)
-            cloudNormalMap = m_textureManager->find(atmosphere->cloudNormalMap);
-    }
+    float cloudTexOffset = 0.0f;
     if (atmosphere->cloudSpeed != 0.0f)
         cloudTexOffset = static_cast<float>(-math::pfmod(now * atmosphere->cloudSpeed * 0.5 * std::numbers::inv_pi, 1.0));
 
     renderAtmosphere(atmosphere, ri, ls, rp, pos, distance, radius,
-                     scaleFactors, insidePlanet, lit,
+                     scaleFactors, lit,
                      cloudTex, cloudNormalMap, cloudTexOffset,
                      viewFrustum, planetMV, m);
 }
@@ -3854,10 +3888,10 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
-        std::optional<float> terrainInnerRadius;
+        ObjectRenderResult result{ SurfaceDraw::Culled, 0.0f };
         if (drawMesh)
-            terrainInnerRadius = renderObject(pos, distance, observer, nearPlaneDistance, farPlaneDistance,
-                                              rp, lights, m);
+            result = renderObject(pos, distance, observer, nearPlaneDistance, farPlaneDistance,
+                                  rp, lights, m);
         if (filter != nullptr && filter->weights.filtered > 0.0f)
             filter->composite(*this, lights, *pointSurface, body, pos, m);
 
@@ -3870,7 +3904,8 @@ void Renderer::renderPlanet(Body& body,
         {
             PlanetLightingCacheEntry& cache = planetLightingCache[&body];
             cache.rp = rp;
-            cache.terrainInnerRadius = terrainInnerRadius.value_or(0.0f);
+            cache.terrainInnerRadius = result.terrainInnerRadius;
+            cache.surfaceRejected = result.status == SurfaceDraw::Rejected;
             cache.q = q;
             cache.lights = lights;
             for (unsigned int li = 0; li < lights.nLights; ++li)
@@ -3880,7 +3915,8 @@ void Renderer::renderPlanet(Body& body,
             }
         }
 
-        if (terrainInnerRadius && bodyFeaturesManager->hasLocations(&body) && util::is_set(labelMode, RenderLabels::LocationLabels))
+        if (result.status == SurfaceDraw::Drawn && bodyFeaturesManager->hasLocations(&body) &&
+            util::is_set(labelMode, RenderLabels::LocationLabels))
         {
             // Set up location markers for this body
             using enum MarkerSymbol;

@@ -51,6 +51,7 @@ class RendererWatcher;
 class Galaxy;
 class FrameTree;
 class LODSphereMesh;
+enum class SurfaceDraw;
 class ReferenceMark;
 class CurvePlot;
 class CurvePlotVertexBuffer;
@@ -624,15 +625,19 @@ class Renderer
                            double now, float distance, float radius) const;
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
-    // Solid radius relative to the datum, or nullopt if the explicit pass skipped the surface.
-    std::optional<float> renderObject(const Eigen::Vector3f& pos,
-                                      double distance,
-                                      const Observer& observer,
-                                      float nearPlaneDistance,
-                                      float farPlaneDistance,
-                                      const RenderProperties& obj,
-                                      const LightingState&,
-                                      const Matrices&);
+    struct ObjectRenderResult
+    {
+        SurfaceDraw status;
+        float terrainInnerRadius;
+    };
+    ObjectRenderResult renderObject(const Eigen::Vector3f& pos,
+                                    double distance,
+                                    const Observer& observer,
+                                    float nearPlaneDistance,
+                                    float farPlaneDistance,
+                                    const RenderProperties& obj,
+                                    const LightingState&,
+                                    const Matrices&);
 
     void renderAtmosphere(const Atmosphere* atmosphere,
                           const RenderInfo& ri,
@@ -642,7 +647,6 @@ class Renderer
                           double distance,
                           float radius,
                           const Eigen::Vector3f& scaleFactors,
-                          bool insidePlanet,
                           bool lit,
                           Texture* cloudTex,
                           Texture* cloudNormalMap,
@@ -975,6 +979,7 @@ class Renderer
     {
         RenderProperties rp;
         float terrainInnerRadius{ 1.0f };
+        bool surfaceRejected{ false };
         LightingState lights;
         Eigen::Quaterniond q;
         std::array<LightingState::EclipseShadowVector, MaxLights> eclipseShadows;

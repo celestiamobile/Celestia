@@ -29,20 +29,21 @@ class ShaderSources final : public ShaderSourceProvider
         const auto model = props.lightModel & ~LightingModel::LunarLambertModel;
         if (uses(TexUsage::TextureCoordTransform) &&
             (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
-             model == LightingModel::PerPixelSpecularModel))
+             model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel))
         {
             auto supported = TexUsage::TextureCoordTransform | TexUsage::SpecularInDiffuseAlpha |
-                             TexUsage::CompressedNormalTexture;
-            bool textured = false;
+                             TexUsage::CompressedNormalTexture | TexUsage::CloudShadowTexture;
+            const bool cloudShadow = uses(TexUsage::CloudShadowTexture);
+            bool textured = cloudShadow;
             for (auto map : SurfaceMaps)
             {
                 supported |= map;
                 textured |= uses(map);
             }
             if ((props.texUsage & ~supported) != TexUsage::None ||
-                (props.shadowCounts & ~ShadowMask::AnyEclipse) != ShadowMask::None ||
+                (props.shadowCounts & ~(ShadowMask::AnyEclipse | ShadowMask::AnyCloud)) != ShadowMask::None ||
                 (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
-                 props.effects != LightingEffects::SurfaceEmission))
+                 props.effects != LightingEffects::SurfaceEmission && props.effects != LightingEffects::CloudLighting))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty())
@@ -50,18 +51,26 @@ class ShaderSources final : public ShaderSourceProvider
             if (props.hasEclipseShadows())
             {
                 auto eclipse = readShader("shaders/eclipse.wgsl");
-                if (eclipse.empty())
+                constexpr std::string_view marker = "// ECLIPSE_ROWS";
+                auto pos = code.find(marker);
+                if (eclipse.empty() || pos == std::string::npos)
                     return {};
+                code.replace(pos, marker.size(), "eclipses: array<Eclipse, 12>,");
                 code += eclipse;
                 code += "const eclipseMask = " + std::to_string(static_cast<unsigned>(props.shadowCounts)) + "u;\n";
             }
             else
             {
-                // Only the two padding floats at the end of the ordinary surface block.
-                code += "alias EclipseData = vec2f;\n";
                 code += "fn visibility(light: u32, pos: vec3f) -> vec3f { return vec3f(1); }\n";
             }
             const bool normal = uses(TexUsage::NormalTexture);
+            code += props.effects == LightingEffects::CloudLighting || model == LightingModel::UnlitModel
+                ? "const clouds = true;\n" : "const clouds = false;\n";
+            unsigned int cloudMask = 0;
+            for (unsigned int i = 0; i < props.nLights; ++i)
+                if (props.hasCloudShadowForLight(i))
+                    cloudMask |= 1u << i;
+            code += "const cloudMask = " + std::to_string(cloudMask) + "u;\n";
             code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
             code += props.lightModel == LightingModel::StarModel ? "const star = true;\n" : "const star = false;\n";
@@ -93,6 +102,15 @@ class ShaderSources final : public ShaderSourceProvider
                 {
                     code += map == TexUsage::DiffuseTexture ? ", vec4f(1)" : ", vec4f(0)";
                 }
+            }
+            if (cloudShadow)
+            {
+                auto index = std::to_string(slot);
+                code += ", textureSample(tex" + index + ", sampler" + index + ", v.cloudUV).a";
+            }
+            else
+            {
+                code += ", 0.0";
             }
             code += "); }\n";
             return { code, std::move(code) };

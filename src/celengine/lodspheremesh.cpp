@@ -408,6 +408,9 @@ void LODSphereMesh::render(unsigned int attributes,
     if (nTextures > 0)
         vertexSize += 2;
 
+    // An entirely culled ground mesh can still have visible clouds above it.
+    if (surface)
+        surface->result = SurfaceDraw::Culled;
     if (split == 1)
     {
         renderSection(0, 0, thetaExtent, ri, program);
@@ -553,6 +556,9 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
                              const RenderInfo& ri, CelestiaGLProgram *program)
 
 {
+    if (ri.surface && ri.surface->result == SurfaceDraw::Culled)
+        ri.surface->result = SurfaceDraw::Rejected;
+
     // Calculate the index buffer configuration for this section
     int thetaExtent = extent;
     int phiExtent = extent / 2;
@@ -709,7 +715,8 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             if (params)
             {
                 // The constant fallback texel is independent of the patch UVs.
-                if (tile.texture && params->uv[tex] != transform)
+                // The seventh map can only be a continuous cloud shadow.
+                if (tile.texture && tex < std::ssize(params->uv) && params->uv[tex] != transform)
                 {
                     params->uv[tex] = transform;
                     ri.surface->uniformsDirty = true;
@@ -767,7 +774,8 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             return;
         ri.surface->uniformsDirty = false;
     }
-    ri.surface->drawn |= pass.draw(input);
+    if (pass.draw(input))
+        ri.surface->result = SurfaceDraw::Drawn;
 }
 
 bool
@@ -802,13 +810,19 @@ LODSphereMesh::bindSurface(Surface& surface, const CelestiaGLProgram& program, c
     auto it = std::find_if(surfacePipelines.begin(), surfacePipelines.end(), [&](const auto& pipeline)
     {
         return pipeline.shader == &shader && pipeline.target == target &&
-               pipeline.transparent == surface.transparent && pipeline.layout == layout;
+               pipeline.transparent == surface.transparent && pipeline.layout == layout &&
+               pipeline.layer == surface.layer && pipeline.bias == surface.bias;
     });
     if (it == surfacePipelines.end())
     {
+        const bool clouds = surface.layer == Layer::Clouds || surface.layer == Layer::CloudsInside;
         auto pipeline = m_device.createRenderPipeline({
-            shader, input.layout(), target, { .depthTest = true, .depthMask = true }, surface.transparent, true });
-        it = surfacePipelines.insert(it, { &shader, target, surface.transparent, layout, std::move(pipeline) });
+            shader, input.layout(), target,
+            { .blend = clouds ? gpu::Blend::Alpha : gpu::Blend::Disabled, .depthTest = true, .depthMask = !clouds },
+            surface.transparent, surface.layer != Layer::Interior, surface.layer == Layer::CloudsInside,
+            surface.bias ? -1 : 0 });
+        it = surfacePipelines.insert(it, { &shader, target, surface.transparent, layout, surface.layer,
+                                          surface.bias, std::move(pipeline) });
     }
     // All visible patches of one sphere have the same layout and material.
     surface.bound = it->pipeline && program.bindPipeline(surface.pass, *it->pipeline);

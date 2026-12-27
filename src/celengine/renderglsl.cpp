@@ -198,7 +198,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
 } // end unnamed namespace
 
 // Render a planet sphere with GLSL shaders
-bool renderEllipsoid_GLSL(const RenderInfo& ri,
+SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,
                           const Atmosphere* atmosphere,
                           float cloudTexOffset,
@@ -225,17 +225,27 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
     // Inside the planet, draw the surface as an opaque black shell; low detail avoids patch-culling holes.
     if (insidePlanet)
     {
-        if (renderer->device().requiresExplicitPasses())
-            return false;
         shadprop.nLights = 0;
         CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);
         if (prog == nullptr)
-            return false;
+            return SurfaceDraw::Rejected;
 
         prog->use();
         prog->setMVPMatrices(*m.projection, *m.modelview);
         prog->ambientColor = Eigen::Vector3f::Zero();
         prog->opacity = 1.0f;
+
+        if (renderer->device().requiresExplicitPasses())
+        {
+            celestia::engine::SurfaceParams params;
+            params.init(*m.modelview, *m.projection, 1.0f);
+            params.ambient << 0.0f, 0.0f, 0.0f, 1.0f;
+            params.eye.setZero();
+            LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), &params,
+                                            LODSphereMesh::Layer::Interior };
+            lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog, &surface);
+            return surface.result;
+        }
 
         Renderer::PipelineState ps;
         ps.depthMask = true;
@@ -245,7 +255,7 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
         gpu::setCulling(false);
         lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog);
         gpu::setCulling(true);
-        return true;
+        return SurfaceDraw::Drawn;
     }
 
     // Set up the textures used by this object
@@ -340,7 +350,7 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
                 if (planetRadius == radius || atmosphereRadius / radius > planetRadius / radius)
                 {
                     if (renderer->device().requiresExplicitPasses())
-                        return false;
+                        return SurfaceDraw::Rejected;
                     scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, planetRadius, ri.terrainScattering);
                 }
                 if (shadprop.multipleScattering && ri.terrainInnerRadius < 1.0f)
@@ -394,7 +404,7 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
         ringsTex != nullptr)
     {
         if (renderer->device().requiresExplicitPasses())
-            return false;
+            return SurfaceDraw::Rejected;
         ringsTex->bind(static_cast<unsigned int>(textures.size()));
         gpu::TextureSlot::restoreDefault();
         if (textures.size() == RegionMapUnits[2])
@@ -405,7 +415,7 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
     // Get a shader for the current rendering configuration
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);
     if (prog == nullptr)
-        return false;
+        return SurfaceDraw::Rejected;
 
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
@@ -444,6 +454,8 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
         if (util::is_set(shadprop.texUsage, TexUsage::CloudShadowTexture))
         {
             prog->shadowTextureOffset = cloudTexOffset;
+            if (block)
+                block->cloudOffset = cloudTexOffset;
             prog->cloudHeight = 1.0f + atmosphere->cloudHeight / radius;
         }
 
@@ -474,11 +486,11 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
     {
         renderer->setPipelineState({ .depthTest = true, .depthMask = true });
         ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex);
-        return true;
+        return SurfaceDraw::Drawn;
     }
     LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
     lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
-    return surface.drawn;
+    return surface.result;
 }
 
 
@@ -590,7 +602,9 @@ void renderClouds_GLSL(const RenderInfo& ri,
                        const math::Frustum& frustum,
                        const Matrices &m,
                        Renderer* renderer,
-                       LODSphereMesh* lodSphere)
+                       LODSphereMesh* lodSphere,
+                       gpu::RenderPassEncoder* pass,
+                       bool depthBias)
 {
     const float radius = semiAxes.maxCoeff();
     const float cloudRadius = radius + (atmosphere != nullptr ? atmosphere->cloudHeight : 0.0f);
@@ -633,6 +647,8 @@ void renderClouds_GLSL(const RenderInfo& ri,
              ? atmosphereRadius / cloudRadius > cloudPlanetRadius
              : cloudRadius < atmosphereRadius || insideCloudLayer))
     {
+        if (pass)
+            return;
         scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius, ri.terrainScattering);
         if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f || cloudRadius < radius))
             shadprop.texUsage |= TexUsage::BelowDatum;
@@ -654,21 +670,33 @@ void renderClouds_GLSL(const RenderInfo& ri,
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
 
-    prog->setLightParameters(ls, ri.color, ri.specularColor, Color::Black, false, 1.0f);
+    celestia::engine::SurfaceParams params;
+    auto* block = pass ? &params : nullptr;
+    if (block)
+    {
+        params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
+        params.ambient << ri.ambientColor.toVector3(), ri.color.alpha();
+        params.cloudOffset = texOffset;
+    }
+    prog->setLightParameters(ls, ri.color.toVector3(), ri.specularColor.toVector3(), Eigen::Vector3f::Zero(),
+                             ri.color.alpha(), false, 1.0f, block);
     const bool useAtmosphericLighting = atmosphere != nullptr && atmosphere->multipleScattering && shadprop.hasScattering();
-    if (useAtmosphericLighting)
-        prog->eyePosition = ls.eyePos_obj * cloudPlanetRadius;
-    else
-        prog->eyePosition = ls.eyePos_obj;
+    const Eigen::Vector3f eye = useAtmosphericLighting ? ls.eyePos_obj * cloudPlanetRadius : ls.eyePos_obj;
+    prog->eyePosition = eye;
+    if (block)
+        params.eye << eye, 0.0f;
     prog->ambientColor = ri.ambientColor.toVector3();
     prog->textureOffset = texOffset;
 
     if (atmosphere != nullptr)
     {
         const float solidRadius = useAtmosphericLighting ? cloudPlanetRadius * ri.terrainInnerRadius : cloudPlanetRadius;
-        prog->cloudHorizon = solidRadius >= 1.0f
+        const float horizon = solidRadius >= 1.0f
             ? 0.0f
             : std::sqrt(1.0f - solidRadius * solidRadius);
+        prog->cloudHorizon = horizon;
+        if (block)
+            params.cloudHorizon = horizon;
 
         if (shadprop.hasScattering())
         {
@@ -688,7 +716,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
         prog->setEclipseShadowParameters(
             ls,
             semiAxes * cloudScale,
-            planetOrientation);
+            planetOrientation, block);
     }
 
     unsigned int attributes = LODSphereMesh::Normals;
@@ -698,13 +726,22 @@ void renderClouds_GLSL(const RenderInfo& ri,
     Renderer::PipelineState ps;
     ps.blend = Renderer::Blend::Alpha;
     ps.depthTest = true;
-    renderer->setPipelineState(ps);
+    if (!pass)
+        renderer->setPipelineState(ps);
 
     auto endTextures = std::remove(textures.begin(), textures.end(), nullptr);
     textures.erase(endTextures, textures.end());
-    lodSphere->render(attributes, frustum, ri.pixWidth,
-                      std::span{textures.data(), textures.size()},
-                      prog);
+    auto maps = std::span{textures.data(), textures.size()};
+    if (pass)
+    {
+        auto layer = insideCloudLayer ? LODSphereMesh::Layer::CloudsInside : LODSphereMesh::Layer::Clouds;
+        LODSphereMesh::Surface surface{ *pass, renderer->getTransparentBackground(), block, layer, depthBias };
+        lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
+    }
+    else
+    {
+        lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog);
+    }
 
     prog->textureOffset = 0.0f;
 }

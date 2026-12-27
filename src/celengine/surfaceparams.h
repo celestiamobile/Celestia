@@ -11,13 +11,13 @@ namespace celestia::engine
 
 struct alignas(16) SurfaceParams
 {
-    static constexpr unsigned int Slot = 6;
+    static constexpr unsigned int Slot = 16;
     Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
     std::array<Eigen::Vector4f, 6> uv;
     float exposure, meshWeight, shininess, nightScale;
-    float emissionScale, eclipseLinear, padding[2];
+    float emissionScale, eclipseLinear, cloudOffset, cloudHorizon;
     struct Eclipse
     {
         Eigen::Vector4f s, t, geometry, source;
@@ -43,7 +43,7 @@ struct alignas(16) SurfaceParams
         meshWeight = 1.0f;
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
-        eclipseLinear = padding[0] = padding[1] = 0.0f;
+        eclipseLinear = cloudOffset = cloudHorizon = 0.0f;
     }
 };
 

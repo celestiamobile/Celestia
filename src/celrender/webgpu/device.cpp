@@ -494,6 +494,8 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     pipeline.layout = program->layout;
     if (desc.cullBackFaces)
         pipeline.primitive.cullMode = wgpu::CullMode::Back;
+    if (desc.clockwise)
+        pipeline.primitive.frontFace = wgpu::FrontFace::CW;
     switch (desc.vertices.primitive)
     {
     case V::Primitive::Lines: pipeline.primitive.topology = wgpu::PrimitiveTopology::LineList; break;
@@ -514,6 +516,8 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         depth.format = depthFormat(desc.target.depth);
         depth.depthCompare = desc.state.depthTest ? wgpu::CompareFunction::LessEqual : wgpu::CompareFunction::Always;
         depth.depthWriteEnabled = desc.state.depthTest && desc.state.depthMask;
+        depth.depthBias = desc.depthBias;
+        depth.depthBiasSlopeScale = static_cast<float>(desc.depthBias);
         pipeline.depthStencil = &depth;
     }
     // Each attribute gets a slot, so draws may change which attributes share a buffer.

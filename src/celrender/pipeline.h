@@ -23,6 +23,8 @@ struct PipelineDescriptor
     const PipelineState state;
     const bool transparentBackground;
     bool cullBackFaces{ false };
+    bool clockwise{};
+    int depthBias{};
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target

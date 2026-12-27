@@ -131,15 +131,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = {
             { "tex0", 0, 7 }, { "tex1", 1, 8 }, { "tex2", 2, 9 },
             { "tex3", 3, 10 }, { "tex4", 4, 11 }, { "tex5", 5, 12 },
+            { "tex6", 6, 13 },
         };
-        static_assert(std::size(textures) == SurfaceMaps.size() && Params::Slot == SurfaceMaps.size());
+        static_assert(std::size(textures) == SurfaceMaps.size() + 1);
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { Params::Slot, "Surface", Params::size(false) },
             { Params::Slot, "Surface", Params::size(true) },
         };
         const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
                                          [&](auto map) { return util::is_set(props->texUsage, map); });
-        sources.textureSamplers = std::span{ textures }.first(count);
+        sources.textureSamplers = std::span{ textures }.first(count + util::is_set(props->texUsage, TexUsage::CloudShadowTexture));
         sources.uniformBlocks = std::span{ blocks }.subspan(props->hasEclipseShadows(), 1);
         if (props->hasEclipseShadows())
             sources.dataTexture = { "eclipseProfileTex", celestia::engine::EclipseTextureUnit };
