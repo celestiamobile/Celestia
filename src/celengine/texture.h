@@ -63,6 +63,7 @@ public:
     virtual int getUTileCount(int lod) const;
     virtual int getVTileCount(int lod) const;
     virtual int getWTileCount(int lod) const;
+    bool isSingleTile2D() const { return getLODCount() == 1 && getUTileCount(0) == 1 && getVTileCount(0) == 1; }
 
     // Currently, these methods are only implemented by virtual textures; they
     // may be useful later when a more sophisticated texture management scheme

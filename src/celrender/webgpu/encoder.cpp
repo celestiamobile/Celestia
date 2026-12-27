@@ -152,6 +152,7 @@ private:
     const gpu::RenderTarget* target() const override { return m_target; }
 
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
+    void setStencilReference(unsigned int value) override { m_pass.SetStencilReference(value); }
 
     void setDepthRange(float nearDepth, float farDepth) override
     {

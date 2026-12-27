@@ -114,9 +114,18 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     std::array<gpu::ShaderProgram::TextureSampler, 9> surfaceTextures;
     const auto shader = variant.shader;
-    if (props && (props->lightModel == LightingModel::EmissiveModel ||
-                  (props->lightModel == LightingModel::UnlitModel && props->texUsage == TexUsage::VertexColors)) &&
-        device.requiresExplicitPasses())
+    if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
+    {
+        using Params = celestia::engine::RingParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 1 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { Params::Slot, "Ring", sizeof(Params) } };
+        if (util::is_set(props->texUsage, TexUsage::DiffuseTexture))
+            sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+    }
+    else if (props && (props->lightModel == LightingModel::EmissiveModel ||
+                       (props->lightModel == LightingModel::UnlitModel && props->texUsage == TexUsage::VertexColors)) &&
+             device.requiresExplicitPasses())
     {
         using Params = celestia::engine::EmissiveParams;
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 3 }, { "emissiveTex", 1, 4 } };

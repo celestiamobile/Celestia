@@ -1367,6 +1367,9 @@ void Renderer::renderItem(const RenderListEntry& rle,
 {
     if (m_starPipelineOwner->pass && rle.renderableType != RenderListEntry::RenderableStar &&
         rle.renderableType != RenderListEntry::RenderableBody &&
+        rle.renderableType != RenderListEntry::RenderableRingSystem &&
+        rle.renderableType != RenderListEntry::RenderableRingSystemNear &&
+        rle.renderableType != RenderListEntry::RenderableRingSystemFar &&
         rle.renderableType != RenderListEntry::RenderableAtmosphere)
         return;
 
@@ -1637,6 +1640,7 @@ void Renderer::renderScene(const Observer& observer,
     {
         m_lodSphere->beginFrame();
         m_atmosphereRenderer->beginFrame();
+        m_ringRenderer->beginFrame();
     }
     // Planets also use the star buffers, even when stars are hidden.
     if (starStyle == StarStyle::PointSpreadFunction)
@@ -2716,7 +2720,6 @@ Renderer::renderObject(const Vector3f& pos,
     // Draw rings inline only from inside; otherwise they are transparent
     // entries (split around the atmosphere when it hides them).
     bool showRings =
-        !m_starPipelineOwner->pass &&
         obj.rings != nullptr &&
         util::is_set(renderFlags, RenderFlags::ShowPlanetRings) &&
         distance <= obj.rings->innerRadius;
@@ -2950,7 +2953,7 @@ Renderer::renderObject(const Vector3f& pos,
                                     ringsMVP, distance <= obj.rings->innerRadius,
                                     celestia::render::RingRenderHalf::Both,
                                     0.0f,
-                                    nearPlaneDistance, farPlaneDistance);
+                                    nearPlaneDistance, farPlaneDistance, false, m_starPipelineOwner->pass);
     }
     return { m_starPipelineOwner->pass ? status : SurfaceDraw::Drawn, ri.terrainInnerRadius };
 }
@@ -4074,7 +4077,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
                                 false,
                                 renderHalf,
                                 atmosphereRadius,
-                                nearPlaneDistance, farPlaneDistance, sharedFar);
+                                nearPlaneDistance, farPlaneDistance, sharedFar, m_starPipelineOwner->pass);
 }
 
 
@@ -6942,7 +6945,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         {
             const auto* entry = entries[i];
             // Only split the ring when another draw separates its two halves.
-            if (!m_starPipelineOwner->pass && entry->renderableType == RenderListEntry::RenderableRingSystemFar &&
+            if (entry->renderableType == RenderListEntry::RenderableRingSystemFar &&
                 i + 1 < entries.size())
             {
                 const auto* next = entries[i + 1];

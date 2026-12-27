@@ -327,8 +327,7 @@ TextureManager::findShadow(util::TextureHandle handle)
                         m_paths->samePath(handle, m_resolution, ShadowResolution);
     auto* texture = (shared ? m_cache : m_shadowCache)->find(handle);
     // Dawn samples projected ring coordinates from one continuous radial map.
-    if (texture && device->requiresExplicitPasses() &&
-        (texture->getLODCount() != 1 || texture->getUTileCount(0) != 1 || texture->getVTileCount(0) != 1))
+    if (texture && device->requiresExplicitPasses() && !texture->isSingleTile2D())
         return nullptr;
     return texture;
 }

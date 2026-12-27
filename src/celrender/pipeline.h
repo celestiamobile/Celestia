@@ -13,6 +13,7 @@ namespace celestia::gpu
 {
 
 class ShaderProgram;
+enum class StencilMode { Disabled, Write, Test };
 
 // Borrowed for pipeline creation or an immediate legacy bind.
 struct PipelineDescriptor
@@ -25,6 +26,7 @@ struct PipelineDescriptor
     bool cullBackFaces{ false };
     bool clockwise{};
     int depthBias{};
+    StencilMode stencil{};
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target

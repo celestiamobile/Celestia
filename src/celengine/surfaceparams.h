@@ -9,6 +9,16 @@
 namespace celestia::engine
 {
 
+struct alignas(16) RingParams
+{
+    static constexpr unsigned int Slot = 2;
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
+    Eigen::Vector4f ambient, eye, dimensions, farPlane, settings;
+    std::array<Eigen::Vector4f, 3> fromPixel;
+    std::array<Eigen::Vector4f, 4> direction, diffuse, s, t;
+};
+static_assert(sizeof(RingParams) == 576);
+
 struct alignas(16) SurfaceParams
 {
     static constexpr unsigned int Slot = 16;

@@ -525,6 +525,16 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         depth.depthWriteEnabled = desc.state.depthTest && desc.state.depthMask;
         depth.depthBias = desc.depthBias;
         depth.depthBiasSlopeScale = static_cast<float>(desc.depthBias);
+        if (desc.stencil != gpu::StencilMode::Disabled)
+        {
+            if (desc.target.depth != Depth::Depth24Stencil8)
+                return nullptr;
+            if (desc.stencil == gpu::StencilMode::Write)
+                depth.stencilFront.passOp = wgpu::StencilOperation::Replace;
+            else
+                depth.stencilFront.compare = wgpu::CompareFunction::Equal;
+            depth.stencilBack = depth.stencilFront;
+        }
         pipeline.depthStencil = &depth;
     }
     // Each attribute gets a slot, so draws may change which attributes share a buffer.
@@ -542,6 +552,10 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         else if (attr.type == V::DataType::Short && attr.normalized && attr.components == 4)
         {
             attributes[i].format = wgpu::VertexFormat::Snorm16x4;
+        }
+        else if (attr.type == V::DataType::UnsignedShort && !attr.normalized && attr.components == 2)
+        {
+            attributes[i].format = wgpu::VertexFormat::Uint16x2;
         }
         else if (attr.type == V::DataType::UnsignedShort && attr.normalized && attr.components == 4)
         {
@@ -568,6 +582,8 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     pipeline.vertex.buffers = layouts.data();
     wgpu::ColorTargetState target;
     target.format = colorFormat(desc.target.color);
+    if (desc.stencil == gpu::StencilMode::Write)
+        target.writeMask = wgpu::ColorWriteMask::None;
     wgpu::BlendState blend;
     if (desc.state.blend != gpu::Blend::Disabled)
     {

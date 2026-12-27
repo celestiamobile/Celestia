@@ -28,6 +28,25 @@ class ShaderSources final : public ShaderSourceProvider
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool diffuse = uses(TexUsage::DiffuseTexture);
         const auto model = props.lightModel & ~LightingModel::LunarLambertModel;
+        if (model == LightingModel::RingIllumModel)
+        {
+            auto code = readShader("shaders/rings.wgsl");
+            if (code.empty())
+                return {};
+            code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+            code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
+            if (uses(TexUsage::ScreenRing))
+            {
+                code += "const screen = true;\n@vertex fn vs(@location(0) pos: vec3f) -> Vertex { return Vertex(vec4f(pos.xy, 0.5 * (pos.z + 1), 1), vec3f(0), 0); }\n";
+            }
+            else
+            {
+                code += "const screen = false;\n@vertex fn vs(@location(0) pos: vec3f, @location(2) uv: vec2u) -> Vertex { return vertex(pos, f32(uv.x)); }\n";
+            }
+            code += diffuse ? "fn sampleRing(u: f32) -> vec4f { return textureSample(diffTex, ringSampler, vec2f(u, 0)); }\n"
+                            : "fn sampleRing(u: f32) -> vec4f { return vec4f(1); }\n";
+            return { code, std::move(code) };
+        }
         const bool shell = model == LightingModel::AtmosphereModel;
         if (shell || (uses(TexUsage::TextureCoordTransform) &&
             (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
