@@ -6,15 +6,6 @@ in float in_Brightness;
 
 uniform sampler2D colorTex;
 
-uniform mat4 m;
-uniform mat3 viewMat;
-
-uniform float size;
-uniform float brightness;
-uniform float calibratedSamples;
-uniform float maxSpriteRadius;
-uniform vec3 logicalPixel; // NDC width and height, angular width
-
 out vec4 color;
 out vec2 texCoord;
 
@@ -40,7 +31,7 @@ void main(void)
     vec4 p = m * in_Position;
     float distance2 = max(dot(p.xyz, p.xyz), s * s);
     float screenFrac = s * inversesqrt(distance2);
-    if (screenFrac >= 0.1 || dot(viewMat[2], p.xyz) >= 0.0)
+    if (screenFrac >= 0.1 || dot(viewAxis.xyz, p.xyz) >= 0.0)
     {
         gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
         return;

@@ -5240,7 +5240,8 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     if (labelsOnly)
         return;
 
-    m_galaxyRenderer->render(*m_resourceSystem);
+    if (m_galaxyRenderer->prepareSprites(*m_resourceSystem))
+        withCurrentPass(*this, nullptr, [&](auto& pass) { m_galaxyRenderer->renderSprites(pass); });
     m_globularRenderer->render();
     m_nebulaRenderer->render();
     m_openClusterRenderer->render();

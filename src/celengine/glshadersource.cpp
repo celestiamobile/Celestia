@@ -361,9 +361,9 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         return { fmt::format("{}{}", block, vs),
                  fmt::format("{}{}{}{}", preserveDepthDefine, block, fragment, fs) };
     }
-    if (props.shader == StaticShader::SelPointer)
+    if (props.shader == StaticShader::Galaxy || props.shader == StaticShader::SelPointer)
     {
-        auto block = loadSource("selpointer.glsl");
+        auto block = loadSource(props.shader == StaticShader::Galaxy ? "galaxy.glsl" : "selpointer.glsl");
         if (block.empty())
             return {};
         return { fmt::format("{}{}{}{}", fisheyeDefine, block, projection, vs),

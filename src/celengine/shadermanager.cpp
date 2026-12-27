@@ -28,6 +28,7 @@
 
 #include <celrender/capabilities.h>
 #include <celrender/device.h>
+#include <celrender/galaxyrenderer.h>
 #include <celrender/skylinerenderer.h>
 #include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
@@ -59,7 +60,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "comet", {} },
     { "crosshair", {} },
     { "depth", { { "baseMap", 0 } } },
-    { "galaxy", { { "galaxyTex", 0 }, { "colorTex", 1 } } },
+    { "galaxy", {} },
     { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
     { "psfstarglow", {} },
     { "psfstarpoint", {} },
@@ -146,6 +147,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.uniformBlocks = blocks;
         if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
             sources.depthTexture = { "depthTex", 5 };
+    }
+    if (shader == StaticShader::Galaxy)
+    {
+        using Params = celestia::render::GalaxyParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "galaxyTex", 0, 3 }, { "colorTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Galaxy", sizeof(Params) },
+        };
+        sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Star)
     {

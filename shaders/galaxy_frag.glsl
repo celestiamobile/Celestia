@@ -2,8 +2,6 @@ in vec4 color;
 in vec2 texCoord;
 
 uniform sampler2D galaxyTex;
-uniform highp float cameraExposure;
-uniform float calibratedSamples;
 
 void main(void)
 {

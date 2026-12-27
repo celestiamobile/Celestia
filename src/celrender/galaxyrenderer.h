@@ -16,6 +16,8 @@
 #include <Eigen/Geometry>
 
 #include <celengine/galaxyform.h>
+#include <celrender/buffer.h>
+#include <celrender/commandencoder.h>
 
 class CelestiaGLProgram;
 class Galaxy;
@@ -29,6 +31,18 @@ namespace celestia::render
 
 class GalaxyVolumeRenderer;
 
+struct alignas(16) GalaxyParams
+{
+    static constexpr unsigned int Slot = 2;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix modelView, projection, mvp, transform;
+    Eigen::Vector4f viewAxis;
+    float pixelWidth, pixelHeight, angularWidth, maxSpriteRadius;
+    float size, brightness, calibratedSamples, cameraExposure;
+};
+
+static_assert(sizeof(GalaxyParams) == 304);
+
 class GalaxyRenderer
 {
 public:
@@ -41,21 +55,14 @@ public:
 
     void preload(const Galaxy&, engine::ResourceSystem&);
     void purgeStale(const engine::ResourceSystem&);
-    void render(engine::ResourceSystem&);
+    bool prepareSprites(engine::ResourceSystem&);
+    void renderSprites(gpu::RenderPassEncoder&);
 
 private:
     struct Object;
     struct RenderData;
 
-    bool getRenderInfo(const GalaxyRenderer::Object &obj,
-                       float &brightness,
-                       float &size,
-                       float &calibratedSamples,
-                       Eigen::Matrix4f &m,
-                       Eigen::Matrix4f &pr,
-                       int &nPoints) const;
-
-    void bindTextures();
+    bool getRenderInfo(const Object &obj, GalaxyParams& params, int &nPoints) const;
 
     void initializeGL(const CelestiaGLProgram *prog);
 
@@ -65,6 +72,11 @@ private:
     // global state
     std::unique_ptr<Texture> m_galaxyTex;
     std::unique_ptr<Texture> m_colorTex;
+    std::unique_ptr<gpu::SamplerState> m_galaxySampler;
+    std::unique_ptr<gpu::SamplerState> m_colorSampler;
+    std::unique_ptr<gpu::RenderPipeline> m_alphaPipeline;
+    std::unique_ptr<gpu::RenderPipeline> m_additivePipeline;
+    gpu::Buffer::SharedPtr m_uniform;
     std::vector<Object>      m_objects;
     Renderer                &m_renderer;
 
