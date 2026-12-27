@@ -69,6 +69,7 @@ option(ENABLE_GLES        "Build for OpenGL ES 3.0 instead of OpenGL 3.3 core (D
 option(ENABLE_DAWN        "Build experimental native WebGPU support with Dawn (Default: off)" OFF)
 option(ENABLE_VULKAN      "Build experimental offscreen Vulkan support (Default: off)" OFF)
 option(ENABLE_METAL       "Build experimental offscreen Metal support (Default: off)" OFF)
+option(ENABLE_D3D12       "Build experimental offscreen D3D12 support (Default: off)" OFF)
 if(ENABLE_METAL)
   if(NOT APPLE)
     message(FATAL_ERROR "Metal requires an Apple platform")

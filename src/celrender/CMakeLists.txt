@@ -73,3 +73,7 @@ endif()
 if (ENABLE_METAL)
   add_subdirectory(metal)
 endif()
+
+if (ENABLE_D3D12)
+  add_subdirectory(d3d12)
+endif()
