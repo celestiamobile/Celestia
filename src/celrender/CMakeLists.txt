@@ -65,3 +65,7 @@ add_library(celrender OBJECT ${CELRENDER_SOURCES})
 if (ENABLE_DAWN)
   add_subdirectory(webgpu)
 endif()
+
+if (ENABLE_VULKAN)
+  add_subdirectory(vulkan)
+endif()
