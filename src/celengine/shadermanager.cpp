@@ -308,6 +308,11 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         sources.uniformBlocks = blocks;
     }
+    if (shader == StaticShader::WarpMesh && variant.options == StaticShaderOptions::None && device.requiresExplicitPasses())
+    {
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 1 } };
+        sources.textureSamplers = textures;
+    }
     if (shader == StaticShader::sRGB)
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "scene", 0, 3 }, { "bloom", 2, 4 } };

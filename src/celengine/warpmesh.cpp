@@ -114,7 +114,7 @@ setIndices(gpu::Device& device, gpu::VertexObject& vo,
     indices.reserve(indexCount);
 
     std::uint32_t idx = 0;
-    for (std::uint32_t y = 0; y < (nx - 1); ++y)
+    for (std::uint32_t y = 0; y < (ny - 1); ++y)
     {
         for (std::uint32_t x = 0; x < (nx - 1); ++x)
         {
@@ -279,6 +279,7 @@ bool WarpMesh::mapVertex(float x, float y, float& u, float& v) const
             // Extra special case: exactly on grid point
             u = vertex->u;
             v = vertex->v;
+            normalizeUV(u, v);
             return true;
         }
 

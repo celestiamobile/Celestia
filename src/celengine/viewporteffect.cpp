@@ -105,12 +105,12 @@ bool PassthroughViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassE
 }
 
 bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
-                                       const FramebufferObject& source, const FramebufferObject::Layout& destination)
+                                       const FramebufferObject& source, const FramebufferObject& destination)
 {
     // The WGSL shader requires both color bindings even when bloom strength is zero.
     constexpr auto options = StaticShaderOptions::Bloom;
     auto* shader = renderer.getShaderManager().getShader(StaticShader::sRGB, options);
-    return shader && drawDisplay(renderer, pass, source, destination, *shader, options);
+    return shader && drawDisplay(renderer, pass, source, destination.layout(), *shader, options);
 }
 
 bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
@@ -172,6 +172,41 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     gpu::TextureSlot(0).clear2D();
 
     return true;
+}
+
+bool WarpMeshViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                    const FramebufferObject& source, const FramebufferObject& destination)
+{
+    auto& device = renderer.device();
+    initialize(device);
+    const auto layout = destination.layout();
+    const bool transparent = renderer.getTransparentBackground();
+    auto bind = [&](auto& pipeline, const auto& vertices, StaticShaderOptions options)
+    {
+        if (!pipeline || pipeline->target != layout || pipeline->transparentBackground != transparent)
+        {
+            auto* shader = renderer.getShaderManager().getShader(StaticShader::WarpMesh, options);
+            if (!shader)
+                return false;
+            pipeline = device.createRenderPipeline({ shader->shaderProgram(), vertices.layout(), layout, ps, transparent });
+        }
+        return pipeline && pass.setPipeline(*pipeline);
+    };
+    // A load clear would erase the other views. Clear only this view's scissor.
+    if (source.width() != destination.width() || source.height() != destination.height())
+    {
+        if (!m_clearQuad.created() && !celestia::engine::initializeFullscreenQuad(device, m_clearQuad))
+            return false;
+        auto options = transparent ? StaticShaderOptions::ClearTransparent : StaticShaderOptions::ClearOpaque;
+        if (!bind(m_clearPipeline, m_clearQuad, options) || !pass.draw(m_clearQuad))
+            return false;
+    }
+    if (!m_sampler)
+        m_sampler = device.createSampler({ .wrapS = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .wrapT = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .mipFilter = gpu::Sampler::MipFilter::None });
+    return m_sampler && bind(m_pipeline, vo, StaticShaderOptions::None) &&
+           pass.setColorTexture(0, source, *m_sampler) && pass.draw(vo);
 }
 
 void WarpMeshViewportEffect::initialize(gpu::Device& device)

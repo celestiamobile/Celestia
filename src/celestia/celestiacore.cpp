@@ -2681,7 +2681,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     auto screenFbo = output.binding;
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
-    bool needsComposition = !explicitPasses && (!presentationEffect->isIdentity() || output.depthBits < 24);
+    bool needsComposition = !presentationEffect->isIdentity() || (!explicitPasses && output.depthBits < 24);
     auto disableMeter = [&]()
     {
         renderer->setExposureMode(ExposureMode::Legacy);
@@ -2831,9 +2831,15 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     if (encoder)
     {
         auto* target = screenFbo.renderTarget();
-        auto* display = ok ? encoder->beginRenderPass({ *target }) : nullptr;
-        ok = display && display->setRenderRegion(x, y, viewWidth, viewHeight) &&
-             sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, target->layout());
+        auto* composition = needsComposition ? view->getFBO(nEffects) : target;
+        const bool resolve = needsComposition && composition->isMultisample();
+        auto* display = ok ? encoder->beginRenderPass({
+            .target = *composition,
+            .load = { .discard = needsComposition ? Attachment::Color : Attachment::None },
+            .store = { .resolve = resolve ? Attachment::Color : Attachment::None },
+        }) : nullptr;
+        ok = display && (needsComposition || display->setRenderRegion(x, y, viewWidth, viewHeight)) &&
+             sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, *composition);
         if (!ok && sceneFbo->hasMeter())
         {
             // Discard the incomplete recording and free the meter before drawing without it.
@@ -2844,8 +2850,26 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
             return;
         }
         if (ok)
-            renderer->renderAnnotations(sceneFbo, display, x, output.height - y - viewHeight);
-        if (!ok || !display->end() || !renderer->device().submit(encoder->finish()))
+        {
+            renderer->renderAnnotations(sceneFbo, display, needsComposition ? 0 : x,
+                                        needsComposition ? 0 : output.height - y - viewHeight);
+            ok = display->end();
+        }
+        if (ok && needsComposition)
+        {
+            gpu::PassLoad load;
+            if (viewWidth == output.width && viewHeight == output.height)
+            {
+                load.clear = Attachment::Color;
+                load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
+            }
+            auto* present = encoder->beginRenderPass({ *target, load });
+            ok = present && present->setRenderRegion(x, y, viewWidth, viewHeight) &&
+                 presentationEffect->encode(*renderer, *present, *composition, *target) && present->end();
+        }
+        ok = ok && renderer->device().submit(encoder->finish());
+        isViewportEffectUsed = ok && needsComposition;
+        if (!ok)
         {
             GetLogger()->error("Unable to present scene render pass.\n");
         }
@@ -3673,9 +3697,6 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         useFloatScene, useSRGB, true);
     sceneDisplayEffect = sceneEffect.get();
     viewportEffects.push_back(std::move(sceneEffect));
-    if (presentationEffect == nullptr)
-        presentationEffect = std::make_unique<PassthroughViewportEffect>();
-
     renderer->setRenderFlags(RenderFlags::ShowStars |
                              RenderFlags::ShowPlanets |
                              RenderFlags::ShowAtmospheres |
@@ -3707,6 +3728,10 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         fatalError(_("Failed to initialize renderer"), false);
         return false;
     }
+
+    if (presentationEffect == nullptr ||
+        (renderer->device().requiresExplicitPasses() && !renderer->getShaderManager().getShader(StaticShader::WarpMesh)))
+        presentationEffect = std::make_unique<PassthroughViewportEffect>();
 
     renderer->colors = renderer->colors.linearizeSceneColors(useSRGB);
     m_scriptMaps.initColorMaps(renderer->colors);

@@ -634,7 +634,18 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
             props.options == Options::Billboard)
             return scene(readShader("shaders/psfstar_frag.wgsl"), readShader("shaders/psfstar_vert.wgsl"));
 
+        if (props.shader == StaticShader::WarpMesh && props.options == Options::None)
+        {
+            auto warp = readShader("shaders/warpmesh.wgsl");
+            return { warp, std::move(warp) };
+        }
         auto vertex = readShader("shaders/quad_vert.wgsl");
+        if (props.shader == StaticShader::WarpMesh)
+        {
+            std::string clear = "@fragment fn fs() -> @location(0) vec4f { return vec4f(0, 0, 0, ";
+            clear += props.options == Options::ClearTransparent ? "0); }" : "1); }";
+            return { std::move(vertex), std::move(clear) };
+        }
         if (props.isExposure())
         {
             auto fragment = readShader(("shaders/" + std::string(name) + "_frag.wgsl").c_str());

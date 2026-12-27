@@ -91,6 +91,8 @@ enum class StaticShaderOptions : std::uint32_t
     AlphaMask       = 0x10000,
     BaseMap         = 0x20000,
     SecondaryUV     = 0x40000,
+    ClearOpaque     = 0x80000,
+    ClearTransparent = 0x100000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

@@ -33,6 +33,8 @@ public:
 
     virtual bool beginPass(Renderer*, celestia::gpu::TargetBinding dst);
     virtual bool render(Renderer*, FramebufferObject*, int width, int height) = 0;
+    virtual bool encode(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject& source,
+                        const FramebufferObject& destination) = 0;
     virtual bool distortXY(float& x, float& y);
     virtual bool isIdentity() const { return false; }
 
@@ -76,7 +78,7 @@ public:
     FramebufferObject::Attachment sourceAttachments() const override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
     bool encode(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject& source,
-                const FramebufferObject::Layout& destination);
+                const FramebufferObject& destination) override;
 
 private:
     bool drawDisplay(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject&,
@@ -103,12 +105,18 @@ public:
 
     bool beginPass(Renderer*, celestia::gpu::TargetBinding dst) override;
     bool render(Renderer*, FramebufferObject*, int width, int height) override;
+    bool encode(Renderer&, celestia::gpu::RenderPassEncoder&, const FramebufferObject& source,
+                const FramebufferObject& destination) override;
     bool distortXY(float& x, float& y) override;
 
 private:
     celestia::gpu::VertexObject vo;
 
     std::unique_ptr<WarpMesh> mesh;
+    celestia::gpu::VertexObject m_clearQuad;
+    std::unique_ptr<celestia::gpu::SamplerState> m_sampler;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_pipeline;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_clearPipeline;
 
     void initialize(celestia::gpu::Device&);
 

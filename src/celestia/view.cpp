@@ -339,7 +339,9 @@ View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<Viewport
             && fbo->binding().belongsTo(device.targets()))
             continue;
 
-        auto attachments = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
+        auto attachments = FramebufferObject::Attachment::Color;
+        if (i == 0 || !device.requiresExplicitPasses())
+            attachments |= FramebufferObject::Attachment::Depth;
         if (i == 0)
             attachments |= FramebufferObject::Attachment::Stencil;
         if (needsMeter)
