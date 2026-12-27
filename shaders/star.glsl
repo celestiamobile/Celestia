@@ -9,6 +9,4 @@ layout(std140) uniform Star
     highp float fisheye;
     highp float exposure;
     highp float meterScale;
-    highp float distant;
-    highp float padding;
 };

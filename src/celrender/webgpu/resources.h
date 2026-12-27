@@ -158,7 +158,7 @@ struct Program final : gpu::ShaderProgram
         {
             // The ordinary native pipeline is shared by plain and metered layouts.
             return target.color == desc.target.color && target.depth == desc.target.depth && target.samples == desc.target.samples &&
-                   state == desc.state && transparentBackground == desc.transparentBackground &&
+                   state == desc.state && colorBlend == desc.colorBlend && transparentBackground == desc.transparentBackground &&
                    cullBackFaces == desc.cullBackFaces && clockwise == desc.clockwise &&
                    depthBias == desc.depthBias && stencil == desc.stencil && accepts(desc.vertices);
         }

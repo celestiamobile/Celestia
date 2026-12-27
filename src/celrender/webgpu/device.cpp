@@ -829,7 +829,20 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     if (desc.stencil == gpu::StencilMode::Write)
         target.writeMask = wgpu::ColorWriteMask::None;
     wgpu::BlendState blend;
-    if (desc.state.blend != gpu::Blend::Disabled)
+    if (desc.colorBlend)
+    {
+        using Factor = wgpu::BlendFactor;
+        constexpr std::array factors{ Factor::Zero, Factor::One, Factor::Src, Factor::OneMinusSrc,
+                                      Factor::SrcAlpha, Factor::OneMinusSrcAlpha, Factor::DstAlpha,
+                                      Factor::OneMinusDstAlpha, Factor::Dst, Factor::OneMinusDst,
+                                      Factor::SrcAlphaSaturated };
+        blend.color.srcFactor = factors[static_cast<unsigned int>(desc.colorBlend->source)];
+        blend.color.dstFactor = factors[static_cast<unsigned int>(desc.colorBlend->destination)];
+        blend.alpha.srcFactor = Factor::Zero;
+        blend.alpha.dstFactor = Factor::One;
+        target.blend = &blend;
+    }
+    else if (desc.state.blend != gpu::Blend::Disabled)
     {
         using Factor = wgpu::BlendFactor;
         const bool alpha = desc.state.blend == gpu::Blend::Alpha;

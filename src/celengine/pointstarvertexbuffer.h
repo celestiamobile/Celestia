@@ -26,7 +26,7 @@ struct alignas(16) StarParams
     Matrix projection;
     Matrix mvp;
     float invWidth, invHeight, pointScale, fisheye;
-    float exposure, meterScale, distant, padding{};
+    float exposure, meterScale;
 
     bool operator==(const StarParams&) const = default;
 };

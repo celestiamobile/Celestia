@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <vector>
 
 #include <celrender/pipelinestate.h>
@@ -14,6 +15,14 @@ namespace celestia::gpu
 
 class ShaderProgram;
 enum class StencilMode { Disabled, Write, Test };
+
+struct ColorBlend
+{
+    enum class Factor { Zero, One, Src, InverseSrc, SrcAlpha, InverseSrcAlpha, DstAlpha, InverseDstAlpha,
+                        Dst, InverseDst, SrcAlphaSaturated };
+    Factor source, destination;
+    bool operator==(const ColorBlend&) const = default;
+};
 
 // Borrowed for pipeline creation or an immediate legacy bind.
 struct PipelineDescriptor
@@ -27,6 +36,7 @@ struct PipelineDescriptor
     bool clockwise{};
     int depthBias{};
     StencilMode stencil{};
+    std::optional<ColorBlend> colorBlend{}; // Explicit RGB factors, preserving destination alpha.
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target
@@ -35,7 +45,7 @@ class RenderPipeline : private util::NoMove
 {
 public:
     explicit RenderPipeline(const PipelineDescriptor& desc) :
-        program(desc.program), target(desc.target), state(desc.state),
+        program(desc.program), target(desc.target), state(desc.state), colorBlend(desc.colorBlend),
         transparentBackground(desc.transparentBackground), cullBackFaces(desc.cullBackFaces), clockwise(desc.clockwise),
         m_primitive(desc.vertices.primitive), m_indexType(desc.vertices.indexType),
         m_attributes(desc.vertices.attributes.begin(), desc.vertices.attributes.end())
@@ -58,6 +68,7 @@ public:
     const ShaderProgram& program;
     const RenderTarget::Layout target;
     const PipelineState state;
+    const std::optional<ColorBlend> colorBlend;
     const bool transparentBackground;
     const bool cullBackFaces;
     const bool clockwise;

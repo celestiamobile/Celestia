@@ -16,8 +16,8 @@
 #include <celscript/legacy/cmdparser.h>
 #include <celscript/legacy/execenv.h>
 #include <celscript/legacy/execution.h>
-#include <celengine/glsupport.h>
 #include <celengine/textlayout.h>
+#include <celrender/device.h>
 #include <celestia/celestiacore.h>
 #include <celttf/texturefont.h>
 #include <celutil/gettext.h>
@@ -215,12 +215,11 @@ static int font_render(lua_State* l)
 
     const char* s = celx.safeGetString(2, AllErrors, "First argument to font:render must be a string");
     const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
-    Eigen::Matrix4f p, m;
-    glGetFloatv(GL_PROJECTION_MATRIX, p.data());
-    glGetFloatv(GL_MODELVIEW_MATRIX, m.data());
     TextLayout layout;
     layout.setFont(*font);
-    layout.begin(p, m);
+    layout.begin(fpcProjection(), fpcModelView());
+    if (auto& core = *getAppCore(l, AllErrors); core.getRenderer()->device().requiresExplicitPasses())
+        (*font)->setColor(fpcColor(core));
     layout.render(s);
     layout.end();
     return celx.push(layout.getCurrentPosition().first);
@@ -376,7 +375,7 @@ static int texture_bind(lua_State* l)
     celx.checkArgs(1, 1, "No arguments expected for texture:bind()");
 
     auto texture = *celx.getThis<Texture*>();
-    texture->bind();
+    fpcBindTexture(*getAppCore(l, AllErrors), *texture);
     return 0;
 }
 

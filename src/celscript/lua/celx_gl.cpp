@@ -20,6 +20,7 @@
 #include "celx_internal.h"
 #include "celx_object.h"
 #include <celengine/glsupport.h>
+#include <celengine/overlayrenderer.h>
 #include <celestia/celestiacore.h>
 #include "glcompat.h"
 
@@ -31,7 +32,7 @@ class LuaOverlayClipStack
 public:
     using Box = std::array<GLint, 4>;
 
-    explicit LuaOverlayClipStack(LuaState&);
+    LuaOverlayClipStack(LuaState&, celestia::engine::OverlayRenderer*);
     ~LuaOverlayClipStack();
     LuaOverlayClipStack(const LuaOverlayClipStack&) = delete;
     LuaOverlayClipStack& operator=(const LuaOverlayClipStack&) = delete;
@@ -48,12 +49,14 @@ private:
     };
     LuaState& owner;
     LuaOverlayClipStack* previous;
+    celestia::engine::OverlayRenderer* overlay;
+    Box currentBox{};
     std::array<ScissorState, 64> states;
     std::size_t depth{ 0 };
 };
 
-LuaOverlayClipStack::LuaOverlayClipStack(LuaState& state) :
-    owner(state), previous(std::exchange(owner.m_overlayClipStack, this))
+LuaOverlayClipStack::LuaOverlayClipStack(LuaState& state, celestia::engine::OverlayRenderer* renderer) :
+    owner(state), previous(std::exchange(owner.m_overlayClipStack, this)), overlay(renderer)
 {
 }
 
@@ -63,8 +66,20 @@ bool LuaOverlayClipStack::push(Box box)
         return false;
 
     auto& saved = states[depth++];
-    saved.enabled = glIsEnabled(GL_SCISSOR_TEST);
-    glGetIntegerv(GL_SCISSOR_BOX, saved.box.data());
+    if (overlay)
+    {
+        auto* pass = overlay->pass();
+        if (!pass)
+            return true;
+        if (depth == 1)
+            currentBox = { 0, 0, static_cast<int>(pass->target()->width()), static_cast<int>(pass->target()->height()) };
+        saved = { currentBox, true };
+    }
+    else
+    {
+        saved.enabled = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_SCISSOR_BOX, saved.box.data());
+    }
     if (saved.enabled)
     {
         for (int axis = 0; axis < 2; ++axis)
@@ -78,9 +93,19 @@ bool LuaOverlayClipStack::push(Box box)
     }
     else
     {
-        orig_glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_SCISSOR_TEST);
     }
-    glScissor(box[0], box[1], box[2], box[3]);
+    if (overlay)
+    {
+        if (!box[2] || !box[3])
+            box = {};
+        currentBox = box;
+        overlay->pass()->setScissor(box[0], box[1], box[2], box[3]);
+    }
+    else
+    {
+        glScissor(box[0], box[1], box[2], box[3]);
+    }
     return true;
 }
 
@@ -90,11 +115,20 @@ bool LuaOverlayClipStack::pop()
         return false;
 
     const auto& saved = states[--depth];
+    if (overlay)
+    {
+        if (auto* pass = overlay->pass())
+        {
+            currentBox = saved.box;
+            pass->setScissor(currentBox[0], currentBox[1], currentBox[2], currentBox[3]);
+        }
+        return true;
+    }
     glScissor(saved.box[0], saved.box[1], saved.box[2], saved.box[3]);
     if (saved.enabled)
-        orig_glEnable(GL_SCISSOR_TEST);
+        glEnable(GL_SCISSOR_TEST);
     else
-        orig_glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
     return true;
 }
 
@@ -110,8 +144,13 @@ LuaOverlayClipStack::~LuaOverlayClipStack()
 
 int LuaState::callOverlayHook()
 {
-    LuaOverlayClipStack clips(*this);
-    return callWithTimeslice(1, 1);
+    auto& core = *getAppCore(getState(), AllErrors);
+    auto* overlay = core.getRenderer()->overlayRenderer();
+    LuaOverlayClipStack clips(*this, overlay);
+    int status = callWithTimeslice(1, 1);
+    if (overlay)
+        fpcFinishOverlay(core);
+    return status;
 }
 
 static int gl_PushClip(lua_State* l)
@@ -161,7 +200,7 @@ static int glu_LookAt(lua_State* l)
     float ux = (float)celx.safeGetNumber(7, WrongType, "argument 4 to gl.Frustum must be a number", 0.0);
     float uy = (float)celx.safeGetNumber(8, WrongType, "argument 5 to gl.Frustum must be a number", 0.0);
     float uz = (float)celx.safeGetNumber(9, WrongType, "argument 6 to gl.Frustum must be a number", 0.0);
-    gluLookAt(ix,iy,iz,cx,cy,cz,ux,uy,uz);
+    fpcLookAt(ix, iy, iz, cx, cy, cz, ux, uy, uz);
     return 0;
 }
 
@@ -175,7 +214,7 @@ static int gl_Frustum(lua_State* l)
     float t = (float)celx.safeGetNumber(4, WrongType, "argument 4 to gl.Frustum must be a number", 0.0);
     float n = (float)celx.safeGetNumber(5, WrongType, "argument 5 to gl.Frustum must be a number", 0.0);
     float f = (float)celx.safeGetNumber(6, WrongType, "argument 6 to gl.Frustum must be a number", 0.0);
-    glFrustum(ll,r,b,t,n,f);
+    fpcFrustum(ll, r, b, t, n, f);
     return 0;
 }
 
@@ -189,7 +228,7 @@ static int gl_Ortho(lua_State* l)
     float t = (float)celx.safeGetNumber(4, WrongType, "argument 4 to gl.Ortho must be a number", 0.0);
     float n = (float)celx.safeGetNumber(5, WrongType, "argument 5 to gl.Ortho must be a number", 0.0);
     float f = (float)celx.safeGetNumber(6, WrongType, "argument 6 to gl.Ortho must be a number", 0.0);
-    glOrtho(ll,r,b,t,n,f);
+    fpcOrtho(ll, r, b, t, n, f);
     return 0;
 }
 
@@ -201,7 +240,7 @@ static int glu_Ortho2D(lua_State* l)
     float r = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.Ortho must be a number", 0.0);
     float b = (float)celx.safeGetNumber(3, WrongType, "argument 3 to gl.Ortho must be a number", 0.0);
     float t = (float)celx.safeGetNumber(4, WrongType, "argument 4 to gl.Ortho must be a number", 0.0);
-    glOrtho(ll,r,b,t,-1.0,1.0);
+    fpcOrtho(ll, r, b, t, -1.0f, 1.0f);
     return 0;
 }
 
@@ -211,7 +250,7 @@ static int gl_TexCoord(lua_State* l)
     celx.checkArgs(2, 2, "Two arguments expected for gl.TexCoord()");
     float x = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.TexCoord must be a number", 0.0);
     float y = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.TexCoord must be a number", 0.0);
-    glTexCoord2f(x,y);
+    fpcTexCoord2f(x, y);
     return 0;
 }
 
@@ -225,7 +264,7 @@ static int gl_TexParameter(lua_State* l)
     float x = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.TexParameter must be a number", 0.0);
     float y = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.TexParameter must be a number", 0.0);
     float z = (float)celx.safeGetNumber(3, WrongType, "argument 3 to gl.TexParameter must be a number", 0.0);
-    glTexParameteri((GLint) x, (GLenum) y, (GLenum) z);
+    fpcTexParameter(*getAppCore(l, AllErrors), x, y, z);
     return 0;
 }
 
@@ -235,7 +274,7 @@ static int gl_Vertex(lua_State* l)
     celx.checkArgs(2, 2, "Two arguments expected for gl.Vertex()");
     float x = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.Vertex must be a number", 0.0);
     float y = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.Vertex must be a number", 0.0);
-    glVertex2f(x,y);
+    fpcVertex2f(x, y);
     return 0;
 }
 
@@ -247,7 +286,7 @@ static int gl_Color(lua_State* l)
     float g = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.Color must be a number", 0.0);
     float b = (float)celx.safeGetNumber(3, WrongType, "argument 3 to gl.Color must be a number", 0.0);
     float a = (float)celx.safeGetNumber(4, WrongType, "argument 4 to gl.Color must be a number", 0.0);
-    glColor4f(r,g,b,a);
+    fpcColor4f(*getAppCore(l, AllErrors), r, g, b, a);
     return 0;
 }
 
@@ -256,7 +295,7 @@ static int gl_LineWidth(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.LineWidth()");
     float n = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.LineWidth must be a number", 1.0);
-    glLineWidth(n);
+    fpcLineWidth(*getAppCore(l, AllErrors), n);
     return 0;
 }
 
@@ -265,7 +304,7 @@ static int gl_PointSize(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.PointSize()");
     float n = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.PointSize must be a number", 1.0);
-    glPointSize(n);
+    fpcPointSize(n);
     return 0;
 }
 
@@ -275,7 +314,7 @@ static int gl_Translate(lua_State* l)
     celx.checkArgs(2, 2, "Two arguments expected for gl.Translate()");
     float x = (float)celx.safeGetNumber(1, WrongType, "argument 1 to gl.Translate must be a number", 0.0);
     float y = (float)celx.safeGetNumber(2, WrongType, "argument 2 to gl.Translate must be a number", 0.0);
-    glTranslatef(x,y,0.0f);
+    fpcTranslatef(x, y, 0.0f);
     return 0;
 }
 
@@ -285,7 +324,7 @@ static int gl_BlendFunc(lua_State* l)
     celx.checkArgs(2, 2, "Two arguments expected for gl.BlendFunc()");
     int i = (int)celx.safeGetNumber(1, WrongType, "argument 1 to gl.BlendFunc must be a number", 0.0);
     int j = (int)celx.safeGetNumber(2, WrongType, "argument 2 to gl.BlendFunc must be a number", 0.0);
-    glBlendFunc(static_cast<GLenum>(i), static_cast<GLenum>(j));
+    fpcBlendFunc(static_cast<GLenum>(i), static_cast<GLenum>(j));
     return 0;
 }
 
@@ -294,7 +333,7 @@ static int gl_Begin(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.Begin()");
     int i = (int)celx.safeGetNumber(1, WrongType, "argument 1 to gl.Begin must be a number", 0.0);
-    glBegin(i);
+    fpcBegin(i);
     return 0;
 }
 
@@ -311,7 +350,7 @@ static int gl_Enable(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.Enable()");
     int i = (int)celx.safeGetNumber(1, WrongType, "argument 1 to gl.Enable must be a number", 0.0);
-    glEnable(i);
+    fpcEnable(i);
     return 0;
 }
 
@@ -320,7 +359,7 @@ static int gl_Disable(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.Disable()");
     int i = (int)celx.safeGetNumber(1, WrongType, "argument 1 to gl.Disable must be a number", 0.0);
-    glDisable(i);
+    fpcDisable(i);
     return 0;
 }
 
@@ -329,7 +368,7 @@ static int gl_MatrixMode(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "One argument expected for gl.MatrixMode()");
     int i = (int) celx.safeGetNumber(1, WrongType, "argument 1 to gl.MatrixMode must be a number", 0.0);
-    glMatrixMode(i);
+    fpcMatrixMode(i);
     return 0;
 }
 
@@ -337,7 +376,7 @@ static int gl_PopMatrix(lua_State* l)
 {
     CelxLua celx(l);
     celx.checkArgs(0, 0, "No arguments expected for gl.PopMatrix()");
-    glPopMatrix();
+    fpcPopMatrix();
     return 0;
 }
 
@@ -345,7 +384,7 @@ static int gl_LoadIdentity(lua_State* l)
 {
     CelxLua celx(l);
     celx.checkArgs(0, 0, "No arguments expected for gl.LoadIdentity()");
-    glLoadIdentity();
+    fpcLoadIdentity();
     return 0;
 }
 
@@ -353,7 +392,7 @@ static int gl_PushMatrix(lua_State* l)
 {
     CelxLua celx(l);
     celx.checkArgs(0, 0, "No arguments expected for gl.PushMatrix()");
-    glPushMatrix();
+    fpcPushMatrix();
     return 0;
 }
 
@@ -379,7 +418,7 @@ static int gl_MultMatrix(lua_State* l)
             return luaL_error(l, "gl.MultMatrix requires finite float32-range numeric entries");
         m[static_cast<std::size_t>(i - 1)] = f;
     }
-    glMultMatrixf(m.data());
+    fpcMultMatrixf(m.data());
     return 0;
 }
 

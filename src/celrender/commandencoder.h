@@ -43,6 +43,11 @@ public:
     [[nodiscard]] virtual bool setDataTexture(const DataTexture&) { return false; }
     [[nodiscard]] virtual bool setDataTexture(TextureSlot, const DataTexture&) { return false; }
     [[nodiscard]] virtual bool setTexture(TextureSlot, const SampledTexture&, const SamplerState&) = 0;
+    [[nodiscard]] virtual bool setTexturedPipeline(const RenderPipeline& pipeline, const SampledTexture& texture,
+                                                  const SamplerState& sampler)
+    {
+        return setPipeline(pipeline) && setTexture(0, texture, sampler);
+    }
     // After setPipeline, bind the block's declared byte range at a device-aligned offset.
     [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;
     // first is relative to the bound range, in indices for indexed draws or vertices otherwise.
@@ -50,6 +55,8 @@ public:
     [[nodiscard]] virtual bool end() = 0;
     // Clip draws to this viewport, in bottom-left framebuffer coordinates.
     [[nodiscard]] virtual bool setRenderRegion(int, int, int, int) { return false; }
+    // Bottom-left coordinates, without changing the viewport.
+    virtual void setScissor(int, int, int, int) {}
 
 protected:
     ~RenderPassEncoder() = default;

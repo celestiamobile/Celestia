@@ -19,7 +19,7 @@ fn meshPoint(clip: vec4f, pos: vec4f, id: u32, size: f32, pixelScale: vec3f, uv:
         if pointUV {
             point.uv = corner * vec2f(0.5, -0.5) + 0.5;
         }
-        diameter = clamp(floor(diameter + 0.5), 1.0, 64.0);
+        diameter = max(floor(diameter + 0.5), 1.0);
         let offset = (corner * diameter - vec2f(0, 2.0 / 256.0)) * pixelScale.xy;
         point.clip = vec4f(clip.xy + offset * clip.w, clip.zw);
     }

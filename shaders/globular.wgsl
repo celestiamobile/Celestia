@@ -13,7 +13,7 @@
     if any(abs(clip.xy) > vec2f(clip.w)) {
         return Sprite(vec4f(0, 0, 0, 1), vec2f(0), vec4f(0));
     }
-    let diameter = clamp(floor(size + 0.5), 1.0, 64.0);
+    let diameter = max(floor(size + 0.5), 1.0);
     let xy = clip.xy - vec2f(0, 2.0 / 256.0) * g.starRadius * clip.w + corner * diameter * g.starRadius * clip.w;
     return Sprite(vec4f(xy, clip.zw), corner * vec2f(0.5, -0.5) + 0.5, vec4f(tint, alpha));
 }

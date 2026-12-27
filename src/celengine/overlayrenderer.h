@@ -35,6 +35,7 @@ struct OverlayRenderer
     std::array<std::unique_ptr<gpu::RenderPipeline>, 2> pipelines;
     std::vector<gpu::Buffer::SharedPtr> uniforms;
     std::size_t next{};
+    std::size_t scriptVertex{};
     std::array<render::SkyLineRenderer, 2> borders;
 };
 }

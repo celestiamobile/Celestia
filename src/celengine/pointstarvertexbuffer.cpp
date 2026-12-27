@@ -53,7 +53,6 @@ void PointStarVertexBuffer::render()
         model, projection, projection * model,
         1.0f / vp[2], 1.0f / vp[3], m_pointScale, shaders.fisheyeEnabled() ? 1.0f : 0.0f,
         m_renderer.getEffectiveCameraExposure(), shaders.physicalLightScale(),
-        m_renderer.starPipelineOwner().depthTest ? 0.0f : 1.0f,
     };
     auto configure = [&](auto add)
     {

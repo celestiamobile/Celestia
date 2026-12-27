@@ -588,18 +588,26 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         const auto annotationDepth = util::is_set(props.options, Options::MultisampleDepth)
             ? "@group(0) @binding(5) var depthTex: texture_depth_multisampled_2d;\n"
             : "@group(0) @binding(5) var depthTex: texture_depth_2d;\n";
-        if (props.shader == StaticShader::Overlay)
+        if (props.shader == StaticShader::Overlay || props.shader == StaticShader::ScriptOverlay)
         {
-            auto overlay = readShader("shaders/overlay.wgsl");
+            auto overlay = readShader(props.shader == StaticShader::Overlay
+                                      ? "shaders/overlay.wgsl" : "shaders/scriptoverlay.wgsl");
             if (util::is_set(props.options, Options::BaseMap))
+            {
                 overlay += R"(
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(2) var imageSampler: sampler;
 @fragment fn fs(input: Vertex) -> @location(0) vec4f {
-    return input.color * textureSample(image, imageSampler, input.uv);
-})";
+)";
+                if (util::is_set(props.options, Options::BorderClamp))
+                    overlay += "return borderSample(image, imageSampler, input); }";
+                else
+                    overlay += "return input.color * textureSample(image, imageSampler, input.uv); }";
+            }
             else
+            {
                 overlay += "@fragment fn fs(input: Vertex) -> @location(0) vec4f { return input.color; }";
+            }
             return { overlay, std::move(overlay) };
         }
         if (props.shader == StaticShader::Text)

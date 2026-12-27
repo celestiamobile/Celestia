@@ -48,6 +48,7 @@ void Renderer::beginOverlay(FramebufferObject& target)
 {
     m_overlayRenderer->target = &target;
     m_overlayRenderer->next = 0;
+    m_overlayRenderer->scriptVertex = 0;
     for (auto& border : m_overlayRenderer->borders)
         border.beginBorders();
     m_annotationText->offset = 0;

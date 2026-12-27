@@ -584,7 +584,7 @@ private:
     std::unique_ptr<celestia::scripts::LuaScriptPlugin>     m_luaPlugin;
     // Scripts can finish without a current graphics context.
     std::shared_ptr<struct LuaDrawResources> m_luaDrawResources;
-    friend void fpcEnd(CelestiaCore&) noexcept;
+    friend struct LuaDrawResources;
 #endif
 
     bool m_shuttingDown{ false };

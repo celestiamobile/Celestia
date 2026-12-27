@@ -200,6 +200,7 @@ class Renderer
     void drawAnnotationText(celestia::gpu::VertexObject&, int, Texture&, celestia::engine::AnnotationTextParams&) const;
     void discardAnnotations();
     void beginOverlay(FramebufferObject&);
+    celestia::engine::OverlayRenderer* overlayRenderer() const { return m_overlayRenderer.get(); }
     bool endOverlay();
 
     bool getInfo(std::map<std::string, std::string>& info) const;

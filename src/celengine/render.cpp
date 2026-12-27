@@ -5531,8 +5531,12 @@ Renderer::flushMarkers(MarkerBatch& batch)
 void Renderer::drawAnnotationText(gpu::VertexObject& glyphs, int count, Texture& atlas,
                                   AnnotationTextParams& params) const
 {
+    // Lua hooks can measure text before the renderer has initialized its passes.
+    if (!m_annotationText || !m_annotationText->sampler)
+        return;
+
     auto* encoder = m_annotationPass ? m_annotationPass : m_overlayRenderer->pass();
-    if (!encoder || !m_annotationText->sampler)
+    if (!encoder)
         return;
 
     auto& pass = *encoder;

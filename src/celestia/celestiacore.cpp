@@ -3221,8 +3221,7 @@ void CelestiaCore::clearVideoOverlays()
 
 void CelestiaCore::renderOverlay()
 {
-    // The Lua render hook exposes raw OpenGL drawing and scissor calls.
-    if (m_scriptHook != nullptr && !renderer->device().requiresExplicitPasses())
+    if (m_scriptHook != nullptr)
         m_scriptHook->call("renderoverlay");
 
     hud->renderOverlay(metrics, sim.get(), *viewManager, movieCapture, timeInfo, !m_scripts.empty(), editMode);

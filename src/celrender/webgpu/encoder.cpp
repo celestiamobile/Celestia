@@ -197,8 +197,13 @@ private:
         m_viewport = { static_cast<unsigned int>(x), top, static_cast<unsigned int>(width),
                        static_cast<unsigned int>(height) };
         setDepthRange(0.f, 1.f);
-        m_pass.SetScissorRect(x, top, width, height);
+        setScissor(x, y, width, height);
         return true;
+    }
+
+    void setScissor(int x, int y, int width, int height) override
+    {
+        m_pass.SetScissorRect(x, m_target->height() - y - height, width, height);
     }
 
     bool setPipeline(const gpu::RenderPipeline& pipeline) override
@@ -297,6 +302,16 @@ private:
     {
         const auto* texture = dynamic_cast<const SampledTexture*>(&source);
         return texture && texture->owner.Get() == m_native.Get() && bindTexture(slot, texture->view, sampler, texture);
+    }
+
+    bool setTexturedPipeline(const gpu::RenderPipeline& pipeline, const gpu::SampledTexture& texture,
+                             const gpu::SamplerState& sampler) override
+    {
+        auto* state = dynamic_cast<const Sampler*>(&sampler);
+        if (state && m_pipeline == &pipeline && m_textures.size() == 1 && m_textures.front() == &texture &&
+            m_entries[1].sampler.Get() == state->handle.Get())
+            return true;
+        return gpu::RenderPassEncoder::setTexturedPipeline(pipeline, texture, sampler);
     }
 
     bool bindTexture(gpu::TextureSlot slot, const wgpu::TextureView& view, const gpu::SamplerState& sampler,

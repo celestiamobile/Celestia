@@ -89,6 +89,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "galaxyvolume", {} },
     { "surfacepsf", {} },
     { "overlay", {} },
+    { "scriptoverlay", {} },
 };
 
 static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader::_Count));
@@ -194,12 +195,13 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
             sources.textureSamplers = textures;
     }
-    if (shader == StaticShader::Overlay)
+    if (shader == StaticShader::Overlay || shader == StaticShader::ScriptOverlay)
     {
         using Params = celestia::engine::OverlayParams;
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { Params::Slot, "Overlay", sizeof(Params) } };
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "image", 0, 2 } };
-        sources.uniformBlocks = blocks;
+        if (shader == StaticShader::Overlay)
+            sources.uniformBlocks = blocks;
         if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
             sources.textureSamplers = textures;
     }

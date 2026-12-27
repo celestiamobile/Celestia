@@ -67,6 +67,7 @@ enum class StaticShader
     GalaxyVolume,
     SurfacePsf,
     Overlay,
+    ScriptOverlay,
     _Count,
 };
 
@@ -94,6 +95,7 @@ enum class StaticShaderOptions : std::uint32_t
     SecondaryUV     = 0x40000,
     ClearOpaque     = 0x80000,
     ClearTransparent = 0x100000,
+    BorderClamp     = 0x200000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);

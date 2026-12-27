@@ -8,8 +8,6 @@ struct Star {
     fisheye: f32,
     exposure: f32,
     meterScale: f32,
-    distant: f32,
-    padding: f32,
 }
 @group(0) @binding(1) var<uniform> star: Star;
 
@@ -33,11 +31,8 @@ struct Billboard {
         }
         clip = star.projection * eye;
     }
-    // Distant stars use native points on macOS GL, limited to 64 pixels.
-    // Nearby oversized stars and halos use unrestricted billboards.
-    let spriteSize = select(size, min(size, 64.0), star.distant != 0.0);
     // Aliased GL points round half up; textured sprites retain fractional sizes.
-    let diameter = select(spriteSize, floor(star.pointScale + 0.5), star.pointScale > 0.0);
+    let diameter = select(size, floor(star.pointScale + 0.5), star.pointScale > 0.0);
     let extent = max(diameter, 1.0) * star.viewportRcp;
     if star.pointScale > 0.0 && clip.w > 0.0 {
         // Snap the lower-left corner once, including ties within half a
