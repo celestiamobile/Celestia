@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstring>
 #include <celimage/image.h>
 #include <celrender/capabilities.h>
 #include <celutil/color.h>
@@ -11,21 +12,22 @@
 namespace celestia::webgpu
 {
 
-void Texture2D::setBorderColor(Color) {}
+void SampledTexture::setBorderColor(Color) {}
 
-bool Texture2D::allocate(unsigned int width, unsigned int height, unsigned int levels,
-                         wgpu::TextureFormat format, bool generate)
+bool SampledTexture::allocate(unsigned int width, unsigned int height, unsigned int levels,
+                              wgpu::TextureFormat format, bool generate, unsigned int depth)
 {
-    if (!width || !height || width > maxSize || height > maxSize || !levels ||
-        levels > static_cast<unsigned int>(std::bit_width(std::max(width, height))))
+    if (!width || !height || !depth || width > maxSize || height > maxSize || depth > maxSize || !levels ||
+        levels > static_cast<unsigned int>(std::bit_width(std::max({ width, height, depth }))))
         return false;
     wgpu::TextureDescriptor desc;
-    desc.size = { width, height, 1 };
+    desc.size = { width, height, depth };
+    desc.dimension = kind == Type::Volume ? wgpu::TextureDimension::e3D : wgpu::TextureDimension::e2D;
     desc.format = format;
     desc.mipLevelCount = levels;
     desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
     if (generate)
-        desc.usage |= wgpu::TextureUsage::RenderAttachment;
+        desc.usage |= kind == Type::Volume ? wgpu::TextureUsage::StorageBinding : wgpu::TextureUsage::RenderAttachment;
     owner.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
     texture = owner.CreateTexture(&desc);
     if (!endErrorScope(instance, owner) || !texture)
@@ -38,14 +40,20 @@ bool Texture2D::allocate(unsigned int width, unsigned int height, unsigned int l
     return true;
 }
 
-void Texture2D::write(unsigned int level, const void* data, std::size_t size, bool compressed)
+void SampledTexture::write(unsigned int level, const void* data, std::size_t size, bool compressed)
 {
     wgpu::TexelCopyTextureInfo dest;
     dest.texture = texture;
     dest.mipLevel = level;
-    wgpu::Extent3D extent{ std::max(1u, texture.GetWidth() >> level), std::max(1u, texture.GetHeight() >> level), 1 };
+    wgpu::Extent3D extent{ std::max(1u, texture.GetWidth() >> level), std::max(1u, texture.GetHeight() >> level),
+                           std::max(1u, texture.GetDepthOrArrayLayers() >> level) };
     wgpu::TexelCopyBufferLayout layout;
-    if (compressed)
+    if (kind == Type::Volume || texture.GetFormat() == wgpu::TextureFormat::RGBA16Float)
+    {
+        layout.bytesPerRow = extent.width * (texture.GetFormat() == wgpu::TextureFormat::R8Unorm ? 1u : 8u);
+        layout.rowsPerImage = extent.height;
+    }
+    else if (compressed)
     {
         // Copies cover whole blocks, including the physical padding of the last mips.
         extent.width = (extent.width + 3) & ~3u;
@@ -62,9 +70,9 @@ void Texture2D::write(unsigned int level, const void* data, std::size_t size, bo
     owner.GetQueue().WriteTexture(&dest, data, size, &layout, &extent);
 }
 
-void Texture2D::updateR8(int x, int y, int width, int height, std::span<const std::uint8_t> pixels)
+void SampledTexture::updateR8(int x, int y, int width, int height, std::span<const std::uint8_t> pixels)
 {
-    if (!texture || texture.GetFormat() != wgpu::TextureFormat::R8Unorm ||
+    if (kind != Type::Image2D || !texture || texture.GetFormat() != wgpu::TextureFormat::R8Unorm ||
         x < 0 || y < 0 || width <= 0 || height <= 0 ||
         static_cast<unsigned>(x) + width > texture.GetWidth() ||
         static_cast<unsigned>(y) + height > texture.GetHeight() ||
@@ -80,9 +88,9 @@ void Texture2D::updateR8(int x, int y, int width, int height, std::span<const st
     owner.GetQueue().WriteTexture(&dest, pixels.data(), pixels.size(), &layout, &extent);
 }
 
-void Texture2D::uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels)
+void SampledTexture::uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels)
 {
-    if (width <= 0 || height <= 0 || pixels.size() / 4 / width < static_cast<std::size_t>(height))
+    if (kind != Type::Image2D || width <= 0 || height <= 0 || pixels.size() / 4 / width < static_cast<std::size_t>(height))
     {
         reset();
         return;
@@ -99,11 +107,45 @@ void Texture2D::uploadRGBA8(int width, int height, std::span<const std::uint8_t>
     write(0, pixels.data(), pixels.size());
 }
 
-void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
+void SampledTexture::uploadR8Volume(int width, int height, int depth, std::span<const std::uint8_t> pixels)
+{
+    reset();
+    if (kind != Type::Volume || width <= 0 || height <= 0 || depth <= 0 ||
+        pixels.size() / depth / height < static_cast<std::size_t>(width) ||
+        !allocate(width, height, 1, wgpu::TextureFormat::R8Unorm, false, depth))
+        return;
+    write(0, pixels.data(), pixels.size());
+    view = texture.CreateView();
+}
+
+void SampledTexture::uploadRGBA16F(int width, int height, int depth, std::span<const std::byte> pixels)
+{
+    reset();
+    if (width <= 0 || height <= 0 || depth <= 0 || (kind == Type::Image2D && depth != 1) ||
+        pixels.size() / (4 * sizeof(float)) / depth / height < static_cast<std::size_t>(width))
+        return;
+    auto levels = std::bit_width(static_cast<unsigned int>(std::max({ width, height, depth })));
+    if (!allocate(width, height, levels, wgpu::TextureFormat::RGBA16Float, levels > 1, depth))
+        return;
+
+    std::vector<Eigen::half> data(static_cast<std::size_t>(width) * height * depth * 4);
+    for (std::size_t i = 0; i < data.size(); ++i)
+    {
+        float value;
+        std::memcpy(&value, pixels.data() + i * sizeof(float), sizeof(float));
+        data[i] = Eigen::half(value);
+    }
+    write(0, data.data(), data.size() * sizeof(Eigen::half));
+    wgpu::TextureViewDescriptor base;
+    base.mipLevelCount = 1;
+    view = texture.CreateView(&base);
+}
+
+void SampledTexture::upload(const engine::Image& image, Mipmaps mode, int face)
 {
     using F = engine::PixelFormat;
     reset();
-    if (!image.isValid() || image.getMipLevelCount() <= 0 || face != 0)
+    if (kind != Type::Image2D || !image.isValid() || image.getMipLevelCount() <= 0 || face != 0)
         return;
     using T = wgpu::TextureFormat;
     const bool compressed = image.isCompressed();
@@ -139,7 +181,7 @@ void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
         view = texture.CreateView();
 }
 
-bool Texture2D::prepareMipmaps(wgpu::RenderPipeline& pipeline)
+bool SampledTexture::prepareMipmaps(wgpu::RenderPipeline& pipeline)
 {
     auto shader = mipmaps->shader;
     if (!shader)
@@ -177,9 +219,62 @@ bool Texture2D::prepareMipmaps(wgpu::RenderPipeline& pipeline)
     return true;
 }
 
-void Texture2D::generateMipmaps()
+void SampledTexture::generateVolumeMipmaps()
 {
-    if (!texture || texture.GetMipLevelCount() <= 1 || !(texture.GetUsage() & wgpu::TextureUsage::RenderAttachment))
+    auto& pipeline = mipmaps->volumePipeline;
+    if (!pipeline)
+    {
+        const auto code = readShader("shaders/mipmap3d.wgsl");
+        if (code.empty())
+            return;
+        wgpu::ShaderSourceWGSL source;
+        source.code = std::string_view(code);
+        wgpu::ShaderModuleDescriptor module;
+        module.nextInChain = &source;
+        owner.PushErrorScope(wgpu::ErrorFilter::Validation);
+        wgpu::ComputePipelineDescriptor desc;
+        desc.compute.module = owner.CreateShaderModule(&module);
+        auto result = owner.CreateComputePipeline(&desc);
+        if (!endErrorScope(instance, owner) || !result)
+            return;
+        pipeline = std::move(result);
+    }
+
+    wgpu::BindGroupEntry entries[2];
+    entries[0].binding = 0;
+    entries[1].binding = 1;
+    wgpu::BindGroupDescriptor group;
+    group.layout = pipeline.GetBindGroupLayout(0);
+    group.entryCount = 2;
+    group.entries = entries;
+    wgpu::TextureViewDescriptor level;
+    level.mipLevelCount = 1;
+    entries[1].textureView = texture.CreateView(&level);
+    auto encoder = owner.CreateCommandEncoder();
+    auto compute = encoder.BeginComputePass();
+    compute.SetPipeline(pipeline);
+    for (unsigned int i = 1; i < texture.GetMipLevelCount(); ++i)
+    {
+        entries[0].textureView = entries[1].textureView;
+        level.baseMipLevel = i;
+        entries[1].textureView = texture.CreateView(&level);
+        compute.SetBindGroup(0, owner.CreateBindGroup(&group));
+        auto groups = [i](unsigned int size) { return (std::max(1u, size >> i) + 3) / 4; };
+        compute.DispatchWorkgroups(groups(texture.GetWidth()), groups(texture.GetHeight()), groups(texture.GetDepthOrArrayLayers()));
+    }
+    compute.End();
+    auto commands = encoder.Finish();
+    owner.GetQueue().Submit(1, &commands);
+    view = texture.CreateView();
+}
+
+void SampledTexture::generateMipmaps()
+{
+    if (!texture || texture.GetMipLevelCount() <= 1)
+        return;
+    if (kind == Type::Volume)
+        return generateVolumeMipmaps();
+    if (!(texture.GetUsage() & wgpu::TextureUsage::RenderAttachment))
         return;
     auto& pipeline = mipmaps->pipelines[texture.GetFormat()];
     if (!pipeline && !prepareMipmaps(pipeline))

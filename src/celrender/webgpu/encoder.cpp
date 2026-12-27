@@ -211,12 +211,14 @@ private:
 
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& sampler) override
     {
-        const auto* texture = dynamic_cast<const Texture2D*>(&source);
+        if (source.type() != gpu::SampledTexture::Type::Image2D)
+            return false;
+        const auto* texture = dynamic_cast<const SampledTexture*>(&source);
         return texture && texture->owner.Get() == m_native.Get() && bindTexture(slot, texture->view, sampler, texture);
     }
 
     bool bindTexture(gpu::TextureSlot slot, const wgpu::TextureView& view, const gpu::SamplerState& sampler,
-                     const Texture2D* source = nullptr)
+                     const SampledTexture* source = nullptr)
     {
         auto* state = dynamic_cast<const Sampler*>(&sampler);
         if (!m_pipeline || !slot.specified() || !view || !state || state->owner.Get() != m_native.Get())
@@ -391,7 +393,7 @@ private:
     struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
     const Buffer* m_uniform{};
-    std::vector<const Texture2D*> m_textures;
+    std::vector<const SampledTexture*> m_textures;
     std::vector<wgpu::BindGroupEntry> m_entries;
     std::unique_ptr<Commands> m_commands = std::make_unique<Commands>();
 };

@@ -315,6 +315,7 @@ public:
         wgpu::SamplerDescriptor desc;
         desc.addressModeU = address(sampler.wrapS);
         desc.addressModeV = address(sampler.wrapT);
+        desc.addressModeW = desc.addressModeU;
         desc.minFilter = sampler.minFilter == S::Filter::Linear ? wgpu::FilterMode::Linear : wgpu::FilterMode::Nearest;
         desc.magFilter = sampler.magFilter == S::Filter::Linear ? wgpu::FilterMode::Linear : wgpu::FilterMode::Nearest;
         if (sampler.mipFilter == S::MipFilter::None)
@@ -363,9 +364,10 @@ private:
     void setVertexConstant(unsigned int, const Color&) override {}
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type type, const gpu::Sampler&) override
     {
-        if (type != gpu::SampledTexture::Type::Image2D)
+        if (type == gpu::SampledTexture::Type::Cube)
             return nullptr;
-        return std::make_unique<Texture2D>(m_instance, m_device, m_limits.maxTextureDimension2D, m_mipmaps);
+        auto limit = type == gpu::SampledTexture::Type::Volume ? m_limits.maxTextureDimension3D : m_limits.maxTextureDimension2D;
+        return std::make_unique<SampledTexture>(m_instance, m_device, type, limit, m_mipmaps);
     }
     std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format, int, int, gpu::Sampler,
                                                        std::span<const gpu::DataTexture::Region>) override

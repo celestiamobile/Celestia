@@ -17,15 +17,16 @@ struct MipmapCache
     wgpu::ShaderModule shader;
     wgpu::Sampler sampler;
     std::map<wgpu::TextureFormat, wgpu::RenderPipeline> pipelines;
+    wgpu::ComputePipeline volumePipeline;
 };
 
-struct Texture2D final : gpu::SampledTexture
+struct SampledTexture final : gpu::SampledTexture
 {
-    Texture2D(const wgpu::Instance& instance, const wgpu::Device& device, unsigned int limit,
-              const std::shared_ptr<MipmapCache>& cache) :
-        instance(instance), owner(device), maxSize(limit), mipmaps(cache) {}
+    SampledTexture(const wgpu::Instance& instance, const wgpu::Device& device, Type type, unsigned int limit,
+                   const std::shared_ptr<MipmapCache>& cache) :
+        instance(instance), owner(device), maxSize(limit), kind(type), mipmaps(cache) {}
 
-    Type type() const override { return Type::Image2D; }
+    Type type() const override { return kind; }
     bool isSampleable() const override { return view != nullptr; }
     void bind(gpu::TextureSlot) const override {}
     void setBorderColor(Color) override;
@@ -33,8 +34,8 @@ struct Texture2D final : gpu::SampledTexture
     void generateMipmaps() override;
     void uploadRGBA8(int, int, std::span<const std::uint8_t>) override;
     void updateR8(int, int, int, int, std::span<const std::uint8_t>) override;
-    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override { reset(); }
-    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override { reset(); }
+    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override;
+    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override;
 
     wgpu::Instance instance;
     wgpu::Device owner;
@@ -45,15 +46,17 @@ struct Texture2D final : gpu::SampledTexture
     std::shared_ptr<Version> version;
 
 private:
+    Type kind;
     std::shared_ptr<MipmapCache> mipmaps;
     bool prepareMipmaps(wgpu::RenderPipeline&);
+    void generateVolumeMipmaps();
     void reset()
     {
         version.reset();
         view = nullptr;
         texture = nullptr;
     }
-    bool allocate(unsigned int, unsigned int, unsigned int, wgpu::TextureFormat, bool);
+    bool allocate(unsigned int, unsigned int, unsigned int, wgpu::TextureFormat, bool, unsigned int depth = 1);
     void write(unsigned int, const void*, std::size_t, bool compressed = false);
 };
 
@@ -173,7 +176,7 @@ struct Commands final : gpu::CommandBuffer
 {
     void recordRead(const Buffer&, std::size_t begin, std::size_t end);
     std::map<WGPUBuffer, std::shared_ptr<Buffer::Ranges>> reads;
-    std::vector<std::shared_ptr<Texture2D::Version>> textures;
+    std::vector<std::shared_ptr<SampledTexture::Version>> textures;
     wgpu::Device owner;
     wgpu::CommandBuffer handle;
 };
