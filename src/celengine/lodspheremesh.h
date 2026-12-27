@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -102,7 +103,7 @@ public:
 
     int nTexturesUsed{ 0 };
     std::array<Texture*, MAX_SPHERE_MESH_TEXTURES> textures{};
-    std::array<const celestia::gpu::SampledTexture*, MAX_SPHERE_MESH_TEXTURES> subtextures{};
+    std::array<std::optional<const celestia::gpu::SampledTexture*>, MAX_SPHERE_MESH_TEXTURES> subtextures{};
 
     std::size_t currentVB{ 0 };
     std::array<celestia::gpu::Buffer::SharedPtr, NUM_SPHERE_VERTEX_BUFFERS> vertexBuffers;

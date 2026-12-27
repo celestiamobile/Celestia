@@ -370,7 +370,7 @@ void LODSphereMesh::render(unsigned int attributes,
     {
         tex[i]->beginUsage();
         textures[i] = tex[i];
-        subtextures[i] = nullptr;
+        subtextures[i].reset();
     }
 
     // Compute the size of a vertex
@@ -623,8 +623,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
             // pack two 2-element vectors: first two elements are base, last two are delta
             program->texCoordTransforms[tex] = Eigen::Vector4f(tc.u0[tex], tc.v0[tex], -tc.du[tex], -tc.dv[tex]);
 
-            // We track the current texture to avoid unnecessary and costly
-            // texture state changes.
+            // A missing first tile must clear any binding from the previous sphere.
             if (tile.texture != subtextures[tex])
             {
                 tile.bind(tex);
