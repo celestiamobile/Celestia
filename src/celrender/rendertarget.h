@@ -38,6 +38,8 @@ struct PassStore
 {
     Attachment resolve{ Attachment::None };
     Attachment discard{ Attachment::None };
+    // A later partial draw may still need the original color samples.
+    bool preserveResolvedColor{ false };
 };
 
 class TargetOperations;

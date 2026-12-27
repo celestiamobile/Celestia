@@ -15,6 +15,14 @@ struct Context
     wgpu::Device device;
 
     static std::optional<Context> create(wgpu::BackendType = wgpu::BackendType::Undefined);
+
+    // Use this instance for both the initial surface and adapter request.
+    // External instances must also enable TimedWaitAny.
+    static wgpu::Instance createInstance();
+    static std::optional<Context> create(wgpu::Instance, const wgpu::Surface&,
+                                         wgpu::BackendType = wgpu::BackendType::Undefined);
 };
+
+std::optional<wgpu::SurfaceConfiguration> surfaceConfiguration(const wgpu::Surface&, const wgpu::Adapter&);
 
 } // namespace celestia::webgpu

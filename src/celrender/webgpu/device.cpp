@@ -8,6 +8,7 @@
 #include <iterator>
 #include <new>
 #include <span>
+#include <utility>
 
 #include <celengine/shadersource.h>
 #include <celimage/pixelformat.h>
@@ -175,15 +176,6 @@ namespace
 {
 using Format = gpu::RenderTarget::ColorFormat;
 
-wgpu::TextureFormat surfaceFormat(std::span<const wgpu::TextureFormat> formats)
-{
-    // Respect surface preference, but avoid a second sRGB conversion on output.
-    for (auto format : formats)
-        if (format == wgpu::TextureFormat::BGRA8Unorm || format == wgpu::TextureFormat::RGBA8Unorm)
-            return format;
-    return wgpu::TextureFormat::Undefined;
-}
-
 wgpu::TextureFormat colorFormat(Format format)
 {
     if (format == Format::BGRA8)
@@ -264,7 +256,7 @@ class Device final : public gpu::Device, private gpu::TargetOperations
 {
 public:
     Device(const Context& context, const wgpu::Limits& limits) :
-        m_instance(context.instance), m_device(context.device), m_limits(limits),
+        m_instance(context.instance), m_device(context.device), m_lost(m_device.GetLostFuture()), m_limits(limits),
         m_bc(m_device.HasFeature(wgpu::FeatureName::TextureCompressionBC))
     {
         wgpu::BufferDescriptor desc;
@@ -292,35 +284,41 @@ public:
     std::size_t uniformBufferOffsetAlignment() const noexcept override { return m_limits.minUniformBufferOffsetAlignment; }
     gpu::TargetOperations& targets() override { return *this; }
 
-    std::unique_ptr<gpu::RenderTarget> configure(const wgpu::Surface& surface, unsigned int width, unsigned int height,
-                                                 wgpu::SurfaceGetCurrentTextureStatus& status)
-    {
-        if (!surface || !width || !height || width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
-            return nullptr;
-        wgpu::SurfaceCapabilities capabilities;
-        if (surface.GetCapabilities(m_device.GetAdapter(), &capabilities) != wgpu::Status::Success)
-            return nullptr;
+    bool isLost() const { return m_instance.WaitAny(m_lost, 0) != wgpu::WaitStatus::TimedOut; }
 
-        wgpu::SurfaceConfiguration config;
-        config.device = m_device;
-        config.format = surfaceFormat({ capabilities.formats, capabilities.formatCount });
-        if (config.format == wgpu::TextureFormat::Undefined)
+    std::unique_ptr<Target> configure(const wgpu::Surface& surface, unsigned int width, unsigned int height, int samples)
+    {
+        if (width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
             return nullptr;
-        config.width = width;
-        config.height = height;
-        if (capabilities.usages & wgpu::TextureUsage::CopySrc)
-            config.usage |= wgpu::TextureUsage::CopySrc;
-        surface.Configure(&config);
-        wgpu::SurfaceTexture frame;
-        surface.GetCurrentTexture(&frame);
-        status = frame.status;
-        using Status = wgpu::SurfaceGetCurrentTextureStatus;
-        if (status != Status::SuccessOptimal && status != Status::SuccessSuboptimal)
+        auto config = surfaceConfiguration(surface, m_device.GetAdapter());
+        if (!config)
             return nullptr;
-        auto target = std::make_unique<Target>(width, height, false);
+        config->device = m_device;
+        config->width = width;
+        config->height = height;
+        auto target = std::make_unique<Target>(width, height, false, samples);
+        if (target->isMultisample())
+        {
+            wgpu::TextureDescriptor desc;
+            desc.size = { width, height, 1 };
+            desc.format = config->format;
+            desc.sampleCount = samples;
+            desc.usage = wgpu::TextureUsage::RenderAttachment;
+            m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+            if (auto color = m_device.CreateTexture(&desc))
+                target->multisampleColor = color.CreateView();
+            if (!endErrorScope(m_instance, m_device) || !target->multisampleColor)
+                return nullptr;
+        }
+        m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+        surface.Configure(&*config);
+        if (!endErrorScope(m_instance, m_device))
+        {
+            // Dawn associates the device before validating the configuration.
+            surface.Unconfigure();
+            return nullptr;
+        }
         target->destination = makeBinding(reinterpret_cast<std::uintptr_t>(target.get()));
-        target->texture = std::move(frame.texture);
-        target->view = target->texture.CreateView();
         return target;
     }
 
@@ -552,6 +550,7 @@ private:
 
     wgpu::Instance m_instance;
     wgpu::Device m_device;
+    wgpu::Future m_lost;
     wgpu::Limits m_limits;
     wgpu::Buffer m_frameReadback;
     MeterState m_meter;
@@ -562,7 +561,7 @@ private:
 bool Device::readRGBA8(const gpu::RenderTarget& source, int x, int y, int width, int height, std::byte* pixels)
 {
     auto texture = colorTexture(source);
-    if (!pixels || !source.binding().belongsTo(targets()) || !texture || source.isMultisample() ||
+    if (!pixels || !source.binding().belongsTo(targets()) || !texture || texture.GetSampleCount() != 1 ||
         !(texture.GetUsage() & wgpu::TextureUsage::CopySrc) || x < 0 || y < 0 || width <= 0 || height <= 0 ||
         x > static_cast<int>(source.width()) - width || y > static_cast<int>(source.height()) - height)
         return false;
@@ -942,13 +941,80 @@ std::unique_ptr<gpu::Device> createDevice(const Context& context)
     return std::make_unique<Device>(context, limits);
 }
 
-std::unique_ptr<gpu::RenderTarget> configureSurface(gpu::Device& device, const wgpu::Surface& surface,
-                                                    unsigned int width, unsigned int height,
-                                                    wgpu::SurfaceGetCurrentTextureStatus& status)
+Surface::Surface(gpu::Device& device, wgpu::Surface surface) :
+    m_device(device), m_surface(std::move(surface))
+{}
+
+Surface::~Surface()
 {
-    status = wgpu::SurfaceGetCurrentTextureStatus::Error;
-    auto* native = dynamic_cast<Device*>(&device);
-    return native ? native->configure(surface, width, height, status) : nullptr;
+    unconfigure();
+}
+
+void Surface::unconfigure()
+{
+    if (m_target)
+    {
+        m_target.reset();
+        m_surface.Unconfigure();
+    }
+}
+
+void Surface::setSurface(wgpu::Surface surface)
+{
+    unconfigure();
+    m_surface = std::move(surface);
+}
+
+std::optional<gpu::FrameTarget>
+Surface::acquire(unsigned int width, unsigned int height, wgpu::SurfaceGetCurrentTextureStatus& status, int samples)
+{
+    using Status = wgpu::SurfaceGetCurrentTextureStatus;
+    status = Status::Error;
+    if (!m_surface || !width || !height || (samples != 1 && samples != 4) || (m_target && m_target->texture))
+        return std::nullopt;
+
+    auto* native = dynamic_cast<Device*>(&m_device);
+    if (!native)
+        return std::nullopt;
+
+    if (!m_target || m_target->width() != width || m_target->height() != height || m_target->samples() != samples)
+    {
+        unconfigure();
+        m_target = native->configure(m_surface, width, height, samples);
+        if (!m_target)
+            return std::nullopt;
+    }
+
+    wgpu::SurfaceTexture frame;
+    m_surface.GetCurrentTexture(&frame);
+    // Dawn can return SuccessOptimal with an error texture after device loss.
+    status = native->isLost() ? Status::Error : frame.status;
+    if (status != Status::SuccessOptimal && status != Status::SuccessSuboptimal)
+    {
+        if (status == Status::Lost)
+            setSurface(nullptr);
+        else if (status != Status::Timeout)
+            unconfigure();
+        return std::nullopt;
+    }
+
+    m_target->texture = std::move(frame.texture);
+    m_target->view = m_target->texture.CreateView();
+    m_target->clearOnFirstPass = m_target->isMultisample();
+    return gpu::FrameTarget{ m_target->binding(), static_cast<int>(width), static_cast<int>(height), 0, samples };
+}
+
+bool Surface::present()
+{
+    if (!m_target || !m_target->texture)
+        return false;
+
+    const bool success = m_surface.Present() == wgpu::Status::Success;
+    m_target->view = nullptr;
+    m_target->texture = nullptr;
+    if (!success)
+        unconfigure();
+    return success;
 }
 
 } // namespace celestia::webgpu

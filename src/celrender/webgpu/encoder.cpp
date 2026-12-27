@@ -112,13 +112,14 @@ public:
         if (((load | desc.store.discard) & ~target->attachments) != A::None ||
             (resolve & (desc.store.discard | ~resolvable)) != A::None)
             return nullptr;
-        const auto discard = desc.store.discard | resolve;
+        const auto discard = desc.store.discard | (desc.store.preserveResolvedColor ? resolve & ~A::Color : resolve);
         std::array<wgpu::RenderPassColorAttachment, 2> colors{};
         auto& color = colors[0];
         color.view = target->isMultisample() ? target->multisampleColor : target->view;
         if (util::is_set(resolve, A::Color))
             color.resolveTarget = target->view;
-        color.loadOp = util::is_set(load, A::Color) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
+        const bool clearColor = target->clearOnFirstPass || util::is_set(load, A::Color);
+        color.loadOp = clearColor ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
         color.storeOp = util::is_set(discard, A::Color) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
         const auto& c = desc.load.color;
         color.clearValue = { c[0], c[1], c[2], c[3] };
@@ -484,6 +485,7 @@ private:
         if (!m_pass)
             return false;
         m_pass.End();
+        m_target->clearOnFirstPass = false;
         m_pass = nullptr;
         m_target = nullptr;
         m_pipeline = nullptr;
@@ -500,7 +502,7 @@ private:
     bool m_meterActive{};
     bool m_writeScale{};
     float m_scale{};
-    const Target* m_target{};
+    Target* m_target{};
     struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
     const Buffer* m_uniform{};

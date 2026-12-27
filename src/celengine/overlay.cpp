@@ -61,7 +61,12 @@ gpu::RenderPassEncoder* OverlayRenderer::pass()
     {
         encoder = renderer.createCommandEncoder();
         if (encoder)
-            active = encoder->beginRenderPass({ *target });
+        {
+            gpu::PassStore store;
+            if (target->isMultisample())
+                store = { .resolve = gpu::Attachment::Color, .preserveResolvedColor = true };
+            active = encoder->beginRenderPass({ .target = *target, .store = store });
+        }
         target = nullptr;
     }
     return active;
@@ -70,6 +75,9 @@ gpu::RenderPassEncoder* OverlayRenderer::pass()
 bool Renderer::endOverlay()
 {
     auto& overlay = *m_overlayRenderer;
+    // Even a hidden HUD must resolve the composed image before capture.
+    if (overlay.target && overlay.target->isMultisample())
+        overlay.pass();
     if (std::exchange(overlay.target, nullptr))
         return true;
     auto encoder = std::move(overlay.encoder);

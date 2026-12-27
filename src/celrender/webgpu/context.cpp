@@ -3,26 +3,62 @@
 #include "context.h"
 
 #include <iostream>
+#include <span>
 #include <string_view>
 #include <utility>
 
 namespace celestia::webgpu
 {
 
-std::optional<Context>
-Context::create(wgpu::BackendType backend)
+std::optional<wgpu::SurfaceConfiguration>
+surfaceConfiguration(const wgpu::Surface& surface, const wgpu::Adapter& adapter)
+{
+    wgpu::SurfaceCapabilities caps;
+    if (surface.GetCapabilities(adapter, &caps) != wgpu::Status::Success ||
+        !(caps.usages & wgpu::TextureUsage::RenderAttachment))
+        return std::nullopt;
+
+    // Respect surface preference, but avoid a second sRGB conversion on output.
+    for (auto format : std::span(caps.formats, caps.formatCount))
+    {
+        if (format != wgpu::TextureFormat::BGRA8Unorm && format != wgpu::TextureFormat::RGBA8Unorm)
+            continue;
+        wgpu::SurfaceConfiguration config;
+        config.format = format;
+        if (caps.usages & wgpu::TextureUsage::CopySrc)
+            config.usage |= wgpu::TextureUsage::CopySrc;
+        return config;
+    }
+    return std::nullopt;
+}
+
+wgpu::Instance
+Context::createInstance()
 {
     constexpr auto feature = wgpu::InstanceFeatureName::TimedWaitAny;
     wgpu::InstanceDescriptor descriptor;
     descriptor.requiredFeatureCount = 1;
     descriptor.requiredFeatures = &feature;
-    Context context;
-    context.instance = wgpu::CreateInstance(&descriptor);
-    if (!context.instance)
+    return wgpu::CreateInstance(&descriptor);
+}
+
+std::optional<Context>
+Context::create(wgpu::BackendType backend)
+{
+    return create(createInstance(), nullptr, backend);
+}
+
+std::optional<Context>
+Context::create(wgpu::Instance instance, const wgpu::Surface& surface, wgpu::BackendType backend)
+{
+    if (!instance)
         return std::nullopt;
 
+    Context context;
+    context.instance = std::move(instance);
     wgpu::RequestAdapterOptions options;
     options.backendType = backend;
+    options.compatibleSurface = surface;
     auto adapterRequest = context.instance.RequestAdapter(&options, wgpu::CallbackMode::WaitAnyOnly,
         [&](wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message)
         {
@@ -32,6 +68,9 @@ Context::create(wgpu::BackendType backend)
                 std::cerr << "Dawn adapter request failed: " << std::string_view(message) << '\n';
         });
     if (context.instance.WaitAny(adapterRequest, UINT64_MAX) != wgpu::WaitStatus::Success || !context.adapter)
+        return std::nullopt;
+    // Some Dawn backends do not filter adapters by compatibleSurface.
+    if (surface && !surfaceConfiguration(surface, context.adapter))
         return std::nullopt;
 
     wgpu::DeviceDescriptor deviceDescriptor;

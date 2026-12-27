@@ -2668,10 +2668,10 @@ void CelestiaCore::draw(View* view)
 void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
 {
     if (view->type == View::ViewWindow && prepareFrameTarget(output, view))
-        drawView(view, output);
+        drawView(view, output, output.samples > 1);
 }
 
-bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
+bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool resolveOutput)
 {
     if (view->type != View::ViewWindow)
         return true;
@@ -2850,11 +2850,16 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     {
         auto* target = screenFbo.renderTarget();
         auto* composition = needsComposition ? view->getFBO(nEffects) : target;
-        const bool resolve = needsComposition && composition->isMultisample();
+        gpu::PassStore outputStore;
+        if (resolveOutput)
+            outputStore = { .resolve = Attachment::Color, .preserveResolvedColor = true };
+        gpu::PassStore compositionStore;
+        if (needsComposition && composition->isMultisample())
+            compositionStore.resolve = Attachment::Color;
         auto* display = ok ? encoder->beginRenderPass({
             .target = *composition,
             .load = { .discard = needsComposition ? Attachment::Color : Attachment::None },
-            .store = { .resolve = resolve ? Attachment::Color : Attachment::None },
+            .store = needsComposition ? compositionStore : outputStore,
         }) : nullptr;
         ok = display && (needsComposition || display->setRenderRegion(x, y, viewWidth, viewHeight)) &&
              sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, *composition);
@@ -2864,7 +2869,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
             encoder.reset();
             renderer->discardAnnotations();
             disableMeter();
-            return drawView(view, output);
+            return drawView(view, output, resolveOutput);
         }
         if (ok)
         {
@@ -2880,7 +2885,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
                 load.clear = Attachment::Color;
                 load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
             }
-            auto* present = encoder->beginRenderPass({ *target, load });
+            auto* present = encoder->beginRenderPass({ *target, load, outputStore });
             ok = present && present->setRenderRegion(x, y, viewWidth, viewHeight) &&
                  presentationEffect->encode(*renderer, *present, *composition, *target) && present->end();
         }
