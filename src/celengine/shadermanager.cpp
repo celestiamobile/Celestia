@@ -132,6 +132,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             { Params::Slot, "SkyLine", sizeof(Params) },
         };
         sources.uniformBlocks = blocks;
+        if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+            sources.depthTexture = { "depthTex", 5 };
     }
     if (shader == StaticShader::Star)
     {

@@ -1121,7 +1121,7 @@ class Renderer
     std::unique_ptr<PointStarVertexBuffer> m_legacyLargeStarRenderer;
     std::unique_ptr<PointStarVertexBuffer> m_legacyLargeGlareRenderer;
     std::unique_ptr<celestia::render::PsfStarVertexBuffer> m_psfGlowLargeRenderer;
-    std::unique_ptr<celestia::render::LineRenderer> m_hollowMarkerRenderer;
+    std::unique_ptr<celestia::render::SkyLineRenderer> m_hollowMarkerRenderer;
     std::unique_ptr<celestia::render::NebulaRenderer> m_nebulaRenderer;
     std::unique_ptr<celestia::render::OpenClusterRenderer> m_openClusterRenderer;
     std::unique_ptr<celestia::render::ReferenceMarkRenderer> m_referenceMarkRenderer;

@@ -20,9 +20,10 @@ struct alignas(16) SkyLineParams
     Matrix mvp;
     Eigen::Vector4f color;
     float widthX, widthY, edge, fisheye;
+    Eigen::Vector4f annotation;
 };
 
-static_assert(sizeof(SkyLineParams) == 224);
+static_assert(sizeof(SkyLineParams) == 240);
 
 class SkyLineRenderer : private LineRenderer
 {
@@ -46,6 +47,13 @@ public:
     }
     bool begin(gpu::RenderPassEncoder&, const Matrices&, SkyLineRenderer& pipelineOwner, std::size_t maxDraws = 1);
     void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
+    void beginMarkers()
+    {
+        m_offset = 0;
+        m_marker = true;
+    }
+    void drawMarker(gpu::RenderPassEncoder*, const Matrices&, const Color&, const gpu::VertexObject::Draw&,
+                    const gpu::RenderTarget*, const Eigen::Vector2f& origin, bool depthTest);
 
 private:
     struct PipelineKey
@@ -62,6 +70,8 @@ private:
     gpu::Buffer::SharedPtr m_uniform;
     std::size_t m_stride{};
     std::size_t m_offset{};
+    std::size_t m_capacity{};
+    bool m_marker{};
 };
 
 } // namespace celestia::render

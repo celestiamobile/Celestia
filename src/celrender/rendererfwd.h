@@ -10,6 +10,7 @@ class EclipticLineRenderer;
 class GalaxyRenderer;
 class GlobularRenderer;
 class LineRenderer;
+class SkyLineRenderer;
 class NebulaRenderer;
 class OpenClusterRenderer;
 class ReferenceMarkRenderer;

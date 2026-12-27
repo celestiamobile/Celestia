@@ -3,6 +3,7 @@
     return nativePosition(point);
 }
 
-@fragment fn fs() -> @location(0) vec4f {
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    checkDepth(position);
     return line.color;
 }

@@ -2,6 +2,8 @@
 
 #include "skylinerenderer.h"
 
+#include <algorithm>
+
 #include <celengine/render.h>
 #include <celengine/shadermanager.h>
 
@@ -30,11 +32,17 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
                             SkyLineRenderer& pipelineOwner, std::size_t maxDraws)
 {
     auto& device = m_renderer.device();
+    if (!m_marker)
+        m_offset = 0;
     if (m_stride == 0)
     {
         const auto alignment = device.uniformBufferOffsetAlignment();
         m_stride = (sizeof(m_params) + alignment - 1) / alignment * alignment;
-        m_uniform = device.createBuffer(gpu::Buffer::Type::Uniform, m_stride * maxDraws, StorageType::Stream);
+    }
+    if (m_offset + m_stride * maxDraws > m_capacity)
+    {
+        m_capacity = std::max(m_capacity * 2, m_offset + m_stride * maxDraws);
+        m_uniform = device.createBuffer(gpu::Buffer::Type::Uniform, m_capacity, StorageType::Stream);
     }
     if (!m_uniform)
         return false;
@@ -56,6 +64,8 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
         const bool orbit = m_format == VertexFormat::P3F_C4UB;
         if (orbit)
             options |= StaticShaderOptions::Orbit;
+        if (m_marker)
+            options |= StaticShaderOptions::PreserveDepth;
         auto* program = shaders.getShader(StaticShader::SkyLine, options);
         if (!program)
             return false;
@@ -67,21 +77,38 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     if (!pipeline || !pass.setPipeline(*pipeline))
         return false;
 
-    // Native strips use the otherwise unused AA parameters to resolve pixel-row ties.
+    // Native strips and markers use the unused AA parameters to resolve pixel-row ties.
     const auto widths = m_useTriangles ? triangleWidths()
-        : Eigen::Vector3f(0.0f, m_primType == PrimType::LineStrip ? 0.5f * m_renderer.getViewportHeight() : 0.0f, 0.0f);
+        : Eigen::Vector3f(0.0f, m_marker || m_primType == PrimType::LineStrip ? 0.5f * m_renderer.getViewportHeight() : 0.0f, 0.0f);
     m_params = { *mvp.modelview, *mvp.projection, *mvp.projection * *mvp.modelview,
-                 Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(), shaders.fisheyeEnabled() ? 1.0f : 0.0f };
-    m_offset = 0;
+                 Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(),
+                 !m_marker && shaders.fisheyeEnabled() ? 1.0f : 0.0f, Eigen::Vector4f::Zero() };
     return true;
+}
+
+void SkyLineRenderer::drawMarker(gpu::RenderPassEncoder* pass, const Matrices& mvp, const Color& color,
+                                 const gpu::VertexObject::Draw& lines, const gpu::RenderTarget* depth,
+                                 const Eigen::Vector2f& origin, bool depthTest)
+{
+    if (!pass)
+    {
+        setHints(DISABLE_FISHEYE_TRANFORMATION);
+        render(mvp, color, lines.count, lines.first);
+        finish();
+        return;
+    }
+    if (!begin(*pass, mvp) || !pass->setDepthTexture(*depth))
+        return;
+    m_params.annotation = { origin.x(), origin.y(), depthTest ? 1.f : 0.f, 0.f };
+    draw(*pass, color, lines.count, lines.first);
 }
 
 void SkyLineRenderer::draw(gpu::RenderPassEncoder& pass, const Color& color, int count, int offset)
 {
     if (count == 0)
         return;
-    // A global override shares a color, but distinct colors need separate recorded ranges.
-    if (m_offset == 0 || m_params.color != color.toVector4())
+    // Each marker has its own transform even when the color is unchanged.
+    if (m_marker || m_offset == 0 || m_params.color != color.toVector4())
     {
         m_params.color = color.toVector4();
         const auto bytes = std::as_bytes(std::span{ &m_params, 1 });

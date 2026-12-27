@@ -9,4 +9,5 @@ layout(std140) uniform SkyLine
     highp float lineWidthY;
     highp float lineEdge;
     highp float fisheye;
+    highp vec4 annotation;
 };

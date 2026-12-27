@@ -10,5 +10,7 @@ struct LineVertex {
 }
 
 @fragment fn fs(input: LineVertex) -> @location(0) vec4f {
-    return wideColor(line.color, input.side);
+    let color = wideColor(line.color, input.side);
+    checkDepth(input.position);
+    return color;
 }

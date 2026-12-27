@@ -473,35 +473,27 @@ constexpr std::array<float, 340> HollowMarkersData = {
      1.000000f,  0.000000f
 };
 
-void
-RenderHollowMarker(LineRenderer &lr, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
+gpu::VertexObject::Draw
+GetHollowMarkerDraw(MarkerSymbol symbol, float size)
 {
-    lr.prerender();
+    constexpr auto lines = gpu::VertexObject::Primitive::Lines;
     switch (symbol)
     {
     case MarkerSymbol::Square:
-        lr.render(m, color, 8, 0);
-        break;
+        return { lines, 8, 0 };
     case MarkerSymbol::Triangle:
-        lr.render(m, color, 6, 8);
-        break;
+        return { lines, 6, 8 };
     case MarkerSymbol::Diamond:
-        lr.render(m, color, 8, 14);
-        break;
+        return { lines, 8, 14 };
     case MarkerSymbol::Plus:
-        lr.render(m, color, 4, 22);
-        break;
+        return { lines, 4, 22 };
     case MarkerSymbol::X:
-        lr.render(m, color, 4, 26);
-        break;
+        return { lines, 4, 26 };
     case MarkerSymbol::Circle:
-        if (size <= 40.0f) // TODO: this should be configurable
-            lr.render(m, color, 20, 30);
-        else
-            lr.render(m, color, 120, 50);
-        break;
+        if (size <= 40.0f)
+            return { lines, 20, 30 };
+        return { lines, 120, 50 };
     default:
-        break;
+        return {};
     }
-    lr.finish();
 }

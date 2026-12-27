@@ -19,12 +19,11 @@
 #include <celmath/vecgl.h>
 #include <celrender/buffer.h>
 #include <celrender/vertexobject.h>
-#include <celrender/linerenderer.h>
+#include <celrender/skylinerenderer.h>
 #include "marker.h"
 #include "render.h"
 #include "selectionpointer.h"
 
-using celestia::render::LineRenderer;
 using celestia::engine::MarkerBatch;
 
 namespace gpu = celestia::gpu;
@@ -72,7 +71,6 @@ Renderer::initializeMarkers()
     auto bo = device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
     m_markerVO->addVertexBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex, 4,
                                 gpu::VertexObject::DataType::Float);
-    m_hollowMarkerRenderer->setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
     for (std::size_t i = 0; i < HollowMarkersData.size(); i += 2)
         m_hollowMarkerRenderer->addVertex(HollowMarkersData[i], HollowMarkersData[i+1]);
     m_markerDataInitialized = true;
@@ -169,8 +167,10 @@ Renderer::queueMarker(MarkerBatch& batch, MarkerSymbol symbol, float size, const
     const auto mv = crosshair ? *m.modelview : markerModelView(m, size, scale);
     if (draw.count == 0)
     {
-        if (!m_annotationPass)
-            RenderHollowMarker(*m_hollowMarkerRenderer, symbol, size, color, {m.projection, &mv});
+        const auto lines = GetHollowMarkerDraw(symbol, size);
+        if (lines.count != 0)
+            m_hollowMarkerRenderer->drawMarker(m_annotationPass, {m.projection, &mv}, color, lines,
+                                               m_annotationDepth, m_annotationOrigin, m_annotationState.depthTest);
         return;
     }
 

@@ -46,6 +46,14 @@ class ShaderSources final : public ShaderSourceProvider
                                  : readShader(wide ? "shaders/skyline_wide.wgsl" : "shaders/skyline_native.wgsl");
             if (line.empty() || variant.empty())
                 return {};
+            if (util::is_set(props.options, Options::PreserveDepth))
+            {
+                line += readShader("shaders/marker_depth.wgsl");
+            }
+            else
+            {
+                line += "fn checkDepth(position: vec4f) {}\n";
+            }
             line += variant;
             return { line, std::move(line) };
         }

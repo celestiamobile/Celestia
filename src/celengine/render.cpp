@@ -72,6 +72,7 @@
 #include <celrender/cometrenderer.h>
 #include <celrender/eclipticlinerenderer.h>
 #include <celrender/linerenderer.h>
+#include <celrender/skylinerenderer.h>
 #include <celrender/galaxyrenderer.h>
 #include <celrender/globularrenderer.h>
 #include <celrender/nebularenderer.h>
@@ -234,7 +235,7 @@ Renderer::Renderer() :
     m_legacyLargeStarRenderer(std::make_unique<PointStarVertexBuffer>(*this, LegacyLargeStarCapacity)),
     m_legacyLargeGlareRenderer(std::make_unique<PointStarVertexBuffer>(*this, LegacyLargeStarCapacity)),
     m_psfGlowLargeRenderer(std::make_unique<PsfStarVertexBuffer>(*this, StarBufferCapacity)),
-    m_hollowMarkerRenderer(std::make_unique<LineRenderer>(*this, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Static)),
+    m_hollowMarkerRenderer(std::make_unique<SkyLineRenderer>(*this)),
     m_nebulaRenderer(std::make_unique<NebulaRenderer>(*this)),
     m_openClusterRenderer(std::make_unique<OpenClusterRenderer>(*this)),
     m_referenceMarkRenderer(std::make_unique<ReferenceMarkRenderer>(*this)),
@@ -1759,6 +1760,7 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
     m_markerBatch = &markerBatch;
     m_annotationPass = pass;
     m_crosshairOffset = 0;
+    m_hollowMarkerRenderer->beginMarkers();
     m_annotationDepth = sceneDepth;
     m_annotationOrigin = pass ? Eigen::Vector2f(x, top) : Eigen::Vector2f(m_viewport[0], m_viewport[1]);
     if (!pass && sceneDepth)

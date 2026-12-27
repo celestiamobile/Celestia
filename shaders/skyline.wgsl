@@ -7,6 +7,7 @@ struct SkyLine {
     width: vec2f,
     edge: f32,
     fisheye: f32,
+    annotation: vec4f,
 }
 @group(0) @binding(1) var<uniform> line: SkyLine;
 
