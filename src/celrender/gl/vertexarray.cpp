@@ -5,6 +5,7 @@
 #include "device.h"
 
 #include "binder.h"
+#include "buffer.h"
 
 namespace celestia::gl
 {
@@ -103,6 +104,14 @@ VertexArray::bind(std::size_t firstInstance)
 bool
 VertexArray::draw(const VertexObject::Draw& args)
 {
+    if (dirty)
+    {
+        for (const auto& attr : attributes)
+            if (dynamic_cast<const Buffer*>(attr.buffer.get()) == nullptr)
+                return false;
+        if (indices && dynamic_cast<const Buffer*>(indices.get()) == nullptr)
+            return false;
+    }
     bind(args.firstInstance);
     auto mode = primitiveMode(args.primitive);
     if (indices)

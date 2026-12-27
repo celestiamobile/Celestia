@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -56,6 +57,20 @@ public:
         std::optional<IndexType> indexType;
         const Buffer* indexBuffer;
         std::size_t indexOffset;
+
+        std::size_t indexWidth() const
+        {
+            return indexType == IndexType::UnsignedShort ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+        }
+
+        bool containsIndices(std::size_t bufferSize, std::size_t first, std::size_t count) const
+        {
+            const auto width = indexWidth();
+            if (!indexType || indexOffset > bufferSize || indexOffset % width != 0)
+                return false;
+            const auto available = (bufferSize - indexOffset) / width;
+            return first <= available && count <= available - first;
+        }
     };
 
     // Encoders consume the bindings directly. Immediate backends can extend

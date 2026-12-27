@@ -226,17 +226,23 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances, int firstVertex) override
+    bool draw(gpu::VertexObject& vertices, int instances, int first) override
     {
+        const auto layout = vertices.layout();
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
             || m_required.depthTexture.specified() != m_depthBound
-            || !vertices.created() || !m_pipeline->accepts(vertices.layout())
-            || firstVertex < 0 || (firstVertex != 0 && vertices.layout().indexType))
+            || !vertices.created() || !m_pipeline->accepts(layout) || first < 0)
             return false;
-        const bool points = vertices.layout().primitive == gpu::VertexObject::Primitive::Points;
+        if (layout.indexType)
+        {
+            const auto* indices = dynamic_cast<const Buffer*>(layout.indexBuffer);
+            if (!indices || !layout.containsIndices(indices->size(), first, vertices.count()))
+                return false;
+        }
+        const bool points = layout.primitive == gpu::VertexObject::Primitive::Points;
         if (points)
             gpu::setProgramPointSize(true);
-        bool drawn = instances > 0 && vertices.draw({ vertices.layout().primitive, vertices.count(), firstVertex, instances });
+        bool drawn = instances > 0 && vertices.draw({ layout.primitive, vertices.count(), first, instances });
         if (points)
             gpu::setProgramPointSize(false);
         return drawn;

@@ -255,9 +255,9 @@ private:
         return true;
     }
 
-    bool draw(gpu::VertexObject& vertices, int instances, int firstVertex) override
+    bool draw(gpu::VertexObject& vertices, int instances, int first) override
     {
-        const auto layout = vertices.layout();
+        auto layout = vertices.layout();
         if (!m_pipeline || !vertices.created() || !m_pipeline->accepts(layout) || vertices.count() <= 0 || instances <= 0)
             return false;
         const auto& shader = m_pipeline->shader;
@@ -273,20 +273,20 @@ private:
         for (std::size_t i = 0; i < m_textures.size(); ++i)
             if (!(m_textures[i] ? m_textures[i]->view : m_entries[2 * i].textureView))
                 return false;
-        if (firstVertex < 0 || (firstVertex != 0 && layout.indexType))
+        if (first < 0)
             return false;
-        const auto firstIndex = static_cast<std::uint32_t>(firstVertex);
+        const auto firstIndex = static_cast<std::uint32_t>(first);
         Buffer::IndexBounds verticesRead{ firstIndex, firstIndex + static_cast<std::uint32_t>(vertices.count() - 1) };
         const Buffer* indices = nullptr;
         const bool shortIndices = layout.indexType == gpu::VertexObject::IndexType::UnsignedShort;
-        const auto indexWidth = shortIndices ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+        const auto indexWidth = layout.indexWidth();
         if (layout.indexType)
         {
             indices = dynamic_cast<const Buffer*>(layout.indexBuffer);
             if (!indices || !indices->handle || !indices->indexData || indices->owner.Get() != m_native.Get() ||
-                layout.indexOffset % indexWidth || layout.indexOffset > indices->size ||
-                static_cast<std::size_t>(vertices.count()) > (indices->size - layout.indexOffset) / indexWidth)
+                !layout.containsIndices(indices->size, firstIndex, vertices.count()))
                 return false;
+            layout.indexOffset += firstIndex * indexWidth;
             verticesRead = shortIndices ? indexBounds<std::uint16_t>(*indices, layout.indexOffset, vertices.count())
                                         : indexBounds<std::uint32_t>(*indices, layout.indexOffset, vertices.count());
             // WebGPU reserves the largest strip index for restart; our layout does not.
@@ -316,12 +316,12 @@ private:
         {
             const auto& buffer = static_cast<const Buffer&>(*attr.buffer);
             const auto [width, last, stride] = vertexRange(attr);
-            const auto first = attr.perInstance ? 0 : verticesRead.first;
+            const auto firstRecord = attr.perInstance ? 0 : verticesRead.first;
             // Include trailing vertex padding so consecutive strips share one read interval.
             auto end = attr.offset + last * stride + width;
             if (layout.primitive == gpu::VertexObject::Primitive::LineStrip && stride > width)
                 end += std::min(buffer.size - end, stride - width);
-            m_commands->recordRead(buffer, attr.offset + first * stride, end);
+            m_commands->recordRead(buffer, attr.offset + firstRecord * stride, end);
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
         }
         // Uniform-only draws can keep the previous group until a rebind or storage change.
@@ -359,7 +359,7 @@ private:
         }
         else
         {
-            m_pass.Draw(vertices.count(), instances, firstVertex);
+            m_pass.Draw(vertices.count(), instances, firstIndex);
         }
         return true;
     }
