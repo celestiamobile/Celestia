@@ -56,7 +56,7 @@ struct StaticShaderInfo
 
 constexpr StaticShaderInfo StaticShaders[]{
     { "comet", {} },
-    { "crosshair", { { "depthTex", 1 } } },
+    { "crosshair", {} },
     { "depth", { { "baseMap", 0 } } },
     { "galaxy", { { "galaxyTex", 0 }, { "colorTex", 1 } } },
     { "globular", { { "colorTex", 0 }, { "starTex", 2 } } },
@@ -107,6 +107,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (shader == StaticShader::Crosshair)
+    {
+        using Params = celestia::engine::CrosshairParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Crosshair", sizeof(Params) },
+        };
+        sources.uniformBlocks = blocks;
+        if (features.multisampleDepth || util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+            sources.depthTexture = { "depthTex", 5 };
+    }
     if (shader == StaticShader::SelPointer)
     {
         using Params = celestia::engine::SelectionPointerParams;

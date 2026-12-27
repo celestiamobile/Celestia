@@ -184,7 +184,8 @@ class Renderer
                      const Selection& sel,
                      celestia::gpu::RenderPassEncoder* pass = nullptr);
     // Draw after scene display mapping, using retained scene depth.
-    void renderAnnotations(const FramebufferObject* multisampleDepth = nullptr);
+    void renderAnnotations(const FramebufferObject* sceneDepth = nullptr,
+                           celestia::gpu::RenderPassEncoder* pass = nullptr, int x = 0, int top = 0);
     void renderSelectionPointer(celestia::gpu::RenderPassEncoder&);
     bool annotationsRequireDepth() const;
     bool canSampleAnnotationDepth() const;
@@ -575,7 +576,8 @@ class Renderer
 
     void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
     void renderBoundaries(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
-    void renderCrosshair(float size, double tsec, const Color &color, const Matrices &m);
+    void renderCrosshair(float size, double tsec, const Color &color, const Matrices &m,
+                         celestia::gpu::RenderPassEncoder&);
 
     void buildNearSystemsLists(const Universe &universe,
                                const Observer &observer,
@@ -823,11 +825,6 @@ class Renderer
     void renderAnnotations(std::span<const Annotation>,
                            FontStyle fs);
     void queueBackgroundAnnotations(FontStyle fs);
-    void renderForegroundAnnotations(FontStyle fs);
-    std::span<const Annotation> renderSortedAnnotations(std::span<const Annotation>,
-                                                        float nearDist,
-                                                        float farDist,
-                                                        FontStyle fs);
     std::span<const Annotation> renderAnnotations(std::span<const Annotation>,
                                                   float nearDist,
                                                   float farDist,
@@ -934,7 +931,10 @@ class Renderer
     std::vector<Annotation> backgroundAnnotations;
     std::vector<Annotation> foregroundAnnotations;
     CelestiaGLProgram* m_annotationTextShader{ nullptr };
-    CelestiaGLProgram* m_annotationCrosshairShader{ nullptr };
+    celestia::gpu::RenderPassEncoder* m_annotationPass{ nullptr };
+    const FramebufferObject* m_annotationDepth{ nullptr };
+    Eigen::Vector2f m_annotationOrigin{ Eigen::Vector2f::Zero() };
+    PipelineState m_annotationState;
     std::vector<Annotation> depthSortedAnnotations;
     std::vector<Annotation> objectAnnotations;
     struct BackgroundAnnotationBatch
@@ -1085,6 +1085,12 @@ class Renderer
 
     std::unique_ptr<celestia::gpu::VertexObject> m_markerVO;
     std::unique_ptr<celestia::gpu::RenderPipeline> m_pointerPipeline;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_backgroundCursor;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_sortedCursor;
+    std::unique_ptr<celestia::gpu::RenderPipeline> m_foregroundCursor;
+    celestia::gpu::Buffer::SharedPtr m_crosshairParams;
+    std::size_t m_crosshairOffset{ 0 };
+    std::size_t m_crosshairCapacity{ 0 };
     celestia::gpu::Buffer::SharedPtr m_pointerParams;
     bool m_markerDataInitialized{ false };
 

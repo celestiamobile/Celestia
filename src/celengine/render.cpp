@@ -1736,36 +1736,43 @@ bool Renderer::canSampleAnnotationDepth() const
 }
 
 
-void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
+void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::RenderPassEncoder* pass,
+                                 int x, int top)
 {
-    if (!annotationsPending)
+    if (objectAnnotationBatches.empty())
+        return;
+    if (pass ? !sceneDepth || !util::is_set(renderFlags, RenderFlags::ShowMarkers) : !annotationsPending)
         return;
 
-    if (multisampleDepth != nullptr)
+    m_annotationPass = pass;
+    m_crosshairOffset = 0;
+    m_annotationDepth = sceneDepth;
+    m_annotationOrigin = pass ? Eigen::Vector2f(x, top) : Eigen::Vector2f(m_viewport[0], m_viewport[1]);
+    if (!pass && sceneDepth)
     {
         // The destination depth buffer still orders annotations against each other.
-        multisampleDepth->bindMultisampleDepth(1);
+        sceneDepth->bindMultisampleDepth(1);
         gpu::TextureSlot::restoreDefault();
-        auto prepare = [&](StaticShader shader)
-        {
-            auto* prog = shaderManager->getShader(shader, StaticShaderOptions::MultisampleDepth);
-            prog->use();
-            prog->vec2Param("viewOrigin") = Eigen::Vector2f(m_viewport[0], m_viewport[1]);
-            return prog;
-        };
-        m_annotationTextShader = prepare(StaticShader::Text);
-        m_annotationCrosshairShader = prepare(StaticShader::Crosshair);
+        m_annotationTextShader = shaderManager->getShader(StaticShader::Text, StaticShaderOptions::MultisampleDepth);
+        m_annotationTextShader->use();
+        m_annotationTextShader->vec2Param("viewOrigin") = m_annotationOrigin;
     }
 
-    PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthTest = true;
-    setPipelineState(ps);
+    auto setRange = [&](float nearDepth, float farDepth)
+    {
+        if (pass)
+            pass->setDepthRange(nearDepth, farDepth);
+        else
+            device().targets().setDepthRange(nearDepth, farDepth);
+    };
+    m_annotationState = { .blend = Blend::Alpha, .depthTest = true };
+    if (!pass)
+        setPipelineState(m_annotationState);
 
     // Background annotations belong behind all scene geometry, not at the
     // midpoint of the depth buffer used by their orthographic projection.
     // This preserves opaque occlusion, but not attenuation by transparent objects.
-    device().targets().setDepthRange(1.0f, 1.0f);
+    setRange(1.0f, 1.0f);
     for (const auto& batch : backgroundAnnotationBatches)
         renderAnnotations(std::span(backgroundAnnotations.cbegin() + batch.start,
                                     backgroundAnnotations.cbegin() + batch.end),
@@ -1776,13 +1783,13 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
     float intervalSize = 1.0f / static_cast<float>(std::max(1, nIntervals));
     for (int interval = 0; interval < nIntervals; ++interval)
     {
-        device().targets().setDepthRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                                          1.0f - static_cast<float>(interval) * intervalSize);
+        setRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
+                 1.0f - static_cast<float>(interval) * intervalSize);
+        m_annotationState.depthMask = true;
+        if (!pass)
+            setPipelineState(m_annotationState);
         const auto& partition = depthPartitions[interval];
-        annotations = renderSortedAnnotations(annotations,
-                                              -partition.nearZ,
-                                              -partition.farZ,
-                                              FontStyle::Normal);
+        annotations = renderAnnotations(annotations, -partition.nearZ, -partition.farZ, FontStyle::Normal);
         const auto& objectBatch = objectAnnotationBatches[interval];
         renderAnnotations(std::span<const Annotation>(objectAnnotations)
                               .subspan(objectBatch.start, objectBatch.end - objectBatch.start),
@@ -1791,18 +1798,23 @@ void Renderer::renderAnnotations(const FramebufferObject* multisampleDepth)
                           FontStyle::Normal);
     }
 
-    if (multisampleDepth != nullptr)
+    if (!pass && sceneDepth)
     {
         m_annotationTextShader = nullptr;
-        m_annotationCrosshairShader = nullptr;
+        m_annotationDepth = nullptr;
         gpu::TextureSlot(1).clearMultisample();
         gpu::TextureSlot::restoreDefault();
     }
-    device().targets().setDepthRange(0.0f, 1.0f);
-    renderForegroundAnnotations(FontStyle::Normal);
+    setRange(0.0f, 1.0f);
+    m_annotationState = { .blend = Blend::Alpha, .depthMask = true };
+    if (!pass)
+        setPipelineState(m_annotationState);
+    renderAnnotations(foregroundAnnotations, FontStyle::Normal);
     if (selectionPointerPosition)
-        withCurrentPass(*this, nullptr, [&](auto& pass) { renderSelectionPointer(pass); });
+        withCurrentPass(*this, pass, [&](auto& overlay) { renderSelectionPointer(overlay); });
 
+    m_annotationPass = nullptr;
+    m_annotationDepth = nullptr;
     discardAnnotations();
 }
 
@@ -5362,17 +5374,18 @@ Renderer::renderAnnotationMarker(const Annotation &a,
     const celestia::engine::MarkerRepresentation& markerRep = *a.markerRep;
     float size = a.size > 0.0f ? a.size : markerRep.size();
 
-    device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    if (!m_annotationPass)
+        device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
 
     Matrix4f mv = math::translate(*m.modelview, (float)(int)a.position.x(), (float)(int)a.position.y(), depth);
     Matrices mm = { m.projection, &mv };
 
     if (markerRep.symbol() == celestia::engine::MarkerSymbol::Crosshair)
-        renderCrosshair(size, realTime, a.color, mm);
-    else
+        withCurrentPass(*this, m_annotationPass, [&](auto& pass) { renderCrosshair(size, realTime, a.color, mm, pass); });
+    else if (!m_annotationPass)
         markerRep.render(*this, size, mm);
 
-    if (!markerRep.label().empty())
+    if (!m_annotationPass && !markerRep.label().empty())
     {
         layout.setHorizontalAlignment(rtl ? TextLayout::HorizontalAlignment::Left : TextLayout::HorizontalAlignment::Right);
         layout.begin(*m.projection, mv);
@@ -5413,7 +5426,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
                                  FontStyle fs)
 {
     auto font = getFont(fs);
-    if (font == nullptr)
+    if (font == nullptr && !m_annotationPass)
         return;
 
     TextLayout layout{ screenDpi };
@@ -5432,7 +5445,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
             renderAnnotationMarker(annotation, layout, 0.0f, m);
         }
 
-        if (!annotation.labelText.empty())
+        if (!m_annotationPass && !annotation.labelText.empty())
         {
             if (!textActive)
             {
@@ -5475,36 +5488,6 @@ Renderer::queueBackgroundAnnotations(FontStyle fs)
 }
 
 
-void
-Renderer::renderForegroundAnnotations(FontStyle fs)
-{
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthMask = true;
-    setPipelineState(ps);
-
-    renderAnnotations(foregroundAnnotations, fs);
-    foregroundAnnotations.clear();
-}
-
-
-// solar system objects
-std::span<const Renderer::Annotation>
-Renderer::renderSortedAnnotations(std::span<const Annotation> annotations,
-                                  float nearDist,
-                                  float farDist,
-                                  FontStyle fs)
-{
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthMask = true;
-    ps.depthTest = true;
-    setPipelineState(ps);
-
-    return renderAnnotations(annotations, nearDist, farDist, fs);
-}
-
-
 // locations
 std::span<const Renderer::Annotation>
 Renderer::renderAnnotations(std::span<const Annotation> annotations,
@@ -5513,7 +5496,7 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
                             FontStyle fs)
 {
     auto font = getFont(fs);
-    if (font == nullptr)
+    if (font == nullptr && !m_annotationPass)
         return {};
 
     TextLayout layout{ screenDpi };
@@ -5539,7 +5522,7 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
             renderAnnotationMarker(*iter, layout, ndc_z, m);
         }
 
-        if (!iter->labelText.empty())
+        if (!m_annotationPass && !iter->labelText.empty())
         {
             TextLayout::HorizontalAlignment alignment = TextLayout::HorizontalAlignment::Left;
             float labelHOffset = 0.0f;

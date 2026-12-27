@@ -22,4 +22,15 @@ struct alignas(16) SelectionPointerParams
 
 static_assert(sizeof(SelectionPointerParams) == 256);
 
+struct alignas(16) CrosshairParams
+{
+    static constexpr unsigned int Slot = 1;
+    SelectionPointerParams::Matrix mvp;
+    Eigen::Vector4f color;
+    Eigen::Vector4f shape;
+    Eigen::Vector4f viewOrigin;
+};
+
+static_assert(sizeof(CrosshairParams) == 112);
+
 } // namespace celestia::engine
