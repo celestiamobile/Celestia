@@ -6285,11 +6285,13 @@ bool Renderer::isMSAAEnabled() const noexcept
 PixelFormat
 Renderer::getPreferredCaptureFormat() const noexcept
 {
-    return gpu::preferredCaptureFormat();
+    return device().requiresExplicitPasses() ? PixelFormat::RGBA : gpu::preferredCaptureFormat();
 }
 
 bool Renderer::captureFrame(int x, int y, int w, int h, PixelFormat format, std::byte* buffer) const
 {
+    if (device().requiresExplicitPasses())
+        return m_captureTarget && format == PixelFormat::RGBA && device().readRGBA8(*m_captureTarget, x, y, w, h, buffer);
     return gpu::captureFrame(x, y, w, h, format, buffer, m_invertedReadback);
 }
 

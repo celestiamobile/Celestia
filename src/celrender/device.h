@@ -65,6 +65,8 @@ public:
     virtual std::unique_ptr<RenderTarget> createRenderTarget(unsigned int width, unsigned int height, Attachment,
                                                              int samples = 1, bool useFloatColor = false) = 0;
     virtual std::unique_ptr<PixelReadback> createPixelReadback() = 0;
+    virtual bool readRGBA8(const RenderTarget&, int, int, int, int, std::byte*) { return false; }
+    virtual void releaseFrameReadback() {}
     virtual std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() = 0;
     virtual std::unique_ptr<ShaderProgram> createShaderProgram(const ShaderProgram::Sources&,
                                                                ShaderProgram::Features = {}) = 0;

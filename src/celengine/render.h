@@ -263,6 +263,7 @@ class Renderer
     bool isMeteringScene() const { return m_meteringScene; }
 
     celestia::engine::PixelFormat getPreferredCaptureFormat() const noexcept;
+    void setCaptureTarget(const FramebufferObject* target) { m_captureTarget = target; }
 
     void drawRectangle(const celestia::Rect& r,
                        FisheyeOverrideMode fishEyeOverrideMode,
@@ -1050,6 +1051,7 @@ class Renderer
 
     DetailOptions detailOptions;
     bool m_invertedReadback{ false };
+    const FramebufferObject* m_captureTarget{ nullptr };
     unsigned int atmosphereSegmentCount{ 3 };
     unsigned int cloudSegmentCount{ 2 };
     float atmosphereExtinctionThreshold{ 0.000125f };

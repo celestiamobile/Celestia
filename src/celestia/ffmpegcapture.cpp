@@ -13,6 +13,7 @@ extern "C"
 }
 
 #include <cstddef>
+#include <cstring>
 #include <iostream>
 #include <vector>
 #include <fmt/format.h>
@@ -459,12 +460,20 @@ bool FFMPEGCapturePrivate::writeVideoFrame(bool finalize)
         bool convert = enc->pix_fmt != format;
         if (!captureImage(convert ? tmpfr : frame, enc->width, enc->height, renderer))
             return false;
+        const int rowBytes = bytesPerPixel * enc->width;
+        const int pitch = (rowBytes + 3) & ~3;
         if (convert)
         {
-            // we need to compute the correct line width of our source data
-            const int linesize = bytesPerPixel * enc->width;
-            sws_scale(swsc, tmpfr->data, &linesize, 0, enc->height,
-                      frame->data, frame->linesize);
+            const int strides[4]{ pitch };
+            if (sws_scale(swsc, tmpfr->data, strides, 0, enc->height,
+                          frame->data, frame->linesize) != enc->height)
+                return false;
+        }
+        else if (frame->linesize[0] != pitch)
+        {
+            // Expand packed capture rows into FFmpeg's aligned stride without overwriting unread rows.
+            for (int y = enc->height - 1; y > 0; --y)
+                std::memmove(frame->data[0] + y * frame->linesize[0], frame->data[0] + y * pitch, rowBytes);
         }
 
         frame->pts = nextPts++;
@@ -520,6 +529,7 @@ void FFMPEGCapturePrivate::finish()
 
 FFMPEGCapturePrivate::~FFMPEGCapturePrivate()
 {
+    sws_freeContext(swsc);
     avcodec_free_context(&enc);
     av_frame_free(&frame);
     if (tmpfr != nullptr)

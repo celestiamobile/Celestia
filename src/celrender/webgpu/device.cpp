@@ -292,6 +292,10 @@ public:
         config.format = wgpu::TextureFormat::BGRA8Unorm;
         config.width = width;
         config.height = height;
+        wgpu::SurfaceCapabilities capabilities;
+        if (surface.GetCapabilities(m_device.GetAdapter(), &capabilities) == wgpu::Status::Success &&
+            (capabilities.usages & wgpu::TextureUsage::CopySrc))
+            config.usage |= wgpu::TextureUsage::CopySrc;
         surface.Configure(&config);
         wgpu::SurfaceTexture frame;
         surface.GetCurrentTexture(&frame);
@@ -529,13 +533,87 @@ private:
         return std::make_unique<PixelReadback>(*this, m_instance, m_device, std::move(buffer));
     }
 
+    bool readRGBA8(const gpu::RenderTarget&, int, int, int, int, std::byte*) override;
+    void releaseFrameReadback() override { m_frameReadback = nullptr; }
+
     wgpu::Instance m_instance;
     wgpu::Device m_device;
     wgpu::Limits m_limits;
+    wgpu::Buffer m_frameReadback;
     MeterState m_meter;
     bool m_bc;
     std::shared_ptr<MipmapCache> m_mipmaps = std::make_shared<MipmapCache>();
 };
+
+bool Device::readRGBA8(const gpu::RenderTarget& source, int x, int y, int width, int height, std::byte* pixels)
+{
+    auto texture = colorTexture(source);
+    if (!pixels || !source.binding().belongsTo(targets()) || !texture || source.isMultisample() ||
+        !(texture.GetUsage() & wgpu::TextureUsage::CopySrc) || x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        x > static_cast<int>(source.width()) - width || y > static_cast<int>(source.height()) - height)
+        return false;
+    const bool bgra = texture.GetFormat() == wgpu::TextureFormat::BGRA8Unorm;
+    if (!bgra && texture.GetFormat() != wgpu::TextureFormat::RGBA8Unorm)
+        return false;
+
+    const auto rowBytes = static_cast<std::uint32_t>(width) * 4;
+    const auto pitch = (rowBytes + 255u) & ~255u;
+    const auto size = static_cast<std::size_t>(pitch) * height;
+    if (size > m_limits.maxBufferSize)
+        return false;
+    if (!m_frameReadback || m_frameReadback.GetSize() != size)
+    {
+        wgpu::BufferDescriptor desc;
+        desc.size = size;
+        desc.usage = wgpu::BufferUsage::MapRead | wgpu::BufferUsage::CopyDst;
+        m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
+        auto buffer = m_device.CreateBuffer(&desc);
+        if (!endErrorScope(m_instance, m_device) || !buffer)
+            return false;
+        m_frameReadback = std::move(buffer);
+    }
+
+    // Capture rectangles use a bottom-left origin, but movie rows are top-down.
+    wgpu::TexelCopyTextureInfo src;
+    src.texture = texture;
+    src.origin = { static_cast<unsigned int>(x), source.height() - y - height, 0 };
+    wgpu::TexelCopyBufferInfo dst;
+    dst.buffer = m_frameReadback;
+    dst.layout.bytesPerRow = pitch;
+    const wgpu::Extent3D extent{ static_cast<unsigned int>(width), static_cast<unsigned int>(height), 1 };
+    auto encoder = m_device.CreateCommandEncoder();
+    encoder.CopyTextureToBuffer(&src, &dst, &extent);
+    auto commands = encoder.Finish();
+    m_device.GetQueue().Submit(1, &commands);
+    auto future = m_frameReadback.MapAsync(wgpu::MapMode::Read, 0, size, wgpu::CallbackMode::WaitAnyOnly,
+                                          [](wgpu::MapAsyncStatus, wgpu::StringView) {});
+    if (m_instance.WaitAny(future, UINT64_MAX) != wgpu::WaitStatus::Success ||
+        m_frameReadback.GetMapState() != wgpu::BufferMapState::Mapped)
+        return false;
+
+    auto* data = static_cast<const std::byte*>(m_frameReadback.GetConstMappedRange());
+    for (int row = 0; row < height; ++row)
+    {
+        if (bgra)
+        {
+            for (unsigned int i = 0; i < rowBytes; i += 4)
+            {
+                pixels[i] = data[i + 2];
+                pixels[i + 1] = data[i + 1];
+                pixels[i + 2] = data[i];
+                pixels[i + 3] = data[i + 3];
+            }
+        }
+        else
+        {
+            std::memcpy(pixels, data, rowBytes);
+        }
+        pixels += rowBytes;
+        data += pitch;
+    }
+    m_frameReadback.Unmap();
+    return true;
+}
 
 std::unique_ptr<gpu::ShaderProgram>
 Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::ShaderProgram::Features features)

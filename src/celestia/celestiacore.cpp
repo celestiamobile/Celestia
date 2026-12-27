@@ -2503,21 +2503,28 @@ void CelestiaCore::draw()
         auto output = currentFrameTarget();
         if (output.binding.belongsTo(renderer->device().targets()))
             drawFrame(output);
+        else if (recording)
+            recordPause();
     }
 }
 
 void CelestiaCore::draw(const gpu::FrameTarget& output)
 {
-    if (viewUpdateRequired() && prepareFrameTarget(output))
+    if (!viewUpdateRequired())
+        return;
+    if (prepareFrameTarget(output))
         drawFrame(output);
+    else if (recording)
+        recordPause();
 }
 
 void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
 {
     // Render each view
+    bool complete = true;
     resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
-        drawView(view, output);
+        complete &= drawView(view, output);
     resourceSystem->endViewGroup();
 
     if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
@@ -2527,38 +2534,46 @@ void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
     if (viewManager->views().size() > 1)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
 
-    // Overlay and capture still use the current framebuffer.
-    if (renderer->device().requiresExplicitPasses())
-        return;
-
-    bool toggleAA = renderer->isMSAAEnabled();
-    if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
-        renderer->disableMSAA();
-
-    renderOverlay();
-    if (showConsole)
+    const bool explicitPasses = renderer->device().requiresExplicitPasses();
+    if (!explicitPasses)
     {
-        console->setFont(hud->font());
-        console->setColor(1.0f, 1.0f, 1.0f, 1.0f);
-        console->begin();
-        console->moveBy(static_cast<float>(metrics.insetLeft), static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
-        console->render(Console::PageRows);
-        console->end();
-    }
+        bool toggleAA = renderer->isMSAAEnabled();
+        if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
+            renderer->disableMSAA();
 
-    if (toggleAA)
-        renderer->enableMSAA();
+        renderOverlay();
+        if (showConsole)
+        {
+            console->setFont(hud->font());
+            console->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+            console->begin();
+            console->moveBy(static_cast<float>(metrics.insetLeft), static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
+            console->render(Console::PageRows);
+            console->end();
+        }
+
+        if (toggleAA)
+            renderer->enableMSAA();
+    }
 
     if (movieCapture != nullptr && recording)
     {
         bool captured = false;
-        if (output.width >= movieCapture->getWidth() && output.height >= movieCapture->getHeight() &&
-            output.binding.supportsDirectReadbackWhileBound())
+        if (complete && output.width >= movieCapture->getWidth() && output.height >= movieCapture->getHeight())
         {
-            // Only errors from read-buffer selection or capture should pause recording.
-            gpu::clearErrors();
-            gpu::FrameReadBuffer readBuffer(gpu::FrameReadBuffer::Source::Draw);
-            captured = movieCapture->captureFrame();
+            if (explicitPasses)
+            {
+                renderer->setCaptureTarget(output.binding.renderTarget());
+                captured = movieCapture->captureFrame();
+                renderer->setCaptureTarget(nullptr);
+            }
+            else if (output.binding.supportsDirectReadbackWhileBound())
+            {
+                // Only errors from read-buffer selection or capture should pause recording.
+                gpu::clearErrors();
+                gpu::FrameReadBuffer readBuffer(gpu::FrameReadBuffer::Source::Draw);
+                captured = movieCapture->captureFrame();
+            }
         }
         if (!captured)
         {
@@ -2654,9 +2669,10 @@ void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
         drawView(view, output);
 }
 
-void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
+bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 {
-    if (view->type != View::ViewWindow) return;
+    if (view->type != View::ViewWindow)
+        return true;
 
     if (needsUpdateFonts)
     {
@@ -2671,12 +2687,12 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     if (presentationEffect == nullptr || sceneDisplayEffect == nullptr)
     {
         GetLogger()->error("No viewport presentation pass configured.\n");
-        return;
+        return false;
     }
 
     auto [x, y, viewWidth, viewHeight] = view->pixelViewport(output.width, output.height);
     if (viewWidth <= 0 || viewHeight <= 0)
-        return;
+        return true;
 
     auto screenFbo = output.binding;
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
@@ -2708,10 +2724,10 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     if (!updateFBOs())
     {
         if (!autoExposure)
-            return;
+            return false;
         disableMeter();
         if (!updateFBOs())
-            return;
+            return false;
     }
 
     renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
@@ -2745,7 +2761,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         if (!pass)
         {
             GetLogger()->error("Unable to begin scene render pass.\n");
-            return;
+            return false;
         }
     }
     // Immediate draws defer the clear until after any auxiliary galaxy pass.
@@ -2753,7 +2769,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     {
         GetLogger()->error("Unable to prepare scene framebuffer.\n");
         screenFbo.bind();
-        return;
+        return false;
     }
     // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
     renderer->device().targets().setMetering(explicitPasses ? autoExposure : meterScene);
@@ -2846,8 +2862,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
             encoder.reset();
             renderer->discardAnnotations();
             disableMeter();
-            drawView(view, output);
-            return;
+            return drawView(view, output);
         }
         if (ok)
         {
@@ -2877,7 +2892,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         {
             disableMeter();
         }
-        return;
+        return ok;
     }
 
     for (int i = 0; ok && i < nEffects; i++)
@@ -2906,7 +2921,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
         GetLogger()->error("Unable to render viewport effect.\n");
         renderer->discardAnnotations();
         screenFbo.bind();
-        return;
+        return false;
     }
 
     renderer->renderAnnotations(sampleDepth ? sceneFbo : nullptr);
@@ -2923,6 +2938,7 @@ void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
     }
     screenFbo.bind();
     isViewportEffectUsed = ok;
+    return ok;
 }
 
 void CelestiaCore::setSafeAreaInsets(int left, int top, int right, int bottom)
@@ -4028,7 +4044,7 @@ void CelestiaCore::recordBegin()
 {
     if (movieCapture != nullptr)
     {
-        recording = !renderer->device().requiresExplicitPasses();
+        recording = true;
         movieCapture->recordingStatus(recording);
     }
 }
@@ -4045,6 +4061,7 @@ void CelestiaCore::recordEnd()
     {
         recordPause();
         movieCapture->end();
+        renderer->device().releaseFrameReadback();
         delete movieCapture;
         movieCapture = nullptr;
     }
