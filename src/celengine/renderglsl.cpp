@@ -137,7 +137,7 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
  *  Parameters:
  *    tsec : animation clock time in seconds
  */
-void renderGeometryShadow_GLSL(RenderGeometry* geometry,
+bool renderGeometryShadow_GLSL(RenderGeometry* geometry,
                                const RenderInfo& ri,
                                util::TextureHandle texOverride,
                                FramebufferObject* shadowFbo,
@@ -145,11 +145,44 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
                                int lightIndex,
                                double tsec,
                                Renderer* renderer,
-                               Eigen::Matrix4f *lightMatrix)
+                               Eigen::Matrix4f *lightMatrix, engine::MeshResources* resources)
 {
     auto *prog = renderer->getShaderManager().getShader(StaticShader::Depth);
     if (prog == nullptr)
-        return;
+        return false;
+
+    const float radius = geometry->poseRadius(tsec);
+    Eigen::Matrix4f projMat = math::Ortho(-radius, radius, -radius, radius, -radius, radius);
+    Eigen::Matrix4f modelViewMat = directionalLightMatrix(ls.lights[lightIndex].direction_obj);
+    *lightMatrix = projMat * modelViewMat;
+    Renderer::PipelineState ps;
+    ps.depthMask = true;
+    ps.depthTest = true;
+    auto draw = [&](engine::MeshPass* pass)
+    {
+        Shadow_RenderContext rc(renderer, *prog, *lightMatrix, pass);
+        if (!pass)
+            prog->setMVPMatrices(projMat, modelViewMat);
+        renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
+    };
+    if (resources)
+    {
+        auto encoder = renderer->createCommandEncoder();
+        if (!encoder)
+            return false;
+        auto* depth = encoder->beginRenderPass({ .target = *shadowFbo, .load = { .clear = gpu::Attachment::Depth } });
+        if (!depth)
+            return false;
+        engine::ShadowParams params;
+        engine::MeshPass pass{ *depth, *resources, ps, {} };
+        // Each caster is submitted or discarded before the next one starts.
+        resources->casterUniforms.next = 0;
+        pass.caster = &params;
+        draw(&pass);
+        if (!depth->end() || !pass.drawn || pass.incomplete)
+            return false;
+        return renderer->device().submit(encoder->finish());
+    }
 
     auto previousTarget = renderer->device().targets().current();
     // Disable scissor test while rendering to shadow FBO to prevent
@@ -158,16 +191,13 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     if (scissorEnabled)
         gpu::setScissorEnabled(false);
 
-    Renderer::PipelineState ps;
-    ps.depthMask = true;
-    ps.depthTest = true;
     renderer->setPipelineState(ps);
     // Depth clears obey the depth write mask.
     if (!shadowFbo->beginPass({ .clear = gpu::Attachment::Depth }))
     {
         if (scissorEnabled)
             gpu::setScissorEnabled(true);
-        return;
+        return false;
     }
 
     // Write only backfaces to the depth buffer to reduce self-shadowing.
@@ -179,13 +209,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     // Enable poligon offset to decrease "shadow acne"
     gpu::setDepthBias(.001f, .001f);
 
-    const float radius = geometry->poseRadius(tsec);
-    Eigen::Matrix4f projMat = math::Ortho(-radius, radius, -radius, radius, -radius, radius);
-    Eigen::Matrix4f modelViewMat = directionalLightMatrix(ls.lights[lightIndex].direction_obj);
-    *lightMatrix = projMat * modelViewMat;
-    Shadow_RenderContext rc(renderer, *prog, *lightMatrix);
-    prog->setMVPMatrices(projMat, modelViewMat);
-    renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
+    draw(nullptr);
 
     gpu::disableDepthBias();
     // Re-enable the color buffer
@@ -194,6 +218,7 @@ void renderGeometryShadow_GLSL(RenderGeometry* geometry,
     if (scissorEnabled)
         gpu::setScissorEnabled(true);
     previousTarget.bind();
+    return true;
 }
 
 } // end unnamed namespace
@@ -524,10 +549,36 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Matrices &m,
                          Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    auto *shadowBuffer = pass ? nullptr : renderer->getShadowFBO(0);
+    auto *shadowBuffer = renderer->getShadowFBO(0);
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
-    if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
+    auto prepareShadow = [&]() -> const gpu::RenderTarget*
+    {
+        // Auxiliary passes submit before the scene. Each pending receiver needs its own map.
+        auto& resources = pass->resources;
+        const auto index = resources.nextShadow;
+        if (index != 0)
+        {
+            auto& maps = resources.shadowMaps;
+            if (index > maps.size())
+                maps.push_back(renderer->device().createRenderTarget(shadowBuffer->width(), shadowBuffer->height(),
+                                                                     gpu::Attachment::Depth));
+            shadowBuffer = maps[index - 1].get();
+        }
+        if (!shadowBuffer || !renderGeometryShadow_GLSL(geometry, ri, texOverride, shadowBuffer, ls, 0,
+                                                        tsec, renderer, &lightMatrix, &resources))
+            return nullptr;
+        pass->shadowMatrix = lightMatrix;
+        return shadowBuffer;
+    };
+    if (pass)
+    {
+        const auto& pages = pass->resources.casterUniforms.pages;
+        if (shadowBuffer && ls.nLights > 0 && (pages.empty() || pages.front()) &&
+            (texOverride != util::TextureHandle::Invalid || geometry->hasShadowCasters()))
+            pass->prepareShadow = prepareShadow;
+    }
+    else if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         std::array<int, 4> viewport;
         renderer->getViewport(viewport);
@@ -541,7 +592,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 #endif
 
         renderGeometryShadow_GLSL(geometry, ri, texOverride, shadowBuffer, ls, 0,
-                                  tsec, renderer, &lightMatrix);
+                                  tsec, renderer, &lightMatrix, nullptr);
         renderer->setViewport(viewport);
 #ifdef DEPTH_BUFFER_DEBUG
         gpu::showDepthBuffer(*shadowBuffer, viewport[2], viewport[3]);
@@ -556,7 +607,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         rc.setAtmosphere(atmosphere, ri.planetRadius, ri.hasAtmosphereShell);
     }
 
-    if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
+    if (!pass && shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         rc.setShadowMap(shadowBuffer, &lightMatrix);
     }
@@ -576,6 +627,14 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         renderer->setPipelineState(ps);
 
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
+    if (pass)
+    {
+        if (pass->shadowUsed)
+            ++pass->resources.nextShadow;
+        pass->shadowUsed = false;
+        pass->prepareShadow = nullptr;
+        pass->shadowMap = nullptr;
+    }
 }
 
 

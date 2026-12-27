@@ -115,8 +115,11 @@ public:
         const auto& c = desc.load.color;
         color.clearValue = { c[0], c[1], c[2], c[3] };
         wgpu::RenderPassDescriptor pass;
-        pass.colorAttachmentCount = 1;
-        pass.colorAttachments = &color;
+        if (target->view)
+        {
+            pass.colorAttachmentCount = 1;
+            pass.colorAttachments = &color;
+        }
         wgpu::RenderPassDepthStencilAttachment depth;
         if (target->depth)
         {
@@ -186,7 +189,14 @@ private:
         m_textures.assign(native->shader.pairs.size(), nullptr);
         m_entries.clear();
         m_entries.resize(m_textures.size() * 2 + native->shader.depth.specified() +
-                         native->shader.data.specified() + (native->shader.uniformSize != 0));
+                         native->shader.data.specified() + (native->shader.comparison != nullptr) +
+                         (native->shader.uniformSize != 0));
+        if (native->shader.comparison)
+        {
+            auto& entry = m_entries[2 * m_textures.size() + 1 + native->shader.data.specified()];
+            entry.binding = native->shader.depth.index() + 1;
+            entry.sampler = native->shader.comparison;
+        }
         return true;
     }
 
@@ -194,7 +204,7 @@ private:
                          const gpu::SamplerState& sampler) override
     {
         auto* texture = dynamic_cast<const Target*>(&source);
-        if (!m_target || !texture || texture->texture.Get() == m_target->texture.Get() ||
+        if (!m_target || !texture || !texture->texture || texture->texture.Get() == m_target->texture.Get() ||
             !(texture->texture.GetUsage() & wgpu::TextureUsage::TextureBinding) ||
             !texture->binding().belongsTo(m_device.targets()))
             return false;
@@ -209,6 +219,7 @@ private:
             return false;
         auto& entry = m_entries[2 * m_textures.size()];
         entry.binding = m_pipeline->shader.depth.index();
+        m_dataChanged |= entry.textureView.Get() != texture->sampledDepth.Get();
         entry.textureView = texture->sampledDepth;
         return true;
     }
@@ -365,7 +376,7 @@ private:
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset + (attr.perInstance ? firstInstance * stride : 0));
         }
         // Keep the previous group until a rebind or storage change.
-        if (texturesChanged || shader.depth.specified() || m_dataChanged ||
+        if (texturesChanged || m_dataChanged ||
             (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get()))
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)

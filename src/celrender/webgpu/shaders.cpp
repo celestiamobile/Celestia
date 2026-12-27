@@ -93,7 +93,8 @@ class ShaderSources final : public ShaderSourceProvider
                              TexUsage::RegionNormal | TexUsage::RegionAlbedo;
             if (props.isLitMesh())
                 supported |= TexUsage::VertexColors | TexUsage::PointSprite | TexUsage::StaticPointSize |
-                             TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering;
+                             TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering |
+                             TexUsage::ShadowMapTexture;
             bool textured = cloudShadow;
             for (auto map : SurfaceMaps)
             {
@@ -111,6 +112,20 @@ class ShaderSources final : public ShaderSourceProvider
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty() || !addNode(code))
                 return {};
+            if (props.hasShadowMap())
+            {
+                constexpr std::string_view marker = "// SHADOW_MATRIX";
+                auto pos = code.find(marker);
+                auto source = readShader("shaders/meshshadow.wgsl");
+                if (pos == std::string::npos || source.empty())
+                    return {};
+                code.replace(pos, marker.size(), "shadowMatrix: mat4x4f,");
+                code += source;
+            }
+            else
+            {
+                code += "fn meshShadow(position: vec3f, cosine: f32) -> f32 { return 1.0; }\n";
+            }
             if (props.surfaceLayout() != 0)
             {
                 constexpr std::string_view marker = "// ENVIRONMENT";
@@ -374,7 +389,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 code += "return vec4f(c.rgb * p.exposure, c.a); }\n";
                 return { code, std::move(code) };
             }
-            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v";
+            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v, v.normal";
             constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
             unsigned int slot = 0;
             for (auto map : SurfaceMaps)
@@ -464,6 +479,31 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
     Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::Depth)
+        {
+            auto code = readShader("shaders/depth.wgsl");
+            if (code.empty())
+                return {};
+            const bool masked = util::is_set(props.options, Options::AlphaMask);
+            const bool textured = util::is_set(props.options, Options::BaseMap);
+            const bool billboard = util::is_set(props.options, Options::Billboard);
+            code += masked ? "const masked = true;\n" : "const masked = false;\n";
+            code += billboard ? "const billboard = true;\n" : "const billboard = false;\n";
+            code += textured ? "fn baseAlpha(uv: vec2f) -> f32 { return textureSample(baseMap, baseSampler, uv).a; }\n"
+                             : "fn baseAlpha(uv: vec2f) -> f32 { return 1.0; }\n";
+            code += "@vertex fn vs(@location(0) pos: vec3f";
+            if (masked)
+                code += ", @location(8) color: vec4f";
+            if (textured)
+                code += util::is_set(props.options, Options::SecondaryUV) ? ", @location(3) uv: vec4f" : ", @location(2) uv: vec2f";
+            if (billboard)
+                code += ", @builtin(vertex_index) id: u32";
+            code += ") -> Vertex { return vertex(pos, ";
+            code += textured ? "uv.xy, " : "vec2f(0), ";
+            code += masked ? "color.a, " : "1.0, ";
+            code += billboard ? "id); }\n" : "0u); }\n";
+            return { code, std::move(code) };
+        }
         if (props.shader == StaticShader::Comet)
         {
             auto code = readShader("shaders/comet.wgsl");

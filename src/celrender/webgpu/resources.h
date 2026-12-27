@@ -107,7 +107,7 @@ struct Target final : gpu::RenderTarget
 {
     Target(unsigned int width, unsigned int height, bool hdr) : gpu::RenderTarget(width, height, 1, hdr) {}
     Layout layout() const override;
-    bool isValid() const override { return texture && view; }
+    bool isValid() const override { return attachments == Attachment::Depth ? depth != nullptr : texture && view; }
     bool isMultisample() const override { return false; }
     gpu::TargetBinding binding() const override { return destination; }
     bool hasMeter() const override { return false; }
@@ -147,6 +147,7 @@ struct Program final : gpu::ShaderProgram
     };
     std::vector<Pair> pairs;
     gpu::TextureSlot depth;
+    wgpu::Sampler comparison;
     gpu::TextureSlot data;
     unsigned int uniform{};
     std::size_t uniformSize{};

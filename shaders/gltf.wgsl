@@ -71,6 +71,6 @@ fn gltfShade(input: Vertex, front: bool, albedo: vec4f, metalRough: vec4f, norma
     var v = input;
     v.normal = select(-n, n, front);
     v.tint = vec4f(1);
-    return shade(v, vec4f(base.rgb, alpha), vec4f(0), vec4f(mr, ao, 0), vec4f(0),
+    return shade(v, select(-input.normal, input.normal, front), vec4f(base.rgb, alpha), vec4f(0), vec4f(mr, ao, 0), vec4f(0),
                  vec4f(light, 0), vec4f(0), vec4f(0), 0, vec4f(0));
 }

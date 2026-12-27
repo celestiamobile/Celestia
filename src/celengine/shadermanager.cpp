@@ -180,6 +180,15 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         if (props->hasEclipseShadows())
             sources.dataTexture = { "eclipseProfileTex", celestia::engine::EclipseTextureUnit };
     }
+    if (shader == StaticShader::Depth && device.requiresExplicitPasses())
+    {
+        using Params = celestia::engine::ShadowParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { Params::Slot, "Depth", sizeof(Params) } };
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "baseMap", 0, 1 } };
+        sources.uniformBlocks = blocks;
+        if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
+            sources.textureSamplers = textures;
+    }
     if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
     {
         using Params = celestia::engine::AnnotationTextParams;
@@ -313,12 +322,19 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         sources.uniformBlocks = blocks;
     }
-    gpu::ShaderProgram::UniformBlock animatedBlock;
-    if (props && props->animatedMesh && device.requiresExplicitPasses() && !sources.uniformBlocks.empty())
+    gpu::ShaderProgram::UniformBlock meshBlock;
+    if (props && (props->animatedMesh || props->hasShadowMap()) && device.requiresExplicitPasses() && !sources.uniformBlocks.empty())
     {
-        animatedBlock = sources.uniformBlocks.front();
-        animatedBlock.size += sizeof(celestia::engine::NodeParams);
-        sources.uniformBlocks = std::span{ &animatedBlock, 1 };
+        meshBlock = sources.uniformBlocks.front();
+        if (props->animatedMesh)
+            meshBlock.size += sizeof(celestia::engine::NodeParams);
+        if (props->hasShadowMap())
+        {
+            meshBlock.size += sizeof(Eigen::Matrix4f);
+            sources.depthTexture = { "shadowMapTex0", 21 };
+            sources.compareDepth = true;
+        }
+        sources.uniformBlocks = std::span{ &meshBlock, 1 };
     }
     if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
         sources.outputs = atmosphereOutputs;

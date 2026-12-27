@@ -33,6 +33,7 @@ public:
     virtual void render(RenderContext& rc, double t = 0.0) = 0;
 
     virtual bool isOpaque() const { return true; }
+    virtual bool hasShadowCasters() const { return true; }
     virtual bool isNormalized() const { return true; }
     virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
     virtual float poseRadius(double) { return boundingRadius(); }

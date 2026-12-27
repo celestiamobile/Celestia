@@ -44,6 +44,26 @@ static int resolveMaps(const cmod::Material& material, bool lit, TextureManager&
     return maps;
 }
 
+bool prepareGltfTexture(MeshPass& pass, gpu::Device& device, Texture& texture)
+{
+    auto& image = static_cast<ImageTexture&>(texture);
+    auto sampler = image.sampler();
+    if (sampler.minFilter != gpu::Sampler::Filter::Linear || sampler.magFilter != gpu::Sampler::Filter::Linear ||
+        sampler.mipFilter == gpu::Sampler::MipFilter::Nearest)
+    {
+        sampler.anisotropy = 1;
+    }
+    else if (sampler.mipFilter == gpu::Sampler::MipFilter::None)
+    {
+        // glTF non-mipmapped images have only level zero. Linear mip filtering permits anisotropy.
+        sampler.mipFilter = gpu::Sampler::MipFilter::Linear;
+    }
+    auto slot = pass.textureCount++;
+    pass.samplers[slot] = pass.resources.sampler(device, sampler);
+    pass.textures[slot] = image.getTile(0, 0, 0).texture;
+    return pass.samplers[slot] != nullptr && pass.textures[slot] != nullptr;
+}
+
 bool prepareGltfMaps(ShaderProperties& props, MeshPass& pass, gpu::Device& device,
                      const cmod::Material& material, bool lit, TextureManager& textures)
 {
@@ -54,22 +74,7 @@ bool prepareGltfMaps(ShaderProperties& props, MeshPass& pass, gpu::Device& devic
     bool valid = true;
     props.gltfMaps = resolveMaps(material, lit, textures, [&](int, Texture& texture)
     {
-        auto& image = static_cast<ImageTexture&>(texture);
-        auto sampler = image.sampler();
-        if (sampler.minFilter != gpu::Sampler::Filter::Linear || sampler.magFilter != gpu::Sampler::Filter::Linear ||
-            sampler.mipFilter == gpu::Sampler::MipFilter::Nearest)
-        {
-            sampler.anisotropy = 1;
-        }
-        else if (sampler.mipFilter == gpu::Sampler::MipFilter::None)
-        {
-            // glTF non-mipmapped images have only level zero. Linear mip filtering permits anisotropy.
-            sampler.mipFilter = gpu::Sampler::MipFilter::Linear;
-        }
-        auto slot = pass.textureCount++;
-        pass.samplers[slot] = pass.resources.sampler(device, sampler);
-        pass.textures[slot] = image.getTile(0, 0, 0).texture;
-        valid &= pass.samplers[slot] != nullptr && pass.textures[slot] != nullptr;
+        valid &= prepareGltfTexture(pass, device, texture);
     });
     auto base = material.getMap(cmod::TextureSemantic::DiffuseMap);
     return valid && (base == util::TextureHandle::Invalid || !textures.isLoading(base));

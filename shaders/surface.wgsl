@@ -43,6 +43,7 @@ struct Surface {
     // TERRAIN
     // REGIONS
     // NODE
+    // SHADOW_MATRIX
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
@@ -126,7 +127,7 @@ fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -
 
 const terrainPenumbra = 0.006;
 
-fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
+fn shade(v: Vertex, geometricNormal: vec3f, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
          emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> vec4f {
     let N = normalize(v.normal);
     if shell {
@@ -214,6 +215,14 @@ fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
             } else {
                 let entry = radius * radius * mu * mu - (radius * radius - e.radii.x * e.radii.x);
                 if mu < 0.0 && entry > 0.0 { beam = solar(e.radii.x, -sqrt(entry) / e.radii.x); }
+            }
+        }
+        if i == 0u {
+            let cosine = dot(geometricNormal, p.direction[0].xyz);
+            if gltf || cosine > 0.0 {
+                let factor = meshShadow(v.position, cosine);
+                direct *= factor;
+                if !gltf { diff *= factor; }
             }
         }
         if (multiple || bounce) && !clouds && (i == 0u || (planetshine && i == 1u)) {

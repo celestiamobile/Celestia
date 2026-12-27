@@ -149,6 +149,8 @@ void Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
 Target::Layout Target::layout() const
 {
     auto format = useFloatColor() ? ColorFormat::RGBA16F : ColorFormat::RGBA8;
+    if (attachments == Attachment::Depth)
+        format = ColorFormat::None;
     if (texture && texture.GetFormat() == wgpu::TextureFormat::BGRA8Unorm)
         format = ColorFormat::BGRA8;
     auto depthFormat = DepthFormat::None;
@@ -260,7 +262,7 @@ public:
         gpu::Attachment attachments, int samples, bool hdr) override
     {
         using A = gpu::Attachment;
-        if ((attachments != A::Color && attachments != (A::Color | A::Depth) &&
+        if ((attachments != A::Depth && attachments != A::Color && attachments != (A::Color | A::Depth) &&
              attachments != (A::Color | A::Depth | A::Stencil)) || samples != 1 || !width || !height ||
             width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
             return nullptr;
@@ -269,10 +271,13 @@ public:
         target->destination = makeBinding(reinterpret_cast<std::uintptr_t>(target.get()));
         wgpu::TextureDescriptor desc;
         desc.size = { width, height, 1 };
-        desc.format = colorFormat(target->layout().color);
-        desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
         m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
-        target->texture = m_device.CreateTexture(&desc);
+        if (attachments != A::Depth)
+        {
+            desc.format = colorFormat(target->layout().color);
+            desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopySrc;
+            target->texture = m_device.CreateTexture(&desc);
+        }
         wgpu::Texture depth;
         if (attachments != A::Color)
         {
@@ -280,9 +285,11 @@ public:
             desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
             depth = m_device.CreateTexture(&desc);
         }
-        if (!endErrorScope(m_instance, m_device) || !target->texture || (attachments != A::Color && !depth))
+        if (!endErrorScope(m_instance, m_device) || (attachments != A::Depth && !target->texture) ||
+            (attachments != A::Color && !depth))
             return nullptr;
-        target->view = target->texture.CreateView();
+        if (target->texture)
+            target->view = target->texture.CreateView();
         if (depth)
         {
             target->depth = depth.CreateView();
@@ -445,6 +452,13 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         depth.visibility = wgpu::ShaderStage::Fragment;
         depth.texture.sampleType = wgpu::TextureSampleType::Depth;
         depth.texture.viewDimension = wgpu::TextureViewDimension::e2D;
+        if (sources.compareDepth)
+        {
+            auto& sampler = entries.emplace_back();
+            sampler.binding = program->depth.index() + 1;
+            sampler.visibility = wgpu::ShaderStage::Fragment;
+            sampler.sampler.type = wgpu::SamplerBindingType::Comparison;
+        }
     }
     if (sources.dataTexture.slot.specified())
     {
@@ -477,6 +491,13 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         return m_device.CreateShaderModule(&desc);
     };
     m_device.PushErrorScope(wgpu::ErrorFilter::Validation);
+    if (sources.compareDepth)
+    {
+        wgpu::SamplerDescriptor sampler;
+        sampler.minFilter = sampler.magFilter = wgpu::FilterMode::Linear;
+        sampler.compare = wgpu::CompareFunction::LessEqual;
+        program->comparison = m_device.CreateSampler(&sampler);
+    }
     // Validate the shader against the engine's slots before the first draw.
     wgpu::BindGroupLayoutDescriptor bindings;
     bindings.entryCount = entries.size();
@@ -488,7 +509,8 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
     program->layout = m_device.CreatePipelineLayout(&layout);
     program->vertex = compile(sources.vertex);
     program->fragment = compile(sources.fragment);
-    if (!endErrorScope(m_instance, m_device) || !program->vertex || !program->fragment)
+    if (!endErrorScope(m_instance, m_device) || !program->vertex || !program->fragment ||
+        (sources.compareDepth && !program->comparison))
         return nullptr;
     return program;
 }
@@ -499,7 +521,7 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     using Depth = gpu::RenderTarget::DepthFormat;
     auto* program = dynamic_cast<const Program*>(&desc.program);
     if (!program || program->owner.Get() != m_device.Get() || desc.target.samples != 1 ||
-        desc.target.color == Format::None || desc.target.meter != Format::None ||
+        (desc.target.color == Format::None && desc.target.depth == Depth::None) || desc.target.meter != Format::None ||
         (desc.target.depth == Depth::None && (desc.state.depthTest || desc.state.depthMask)) ||
         desc.vertices.attributes.size() > m_limits.maxVertexBuffers)
         return nullptr;
@@ -529,8 +551,11 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         depth.format = depthFormat(desc.target.depth);
         depth.depthCompare = desc.state.depthTest ? wgpu::CompareFunction::LessEqual : wgpu::CompareFunction::Always;
         depth.depthWriteEnabled = desc.state.depthTest && desc.state.depthMask;
-        depth.depthBias = desc.depthBias;
-        depth.depthBiasSlopeScale = static_cast<float>(desc.depthBias);
+        if (desc.vertices.primitive == V::Primitive::Triangles || desc.vertices.primitive == V::Primitive::TriangleStrip)
+        {
+            depth.depthBias = desc.depthBias;
+            depth.depthBiasSlopeScale = desc.target.color == Format::None ? 0.001f : static_cast<float>(desc.depthBias);
+        }
         if (desc.stencil != gpu::StencilMode::Disabled)
         {
             if (desc.target.depth != Depth::Depth24Stencil8)
@@ -587,7 +612,6 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     pipeline.vertex.bufferCount = layouts.size();
     pipeline.vertex.buffers = layouts.data();
     wgpu::ColorTargetState target;
-    target.format = colorFormat(desc.target.color);
     if (desc.stencil == gpu::StencilMode::Write)
         target.writeMask = wgpu::ColorWriteMask::None;
     wgpu::BlendState blend;
@@ -613,8 +637,12 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     }
     wgpu::FragmentState fragment;
     fragment.module = program->fragment;
-    fragment.targetCount = 1;
-    fragment.targets = &target;
+    if (desc.target.color != Format::None)
+    {
+        target.format = colorFormat(desc.target.color);
+        fragment.targetCount = 1;
+        fragment.targets = &target;
+    }
     pipeline.fragment = &fragment;
     auto result = std::make_unique<Pipeline>(desc, *program);
     m_device.PushErrorScope(wgpu::ErrorFilter::Validation);

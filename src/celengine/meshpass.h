@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -35,6 +36,15 @@ struct NodeParams
 
 static_assert(sizeof(NodeParams) == 112);
 
+struct ShadowParams
+{
+    static constexpr unsigned int Slot = 2;
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> mvp;
+    Eigen::Vector4f mask;
+};
+
+static_assert(sizeof(ShadowParams) == 80);
+
 struct MeshResources
 {
     struct Pipelines
@@ -44,10 +54,20 @@ struct MeshResources
     std::unordered_map<const gpu::ShaderProgram*, Pipelines> pipelines;
     struct Pool
     {
+        static constexpr std::size_t PageSize = 32;
         std::vector<gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
+
+        bool available() const
+        {
+            const auto page = next / PageSize;
+            return page == pages.size() || pages[page];
+        }
     };
-    std::array<Pool, 8> uniforms;
+    std::array<Pool, 16> uniforms;
+    Pool casterUniforms;
+    std::vector<std::unique_ptr<gpu::RenderTarget>> shadowMaps;
+    std::size_t nextShadow{};
     std::map<gpu::Sampler, std::unique_ptr<gpu::SamplerState>> samplers;
     std::optional<EclipseTexture> eclipseProfiles;
 
@@ -63,6 +83,7 @@ struct MeshResources
     {
         for (auto& pool : uniforms)
             pool.next = 0;
+        nextShadow = 0;
     }
 };
 
@@ -76,6 +97,11 @@ struct MeshPass
     std::array<const gpu::SamplerState*, 5> samplers{};
     SurfaceParams surface{};
     NodeParams node{};
+    ShadowParams* caster{};
+    std::function<const gpu::RenderTarget*()> prepareShadow{};
+    const gpu::RenderTarget* shadowMap{};
+    bool shadowUsed{};
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> shadowMatrix{};
     bool emissive{};
     const gpu::DataTexture* scattering{};
     const gpu::SampledTexture* ringShadow{};
@@ -83,6 +109,7 @@ struct MeshPass
     unsigned int textureCount{ 0 };
     std::size_t offset{};
     gpu::Buffer* buffer{};
+    bool includesShadow{};
     const gpu::RenderPipeline* boundPipeline{};
     bool dirty{ true };
     bool drawn{};
@@ -90,7 +117,19 @@ struct MeshPass
     bool billboard{ false };
     bool staticSizeAttribute{ false };
 
-    bool bind(gpu::Device& device, unsigned int layout, bool animated)
+    MeshResources::Pool& uniformPool(unsigned int layout, bool animated, bool shadowed) const
+    {
+        return caster ? resources.casterUniforms
+                      : resources.uniforms[(shadowed ? 8 : 0) + (animated ? 4 : 0) + (emissive ? 3 : layout)];
+    }
+
+    bool canReceiveShadow(unsigned int layout, bool animated) const
+    {
+        return (shadowMap || prepareShadow) &&
+               ((!dirty && includesShadow) || uniformPool(layout, animated, true).available());
+    }
+
+    bool bind(gpu::Device& device, unsigned int layout, bool animated, bool receiveShadow)
     {
         if (scattering && !encoder.setDataTexture(SurfaceParams::ScatteringSlot, *scattering))
             return false;
@@ -101,28 +140,43 @@ struct MeshPass
             if (!textures[i] || !samplers[i] || !encoder.setTexture(i, *textures[i], *samplers[i]))
                 return false;
         }
-        if (dirty)
+        // The ordinary layout is a prefix of the shadowed layout. A pipeline
+        // fallback can bind that prefix without another upload or allocation.
+        if (dirty || (receiveShadow && !includesShadow))
         {
             const auto alignment = device.uniformBufferOffsetAlignment();
-            const auto data = emissive ? std::as_bytes(std::span{ &params, 1 })
+            const auto data = caster ? std::as_bytes(std::span{ caster, 1 })
+                            : emissive ? std::as_bytes(std::span{ &params, 1 })
                                        : std::as_bytes(std::span{ &surface, 1 }).first(SurfaceParams::size(layout));
-            const auto size = data.size() + (animated ? sizeof(node) : 0);
+            const auto size = data.size() + (animated ? sizeof(node) : 0) + (receiveShadow ? sizeof(shadowMatrix) : 0);
             const auto stride = (size + alignment - 1) / alignment * alignment;
-            constexpr std::size_t PageSize = 32;
-            auto& pool = resources.uniforms[(animated ? 4 : 0) + (emissive ? 3 : layout)];
-            const auto page = pool.next / PageSize;
+            auto& pool = uniformPool(layout, animated, receiveShadow);
+            const auto page = pool.next / pool.PageSize;
             if (page == pool.pages.size())
-                pool.pages.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, stride * PageSize, gpu::Buffer::Usage::Stream));
-            buffer = pool.pages[page].get();
-            if (!buffer)
+                pool.pages.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, stride * pool.PageSize, gpu::Buffer::Usage::Stream));
+            if (!pool.pages[page])
                 return false;
-            offset = (pool.next++ % PageSize) * stride;
+            if (receiveShadow && prepareShadow)
+            {
+                shadowMap = prepareShadow();
+                prepareShadow = nullptr;
+                if (!shadowMap)
+                    return false;
+            }
+            buffer = pool.pages[page].get();
+            offset = (pool.next++ % pool.PageSize) * stride;
             buffer->setSubData(offset, data);
             if (animated)
                 buffer->setSubData(offset + data.size(), std::as_bytes(std::span{ &node, 1 }));
+            if (receiveShadow)
+                buffer->setSubData(offset + size - sizeof(shadowMatrix), std::as_bytes(std::span{ &shadowMatrix, 1 }));
+            includesShadow = receiveShadow;
             dirty = false;
         }
-        return encoder.setUniformBuffer(emissive ? EmissiveParams::Slot : SurfaceParams::Slot, *buffer, offset);
+        if (receiveShadow && !encoder.setDepthTexture(*shadowMap))
+            return false;
+        const auto slot = caster ? ShadowParams::Slot : emissive ? EmissiveParams::Slot : SurfaceParams::Slot;
+        return encoder.setUniformBuffer(slot, *buffer, offset);
     }
 };
 

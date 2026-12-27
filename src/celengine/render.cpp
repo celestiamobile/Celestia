@@ -6422,7 +6422,7 @@ void
 Renderer::createShadowFBO()
 {
     m_shadowFBO = device().createRenderTarget(m_shadowMapSize, m_shadowMapSize, FramebufferObject::Attachment::Depth);
-    if (!m_shadowFBO->isValid())
+    if (!m_shadowFBO || !m_shadowFBO->isValid())
     {
         GetLogger()->warn("Error creating shadow FBO.\n");
         m_shadowFBO = nullptr;
@@ -6432,9 +6432,12 @@ Renderer::createShadowFBO()
 void
 Renderer::setShadowMapSize(unsigned size)
 {
-    m_shadowMapSize = std::min(size, static_cast<unsigned>(gpu::SampledTexture::maxSize()));
-    if (m_shadowFBO != nullptr && m_shadowMapSize == m_shadowFBO->width())
+    size = std::min(size, static_cast<unsigned>(device().maxTextureSize()));
+    if (size == m_shadowMapSize)
         return;
+    m_shadowMapSize = size;
+    if (m_meshResources)
+        m_meshResources->shadowMaps.clear();
     if (m_shadowMapSize == 0)
         m_shadowFBO = nullptr;
     else

@@ -114,7 +114,8 @@ private:
 class Shadow_RenderContext : public RenderContext
 {
 public:
-    Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity());
+    Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity(),
+                         MeshPass* = nullptr);
     void setNodeTransform(const Eigen::Affine3f&, bool) override;
     void makeCurrent(const cmod::Material&) override;
     void drawGroup(celestia::gpu::VertexObject&, const cmod::PrimitiveGroup&) override;

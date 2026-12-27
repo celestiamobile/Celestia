@@ -70,7 +70,7 @@ enum class StaticShader
 };
 
 // Compile-time options that select variants of a static shader.
-enum class StaticShaderOptions : std::uint16_t
+enum class StaticShaderOptions : std::uint32_t
 {
     None            = 0,
     GalaxyPoints    = 0x01,
@@ -88,6 +88,9 @@ enum class StaticShaderOptions : std::uint16_t
     MultisampleDepth = 0x2000,
     LineAsTriangles = 0x4000,
     Orbit           = 0x8000,
+    AlphaMask       = 0x10000,
+    BaseMap         = 0x20000,
+    SecondaryUV     = 0x40000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);
@@ -330,6 +333,7 @@ public:
 
     void use() const;
     const celestia::gpu::ShaderProgram& shaderProgram() const { return *program; }
+    const ShaderProperties& properties() const { return props; }
     [[nodiscard]] bool bindPipeline(celestia::gpu::RenderPassEncoder&, const celestia::gpu::RenderPipeline&,
                                     const celestia::engine::EclipseTexture* profiles = nullptr) const;
     void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,

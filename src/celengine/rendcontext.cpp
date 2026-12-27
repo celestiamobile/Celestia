@@ -290,43 +290,62 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         auto& pass = meshPass->encoder;
         const bool billboard = drawPoints && explicitPass;
         const bool cull = explicitPass && !billboard && !twoSided;
-        vao.setPrimitive(billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim));
-        vao.setCount(billboard ? 4 : group.indicesCount);
-        const auto layout = vao.layout();
+        // Closed meshes cast with their back faces, single-sided glTF with their front faces.
+        const bool frontCW = clockwise != (meshPass->caster && !material->pbr && cull);
+        auto layout = vao.layout();
+        layout.primitive = billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim);
         const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
         const bool transparent = renderer->getTransparentBackground();
-        const auto& program = meshProgram->shaderProgram();
-        auto matches = [&](const auto& pipeline)
+        auto draw = [&](CelestiaGLProgram& shader, bool shadowed)
         {
-            return &pipeline->program == &program && pipeline->state == state
-                && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
-                && pipeline->cullBackFaces == cull && pipeline->clockwise == clockwise && pipeline->accepts(layout);
-        };
-        auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
-        auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
-        if (it == pipelines.end() && !std::any_of(rejected.begin(), rejected.end(), matches))
-        {
-            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull, clockwise };
-            auto pipeline = renderer->device().createRenderPipeline(desc);
-            if (pipeline)
+            const auto& program = shader.shaderProgram();
+            auto matches = [&](const auto& pipeline)
+            {
+                return &pipeline->program == &program && pipeline->state == state
+                    && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
+                    && pipeline->cullBackFaces == cull && pipeline->clockwise == frontCW && pipeline->accepts(layout);
+            };
+            auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
+            auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
+            if (it == pipelines.end())
+            {
+                if (std::any_of(rejected.begin(), rejected.end(), matches))
+                    return false;
+                gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull, frontCW };
+                auto pipeline = renderer->device().createRenderPipeline(desc);
+                if (!pipeline)
+                {
+                    if (explicitPass)
+                        rejected.push_back(std::make_unique<gpu::RenderPipeline>(desc));
+                    return false;
+                }
                 it = pipelines.insert(it, std::move(pipeline));
-            else if (explicitPass)
-                rejected.push_back(std::make_unique<gpu::RenderPipeline>(desc));
-        }
-        bool submitted = false;
-        if (it != pipelines.end())
-        {
+            }
             const bool reuse = explicitPass && !meshPass->dirty && meshPass->boundPipeline == it->get();
             if (!reuse)
             {
                 meshPass->boundPipeline = nullptr;
                 const auto& profiles = meshPass->resources.eclipseProfiles;
-                if (meshProgram->bindPipeline(pass, **it, profiles ? &*profiles : nullptr) &&
-                    (!explicitPass || meshPass->bind(renderer->device(), meshProgram->surfaceLayout(), animatedMesh)))
-                    meshPass->boundPipeline = it->get();
+                if (!shader.bindPipeline(pass, **it, profiles ? &*profiles : nullptr) ||
+                    (explicitPass && !meshPass->bind(renderer->device(), shader.surfaceLayout(), animatedMesh && !meshPass->caster, shadowed)))
+                    return false;
+                meshPass->boundPipeline = it->get();
             }
-            if (meshPass->boundPipeline)
-                submitted = pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset);
+            // Binding the first receiver may have drawn other groups with this same VAO.
+            vao.setPrimitive(layout.primitive);
+            vao.setCount(billboard ? 4 : group.indicesCount);
+            return pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset);
+        };
+        const bool shadowed = explicitPass && meshProgram->properties().hasShadowMap();
+        bool submitted = (!shadowed || meshPass->canReceiveShadow(meshProgram->surfaceLayout(), animatedMesh)) &&
+                         draw(*meshProgram, shadowed);
+        meshPass->shadowUsed |= submitted && shadowed;
+        if (!submitted && shadowed)
+        {
+            auto props = meshProgram->properties();
+            props.texUsage &= ~TexUsage::ShadowMapTexture;
+            if (auto* fallback = renderer->getShaderManager().getShader(props))
+                submitted = draw(*fallback, false);
         }
         meshPass->drawn |= submitted;
         meshPass->incomplete |= !submitted;
@@ -388,11 +407,19 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 
 /***** GLSL render context ******/
 
-Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light) :
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light, MeshPass* pass) :
     RenderContext(r), program(prog), lightMatrix(light)
 {
-    // The preceding color pass may have left the current depth attachment on unit zero.
     meshProgram = &program;
+    meshPass = pass;
+    if (pass)
+    {
+        pass->caster->mvp = light;
+        pass->caster->mask.setZero();
+        pass->caster->mask.w() = 1.0f / pass->encoder.target()->width();
+        return;
+    }
+    // The preceding color pass may have left the current depth attachment on unit zero.
     gpu::TextureSlot(0).clear2D();
     program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
 }
@@ -400,27 +427,67 @@ Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog,
 void
 Shadow_RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool)
 {
-    program.MVPMatrix = lightMatrix * pose.matrix();
+    if (meshPass)
+    {
+        Eigen::Matrix4f mvp = lightMatrix * pose.matrix();
+        if (!meshPass->dirty && meshPass->caster->mvp == mvp)
+            return;
+        meshPass->caster->mvp = mvp;
+        meshPass->dirty = true;
+    }
+    else
+    {
+        program.MVPMatrix = lightMatrix * pose.matrix();
+    }
 }
 
 void
 Shadow_RenderContext::makeCurrent(const cmod::Material& m)
 {
     Eigen::Vector3f mask = Eigen::Vector3f::Zero();
+    Texture* texture = nullptr;
     if (m.pbr && !m.pbr->blend)
     {
         auto handle = m.getMap(cmod::TextureSemantic::DiffuseMap);
-        auto* texture = handle == util::TextureHandle::Invalid ? nullptr : renderer->getTextureManager()->find(handle);
+        texture = handle == util::TextureHandle::Invalid ? nullptr : renderer->getTextureManager()->find(handle);
         if (m.pbr->alphaCutoff > 0.0f)
         {
             mask.x() = m.pbr->alphaCutoff;
             mask.y() = m.opacity;
             if (texture)
             {
-                texture->bind(0);
+                if (!meshPass)
+                    texture->bind(0);
                 mask.z() = 1.0f;
             }
         }
+    }
+    if (meshPass)
+    {
+        using Options = StaticShaderOptions;
+        auto options = meshPass->billboard ? Options::Billboard : Options::None;
+        meshPass->dirty |= meshPass->caster->mask.head<3>() != mask;
+        meshPass->textureCount = 0;
+        meshPass->caster->mask.head<3>() = mask;
+        skipDraw = false;
+        if (mask.x() > 0.0f)
+        {
+            options |= Options::AlphaMask;
+            if (texture)
+            {
+                options |= Options::BaseMap;
+                if (m.pbr->secondaryUV & 1)
+                    options |= Options::SecondaryUV;
+                const auto* previousTexture = meshPass->textures[0];
+                const auto* previousSampler = meshPass->samplers[0];
+                skipDraw = !engine::prepareGltfTexture(*meshPass, renderer->device(), *texture);
+                if (meshPass->textures[0] != previousTexture || meshPass->samplers[0] != previousSampler)
+                    meshPass->boundPipeline = nullptr;
+            }
+        }
+        meshProgram = options == Options::None ? &program : renderer->getShaderManager().getShader(StaticShader::Depth, options);
+        skipDraw |= meshProgram == nullptr;
+        return;
     }
     program.vec3Param("maskParams") = mask;
     program.intParam("secondaryUV") = m.pbr ? (m.pbr->secondaryUV & 1) : 0;
@@ -429,12 +496,14 @@ Shadow_RenderContext::makeCurrent(const cmod::Material& m)
 void
 Shadow_RenderContext::drawGroup(gpu::VertexObject& vao, const cmod::PrimitiveGroup& group)
 {
+    if (meshPass && meshPass->incomplete)
+        return;
     const auto& pbr = getMaterial()->pbr;
     if (pbr && pbr->blend)
         return;
 
     // Single-sided glTF sheets may have no back faces to cast a shadow.
-    bool frontCaster = pbr && !pbr->doubleSided;
+    bool frontCaster = !meshPass && pbr && !pbr->doubleSided;
     if (frontCaster)
         gpu::setCullFace(gpu::CullFace::Back);
     RenderContext::drawGroup(vao, group);
@@ -685,12 +754,23 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         shaderProps.defaultMeshUV = true;
 
     bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
+    if (block)
+    {
+        hasShadowMap = (meshPass->prepareShadow || meshPass->shadowMap) &&
+                       (m.pbr || (useNormals && !bumpTex && (shaderProps.hasSpecular() || shaderProps.hasEclipseShadows() ||
+                                                            shaderProps.hasRingShadows() || shaderProps.hasCloudShadows())));
+    }
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
 
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
+    if (!prog && block && hasShadowMap)
+    {
+        shaderProps.texUsage &= ~TexUsage::ShadowMapTexture;
+        prog = renderer->getShaderManager().getShader(shaderProps);
+    }
     meshProgram = prog;
     if (prog == nullptr)
     {
@@ -721,7 +801,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
             textures[i]->bind(i);
     }
 
-    if (hasShadowMap)
+    if (hasShadowMap && !block)
     {
         shadowMap->bindShadowMap(nTextures);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());

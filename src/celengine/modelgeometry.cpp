@@ -136,6 +136,7 @@ public:
     void render(RenderContext& rc, double t = 0.0) override;
 
     bool isOpaque() const override { return m_model->isOpaque(); }
+    bool hasShadowCasters() const override { return m_hasShadowCasters; }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
     float poseRadius(double) override;
@@ -160,6 +161,7 @@ private:
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
     bool m_hasLods;
+    bool m_hasShadowCasters{ false };
     float m_boundingRadius{ 1.0f };
 };
 
@@ -203,6 +205,11 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
             const auto* group = mesh->getGroup(groupIndex);
             if (group->indices.empty())
                 continue;
+            if (!m_hasShadowCasters)
+            {
+                const auto* material = model->getMaterial(group->materialIndex);
+                m_hasShadowCasters = !material || !material->pbr || !material->pbr->blend;
+            }
             if (expand && (group->prim == cmod::PrimitiveGroupType::PointList ||
                            group->prim == cmod::PrimitiveGroupType::SpriteList))
             {
@@ -336,10 +343,13 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
     rc.setAnimatedMesh(animation != nullptr);
     poseRadius(t);
     // Iterate over all meshes in the model
-    m_blends.sort(rc.getModelView(), animation, m_pose);
+    // A nested shadow pass skips blended groups and must not reset the camera's draw order.
+    const auto* modelView = rc.getModelView();
+    if (modelView)
+        m_blends.sort(modelView, animation, m_pose);
     for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)
     {
-        unsigned int meshIndex = m_blends.index(i);
+        unsigned int meshIndex = modelView ? m_blends.index(i) : i;
         const cmod::Mesh* mesh = m_model->getMesh(meshIndex);
 
         if (meshIndex >= m_vboCount)
