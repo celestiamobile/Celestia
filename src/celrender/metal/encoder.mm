@@ -163,9 +163,20 @@ private:
             auto buffer = uniform->storage->handle;
             if (uniformOffset > buffer.length || shader.uniformSize > buffer.length - uniformOffset)
                 return false;
-            retain(*uniform, uniformOffset + shader.uniformSize);
-            [pass setVertexBuffer:buffer offset:uniformOffset atIndex:shader.uniform];
-            [pass setFragmentBuffer:buffer offset:uniformOffset atIndex:shader.uniform];
+            // Metal snapshots small blocks, so the next frame can immediately
+            // reuse the upload buffer without copying the entire uniform arena.
+            if (shader.uniformSize <= 4096)
+            {
+                auto* bytes = static_cast<const std::byte*>(buffer.contents) + uniformOffset;
+                [pass setVertexBytes:bytes length:shader.uniformSize atIndex:shader.uniform];
+                [pass setFragmentBytes:bytes length:shader.uniformSize atIndex:shader.uniform];
+            }
+            else
+            {
+                retain(*uniform, uniformOffset + shader.uniformSize);
+                [pass setVertexBuffer:buffer offset:uniformOffset atIndex:shader.uniform];
+                [pass setFragmentBuffer:buffer offset:uniformOffset atIndex:shader.uniform];
+            }
         }
         unsigned int slot = FirstVertexBuffer;
         for (const auto& attr : layout.attributes)
@@ -173,8 +184,14 @@ private:
             auto* b = dynamic_cast<const Buffer*>(attr.buffer.get());
             if (!b || b->queue != queue || b->type() != gpu::Buffer::Type::Vertex || attr.offset >= b->storage->handle.length)
                 return false;
-            retain(*b, b->storage->handle.length);
-            [pass setVertexBuffer:b->storage->handle offset:attr.offset atIndex:slot++];
+            auto& bound = vertexBuffers[slot - FirstVertexBuffer];
+            if (bound.storage != b->storage.get() || bound.offset != attr.offset)
+            {
+                retain(*b, b->storage->handle.length);
+                [pass setVertexBuffer:b->storage->handle offset:attr.offset atIndex:slot];
+                bound = { b->storage.get(), attr.offset };
+            }
+            ++slot;
         }
         if (layout.indexType)
         {
@@ -198,11 +215,18 @@ private:
             return false;
         [pass endEncoding];
         pass = nil;
+        vertexBuffers = {};
         target = nullptr;
         pipeline = nullptr;
         return true;
     }
 
+    struct VertexBinding
+    {
+        const Storage* storage;
+        std::size_t offset;
+    };
+    std::array<VertexBinding, MaxBufferSlots - FirstVertexBuffer> vertexBuffers{};
     Queue queue;
     bool transparent;
     std::unique_ptr<Commands> commands = std::make_unique<Commands>();

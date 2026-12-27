@@ -11,6 +11,24 @@ namespace celestia::metal
 
 void Buffer::allocate(std::size_t size)
 {
+    if (size && storage->handle.length == size && storage.use_count() == 1)
+        return;
+
+    // Keep at most two earlier stores for triple buffering. Recorded commands
+    // retain each store until completion, even if we evict it here.
+    if (storage->handle)
+    {
+        for (auto& old : previous)
+        {
+            if (old.use_count() == 1 && old->handle.length == size)
+            {
+                storage.swap(old);
+                return;
+            }
+        }
+        previous[1] = std::move(previous[0]);
+        previous[0] = std::move(storage);
+    }
     storage = std::make_shared<Storage>();
     if (size && size <= queue.device.maxBufferLength)
         storage->handle = [queue.device newBufferWithLength:size options:MTLResourceStorageModeShared];
@@ -35,7 +53,13 @@ void Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
         allocate(size);
         if (!storage->handle)
             return;
-        std::memcpy(storage->handle.contents, old->handle.contents, size);
+        auto* dst = static_cast<std::byte*>(storage->handle.contents);
+        auto* src = static_cast<const std::byte*>(old->handle.contents);
+        const auto end = offset + data.size();
+        if (offset)
+            std::memcpy(dst, src, offset);
+        if (end < size)
+            std::memcpy(dst + end, src + end, size - end);
     }
     std::memcpy(static_cast<std::byte*>(storage->handle.contents) + offset, data.data(), data.size());
 }

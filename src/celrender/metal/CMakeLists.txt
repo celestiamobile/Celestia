@@ -12,6 +12,13 @@ set(naga_options --keep-coordinate-space)
 if(CMAKE_OSX_SYSROOT)
   set(sdk_args -sdk "${CMAKE_OSX_SYSROOT}")
 endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_OSX_DEPLOYMENT_TARGET)
+  if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(metal_target "-mios-simulator-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  else()
+    set(metal_target "-mios-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  endif()
+endif()
 function(add_metal_stage name stage entry)
   set(symbol "${name}_${entry}")
   add_custom_command(OUTPUT "${output_dir}/${symbol}.air"
@@ -20,7 +27,7 @@ function(add_metal_stage name stage entry)
             --msl-decoration-binding --rename-entry-point ${entry} ${symbol} ${stage}
             --entry ${symbol} --stage ${stage} --output "${symbol}.metal"
     COMMAND "${XCRUN_EXECUTABLE}" ${sdk_args} metal
-            -fno-fast-math -c "${symbol}.metal" -o "${symbol}.air"
+            ${metal_target} -ffast-math -c "${symbol}.metal" -o "${symbol}.air"
     WORKING_DIRECTORY "${output_dir}" DEPENDS "${output_dir}/${name}.spv" VERBATIM)
   set_property(DIRECTORY APPEND PROPERTY METAL_OBJECTS "${output_dir}/${symbol}.air")
 endfunction()

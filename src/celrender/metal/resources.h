@@ -4,6 +4,8 @@
 
 #import <Metal/Metal.h>
 
+#include <array>
+
 #include "device.h"
 #include <celutil/color.h>
 
@@ -28,6 +30,7 @@ struct Buffer final : gpu::Buffer
     void invalidateData() override { allocate(storage->handle.length); }
     Queue queue;
     std::shared_ptr<Storage> storage = std::make_shared<Storage>();
+    std::array<std::shared_ptr<Storage>, 2> previous;
 };
 
 struct Texture final : gpu::SampledTexture
@@ -106,6 +109,7 @@ struct Program final : gpu::ShaderProgram
 
 // Reserve the low Metal buffer indices for WGSL uniform bindings.
 constexpr unsigned int FirstVertexBuffer = 8;
+constexpr unsigned int MaxBufferSlots = 31;
 struct Pipeline final : gpu::RenderPipeline
 {
     Pipeline(const gpu::PipelineDescriptor&, const Program&);

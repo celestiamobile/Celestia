@@ -22,7 +22,7 @@ Pipeline::Pipeline(const gpu::PipelineDescriptor& desc, const Program& p) :
     for (const auto& attr : desc.vertices.attributes)
     {
         using D = V::DataType;
-        if (attr.location < 0 || attr.location >= 31 || slot >= 31 || attr.stride < 0 || attr.stride > 2048)
+        if (attr.location < 0 || attr.location >= 31 || slot >= MaxBufferSlots || attr.stride < 0 || attr.stride > 2048)
             return;
         MTLVertexFormat format;
         int width;
