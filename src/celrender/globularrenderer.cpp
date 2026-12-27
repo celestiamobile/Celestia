@@ -212,9 +212,8 @@ sampleKingRadius(std::mt19937& rng, float ratio)
 
 void
 initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm& form, float ratio,
-                 const gpu::Buffer::SharedPtr& corners = {})
+                 const gpu::Buffer::SharedPtr& corners, bool calibrated)
 {
-    const bool calibrated = corners != nullptr;
     const auto& points = form.gblobs;
     Eigen::Vector3d light = Eigen::Vector3d::Zero();
     std::array<Eigen::Vector3d, 256> palette;
@@ -233,8 +232,8 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
     }
     struct GlobularVtx
     {
-        Eigen::Matrix<short, 3, 1> position;
-        std::array<std::uint8_t, 3> texCoord; // reuse it for starSize, relStarDensity and colorIndex
+        Eigen::Matrix<short, 4, 1> position;
+        std::array<std::uint8_t, 4> texCoord{}; // starSize, relStarDensity, colorIndex, padding
     };
 
     std::vector<GlobularVtx> globularVtx;
@@ -267,6 +266,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
 
         const auto &b = points[i];
         GlobularVtx vtx;
+        vtx.position.w() = 0;
         vtx.texCoord[0] = static_cast<std::uint8_t>(starSize * 255.99f);
 
         /* Colors of normal globular stars are given by color profile.
@@ -279,7 +279,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
         if (calibrated)
         {
             float radius = sampleKingRadius(rng, ratio);
-            vtx.position = (math::randomOnSphere<float>(rng) * (16383.99f * radius)).cast<short>();
+            vtx.position.head<3>() = (math::randomOnSphere<float>(rng) * (16383.99f * radius)).cast<short>();
             vtx.texCoord[1] = 0;
             if (buildLight)
             {
@@ -291,7 +291,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
         }
         else
         {
-            vtx.position = (b.position * 32767.99f).cast<short>();
+            vtx.position.head<3>() = (b.position * 32767.99f).cast<short>();
             vtx.texCoord[1] = static_cast<std::uint8_t>(relStarDensity(b.radius_2d) * 255.99f);
         }
         globularVtx.push_back(vtx);
@@ -299,17 +299,18 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
 
     auto bo = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{globularVtx}));
     using VO = gpu::VertexObject;
-    vo = device.createVertexObject(calibrated ? VO::Primitive::TriangleStrip : VO::Primitive::Points);
-    if (calibrated)
+    const bool billboard = calibrated || device.requiresExplicitPasses();
+    vo = device.createVertexObject(billboard ? VO::Primitive::TriangleStrip : VO::Primitive::Points);
+    if (billboard)
     {
         vo.setCount(4);
         vo.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex, 2, VO::DataType::Float);
     }
-    auto add = calibrated ? &VO::addInstanceBuffer : &VO::addVertexBuffer;
+    auto add = billboard ? &VO::addInstanceBuffer : &VO::addVertexBuffer;
     (vo.*add)(
         bo,
         CelestiaGLProgram::VertexCoordAttributeIndex,
-        3,
+        4,
         gpu::VertexObject::DataType::Short,
         true,
         sizeof(GlobularVtx),
@@ -317,7 +318,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
     (vo.*add)(
         bo,
         CelestiaGLProgram::TextureCoord0AttributeIndex,
-        3,
+        4,
         gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(GlobularVtx),
@@ -344,8 +345,7 @@ buildGlobularForm(GlobularForm& globularForm, float c)
      *  coreRadius r_c, tidalRadius r_t, King concentration c = log10(r_t/r_c).
      */
 
-    auto& rng = math::getRNG();
-    rng.seed(1312);
+    std::mt19937 rng(1312);
     while (i < kGlobularPoints)
     {
         /*!
@@ -477,7 +477,6 @@ class GlobularRenderer::FormManager
 public:
     explicit FormManager(gpu::Device& device) :
         tidalQuad(device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip)),
-        uniform(device.createBuffer(gpu::Buffer::Type::Uniform)),
         m_device(device)
     {
         constexpr std::array<float, 8> quad{ 1, -1, 1, 1, -1, -1, -1, 1 };
@@ -489,6 +488,10 @@ public:
                               .anisotropy = engine::GetTextureAnisotropy() };
         maskSampler = device.createSampler(sampler);
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
+        if (device.requiresExplicitPasses())
+            sampler.anisotropy = 1;
+        else
+            uniform = device.createBuffer(gpu::Buffer::Type::Uniform);
         colorSampler = device.createSampler(sampler);
         initializeForms();
     }
@@ -500,6 +503,7 @@ public:
     gpu::Buffer::SharedPtr corners;
     gpu::VertexObject tidalQuad;
     gpu::Buffer::SharedPtr uniform;
+    std::size_t capacity{}, stride{}, offset{};
     std::unique_ptr<gpu::SamplerState> maskSampler, colorSampler;
     struct Pipelines
     {
@@ -635,6 +639,22 @@ GlobularRenderer::render(gpu::RenderPassEncoder& pass)
     if (m_formManager == nullptr)
         m_formManager = std::make_unique<FormManager>(m_renderer.device());
 
+    auto& manager = *m_formManager;
+    auto& device = m_renderer.device();
+    if (device.requiresExplicitPasses())
+    {
+        // Each cluster can record one profile and one star draw before submission.
+        const auto alignment = device.uniformBufferOffsetAlignment();
+        manager.stride = (std::max(sizeof(GlobularParams), sizeof(TidalParams)) + alignment - 1) / alignment * alignment;
+        manager.offset = 0;
+        if (m_objects.size() > manager.capacity)
+        {
+            manager.capacity = std::max(2 * manager.capacity, m_objects.size());
+            manager.uniform = device.createBuffer(gpu::Buffer::Type::Uniform, 2 * manager.stride * manager.capacity,
+                                                  gpu::Buffer::Usage::Stream);
+        }
+    }
+
     for (const auto &obj : m_objects)
         renderForm(obj, pass);
 
@@ -733,9 +753,14 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
         params.projection = pr;
         params.mvp = pr * mv;
         params.cameraExposure = exposure;
-        manager.uniform->setData(std::as_bytes(std::span{ &params, 1 }), gpu::Buffer::Usage::Stream);
-        if (pass.setUniformBuffer(Params::Slot, *manager.uniform))
+        const auto bytes = std::as_bytes(std::span{ &params, 1 });
+        if (manager.stride)
+            manager.uniform->setSubData(manager.offset, bytes);
+        else
+            manager.uniform->setData(bytes, gpu::Buffer::Usage::Stream);
+        if (pass.setUniformBuffer(Params::Slot, *manager.uniform, manager.offset))
             static_cast<void>(pass.draw(vertices, instances));
+        manager.offset += manager.stride;
     };
 
     GlobularParams stars;
@@ -819,7 +844,7 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
             // by the catalog ratio rather than the legacy concentration bin.
             auto [it, inserted] = form->calibratedVOs.try_emplace(kingRatio);
             if (inserted)
-                initGlobularData(m_renderer.device(), it->second, *form, kingRatio, m_formManager->corners);
+                initGlobularData(m_renderer.device(), it->second, *form, kingRatio, manager.corners, true);
             // Leave the omitted stars' RGB light in the diffuse profile.
             const auto& total = form->cumulativeLight.back();
             Eigen::Vector3f scale = diffuseLight.cwiseQuotient(total);
@@ -859,7 +884,7 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
     RRatio = std::pow(10.0f, cbin);
     XI = 1.0f / std::sqrt(1.0f + RRatio * RRatio);
     if (!form->legacyVO)
-        initGlobularData(m_renderer.device(), form->legacyVO.emplace(), *form, RRatio);
+        initGlobularData(m_renderer.device(), form->legacyVO.emplace(), *form, RRatio, manager.corners, false);
     auto& vo = *form->legacyVO;
 
     if (visibleProfile && pixelWeight > 0.f)
@@ -886,8 +911,17 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
     stars.brightness = obj.brightness;
     stars.pixelWeight = pixelWeight;
     stars.scale = size * static_cast<float>(m_renderer.getScreenDpi()) / 96.0f;
-    vo.setCount(CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize));
-    draw(stars, vo);
+    const int count = CalculateSpriteCount(form, globular->getDetail(), obj.brightness, minimumFeatureSize);
+    if (m_renderer.device().requiresExplicitPasses())
+    {
+        stars.starRadius = Eigen::Vector2f(1.f / w, 1.f / h);
+        draw(stars, vo, count);
+    }
+    else
+    {
+        vo.setCount(count);
+        draw(stars, vo);
+    }
 }
 
 } // namespace celestia::render

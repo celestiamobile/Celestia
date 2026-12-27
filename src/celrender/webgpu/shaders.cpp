@@ -24,9 +24,22 @@ class ShaderSources final : public ShaderSourceProvider
 {
     Sources load(const ShaderProperties&, bool) override { return {}; }
     Sources error() const override { return {}; }
-    Sources load(StaticShaderProperties props, std::string_view, bool) override
+    Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
+        {
+            const bool calibrated = util::is_set(props.options, Options::CalibratedLighting);
+            auto common = readShader("shaders/cluster.wgsl");
+            auto variant = props.shader == StaticShader::Globular
+                ? readShader(calibrated ? "shaders/globular_calibrated.wgsl" : "shaders/globular.wgsl")
+                : readShader(calibrated ? "shaders/tidal_calibrated.wgsl" : "shaders/tidal.wgsl");
+            if (common.empty() || variant.empty())
+                return {};
+            common += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+            common += variant;
+            return { common, std::move(common) };
+        }
         if (props.shader == StaticShader::Galaxy)
         {
             auto galaxy = readShader("shaders/galaxy.wgsl");

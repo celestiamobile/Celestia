@@ -14,7 +14,7 @@ struct Vertex {
 @fragment fn fs(input: Vertex) -> @location(0) vec4f {
     let size = textureDimensions(source);
     if (all((size % vec2u(2) == vec2u(0)) | (size == vec2u(1)))) {
-        return textureSampleLevel(source, linearSampler, input.uv, 0);
+        return textureSampleLevel(source, linearSampler, input.uv, 0.0);
     }
 
     // An odd source dimension spans three texels per destination pixel.

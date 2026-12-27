@@ -53,7 +53,7 @@ struct Sprite {
         let slope = clamp(clip.xy / clip.w, vec2f(-1), vec2f(1)) * pixel.z / pixel.xy;
         radius *= pow(1.0 + dot(slope, slope), 0.75);
     }
-    let tint = textureSampleLevel(colorTex, colorSampler, vec2f(attributes.y, 0), 0).rgb;
+    let tint = textureSampleLevel(colorTex, colorSampler, vec2f(attributes.y, 0), 0.0).rgb;
     var color: vec4f;
     if calibrated {
         radius = max(2.0, radius);

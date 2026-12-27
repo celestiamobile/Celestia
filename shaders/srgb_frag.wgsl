@@ -11,12 +11,12 @@ struct Display {
 @group(0) @binding(4) var bloomSampler: sampler;
 
 @fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f {
-    let pixel = textureSampleLevel(scene, sceneSampler, uv, 0);
+    let pixel = textureSampleLevel(scene, sceneSampler, uv, 0.0);
     let nan = (bitcast<vec3u>(pixel.rgb) & vec3u(0x7fffffffu)) > vec3u(0x7f800000u);
     let clean = select(clamp(pixel.rgb, vec3f(0), vec3f(65504)), vec3f(0), nan);
     var rgb = clean;
     if params.bloomStrength > 0 {
-        let halo = textureSampleLevel(bloom, bloomSampler, uv, 0).rgb;
+        let halo = textureSampleLevel(bloom, bloomSampler, uv, 0.0).rgb;
         rgb = mix(clean, halo, params.bloomStrength);
     }
     let x = params.exposure * clamp(rgb, vec3f(0), vec3f(65504));
