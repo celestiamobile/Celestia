@@ -5170,7 +5170,8 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
 {
     constexpr auto labels = RenderLabels::GalaxyLabels | RenderLabels::GlobularLabels |
                             RenderLabels::NebulaLabels | RenderLabels::OpenClusterLabels;
-    const auto geometry = pass ? renderFlags & (RenderFlags::ShowGalaxies | RenderFlags::ShowGlobulars) : renderFlags;
+    const auto geometry = pass ? renderFlags & (RenderFlags::ShowGalaxies | RenderFlags::ShowGlobulars |
+                                                RenderFlags::ShowNebulae) : renderFlags;
     if (pass && geometry == RenderFlags::ShowNothing && !util::is_set(labelMode, labels))
         return;
 
@@ -5240,9 +5241,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     if (m_galaxyRenderer->prepareSprites(*m_resourceSystem))
         withCurrentPass(*this, pass, [&](auto& skyPass) { m_galaxyRenderer->renderSprites(skyPass); });
     withCurrentPass(*this, pass, [&](auto& skyPass) { m_globularRenderer->render(skyPass); });
-    if (pass)
-        return;
-    withCurrentPass(*this, nullptr, [&](auto& skyPass) { m_nebulaRenderer->render(skyPass); });
+    withCurrentPass(*this, pass, [&](auto& skyPass) { m_nebulaRenderer->render(skyPass); });
     m_openClusterRenderer->render();
 
     // clog << "DSOs processed: " << dsoRenderer.dsosProcessed << endl;

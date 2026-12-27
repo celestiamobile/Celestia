@@ -270,9 +270,15 @@ private:
                 entry.size > m_uniform->size - entry.offset)
                 return false;
         }
+        bool texturesChanged = false;
         for (std::size_t i = 0; i < m_textures.size(); ++i)
-            if (!(m_textures[i] ? m_textures[i]->view : m_entries[2 * i].textureView))
+        {
+            const auto* source = m_textures[i];
+            const auto& view = m_entries[2 * i].textureView;
+            if (!(source ? source->view : view))
                 return false;
+            texturesChanged |= !source || view.Get() != source->view.Get();
+        }
         if (first < 0)
             return false;
         const auto firstIndex = static_cast<std::uint32_t>(first);
@@ -307,7 +313,7 @@ private:
             auto* buffer = dynamic_cast<const Buffer*>(attr.buffer.get());
             const auto [width, last, stride] = vertexRange(attr);
             if (!buffer || !buffer->handle || buffer->owner.Get() != m_native.Get() ||
-                attr.offset > buffer->size || buffer->size - attr.offset < width ||
+                attr.offset % 4 || attr.offset > buffer->size || buffer->size - attr.offset < width ||
                 last > (buffer->size - attr.offset - width) / stride)
                 return false;
         }
@@ -324,8 +330,8 @@ private:
             m_commands->recordRead(buffer, attr.offset + firstRecord * stride, end);
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset);
         }
-        // Uniform-only draws can keep the previous group until a rebind or storage change.
-        if (!m_textures.empty() || shader.depth.specified() ||
+        // Keep the previous group until a rebind or storage change.
+        if (texturesChanged || shader.depth.specified() ||
             (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get()))
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)

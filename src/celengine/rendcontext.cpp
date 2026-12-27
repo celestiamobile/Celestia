@@ -23,6 +23,7 @@
 #include "body.h"
 #include "gltfmaterial.h"
 #include "lightenv.h"
+#include "meshpass.h"
 #include "radiometry.h"
 #include "rendcontext.h"
 #include "render.h"
@@ -227,7 +228,8 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
 
     const bool drawPoints = group.prim == cmod::PrimitiveGroupType::SpriteList ||
                             group.prim == cmod::PrimitiveGroupType::PointList;
-    if (drawPoints)
+    const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
+    if (drawPoints && !explicitPass)
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
             renderer->device().setVertexConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
@@ -242,11 +244,12 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     if (meshPass)
     {
         auto& pass = meshPass->encoder;
-        auto& pipelines = meshPass->pipelines;
-        vao.setPrimitive(convert(group.prim));
-        vao.setCount(group.indicesCount);
+        auto& pipelines = meshPass->resources.pipelines;
+        const bool billboard = drawPoints && explicitPass;
+        vao.setPrimitive(billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim));
+        vao.setCount(billboard ? 4 : group.indicesCount);
         const auto layout = vao.layout();
-        const auto state = renderer->getPipelineState();
+        const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
         const bool transparent = renderer->getTransparentBackground();
         const auto& program = meshProgram->shaderProgram();
         auto it = std::find_if(pipelines.begin(), pipelines.end(), [&](const auto& pipeline)
@@ -257,12 +260,23 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         });
         if (it == pipelines.end())
         {
-            auto pipeline = renderer->device().createRenderPipeline({ program, layout, pass.targetLayout(), state, transparent });
+            auto pipeline = renderer->device().createRenderPipeline({
+                program, layout, pass.targetLayout(), state, transparent, explicitPass && !billboard });
             if (pipeline)
                 it = pipelines.insert(it, std::move(pipeline));
         }
-        if (it != pipelines.end() && meshProgram->bindPipeline(pass, **it))
-            static_cast<void>(pass.draw(vao, 1, group.indicesOffset));
+        if (it != pipelines.end())
+        {
+            const bool reuse = explicitPass && !meshPass->dirty && meshPass->boundPipeline == it->get();
+            if (!reuse)
+            {
+                meshPass->boundPipeline = nullptr;
+                if (meshProgram->bindPipeline(pass, **it) && (!explicitPass || meshPass->bind(renderer->device())))
+                    meshPass->boundPipeline = it->get();
+            }
+            if (meshPass->boundPipeline)
+                static_cast<void>(pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset));
+        }
     }
     else
     {
@@ -282,8 +296,8 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
     // But the presence of point size and normals can also affect the
     // shader, so force an update of the material if those attributes appear
     // or disappear in the new set of vertex arrays.
-    bool usePointSizeNow = (desc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format
-                            == cmod::VertexAttributeFormat::Float1);
+    const auto sizeFormat = desc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format;
+    bool usePointSizeNow = sizeFormat == cmod::VertexAttributeFormat::Float1;
     bool useNormalsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Normal).format
                           == cmod::VertexAttributeFormat::Float3);
     bool useColorsNow = !(gltf && isLocked()) && (desc.getAttribute(cmod::VertexAttributeSemantic::Color0).format
@@ -291,13 +305,24 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
     bool useTexCoordsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Texture0).format
                             != cmod::VertexAttributeFormat::InvalidFormat);
     bool useStaticPointSizeNow = primType == cmod::PrimitiveGroupType::PointList;
+    const bool billboard = meshPass && renderer->device().requiresExplicitPasses() &&
+                           (useStaticPointSizeNow || primType == cmod::PrimitiveGroupType::SpriteList);
 
-    if (usePointSizeNow         != usePointSize       ||
+    // A bound array overrides GL's constant 1 even for static point sizes.
+    const bool staticSizeAttribute = billboard && useStaticPointSizeNow && !usePointSizeNow &&
+                                     sizeFormat != cmod::VertexAttributeFormat::InvalidFormat;
+    if ((meshPass && (meshPass->billboard != billboard || meshPass->staticSizeAttribute != staticSizeAttribute)) ||
+        usePointSizeNow         != usePointSize       ||
         useStaticPointSizeNow   != useStaticPointSize ||
         useNormalsNow           != useNormals         ||
         useColorsNow            != useColors          ||
         useTexCoordsNow         != useTexCoords)
     {
+        if (meshPass)
+        {
+            meshPass->billboard = billboard;
+            meshPass->staticSizeAttribute = staticSizeAttribute;
+        }
         usePointSize = usePointSizeNow;
         useStaticPointSize = useStaticPointSizeNow;
         useNormals = useNormalsNow;
@@ -772,6 +797,12 @@ void
 GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
 {
     skipDraw = false;
+    const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
+    if (explicitPass && (m.pbr || animatedMesh))
+    {
+        skipDraw = true;
+        return;
+    }
     if (m.pbr)
     {
         bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, calibrated ? emissiveScale : 1.0f);
@@ -823,6 +854,10 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         shaderProps.texUsage |= TexUsage::PointSprite;
     else if (useStaticPointSize)
         shaderProps.texUsage |= TexUsage::StaticPointSize;
+    if (meshPass && meshPass->billboard)
+        shaderProps.texUsage |= TexUsage::Billboard;
+    if (meshPass && meshPass->staticSizeAttribute)
+        shaderProps.texUsage |= TexUsage::StaticSizeAttribute;
 
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
@@ -837,24 +872,39 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         return;
     }
 
-    prog->use();
-    prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
-
-    for (unsigned int i = 0; i < nTextures; i++)
-        textures[i]->bind(i);
-
-    prog->lights.diffuse[0] = convertMaterialColor(m.diffuse).toVector3();
-    prog->emissiveScale = emissiveScale;
-    prog->materialEmission = convertMaterialColor(m.emissive).toVector3();
-    prog->opacity = m.opacity;
-
-    if (usePointSize)
+    const auto diffuse = convertMaterialColor(m.diffuse).toVector3();
+    const auto emission = convertMaterialColor(m.emissive).toVector3();
+    const float scale = usePointSize ? getPointScale() : renderer->getScreenDpi() / 96.0f;
+    if (explicitPass)
     {
-        prog->pointScale = getPointScale();
+        meshPass->dirty = true;
+        auto& params = meshPass->params;
+        params.modelView = *modelViewMatrix;
+        params.projection = *projectionMatrix;
+        params.mvp = *projectionMatrix * *modelViewMatrix;
+        params.diffuse << diffuse, m.opacity;
+        params.emission << emission, calibrated ? emissiveScale : 1.0f;
+        params.pixel = Eigen::Vector2f(renderer->getPointWidth(), renderer->getPointHeight()) / (2 * renderer->getScaleFactor());
+        params.pointScale = usePointSize || useStaticPointSize ? scale : 1.0f;
+        params.exposure = renderer->getEffectiveCameraExposure();
+        meshPass->textureCount = nTextures;
+        for (unsigned int i = 0; i < nTextures; ++i)
+            meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
+        if (nTextures && !meshPass->resources.sampler)
+            meshPass->resources.sampler = renderer->device().createSampler({ .anisotropy = engine::GetTextureAnisotropy() });
     }
-    else if (useStaticPointSize)
+    else
     {
-        prog->pointScale = renderer->getScreenDpi() / 96.0f;
+        prog->use();
+        prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
+        for (unsigned int i = 0; i < nTextures; i++)
+            textures[i]->bind(i);
+        prog->lights.diffuse[0] = diffuse;
+        prog->emissiveScale = emissiveScale;
+        prog->materialEmission = emission;
+        prog->opacity = m.opacity;
+        if (usePointSize || useStaticPointSize)
+            prog->pointScale = scale;
     }
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
@@ -885,6 +935,9 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
             ps.depthMask = true;
             break;
         }
-        renderer->setPipelineState(ps);
+        if (explicitPass)
+            meshPass->state = ps;
+        else
+            renderer->setPipelineState(ps);
     }
 }

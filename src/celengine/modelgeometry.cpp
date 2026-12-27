@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <limits>
 #include <span>
+#include <unordered_map>
 #include <vector>
 #include <utility>
 
@@ -95,22 +96,35 @@ convert(cmod::VertexAttributeSemantic semantic)
 }
 
 void
-setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc)
+setVertexArrays(gpu::VertexObject &vao, const gpu::Buffer::SharedPtr &vbo, const cmod::VertexDescription& desc,
+                bool emissive, bool instances = false, std::size_t base = 0)
 {
+    auto add = instances ? &gpu::VertexObject::addInstanceBuffer : &gpu::VertexObject::addVertexBuffer;
     auto attributes = desc.attributes();
     for (const auto &attribute : attributes)
     {
-        if (attribute.semantic == cmod::VertexAttributeSemantic::InvalidSemantic)
+        using Semantic = cmod::VertexAttributeSemantic;
+        // Explicit pipelines use a buffer slot per attribute. Bind only emissive inputs.
+        if (emissive)
+        {
+            if (attribute.semantic != Semantic::Position && attribute.semantic != Semantic::Color0 &&
+                attribute.semantic != Semantic::PointSize && attribute.semantic != Semantic::Texture0)
+                continue;
+            if (&desc.getAttribute(attribute.semantic) != &attribute)
+                continue;
+        }
+        const int location = convert(attribute.semantic);
+        if (location < 0)
             continue;
 
-        vao.addVertexBuffer(
+        (vao.*add)(
             vbo,
-            convert(attribute.semantic),
+            location,
             ComponentCounts[static_cast<std::size_t>(attribute.format)],
             ComponentTypes[static_cast<std::size_t>(attribute.format)],
             ComponentNormalized[static_cast<std::size_t>(attribute.format)],
             desc.strideBytes(),
-            attribute.offsetWords * sizeof(cmod::VWord));
+            base + attribute.offsetWords * sizeof(cmod::VWord));
     }
 }
 
@@ -131,6 +145,12 @@ public:
 private:
     std::shared_ptr<const cmod::Model> m_model;
     std::vector<gpu::VertexObject> m_vaos;
+    struct ExpandedGroup
+    {
+        gpu::VertexObject quad;
+        cmod::PrimitiveGroup draw;
+    };
+    std::unordered_map<const cmod::PrimitiveGroup*, ExpandedGroup> m_expanded;
     celestia::engine::GltfDrawOrder m_blends;
     std::vector<Eigen::Affine3d> m_pose;
     std::vector<Eigen::AlignedBox3d> m_meshBounds;
@@ -139,11 +159,14 @@ private:
     double m_poseTime{ std::numeric_limits<double>::quiet_NaN() };
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
+    bool m_hasLods;
     float m_boundingRadius{ 1.0f };
 };
 
 ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<const cmod::Model> model) :
-    m_model(model)
+    m_model(model),
+    // Explicit mesh passes currently render nebulae only, without a LOD threshold.
+    m_hasLods(!device.requiresExplicitPasses() && !model->lods.empty())
 {
     // The first time the mesh is rendered, we will try and place the
     // vertex data in a vertex buffer object and potentially get a huge
@@ -163,20 +186,82 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         bbox.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
 
-        const std::size_t vertexBytes = mesh->getVertexCount() * vertexDesc.strideBytes();
+        const bool expand = device.requiresExplicitPasses();
+        std::vector<cmod::VWord> records;
+        gpu::Buffer::SharedPtr instances;
+        if (!expand)
+            indices.reserve(mesh->getIndexCount());
+        auto remap = [&](const cmod::PrimitiveGroup& group, int offset)
+        {
+            auto& draw = m_expanded[&group].draw;
+            draw.prim = group.prim;
+            draw.indicesOffset = offset;
+            draw.indicesCount = group.indicesCount;
+            return &draw;
+        };
+        for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
+        {
+            const auto* group = mesh->getGroup(groupIndex);
+            if (group->indices.empty())
+                continue;
+            if (expand && (group->prim == cmod::PrimitiveGroupType::PointList ||
+                           group->prim == cmod::PrimitiveGroupType::SpriteList))
+            {
+                // Instancing cannot index the instance stream. Gather it once in draw order.
+                auto& quad = m_expanded[group].quad;
+                const auto stride = mesh->getVertexStrideWords();
+                const auto base = records.size();
+                for (auto index : group->indices)
+                {
+                    if (index >= mesh->getVertexCount())
+                        break;
+                    const auto* vertex = mesh->getVertexData() + std::size_t(index) * stride;
+                    records.insert(records.end(), vertex, vertex + stride);
+                }
+                if (records.size() - base == group->indices.size() * stride)
+                {
+                    if (!instances)
+                        instances = device.createBuffer(gpu::Buffer::Type::Vertex);
+                    quad = device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+                    setVertexArrays(quad, instances, vertexDesc, true, true, base * sizeof(cmod::VWord));
+                }
+            }
+            else if (expand && group->prim == cmod::PrimitiveGroupType::TriFan)
+            {
+                auto* draw = remap(*group, static_cast<int>(indices.size()));
+                draw->prim = cmod::PrimitiveGroupType::TriList;
+                for (std::size_t k = 2; k < group->indices.size(); ++k)
+                    indices.insert(indices.end(), { group->indices[0], group->indices[k - 1], group->indices[k] });
+                draw->indicesCount = static_cast<int>(indices.size()) - draw->indicesOffset;
+            }
+            else
+            {
+                if (expand && group->indicesOffset != static_cast<int>(indices.size()))
+                    remap(*group, static_cast<int>(indices.size()));
+                std::copy(group->indices.begin(), group->indices.end(), std::back_inserter(indices));
+            }
+        }
+
+        if (instances)
+        {
+            auto bytes = std::as_bytes(std::span{records});
+            instances->setData(bytes, gpu::Buffer::Usage::Static);
+            m_gpuBytes += bytes.size();
+        }
+        auto& vao = m_vaos.emplace_back();
+        ++m_vboCount;
+        if (indices.empty())
+            continue;
+        const std::size_t vertexBytes = std::size_t(mesh->getVertexCount()) * vertexDesc.strideBytes();
         auto vbo = device.createBuffer(gpu::Buffer::Type::Vertex,
                                        std::span(reinterpret_cast<const std::byte*>(mesh->getVertexData()), vertexBytes));
         m_gpuBytes += vertexBytes;
 
-        indices.reserve(std::max(indices.capacity(), static_cast<std::size_t>(mesh->getIndexCount())));
-        for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
+        if (m_hasLods)
         {
-            const auto* group = mesh->getGroup(groupIndex);
-            std::copy(group->indices.begin(), group->indices.end(), std::back_inserter(indices));
+            const auto& lods = model->lods[i];
+            indices.insert(indices.end(), lods.indices.begin(), lods.indices.end());
         }
-
-        if (!model->lods.empty())
-            indices.insert(indices.end(), model->lods[i].indices.begin(), model->lods[i].indices.end());
 
         m_gpuBytes += indices.size() * sizeof(cmod::Index32);
         auto indexBuffer = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{indices}));
@@ -188,10 +273,9 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         }
         indices.clear();
 
-        auto& vao = m_vaos.emplace_back(device.createVertexObject(gpu::VertexObject::Primitive::Triangles));
-        setVertexArrays(vao, vbo, mesh->getVertexDescription());
+        vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+        setVertexArrays(vao, vbo, vertexDesc, expand);
         vao.setIndexBuffer(indexBuffer, 0, gpu::VertexObject::IndexType::UnsignedInt);
-        ++m_vboCount;
     }
 
     if (model->animation)
@@ -252,7 +336,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             return;
         }
 
-        const auto* lods = m_model->lods.empty() ? nullptr : &m_model->lods[meshIndex];
+        const auto* lods = m_hasLods ? &m_model->lods[meshIndex] : nullptr;
         float unitsPerPixel = rc.meshUnitsPerPixel;
         Eigen::Affine3f transform;
         bool mirrored = false;
@@ -279,7 +363,17 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                 rc.setNodeTransform(transform, mirrored);
             if (const auto* lod = lods ? lods->select(groupIndex, unitsPerPixel) : nullptr; lod && !rc.hasAlphaTexture())
                 group = lod;
-            rc.drawGroup(m_vaos[meshIndex], *group);
+            auto* vertices = &m_vaos[meshIndex];
+            if (auto it = m_expanded.find(group); it != m_expanded.end())
+            {
+                if (group->prim == cmod::PrimitiveGroupType::PointList || group->prim == cmod::PrimitiveGroupType::SpriteList)
+                    vertices = &it->second.quad;
+                else
+                    group = &it->second.draw;
+            }
+            // Even empty groups can change the depth state of the next material.
+            if (group->indicesCount != 0 && vertices->created())
+                rc.drawGroup(*vertices, *group);
         }
         if (mirrored)
             gpu::setFrontFace(gpu::Winding::CounterClockwise);

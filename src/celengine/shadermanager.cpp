@@ -36,6 +36,7 @@
 #include <celutil/flag.h>
 #include "atmosphere.h"
 #include "bloom.h"
+#include "meshpass.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
 #include "annotationtext.h"
@@ -110,6 +111,18 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (props && props->lightModel == LightingModel::EmissiveModel && device.requiresExplicitPasses())
+    {
+        using Params = celestia::engine::EmissiveParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 3 }, { "emissiveTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Emissive", sizeof(Params) },
+        };
+        const bool diffuse = util::is_set(props->texUsage, TexUsage::DiffuseTexture);
+        const bool emission = util::is_set(props->texUsage, TexUsage::EmissiveTexture);
+        sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(emission));
+        sources.uniformBlocks = blocks;
+    }
     if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
     {
         using Params = celestia::engine::AnnotationTextParams;

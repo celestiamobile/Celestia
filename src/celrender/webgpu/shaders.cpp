@@ -22,7 +22,48 @@ namespace
 {
 class ShaderSources final : public ShaderSourceProvider
 {
-    Sources load(const ShaderProperties&, bool) override { return {}; }
+    Sources load(const ShaderProperties& props, bool fisheye) override
+    {
+        if (props.lightModel != LightingModel::EmissiveModel)
+            return {};
+        auto code = readShader("shaders/emissive.wgsl");
+        if (code.empty())
+            return {};
+        auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
+        const bool sprite = uses(TexUsage::PointSprite);
+        const bool sizeAttribute = sprite || uses(TexUsage::StaticSizeAttribute);
+        const bool point = sprite || uses(TexUsage::StaticPointSize);
+        const bool diffuse = uses(TexUsage::DiffuseTexture);
+        const bool emission = uses(TexUsage::EmissiveTexture);
+        code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
+        code += uses(TexUsage::Billboard) ? "const billboard = true;\n" : "const billboard = false;\n";
+        code += point ? "const pointUV = true;\n" : "const pointUV = false;\n";
+        code += sprite ? "const sized = true;\n" : "const sized = false;\n";
+        code += "@vertex fn vs(@location(0) pos: vec4f, @builtin(vertex_index) id: u32";
+        if (uses(TexUsage::VertexColors))
+            code += ", @location(8) color: vec4f";
+        if (sizeAttribute)
+            code += ", @location(7) size: f32";
+        const bool authoredUV = !point && (diffuse || emission);
+        if (authoredUV)
+            code += ", @location(2) uv: vec2f";
+        code += ") -> Vertex {\nreturn vertex(pos, id, ";
+        code += uses(TexUsage::VertexColors) ? "color.rgb, " : "p.diffuse.rgb, ";
+        code += sizeAttribute ? "size, " : "1.0, ";
+        code += authoredUV ? "uv); }\n" : "vec2f(0)); }\n";
+        code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f {\nvar c = v.color;\n";
+        if (diffuse)
+            code += "c *= textureSample(tex0, sampler0, v.uv);\n";
+        if (props.effects == LightingEffects::CalibratedEmission)
+        {
+            code += "c += vec4f(p.emission.rgb, 0);\n";
+            if (emission)
+                code += diffuse ? "c += vec4f(textureSample(tex1, sampler1, v.uv).rgb, 0);\n"
+                                : "c += vec4f(textureSample(tex0, sampler0, v.uv).rgb, 0);\n";
+        }
+        code += "return vec4f(c.rgb * p.emission.w * p.exposure, c.a); }\n";
+        return { code, std::move(code) };
+    }
     Sources error() const override { return {}; }
     Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {

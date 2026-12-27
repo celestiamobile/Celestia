@@ -42,8 +42,13 @@ public:
     bool accepts(VertexObject::Layout layout) const
     {
         return layout.primitive == m_primitive && layout.indexType == m_indexType
-            && std::equal(m_attributes.begin(), m_attributes.end(),
-                          layout.attributes.begin(), layout.attributes.end());
+            && std::equal(m_attributes.begin(), m_attributes.end(), layout.attributes.begin(), layout.attributes.end(),
+                          [](VertexObject::AttributeFormat format, const VertexObject::Attribute& attr)
+                          {
+                              // Both backends bind byte offsets at draw time.
+                              format.offset = attr.offset;
+                              return format == attr;
+                          });
     }
 
     const ShaderProgram& program;

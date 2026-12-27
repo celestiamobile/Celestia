@@ -10,9 +10,6 @@
 
 #pragma once
 
-#include <memory>
-#include <vector>
-
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
@@ -26,6 +23,11 @@ class Color;
 class LightingState;
 class Renderer;
 
+namespace celestia::engine
+{
+struct MeshPass;
+}
+
 namespace celestia::gpu
 {
 class DataTexture;
@@ -36,11 +38,7 @@ class RenderTarget;
 class RenderContext
 {
 public:
-    struct MeshPass
-    {
-        celestia::gpu::RenderPassEncoder& encoder;
-        std::vector<std::unique_ptr<celestia::gpu::RenderPipeline>>& pipelines;
-    };
+    using MeshPass = celestia::engine::MeshPass;
 
     explicit RenderContext(Renderer*);
     virtual ~RenderContext() = default;

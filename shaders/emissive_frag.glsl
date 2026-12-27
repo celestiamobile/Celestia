@@ -20,7 +20,7 @@ void main()
 #ifdef POINT_SIZE
     vec2 uv = gl_PointCoord;
     color.a *= pointFade;
-#else
+#elif defined(DIFFUSE_TEXTURE) || defined(EMISSIVE_TEXTURE)
     vec2 uv = v_TexCoord0;
 #endif
 #ifdef DIFFUSE_TEXTURE

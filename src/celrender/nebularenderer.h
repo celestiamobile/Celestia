@@ -23,7 +23,11 @@ class Nebula;
 namespace celestia::gpu
 {
 class RenderPassEncoder;
-class RenderPipeline;
+}
+
+namespace celestia::engine
+{
+struct MeshResources;
 }
 
 namespace celestia::render
@@ -48,7 +52,7 @@ private:
 
     // global state
     std::vector<Object> m_objects;
-    std::vector<std::unique_ptr<gpu::RenderPipeline>> m_pipelines;
+    std::unique_ptr<engine::MeshResources> m_resources;
     Renderer           &m_renderer;
 
     // per-frame state

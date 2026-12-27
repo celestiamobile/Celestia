@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <celengine/autoexposure.h>
 #include <celengine/meshmanager.h>
+#include <celengine/meshpass.h>
 #include <celengine/nebula.h>
 #include <celengine/radiometry.h>
 #include <celengine/rendcontext.h>
@@ -40,6 +41,7 @@ struct NebulaRenderer::Object
 };
 
 NebulaRenderer::NebulaRenderer(Renderer &renderer) :
+    m_resources(std::make_unique<engine::MeshResources>()),
     m_renderer(renderer)
 {
 }
@@ -64,6 +66,7 @@ NebulaRenderer::add(const Nebula *nebula, const Eigen::Vector3f &offset, float /
 void
 NebulaRenderer::render(gpu::RenderPassEncoder& pass)
 {
+    m_resources->next = 0;
     // draw more distant objects first
     std::sort(m_objects.begin(), m_objects.end(),
         [](const auto &o1, const auto &o2){ return o1.offset.squaredNorm() > o2.offset.squaredNorm(); });
@@ -89,8 +92,8 @@ NebulaRenderer::renderNebula(const Object &obj, gpu::RenderPassEncoder& pass)
     else
         pr = m_renderer.getProjectionMatrix();
 
-    Renderer::PipelineState ps;
-    m_renderer.setPipelineState(ps);
+    if (!m_renderer.device().requiresExplicitPasses())
+        m_renderer.setPipelineState({});
 
     float radius = obj.nebula->getRadius();
 
@@ -98,7 +101,7 @@ NebulaRenderer::renderNebula(const Object &obj, gpu::RenderPassEncoder& pass)
         math::scale(math::translate(m_renderer.getModelViewMatrix(), obj.offset), radius),
         obj.nebula->getOrientation());
 
-    RenderContext::MeshPass meshPass{ pass, m_pipelines };
+    RenderContext::MeshPass meshPass{ pass, *m_resources, {}, {} };
     GLSLUnlit_RenderContext rc(&m_renderer, &mv, &pr, &meshPass);
     if (m_renderer.usesCalibratedLighting())
     {
