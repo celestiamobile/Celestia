@@ -54,10 +54,30 @@ void Texture2D::write(unsigned int level, const void* data, std::size_t size, bo
     }
     else
     {
-        layout.bytesPerRow = texture.GetFormat() == wgpu::TextureFormat::RG8Unorm
-            ? (extent.width * 2 + 3) & ~3u : extent.width * 4;
+        const auto format = texture.GetFormat();
+        const auto components = format == wgpu::TextureFormat::R8Unorm ? 1u :
+                                format == wgpu::TextureFormat::RG8Unorm ? 2u : 4u;
+        layout.bytesPerRow = (extent.width * components + 3) & ~3u;
     }
     owner.GetQueue().WriteTexture(&dest, data, size, &layout, &extent);
+}
+
+void Texture2D::updateR8(int x, int y, int width, int height, std::span<const std::uint8_t> pixels)
+{
+    if (!texture || texture.GetFormat() != wgpu::TextureFormat::R8Unorm ||
+        x < 0 || y < 0 || width <= 0 || height <= 0 ||
+        static_cast<unsigned>(x) + width > texture.GetWidth() ||
+        static_cast<unsigned>(y) + height > texture.GetHeight() ||
+        pixels.size() / height < static_cast<std::size_t>(width))
+        return;
+
+    wgpu::TexelCopyTextureInfo dest;
+    dest.texture = texture;
+    dest.origin = { static_cast<unsigned>(x), static_cast<unsigned>(y), 0 };
+    wgpu::Extent3D extent{ static_cast<unsigned>(width), static_cast<unsigned>(height), 1 };
+    wgpu::TexelCopyBufferLayout layout;
+    layout.bytesPerRow = extent.width;
+    owner.GetQueue().WriteTexture(&dest, pixels.data(), pixels.size(), &layout, &extent);
 }
 
 void Texture2D::uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels)
@@ -95,6 +115,7 @@ void Texture2D::upload(const engine::Image& image, Mipmaps mode, int face)
     {
     case F::RGBA:       format = T::RGBA8Unorm; break;
     case F::sRGBA:      format = gpu::sRGBRendering() ? T::RGBA8UnormSrgb : T::RGBA8Unorm; break;
+    case F::R8:         format = T::R8Unorm; break;
     case F::RG8:        format = T::RG8Unorm; break;
     case F::BGRA:       format = T::BGRA8Unorm; break;
     case F::DXT1:       format = T::BC1RGBAUnorm; break;

@@ -32,7 +32,7 @@ struct Texture2D final : gpu::SampledTexture
     void upload(const engine::Image&, Mipmaps, int) override;
     void generateMipmaps() override;
     void uploadRGBA8(int, int, std::span<const std::uint8_t>) override;
-    void updateR8(int, int, int, int, std::span<const std::uint8_t>) override { reset(); }
+    void updateR8(int, int, int, int, std::span<const std::uint8_t>) override;
     void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override { reset(); }
     void uploadRGBA16F(int, int, int, std::span<const std::byte>) override { reset(); }
 
