@@ -71,12 +71,13 @@ public:
         std::size_t size;
     };
 
-    // GL combines these two bindings into a sampler2D on the texture unit.
+    // GL combines these two bindings into a sampler on the texture unit.
     struct TextureSampler
     {
         const char* name;
         TextureSlot texture;
         unsigned int sampler;
+        bool volume{ false };
     };
 
     struct Sources

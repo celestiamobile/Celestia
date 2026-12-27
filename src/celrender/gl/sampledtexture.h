@@ -30,15 +30,16 @@ public:
     {
         glGenTextures(1, &id);
         bind();
-        configureSampler(sampler, [this](GLenum param, GLint value) { glTexParameteri(target, param, value); });
-        if (type == Type::Volume)
-            glTexParameteri(target, GL_TEXTURE_WRAP_R, address(sampler.wrapS));
+        configureSampler(sampler, [this](GLenum param, GLint value) { glTexParameteri(target, param, value); },
+                         type == Type::Volume);
     }
 
-    static void configureSampler(const Sampler& sampler, auto set)
+    static void configureSampler(const Sampler& sampler, auto set, bool wrapR = true)
     {
         set(GL_TEXTURE_WRAP_S, address(sampler.wrapS));
         set(GL_TEXTURE_WRAP_T, address(sampler.wrapT));
+        if (wrapR)
+            set(GL_TEXTURE_WRAP_R, address(sampler.wrapS));
         set(GL_TEXTURE_MAG_FILTER, sampler.magFilter == Sampler::Filter::Linear ? GL_LINEAR : GL_NEAREST);
         set(GL_TEXTURE_MIN_FILTER, minFilter(sampler));
         if (EXT_texture_filter_anisotropic && sampler.anisotropy > 1)
@@ -123,6 +124,7 @@ public:
             pixels.size() / depth / height < static_cast<std::size_t>(width))
             return;
         bind();
+        setMaxLevel(0);
         GLint alignment;
         glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -144,6 +146,7 @@ public:
         }
         else if (target == GL_TEXTURE_3D)
         {
+            setMaxLevel(0);
             glTexImage3D(target, 0, GL_RGBA16F, width, height, depth, 0, GL_RGBA, GL_FLOAT, pixels.data());
         }
     }

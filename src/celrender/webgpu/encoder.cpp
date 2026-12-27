@@ -211,8 +211,6 @@ private:
 
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& sampler) override
     {
-        if (source.type() != gpu::SampledTexture::Type::Image2D)
-            return false;
         const auto* texture = dynamic_cast<const SampledTexture*>(&source);
         return texture && texture->owner.Get() == m_native.Get() && bindTexture(slot, texture->view, sampler, texture);
     }
@@ -228,6 +226,9 @@ private:
         {
             if (slot.index() != pairs[i].texture)
                 continue;
+            using Type = gpu::SampledTexture::Type;
+            if ((source ? source->type() : Type::Image2D) != (pairs[i].volume ? Type::Volume : Type::Image2D))
+                return false;
             m_entries[2 * i].binding = slot.index();
             m_textures[i] = source;
             m_entries[2 * i].textureView = source ? nullptr : view;

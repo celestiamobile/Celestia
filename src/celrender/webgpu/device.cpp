@@ -400,12 +400,12 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         texture.binding = slot;
         texture.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         texture.texture.sampleType = wgpu::TextureSampleType::Float;
-        texture.texture.viewDimension = wgpu::TextureViewDimension::e2D;
+        texture.texture.viewDimension = pair.volume ? wgpu::TextureViewDimension::e3D : wgpu::TextureViewDimension::e2D;
         auto& sampler = entries.emplace_back();
         sampler.binding = pair.sampler;
         sampler.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         sampler.sampler.type = wgpu::SamplerBindingType::Filtering;
-        program->pairs.push_back({ slot, pair.sampler });
+        program->pairs.push_back({ slot, pair.sampler, pair.volume });
     }
     if (sources.depthTexture.slot.specified())
     {

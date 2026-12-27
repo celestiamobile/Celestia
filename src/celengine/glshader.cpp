@@ -171,7 +171,7 @@ public:
 
     celestia::gl::ProgramBindings bindings() const
     {
-        return { m_textureMask, m_blocks.size(), m_depthTexture, m_multisampleDepth };
+        return { m_textureMask, m_volumeMask, m_blocks.size(), m_depthTexture, m_multisampleDepth };
     }
 
     bool configureTextures(std::span<const TextureSampler> textures, celestia::gpu::TextureBinding depth)
@@ -209,13 +209,11 @@ public:
                 m_textures.emplace_back(location, static_cast<GLint>(depth.slot.index()));
                 continue;
             }
-            if (type != GL_SAMPLER_2D)
-                return false;
             const auto binding = std::find_if(textures.begin(), textures.end(), [&](const auto& entry)
             {
                 return entry.name && std::string_view(entry.name) == name.data();
             });
-            if (binding == textures.end())
+            if (binding == textures.end() || type != (binding->volume ? GL_SAMPLER_3D : GL_SAMPLER_2D))
                 return false;
             const GLint location = glGetUniformLocation(m_id, binding->name);
             if (location < 0)
@@ -239,6 +237,8 @@ public:
                     return false;
 
             m_textureMask |= 1u << unit;
+            if (binding.volume)
+                m_volumeMask |= 1u << unit;
         }
         m_texturesPending = true;
         return true;
@@ -306,6 +306,7 @@ private:
     std::vector<std::pair<GLint, GLint>> m_textures;
     mutable bool m_texturesPending{};
     unsigned int m_textureMask{};
+    unsigned int m_volumeMask{};
     celestia::gpu::TextureSlot m_depthTexture{};
     bool m_multisampleDepth{};
     std::size_t m_alignment{};

@@ -3,6 +3,7 @@
 #include "device.h"
 #include "buffer.h"
 #include "rendertarget.h"
+#include "sampledtexture.h"
 #include "sampler.h"
 
 #include <algorithm>
@@ -139,12 +140,21 @@ private:
         return true;
     }
 
-    bool bindSampler(gpu::TextureSlot slot, const gpu::SamplerState& sampler)
+    gpu::SampledTexture::Type textureType(unsigned int unit) const
+    {
+        using Type = gpu::SampledTexture::Type;
+        return (m_required.volumeMask & (1u << unit)) ? Type::Volume : Type::Image2D;
+    }
+
+    bool bindSampler(gpu::TextureSlot slot, const gpu::SamplerState& sampler, gpu::SampledTexture::Type type)
     {
         if (!m_pipeline || slot.index() >= std::numeric_limits<unsigned int>::digits
-            || !(m_required.textureMask & (1u << slot.index())))
+            || !(m_required.textureMask & (1u << slot.index())) || textureType(slot.index()) != type)
             return false;
-        glBindSampler(slot.index(), static_cast<const SamplerState&>(sampler).id);
+        const auto* state = dynamic_cast<const SamplerState*>(&sampler);
+        if (!state)
+            return false;
+        glBindSampler(slot.index(), state->id);
         m_boundTextures |= 1u << slot.index();
         return true;
     }
@@ -165,7 +175,7 @@ private:
         {
             const auto unit = static_cast<unsigned int>(std::countr_zero(m_boundTextures));
             glBindSampler(unit, 0);
-            gpu::TextureSlot(unit).clear2D();
+            gpu::SampledTexture::unbind(textureType(unit), unit);
             m_boundTextures &= m_boundTextures - 1;
         }
         if (restoreDefault)
@@ -176,7 +186,8 @@ private:
                          const gpu::SamplerState& sampler) override
     {
         if (m_target == &source || source.layout().color == gpu::RenderTarget::ColorFormat::None
-            || !source.binding().belongsTo(targetOperations()) || !bindSampler(slot, sampler))
+            || !source.binding().belongsTo(targetOperations())
+            || !bindSampler(slot, sampler, gpu::SampledTexture::Type::Image2D))
             return false;
         source.bindColor(slot);
         return true;
@@ -202,9 +213,10 @@ private:
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source,
                     const gpu::SamplerState& sampler) override
     {
-        if (source.type() != gpu::SampledTexture::Type::Image2D || !bindSampler(slot, sampler))
+        const auto* texture = dynamic_cast<const SampledTexture*>(&source);
+        if (!texture || !bindSampler(slot, sampler, texture->type()))
             return false;
-        source.bind(slot);
+        texture->bind(slot);
         return true;
     }
 

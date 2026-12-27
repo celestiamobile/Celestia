@@ -132,6 +132,7 @@ struct Program final : gpu::ShaderProgram
     {
         unsigned int texture;
         unsigned int sampler;
+        bool volume;
     };
     std::vector<Pair> pairs;
     gpu::TextureSlot depth;

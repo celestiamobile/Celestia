@@ -23,6 +23,7 @@ class Buffer;
 struct ProgramBindings
 {
     unsigned int textureMask{};
+    unsigned int volumeMask{};
     std::size_t blockCount{};
     gpu::TextureSlot depthTexture{};
     bool multisampleDepth{};
