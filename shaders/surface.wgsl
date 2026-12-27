@@ -74,5 +74,9 @@ fn shade(v: Vertex, color: vec4f, texel: vec4f) -> vec4f {
         }
         diff += cosine * facing * p.diffuse[i].rgb;
     }
-    return vec4f(color.rgb * mix(p.ambient.rgb, diff, p.meshWeight) * p.exposure, color.a * p.ambient.a);
+    var rgb = color.rgb * mix(p.ambient.rgb, diff, p.meshWeight);
+    if star {
+        rgb *= vec3f(1.0) - (1.0 - NV) * vec3f(0.56, 0.61, 0.72);
+    }
+    return vec4f(rgb * p.exposure, color.a * p.ambient.a);
 }

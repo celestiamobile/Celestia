@@ -49,6 +49,7 @@
 #include "radiometry.h"
 #include "psfstarvertexbuffer.h"
 #include "starpipelineowner.h"
+#include "surfaceparams.h"
 #include "surfacepsf.h"
 #include "orbitsampler.h"
 #include "rendcontext.h"
@@ -2129,11 +2130,12 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
 }
 
 
-static void renderSphereUnlit(const RenderInfo& ri,
+static bool renderSphereUnlit(const RenderInfo& ri,
                               const math::Frustum& frustum,
                               const Matrices &m,
                               Renderer *r,
-                              LODSphereMesh *lodSphere)
+                              LODSphereMesh *lodSphere,
+                              gpu::RenderPassEncoder* pass)
 {
     boost::container::static_vector<Texture*, LODSphereMesh::MAX_SPHERE_MESH_TEXTURES> textures;
 
@@ -2171,7 +2173,7 @@ static void renderSphereUnlit(const RenderInfo& ri,
     // Get a shader for the current rendering configuration
     auto* prog = r->getShaderManager().getShader(shadprop);
     if (prog == nullptr)
-        return;
+        return false;
     prog->use();
 
     prog->setMVPMatrices(*m.projection, *m.modelview);
@@ -2190,18 +2192,26 @@ static void renderSphereUnlit(const RenderInfo& ri,
     if (ri.isStar)
         prog->eyePosition = ri.eyePos_obj;
 
-    Renderer::PipelineState ps;
-    ps.depthMask = true;
-    ps.depthTest = true;
-    r->setPipelineState(ps);
-
     // Version of Boost in Ubuntu 22.04 is too old to have the built-in
     // conversion to std::span. So write it manually.
     auto maps = std::span{textures.data(), textures.size()};
+    if (pass)
+    {
+        engine::SurfaceParams params;
+        params.init(*m.modelview, *m.projection, r->getEffectiveCameraExposure());
+        params.ambient << emission, 1.0f;
+        params.eye << ri.eyePos_obj, 0.0f;
+        LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params };
+        lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);
+        return surface.drawn;
+    }
+
+    r->setPipelineState({ .depthTest = true, .depthMask = true });
     if (ri.terrain)
         ri.terrain->render(r->device(), frustum, maps, *prog);
     else
         lodSphere->render(frustum, ri.pixWidth, maps, prog);
+    return true;
 }
 
 
@@ -2866,7 +2876,9 @@ Renderer::renderObject(const Vector3f& pos,
         }
         else
         {
-            renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get());
+            auto* pass = m_starPipelineOwner->pass;
+            if (!renderSphereUnlit(ri, viewFrustum, planetMVP, this, m_lodSphere.get(), pass) && pass)
+                return std::nullopt;
         }
         if (regional)
             std::swap(ri.color, ri.uncoveredColor);
@@ -3743,8 +3755,7 @@ void Renderer::renderPlanet(Body& body,
     auto* filter = visibleAsPoint ? getSurfacePsf(body, *pointSurface, pos, discSizeInPixels, point.surfacePointWeight) : nullptr;
     float pointIrradiance = irradiance;
     const bool drawMesh = discSizeInPixels >= maxDiscSize && body.hasVisibleGeometry() &&
-                          (!m_starPipelineOwner->pass || (body.isEllipsoid() &&
-                           !util::is_set(meshSurface->appearanceFlags, Surface::Flags::Emissive)));
+                          (!m_starPipelineOwner->pass || body.isEllipsoid());
     const bool filterSprite = visibleAsPoint && irradiance > 0.0f &&
                               util::is_set(renderFlags, RenderFlags::ShowAtmospheres | RenderFlags::ShowEclipseShadows) &&
                               (starStyle == StarStyle::PointSpreadFunction || discSizeInPixels < maxDiscSize + 3.0f);
@@ -4042,7 +4053,7 @@ void Renderer::renderStar(const Star& star,
     float radius = star.getRadius();
     float discSizeInPixels = radius / (distance * pixelSize);
 
-    if (discSizeInPixels > 1 && !m_starPipelineOwner->pass)
+    if (discSizeInPixels > 1 && (!m_starPipelineOwner->pass || star.getGeometry() == engine::GeometryHandle::Invalid))
     {
         Surface surface;
         RenderProperties rp;

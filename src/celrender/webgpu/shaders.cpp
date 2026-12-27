@@ -27,7 +27,7 @@ class ShaderSources final : public ShaderSourceProvider
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool diffuse = uses(TexUsage::DiffuseTexture);
         if (uses(TexUsage::TextureCoordTransform) &&
-            (props.lightModel == LightingModel::DiffuseModel ||
+            (props.lightModel == LightingModel::DiffuseModel || props.lightModel == LightingModel::StarModel ||
              props.lightModel == (LightingModel::DiffuseModel | LightingModel::LunarLambertModel)))
         {
             constexpr auto supported = TexUsage::TextureCoordTransform | TexUsage::DiffuseTexture |
@@ -41,6 +41,7 @@ class ShaderSources final : public ShaderSourceProvider
             const bool normal = uses(TexUsage::NormalTexture);
             code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
+            code += props.lightModel == LightingModel::StarModel ? "const star = true;\n" : "const star = false;\n";
             code += normal ? "const bump = true;\n" : "const bump = false;\n";
             code += uses(TexUsage::CompressedNormalTexture)
                 ? "const compressed = true;\n" : "const compressed = false;\n";

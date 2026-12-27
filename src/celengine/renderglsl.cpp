@@ -414,17 +414,10 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
     auto* block = renderer->device().requiresExplicitPasses() ? &params : nullptr;
     if (block)
     {
-        params.modelView = *m.modelview;
-        params.projection = *m.projection;
-        params.mvp = params.projection * params.modelView;
+        params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
         params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
         params.eye << ri.eyePos_obj, ri.lunarLambert;
-        params.direction.fill(Eigen::Vector4f::Zero());
-        params.diffuse.fill(Eigen::Vector4f::Zero());
-        params.uv.fill(Eigen::Vector4f::Zero());
-        params.exposure = renderer->getEffectiveCameraExposure();
         params.meshWeight = ls.meshWeights.x();
-        params.padding[0] = params.padding[1] = 0.0f;
     }
     prog->setLightParameters(ls, ri.color.toVector3(), ri.specularColor.toVector3(), Eigen::Vector3f::Zero(),
                              ri.color.alpha(), true, ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f, block);
