@@ -25,6 +25,7 @@
 
 #include <boost/container_hash/hash.hpp>
 
+#include <celengine/annotationtext.h>
 #include <celengine/render.h>
 #include <celengine/texture.h>
 #include <celimage/image.h>
@@ -279,22 +280,14 @@ LoadFontFace(FT_Library ft, const std::filesystem::path &path, unsigned int inde
 
 struct TextureFontPrivate
 {
-    static constexpr std::size_t MaxInstances = 128;
+    using FontInstance = engine::FontInstance;
+    static constexpr auto MaxInstances = engine::AnnotationTextParams::MaxInstances;
 
     static constexpr int VertexLocation = 0;
     static constexpr int PositionLocation = 1;
     static constexpr int SizeLocation = 2;
     static constexpr int TexCoordLocation = 3;
     static constexpr int TexSizeLocation = 4;
-
-    struct FontInstance
-    {
-        Eigen::Vector2f position;
-        Eigen::Vector2f size;
-        Eigen::Vector2f texCoord;
-        Eigen::Vector2f texSize;
-        Eigen::Vector4f color;
-    };
 
     static_assert(std::is_standard_layout_v<FontInstance>);
 
@@ -353,7 +346,7 @@ struct TextureFontPrivate
     Eigen::Matrix4f m_modelView;
 
     // We only ever create TextureFontPrivate on the heap, so using an array here should be fine
-    std::array<FontInstance, MaxInstances> m_instances;
+    engine::AnnotationTextParams m_batch;
     unsigned int m_instanceCount{ 0 };
 
     gpu::VertexObject      m_vao;
@@ -372,14 +365,15 @@ TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCac
     m_vao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip)),
     m_colorVao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip))
 {
-    constexpr std::array<std::uint8_t, 8> vertexData{ 0, 0, 255, 0, 0, 255, 255, 255 };
+    constexpr std::array<float, 8> vertexData{ 0, 0, 1, 0, 0, 1, 1, 1 };
     m_vao.addVertexBuffer(
         m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertexData})),
         VertexLocation,
         2,
-        gpu::VertexObject::DataType::UnsignedByte,
-        true);
+        gpu::VertexObject::DataType::Float);
     m_vao.setCount(4);
+    if (m_renderer->device().requiresExplicitPasses())
+        return;
 
     m_vbo = m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex,
                                               sizeof(FontInstance) * MaxInstances,
@@ -748,7 +742,7 @@ TextureFontPrivate::render(std::u16string_view line, float x, float y)
         {
             // Only render characters if they have bitmaps
             assert(m_instanceCount < MaxInstances);
-            auto& instance = m_instances[m_instanceCount];
+            auto& instance = m_batch.glyphs[m_instanceCount];
             instance.color = m_color;
 
             // Make Sonar stop complaining about precision issues
@@ -881,7 +875,7 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
         const auto& glyph = *cached;
         if (glyph.bw == 0 || glyph.bh == 0)
             continue;
-        auto& instance = m_instances[m_instanceCount++];
+        auto& instance = m_batch.glyphs[m_instanceCount++];
         instance.color = m_color;
         instance.position = Eigen::Vector2f(x + positioned.x + glyph.bl, y + positioned.y + glyph.bt - glyph.bh);
         instance.size = Eigen::Vector2f(glyph.bw, glyph.bh);
@@ -896,6 +890,8 @@ TextureFontPrivate::renderPlatform(std::u16string_view line, float x, float y)
 CelestiaGLProgram *
 TextureFontPrivate::getProgram()
 {
+    if (m_renderer->device().requiresExplicitPasses())
+        return nullptr;
     if (auto* prog = m_renderer->annotationTextShader())
         return prog;
     if (m_prog == nullptr)
@@ -909,9 +905,17 @@ TextureFontPrivate::flush()
     if (m_instanceCount == 0)
         return;
 
-    m_tex->bind(0);
-    m_vbo->setData(std::as_bytes(std::span{m_instances.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
-    (m_useInstanceColor ? m_colorVao : m_vao).drawInstances(m_instanceCount);
+    if (m_renderer->device().requiresExplicitPasses())
+    {
+        m_batch.mvp = m_projection * m_modelView;
+        m_renderer->drawAnnotationText(m_vao, m_instanceCount, *m_tex, m_batch);
+    }
+    else
+    {
+        m_tex->bind(0);
+        m_vbo->setData(std::as_bytes(std::span{m_batch.glyphs.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
+        (m_useInstanceColor ? m_colorVao : m_vao).drawInstances(m_instanceCount);
+    }
 
     m_instanceCount = 0;
 }

@@ -36,6 +36,7 @@
 #include "bloom.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
+#include "annotationtext.h"
 #include "selectionpointer.h"
 #include "viewporteffect.h"
 #include "body.h"
@@ -107,6 +108,17 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     const auto shader = variant.shader;
+    if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+    {
+        using Params = celestia::engine::AnnotationTextParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "atlasTex", 0, 2 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "AnnotationText", sizeof(Params) },
+        };
+        sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+        sources.depthTexture = { "depthTex", 5 };
+    }
     if (shader == StaticShader::Crosshair)
     {
         using Params = celestia::engine::CrosshairParams;

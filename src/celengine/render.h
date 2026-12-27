@@ -61,6 +61,8 @@ namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
 namespace celestia::engine { class SurfacePsf; }
 namespace celestia::engine { struct MarkerBatch; }
+namespace celestia::engine { struct AnnotationText; }
+namespace celestia::engine { struct AnnotationTextParams; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -191,6 +193,7 @@ class Renderer
     bool annotationsRequireDepth() const;
     bool canSampleAnnotationDepth() const;
     CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
+    void drawAnnotationText(celestia::gpu::VertexObject&, int, Texture&, celestia::engine::AnnotationTextParams&) const;
     void discardAnnotations();
 
     bool getInfo(std::map<std::string, std::string>& info) const;
@@ -934,6 +937,7 @@ class Renderer
     std::vector<Annotation> backgroundAnnotations;
     std::vector<Annotation> foregroundAnnotations;
     CelestiaGLProgram* m_annotationTextShader{ nullptr };
+    std::unique_ptr<celestia::engine::AnnotationText> m_annotationText;
     celestia::gpu::RenderPassEncoder* m_annotationPass{ nullptr };
     celestia::engine::MarkerBatch* m_markerBatch{ nullptr };
     const FramebufferObject* m_annotationDepth{ nullptr };

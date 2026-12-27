@@ -2514,13 +2514,6 @@ void CelestiaCore::draw(const gpu::FrameTarget& output)
 
 void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
 {
-    if (needsUpdateFonts)
-    {
-        needsUpdateFonts = false;
-        renderer->updateFonts();
-        hud->updateFonts();
-    }
-
     // Render each view
     resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
@@ -2664,6 +2657,13 @@ void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
 void CelestiaCore::drawView(View* view, const gpu::FrameTarget& output)
 {
     if (view->type != View::ViewWindow) return;
+
+    if (needsUpdateFonts)
+    {
+        needsUpdateFonts = false;
+        renderer->updateFonts();
+        hud->updateFonts();
+    }
 
     isViewportEffectUsed = false;
 

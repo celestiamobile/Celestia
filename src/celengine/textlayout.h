@@ -60,6 +60,11 @@ class TextLayout
     TextLayout& operator=(TextLayout&&) = delete;
 
     void setFont(const std::shared_ptr<ttf::TextureFont>&);
+    void setColor(const Color& color)
+    {
+        if (font)
+            font->setColor(color);
+    }
     void setHorizontalAlignment(HorizontalAlignment);
     void setScreenDpi(int);
 

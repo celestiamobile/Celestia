@@ -52,6 +52,7 @@
 #include "surfacepsf.h"
 #include "orbitsampler.h"
 #include "rendcontext.h"
+#include "annotationtext.h"
 #include "selectionpointer.h"
 #include "textlayout.h"
 #include <celastro/astro.h>
@@ -492,6 +493,12 @@ bool Renderer::init(int winWidth, int winHeight,
     gpu::Sampler sampler{ Texture::EdgeClamp, Texture::EdgeClamp };
     sampler.anisotropy = GetTextureAnisotropy();
     m_starSampler = device().createSampler(sampler);
+    if (device().requiresExplicitPasses())
+    {
+        m_annotationText = std::make_unique<AnnotationText>();
+        m_annotationText->sampler = device().createSampler({ .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp,
+                                                              .mipFilter = gpu::Sampler::MipFilter::None });
+    }
     pointStarVertexBuffer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
     glareVertexBuffer->setTexture(*m_gaussianGlareTex, m_starSampler.get());
     m_legacyLargeStarRenderer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
@@ -1669,17 +1676,12 @@ void Renderer::renderScene(const Observer& observer,
         });
     }
 
-    if (!pass)
+    // Preserve the font and ordering of background annotation batches.
+    queueBackgroundAnnotations(FontStyle::Normal);
+    if (util::is_set(labelMode, RenderLabels::ConstellationLabels) && universe.getAsterisms() != nullptr)
     {
-        // Preserve the font and ordering of background annotation batches.
-        queueBackgroundAnnotations(FontStyle::Normal);
-
-        // Collect constellation labels
-        if (util::is_set(labelMode, RenderLabels::ConstellationLabels) && universe.getAsterisms() != nullptr)
-        {
-            labelConstellations(*universe.getAsterisms(), observer);
-            queueBackgroundAnnotations(FontStyle::Large);
-        }
+        labelConstellations(*universe.getAsterisms(), observer);
+        queueBackgroundAnnotations(FontStyle::Large);
     }
 
     if (util::is_set(renderFlags, RenderFlags::ShowMarkers))
@@ -1753,13 +1755,15 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
 {
     if (objectAnnotationBatches.empty())
         return;
-    if (pass ? !sceneDepth || !util::is_set(renderFlags, RenderFlags::ShowMarkers) : !annotationsPending)
+    if (pass ? !sceneDepth : !annotationsPending)
         return;
 
     MarkerBatch markerBatch;
     m_markerBatch = &markerBatch;
     m_annotationPass = pass;
     m_crosshairOffset = 0;
+    if (m_annotationText)
+        m_annotationText->offset = 0;
     m_hollowMarkerRenderer->beginMarkers();
     m_annotationDepth = sceneDepth;
     m_annotationOrigin = pass ? Eigen::Vector2f(x, top) : Eigen::Vector2f(m_viewport[0], m_viewport[1]);
@@ -5407,6 +5411,47 @@ Renderer::flushMarkers(MarkerBatch& batch)
     batch.count = 0;
 }
 
+void Renderer::drawAnnotationText(gpu::VertexObject& glyphs, int count, Texture& atlas,
+                                  AnnotationTextParams& params) const
+{
+    if (!m_annotationPass || !m_annotationText->sampler)
+        return;
+
+    auto& pass = *m_annotationPass;
+    auto& text = *m_annotationText;
+    const auto target = pass.targetLayout();
+    const bool transparent = getTransparentBackground();
+    if (!text.pipeline || text.pipeline->target != target || text.pipeline->transparentBackground != transparent)
+    {
+        auto* prog = shaderManager->getShader(StaticShader::Text, StaticShaderOptions::PreserveDepth);
+        if (!prog)
+            return;
+        text.pipeline = device().createRenderPipeline({
+            prog->shaderProgram(), glyphs.layout(), target, { .blend = Blend::Alpha }, transparent });
+    }
+    const auto* texture = atlas.getTile(0, 0, 0).texture;
+    if (!texture || !text.pipeline || !pass.setPipeline(*text.pipeline) ||
+        !pass.setTexture(0, *texture, *text.sampler) || !pass.setDepthTexture(*m_annotationDepth))
+        return;
+
+    // Recorded batches need distinct ranges. Upload only the glyphs used by this draw.
+    const auto alignment = device().uniformBufferOffsetAlignment();
+    const auto stride = (sizeof(params) + alignment - 1) / alignment * alignment;
+    if (text.offset == text.capacity)
+    {
+        text.capacity = std::max(2 * stride, 2 * text.capacity);
+        text.params = device().createBuffer(gpu::Buffer::Type::Uniform, text.capacity, gpu::Buffer::Usage::Stream);
+    }
+    if (!text.params)
+        return;
+    params.viewOrigin = { m_annotationOrigin.x(), m_annotationOrigin.y(), m_annotationState.depthTest ? 1.f : 0.f, 0.f };
+    const auto size = offsetof(AnnotationTextParams, glyphs) + count * sizeof(FontInstance);
+    text.params->setSubData(text.offset, std::as_bytes(std::span{ &params, 1 }).first(size));
+    if (pass.setUniformBuffer(AnnotationTextParams::Slot, *text.params, text.offset))
+        static_cast<void>(pass.draw(glyphs, count));
+    text.offset += stride;
+}
+
 void
 Renderer::renderAnnotationMarker(const Annotation &a,
                                  TextLayout &layout,
@@ -5422,10 +5467,10 @@ Renderer::renderAnnotationMarker(const Annotation &a,
     const auto color = markerRep.symbol() == celestia::engine::MarkerSymbol::Crosshair ? a.color : markerRep.color();
     renderMarker(markerRep.symbol(), size, color, mm);
 
-    if (!m_annotationPass && !markerRep.label().empty())
+    if (!markerRep.label().empty())
     {
         flushMarkers(*m_markerBatch);
-        device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);
+        layout.setColor(color);
         layout.setHorizontalAlignment(rtl ? TextLayout::HorizontalAlignment::Left : TextLayout::HorizontalAlignment::Right);
         layout.begin(*m.projection, mv);
         float labelOffset = markerRep.size() / 2.0f;
@@ -5447,7 +5492,7 @@ Renderer::renderAnnotationLabel(const Annotation &a,
                                 float depth,
                                 const Matrices &m)
 {
-    device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
+    layout.setColor(a.color);
 
     Matrix4f mv = math::translate(*m.modelview,
                                      std::trunc(a.position.x()) + hOffset + PixelOffset,
@@ -5484,7 +5529,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
             renderAnnotationMarker(annotation, layout, 0.0f, m);
         }
 
-        if (!m_annotationPass && !annotation.labelText.empty())
+        if (font && !annotation.labelText.empty())
         {
             flushMarkers(*m_markerBatch);
             if (!textActive)
@@ -5563,7 +5608,7 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
             renderAnnotationMarker(*iter, layout, ndc_z, m);
         }
 
-        if (!m_annotationPass && !iter->labelText.empty())
+        if (font && !iter->labelText.empty())
         {
             flushMarkers(*m_markerBatch);
             TextLayout::HorizontalAlignment alignment = TextLayout::HorizontalAlignment::Left;

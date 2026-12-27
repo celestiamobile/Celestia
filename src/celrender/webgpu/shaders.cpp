@@ -27,6 +27,11 @@ class ShaderSources final : public ShaderSourceProvider
     Sources load(StaticShaderProperties props, std::string_view, bool) override
     {
         using Options = StaticShaderOptions;
+        if (props.shader == StaticShader::Text && props.options == Options::PreserveDepth)
+        {
+            auto text = readShader("shaders/text.wgsl");
+            return { text, std::move(text) };
+        }
         if (props.shader == StaticShader::Crosshair && props.options == Options::PreserveDepth)
         {
             auto cursor = readShader("shaders/crosshair.wgsl");
