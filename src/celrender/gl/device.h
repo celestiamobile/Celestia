@@ -15,6 +15,7 @@ class Device : public gpu::Device
 public:
     void initializeRasterState() override;
     gpu::TargetOperations& targets() override;
+    bool supportsWireframe() const noexcept override { return gpu::supportsWireframe(); }
     bool enableInvertedReadback() override;
     int maxTextureSize() const noexcept override { return gpu::SampledTexture::maxSize(); }
     bool needsRGBAExpansion(engine::PixelFormat format, bool generateMipmaps) const override

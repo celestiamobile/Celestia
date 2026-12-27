@@ -651,9 +651,14 @@ void Renderer::updateFonts()
     }
 }
 
+bool Renderer::supportsWireframe() const
+{
+    return m_device && m_device->supportsWireframe();
+}
+
 void Renderer::setRenderMode(RenderMode _renderMode)
 {
-    if (!gpu::supportsWireframe() || (_renderMode != RenderMode::Fill && _renderMode != RenderMode::Line))
+    if (!supportsWireframe() || (_renderMode != RenderMode::Fill && _renderMode != RenderMode::Line))
         return;
     renderMode = _renderMode;
     markSettingsChanged();
@@ -1720,8 +1725,11 @@ void Renderer::renderScene(const Observer& observer,
     std::ranges::sort(orbitPathList, std::greater{},
                       [](const auto& op) { return op.centerZ - op.radius; });
 
+    const bool wireframe = renderMode == RenderMode::Line;
     if (!pass)
-        gpu::setPolygonMode(renderMode == RenderMode::Line ? gpu::PolygonMode::Line : gpu::PolygonMode::Fill);
+        gpu::setPolygonMode(wireframe ? gpu::PolygonMode::Line : gpu::PolygonMode::Fill);
+    else if (wireframe)
+        pass->setWireframe(true);
 
     int nIntervals = buildDepthPartitions();
     objectAnnotationBatches.resize(nIntervals);
@@ -1739,6 +1747,10 @@ void Renderer::renderScene(const Observer& observer,
     {
         gpu::setPolygonMode(gpu::PolygonMode::Fill);
         annotationsPending = true;
+    }
+    else if (wireframe)
+    {
+        pass->setWireframe(false);
     }
     m_referenceMarkRenderer->endFrame();
     m_starPipelineOwner->pass = nullptr;

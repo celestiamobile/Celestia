@@ -1554,6 +1554,8 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '\027':  // Ctrl+W
+        if (!renderer->supportsWireframe())
+            break;
         wireframe = !wireframe;
         renderer->setRenderMode(wireframe ? RenderMode::Line : RenderMode::Fill);
         break;

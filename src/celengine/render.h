@@ -181,6 +181,7 @@ class Renderer
     void setRTL(bool);
     bool isRTL() const;
 
+    bool supportsWireframe() const;
     void setRenderMode(RenderMode);
     void autoMag(float& faintestMag, float zoom);
     void renderScene(const Observer&,

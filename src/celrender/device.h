@@ -25,6 +25,7 @@ public:
     virtual void initializeRasterState() {}
     virtual TargetOperations& targets() = 0;
     virtual bool requiresExplicitPasses() const noexcept { return false; }
+    virtual bool supportsWireframe() const noexcept { return false; }
     virtual bool enableInvertedReadback() { return false; }
     // Texture decode workers query these capabilities without a graphics context.
     virtual int maxTextureSize() const noexcept = 0;
