@@ -34,9 +34,10 @@ static_assert(sizeof(AnnotationTextParams) == 80 + 48 * AnnotationTextParams::Ma
 struct AnnotationText
 {
     std::unique_ptr<gpu::SamplerState> sampler;
-    std::unique_ptr<gpu::RenderPipeline> pipeline;
+    std::unique_ptr<gpu::RenderPipeline> pipeline, overlayPipeline;
     gpu::Buffer::SharedPtr params;
     std::size_t offset{};
     std::size_t capacity{};
+    bool growthFailed{};
 };
 }

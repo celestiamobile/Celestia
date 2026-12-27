@@ -588,9 +588,37 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         const auto annotationDepth = util::is_set(props.options, Options::MultisampleDepth)
             ? "@group(0) @binding(5) var depthTex: texture_depth_multisampled_2d;\n"
             : "@group(0) @binding(5) var depthTex: texture_depth_2d;\n";
-        if (props.shader == StaticShader::Text && util::is_set(props.options, Options::PreserveDepth))
+        if (props.shader == StaticShader::Overlay)
         {
-            auto text = annotationDepth + readShader("shaders/text.wgsl");
+            auto overlay = readShader("shaders/overlay.wgsl");
+            if (util::is_set(props.options, Options::BaseMap))
+                overlay += R"(
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(2) var imageSampler: sampler;
+@fragment fn fs(input: Vertex) -> @location(0) vec4f {
+    return input.color * textureSample(image, imageSampler, input.uv);
+})";
+            else
+                overlay += "@fragment fn fs(input: Vertex) -> @location(0) vec4f { return input.color; }";
+            return { overlay, std::move(overlay) };
+        }
+        if (props.shader == StaticShader::Text)
+        {
+            auto text = readShader("shaders/text.wgsl");
+            if (util::is_set(props.options, Options::PreserveDepth))
+            {
+                text += annotationDepth;
+                text += R"(
+fn checkDepth(p: vec4f) {
+    if text.viewOrigin.z != 0 && p.z > textureLoad(depthTex, vec2i(p.xy - text.viewOrigin.xy), 0) {
+        discard;
+    }
+})";
+            }
+            else
+            {
+                text += "fn checkDepth(p: vec4f) {}";
+            }
             return { text, std::move(text) };
         }
         if (props.shader == StaticShader::Crosshair && util::is_set(props.options, Options::PreserveDepth))

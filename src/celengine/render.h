@@ -64,6 +64,7 @@ namespace celestia::engine { class SurfacePsf; }
 namespace celestia::engine { struct MarkerBatch; }
 namespace celestia::engine { struct MeshResources; }
 namespace celestia::engine { struct AnnotationText; }
+namespace celestia::engine { struct OverlayRenderer; }
 namespace celestia::engine { struct AnnotationTextParams; }
 class Observer;
 struct Surface;
@@ -198,6 +199,8 @@ class Renderer
     CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
     void drawAnnotationText(celestia::gpu::VertexObject&, int, Texture&, celestia::engine::AnnotationTextParams&) const;
     void discardAnnotations();
+    void beginOverlay(FramebufferObject&);
+    bool endOverlay();
 
     bool getInfo(std::map<std::string, std::string>& info) const;
 
@@ -947,6 +950,7 @@ class Renderer
     std::vector<Annotation> foregroundAnnotations;
     CelestiaGLProgram* m_annotationTextShader{ nullptr };
     std::unique_ptr<celestia::engine::AnnotationText> m_annotationText;
+    std::unique_ptr<celestia::engine::OverlayRenderer> m_overlayRenderer;
     celestia::gpu::RenderPassEncoder* m_annotationPass{ nullptr };
     celestia::engine::MarkerBatch* m_markerBatch{ nullptr };
     const FramebufferObject* m_annotationDepth{ nullptr };
@@ -1125,7 +1129,7 @@ class Renderer
     std::unique_ptr<celestia::engine::MeshResources> m_meshResources;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;
-    std::unique_ptr<celestia::gpu::SamplerState> m_starSampler;
+    std::unique_ptr<celestia::gpu::SamplerState> m_anisotropicClampSampler;
 
     std::unique_ptr<celestia::render::AsterismRenderer> m_asterismRenderer;
     std::unique_ptr<celestia::render::BoundariesRenderer> m_boundariesRenderer;

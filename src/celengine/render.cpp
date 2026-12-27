@@ -55,6 +55,7 @@
 #include "orbitsampler.h"
 #include "rendcontext.h"
 #include "annotationtext.h"
+#include "overlayrenderer.h"
 #include "selectionpointer.h"
 #include "textlayout.h"
 #include <celastro/astro.h>
@@ -484,8 +485,11 @@ bool Renderer::init(int winWidth, int winHeight,
 
     m_markerVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::Triangles));
 
-    m_rectVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::TriangleFan));
-    m_rectBO = device().createBuffer(gpu::Buffer::Type::Vertex);
+    if (!device().requiresExplicitPasses())
+    {
+        m_rectVO = std::make_unique<gpu::VertexObject>(device().createVertexObject(gpu::VertexObject::Primitive::TriangleFan));
+        m_rectBO = device().createBuffer(gpu::Buffer::Type::Vertex);
+    }
 
     m_lodSphere = std::make_unique<LODSphereMesh>(device());
 
@@ -494,17 +498,18 @@ bool Renderer::init(int winWidth, int winHeight,
 
     gpu::Sampler sampler{ Texture::EdgeClamp, Texture::EdgeClamp };
     sampler.anisotropy = GetTextureAnisotropy();
-    m_starSampler = device().createSampler(sampler);
+    m_anisotropicClampSampler = device().createSampler(sampler);
     if (device().requiresExplicitPasses())
     {
         m_annotationText = std::make_unique<AnnotationText>();
+        m_overlayRenderer = std::make_unique<OverlayRenderer>(*this);
         m_annotationText->sampler = device().createSampler({ .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp,
                                                               .mipFilter = gpu::Sampler::MipFilter::None });
     }
-    pointStarVertexBuffer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
-    glareVertexBuffer->setTexture(*m_gaussianGlareTex, m_starSampler.get());
-    m_legacyLargeStarRenderer->setTexture(*m_gaussianDiscTex, m_starSampler.get());
-    m_legacyLargeGlareRenderer->setTexture(*m_gaussianGlareTex, m_starSampler.get());
+    pointStarVertexBuffer->setTexture(*m_gaussianDiscTex, m_anisotropicClampSampler.get());
+    glareVertexBuffer->setTexture(*m_gaussianGlareTex, m_anisotropicClampSampler.get());
+    m_legacyLargeStarRenderer->setTexture(*m_gaussianDiscTex, m_anisotropicClampSampler.get());
+    m_legacyLargeGlareRenderer->setTexture(*m_gaussianGlareTex, m_anisotropicClampSampler.get());
 
     device().initializeRasterState();
 
@@ -5526,28 +5531,30 @@ Renderer::flushMarkers(MarkerBatch& batch)
 void Renderer::drawAnnotationText(gpu::VertexObject& glyphs, int count, Texture& atlas,
                                   AnnotationTextParams& params) const
 {
-    if (!m_annotationPass || !m_annotationText->sampler)
+    auto* encoder = m_annotationPass ? m_annotationPass : m_overlayRenderer->pass();
+    if (!encoder || !m_annotationText->sampler)
         return;
 
-    auto& pass = *m_annotationPass;
+    auto& pass = *encoder;
     auto& text = *m_annotationText;
+    auto& pipeline = m_annotationDepth ? text.pipeline : text.overlayPipeline;
     const auto target = pass.targetLayout();
     const bool transparent = getTransparentBackground();
-    auto options = StaticShaderOptions::PreserveDepth;
-    if (m_annotationDepth->hasMultisampleDepth())
+    auto options = m_annotationDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None;
+    if (m_annotationDepth && m_annotationDepth->hasMultisampleDepth())
         options |= StaticShaderOptions::MultisampleDepth;
     auto* prog = shaderManager->getShader(StaticShader::Text, options);
     if (!prog)
         return;
-    if (!text.pipeline || text.pipeline->target != target || text.pipeline->transparentBackground != transparent ||
-        &text.pipeline->program != &prog->shaderProgram())
+    if (!pipeline || pipeline->target != target || pipeline->transparentBackground != transparent ||
+        &pipeline->program != &prog->shaderProgram())
     {
-        text.pipeline = device().createRenderPipeline({
+        pipeline = device().createRenderPipeline({
             prog->shaderProgram(), glyphs.layout(), target, { .blend = Blend::Alpha }, transparent });
     }
     const auto* texture = atlas.getTile(0, 0, 0).texture;
-    if (!texture || !text.pipeline || !pass.setPipeline(*text.pipeline) ||
-        !pass.setTexture(0, *texture, *text.sampler) || !pass.setDepthTexture(*m_annotationDepth))
+    if (!texture || !pipeline || !pass.setPipeline(*pipeline) ||
+        !pass.setTexture(0, *texture, *text.sampler) || (m_annotationDepth && !pass.setDepthTexture(*m_annotationDepth)))
         return;
 
     // Recorded batches need distinct ranges. Upload only the glyphs used by this draw.
@@ -5555,11 +5562,18 @@ void Renderer::drawAnnotationText(gpu::VertexObject& glyphs, int count, Texture&
     const auto stride = (sizeof(params) + alignment - 1) / alignment * alignment;
     if (text.offset == text.capacity)
     {
-        text.capacity = std::max(2 * stride, 2 * text.capacity);
-        text.params = device().createBuffer(gpu::Buffer::Type::Uniform, text.capacity, gpu::Buffer::Usage::Stream);
+        if (text.growthFailed)
+            return;
+        auto capacity = std::max(2 * stride, 2 * text.capacity);
+        auto paramsBuffer = device().createBuffer(gpu::Buffer::Type::Uniform, capacity, gpu::Buffer::Usage::Stream);
+        if (!paramsBuffer)
+        {
+            text.growthFailed = true;
+            return;
+        }
+        text.capacity = capacity;
+        text.params = std::move(paramsBuffer);
     }
-    if (!text.params)
-        return;
     params.viewOrigin = { m_annotationOrigin.x(), m_annotationOrigin.y(), m_annotationState.depthTest ? 1.f : 0.f, 0.f };
     const auto size = offsetof(AnnotationTextParams, glyphs) + count * sizeof(FontInstance);
     text.params->setSubData(text.offset, std::as_bytes(std::span{ &params, 1 }).first(size));
@@ -6412,10 +6426,19 @@ void Renderer::drawRectangle(const celestia::Rect &r,
                              const Eigen::Matrix4f& p,
                              const Eigen::Matrix4f& m) const
 {
-    if(r.type == celestia::Rect::Type::BorderOnly)
+    if (m_overlayRenderer)
+    {
+        const auto& sampler = dynamic_cast<ImageTexture*>(r.tex) ? m_anisotropicClampSampler : m_annotationText->sampler;
+        m_overlayRenderer->draw(r, p, m, sampler.get());
+    }
+    else if (r.type == celestia::Rect::Type::BorderOnly)
+    {
         draw_rectangle_border(*this, r, fishEyeOverrideMode, p, m);
+    }
     else
+    {
         draw_rectangle_solid(*this, r, fishEyeOverrideMode, p, m, *m_rectVO, m_rectBO, m_rectInitialized);
+    }
 }
 
 void Renderer::setRenderRegion(int x, int y, int width, int height, bool withScissor)

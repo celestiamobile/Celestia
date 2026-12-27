@@ -29,9 +29,6 @@ struct Glyph {
 
 @fragment fn fs(input: Glyph) -> @location(0) vec4f {
     let alpha = textureSample(atlasTex, atlasSampler, input.texCoord).r;
-    let p = input.position;
-    if text.viewOrigin.z != 0 && p.z > textureLoad(depthTex, vec2i(p.xy - text.viewOrigin.xy), 0) {
-        discard;
-    }
+    checkDepth(input.position);
     return vec4f(input.color.rgb, input.color.a * alpha);
 }

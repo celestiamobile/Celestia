@@ -49,7 +49,7 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
                             SkyLineRenderer& pipelineOwner, std::size_t maxDraws)
 {
     auto& device = m_renderer.device();
-    if (!m_marker)
+    if (!m_marker && !m_border)
         m_offset = 0;
     if (m_stride == 0)
     {
@@ -58,8 +58,17 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     }
     if (m_offset + m_stride * maxDraws > m_capacity)
     {
-        m_capacity = std::max(m_capacity * 2, m_offset + m_stride * maxDraws);
-        m_uniform = device.createBuffer(gpu::Buffer::Type::Uniform, m_capacity, StorageType::Stream);
+        if (m_growthFailed)
+            return false;
+        auto capacity = std::max(m_capacity * 2, m_offset + m_stride * maxDraws);
+        auto buffer = device.createBuffer(gpu::Buffer::Type::Uniform, capacity, StorageType::Stream);
+        if (!buffer)
+        {
+            m_growthFailed = true;
+            return false;
+        }
+        m_capacity = capacity;
+        m_uniform = std::move(buffer);
     }
     if (!m_uniform)
         return false;
@@ -99,8 +108,23 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     const auto widths = lineWidths(m_marker);
     m_params = { *mvp.modelview, *mvp.projection, *mvp.projection * *mvp.modelview,
                  Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(),
-                 !m_marker && shaders.fisheyeEnabled() ? 1.0f : 0.0f, Eigen::Vector4f::Zero() };
+                 !m_marker && !m_border && shaders.fisheyeEnabled() ? 1.0f : 0.0f, Eigen::Vector4f::Zero() };
     return true;
+}
+
+void SkyLineRenderer::drawBorder(gpu::RenderPassEncoder& pass, const Matrices& mvp, const Color& color, float width)
+{
+    m_width = width;
+    m_useTriangles = false;
+    if (!begin(pass, mvp))
+        return;
+    if (!m_useTriangles)
+    {
+        // Projecting the unit rectangle can round an integral row just past the tie.
+        m_params.widthY = 0.0f;
+        m_params.mvp(1, 3) -= 2.0f / (256.0f * m_renderer.getViewportHeight());
+    }
+    draw(pass, color, 5);
 }
 
 void SkyLineRenderer::drawMarker(gpu::RenderPassEncoder* pass, const Matrices& mvp, const Color& color,
@@ -124,8 +148,8 @@ void SkyLineRenderer::draw(gpu::RenderPassEncoder& pass, const Color& color, int
 {
     if (count == 0)
         return;
-    // Each marker has its own transform even when the color is unchanged.
-    if (m_marker || m_offset == 0 || m_params.color != color.toVector4())
+    // Each marker and border has its own transform even when the color is unchanged.
+    if (m_marker || m_border || m_offset == 0 || m_params.color != color.toVector4())
     {
         m_params.color = color.toVector4();
         const auto bytes = std::as_bytes(std::span{ &m_params, 1 });

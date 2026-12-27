@@ -47,6 +47,12 @@ public:
     }
     bool begin(gpu::RenderPassEncoder&, const Matrices&, SkyLineRenderer& pipelineOwner, std::size_t maxDraws = 1);
     void draw(gpu::RenderPassEncoder&, const Color&, int count, int offset = 0);
+    void beginBorders()
+    {
+        m_offset = 0;
+        m_border = true;
+    }
+    void drawBorder(gpu::RenderPassEncoder&, const Matrices&, const Color&, float width);
     void beginMarkers(bool multisampleDepth)
     {
         m_offset = 0;
@@ -73,7 +79,9 @@ private:
     std::size_t m_stride{};
     std::size_t m_offset{};
     std::size_t m_capacity{};
+    bool m_growthFailed{};
     bool m_marker{};
+    bool m_border{};
     bool m_multisampleDepth{};
 };
 

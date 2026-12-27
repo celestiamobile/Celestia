@@ -46,6 +46,7 @@
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
 #include "annotationtext.h"
+#include "overlayrenderer.h"
 #include "selectionpointer.h"
 #include "viewporteffect.h"
 #include "body.h"
@@ -87,6 +88,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "bloomupsample", {} },
     { "galaxyvolume", {} },
     { "surfacepsf", {} },
+    { "overlay", {} },
 };
 
 static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader::_Count));
@@ -192,7 +194,16 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
             sources.textureSamplers = textures;
     }
-    if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+    if (shader == StaticShader::Overlay)
+    {
+        using Params = celestia::engine::OverlayParams;
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { Params::Slot, "Overlay", sizeof(Params) } };
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "image", 0, 2 } };
+        sources.uniformBlocks = blocks;
+        if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
+            sources.textureSamplers = textures;
+    }
+    if (shader == StaticShader::Text && device.requiresExplicitPasses())
     {
         using Params = celestia::engine::AnnotationTextParams;
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "atlasTex", 0, 2 } };
@@ -201,7 +212,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         sources.textureSamplers = textures;
         sources.uniformBlocks = blocks;
-        sources.depthTexture = { "depthTex", 5 };
+        if (util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
+            sources.depthTexture = { "depthTex", 5 };
     }
     if (shader == StaticShader::Crosshair)
     {

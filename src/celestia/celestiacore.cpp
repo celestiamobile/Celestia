@@ -2537,26 +2537,26 @@ void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
 
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
-    if (!explicitPasses)
+    const bool toggleAA = !explicitPasses && renderer->isMSAAEnabled();
+    if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
+        renderer->disableMSAA();
+
+    if (explicitPasses)
+        renderer->beginOverlay(*output.binding.renderTarget());
+    renderOverlay();
+    if (showConsole)
     {
-        bool toggleAA = renderer->isMSAAEnabled();
-        if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
-            renderer->disableMSAA();
-
-        renderOverlay();
-        if (showConsole)
-        {
-            console->setFont(hud->font());
-            console->setColor(1.0f, 1.0f, 1.0f, 1.0f);
-            console->begin();
-            console->moveBy(static_cast<float>(metrics.insetLeft), static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
-            console->render(Console::PageRows);
-            console->end();
-        }
-
-        if (toggleAA)
-            renderer->enableMSAA();
+        console->setFont(hud->font());
+        console->setColor(1.0f, 1.0f, 1.0f, 1.0f);
+        console->begin();
+        console->moveBy(static_cast<float>(metrics.insetLeft), static_cast<float>(metrics.screenDpi) / 25.4f * 53.0f);
+        console->render(Console::PageRows);
+        console->end();
     }
+    if (explicitPasses)
+        complete &= renderer->endOverlay();
+    if (toggleAA)
+        renderer->enableMSAA();
 
     if (movieCapture != nullptr && recording)
     {
@@ -3221,7 +3221,8 @@ void CelestiaCore::clearVideoOverlays()
 
 void CelestiaCore::renderOverlay()
 {
-    if (m_scriptHook != nullptr)
+    // The Lua render hook exposes raw OpenGL drawing and scissor calls.
+    if (m_scriptHook != nullptr && !renderer->device().requiresExplicitPasses())
         m_scriptHook->call("renderoverlay");
 
     hud->renderOverlay(metrics, sim.get(), *viewManager, movieCapture, timeInfo, !m_scripts.empty(), editMode);

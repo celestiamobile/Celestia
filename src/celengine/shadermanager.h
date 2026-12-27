@@ -66,6 +66,7 @@ enum class StaticShader
     BloomUpsample,
     GalaxyVolume,
     SurfacePsf,
+    Overlay,
     _Count,
 };
 

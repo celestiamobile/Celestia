@@ -17,8 +17,8 @@
 #include <fmt/printf.h>
 #include <Eigen/Core>
 #include <celengine/textlayout.h>
+#include <celutil/color.h>
 
-class Color;
 class Overlay;
 class Renderer;
 
@@ -94,6 +94,7 @@ class Overlay
     std::unique_ptr<celestia::engine::TextLayout> layout{ nullptr };
 
     Renderer& renderer;
+    Color textColor{ Color::White };
 
     std::vector<std::pair<float, float>> posStack;
     Eigen::Matrix4f projection;
