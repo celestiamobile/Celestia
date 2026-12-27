@@ -144,19 +144,25 @@ RenderContext::getCameraOrientation() const
     return cameraOrientation;
 }
 
-bool
+void
 RenderContext::setAnimatedMesh(bool enabled)
 {
     if (animatedMesh == enabled)
-        return true;
-    if (enabled && meshPass && renderer->device().requiresExplicitPasses())
-        return false;
+        return;
     if (!enabled)
         setNodeTransform(Eigen::Affine3f::Identity());
     animatedMesh = enabled;
     if (material != &defaultMaterial || locked)
         makeCurrent(*material);
-    return true;
+}
+
+void
+RenderContext::setMirrored(bool mirrored)
+{
+    if (renderer->device().requiresExplicitPasses())
+        clockwise = mirrored;
+    else
+        gpu::setFrontFace(mirrored ? gpu::Winding::Clockwise : gpu::Winding::CounterClockwise);
 }
 
 void
@@ -164,7 +170,6 @@ RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool mirrored)
 {
     if (!skipDraw && meshProgram)
     {
-        meshProgram->nodeTransform = pose.matrix();
         // The cofactor matrix also transforms surface normals for rank-two poses.
         Eigen::Matrix3d linear = pose.linear().cast<double>();
         Eigen::Matrix3d normal;
@@ -174,7 +179,21 @@ RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool mirrored)
             normal = -normal;
         if (double scale = normal.cwiseAbs().maxCoeff(); scale > 0.0)
             normal /= scale;
-        meshProgram->nodeNormalMatrix = normal.cast<float>().eval();
+        if (meshPass && renderer->device().requiresExplicitPasses())
+        {
+            auto& node = meshPass->node;
+            if (!meshPass->dirty && node.transform == pose.matrix() && node.normal.topRows<3>() == normal.cast<float>())
+                return;
+            node.transform = pose.matrix();
+            node.normal.topRows<3>() = normal.cast<float>();
+            node.normal.row(3).setZero();
+            meshPass->dirty = true;
+        }
+        else
+        {
+            meshProgram->nodeTransform = pose.matrix();
+            meshProgram->nodeNormalMatrix = normal.cast<float>().eval();
+        }
     }
 }
 
@@ -281,13 +300,13 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         {
             return &pipeline->program == &program && pipeline->state == state
                 && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
-                && pipeline->cullBackFaces == cull && pipeline->accepts(layout);
+                && pipeline->cullBackFaces == cull && pipeline->clockwise == clockwise && pipeline->accepts(layout);
         };
         auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
         auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
         if (it == pipelines.end() && !std::any_of(rejected.begin(), rejected.end(), matches))
         {
-            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull };
+            gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull, clockwise };
             auto pipeline = renderer->device().createRenderPipeline(desc);
             if (pipeline)
                 it = pipelines.insert(it, std::move(pipeline));
@@ -303,7 +322,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
                 meshPass->boundPipeline = nullptr;
                 const auto& profiles = meshPass->resources.eclipseProfiles;
                 if (meshProgram->bindPipeline(pass, **it, profiles ? &*profiles : nullptr) &&
-                    (!explicitPass || meshPass->bind(renderer->device(), meshProgram->surfaceLayout())))
+                    (!explicitPass || meshPass->bind(renderer->device(), meshProgram->surfaceLayout(), animatedMesh)))
                     meshPass->boundPipeline = it->get();
             }
             if (meshPass->boundPipeline)

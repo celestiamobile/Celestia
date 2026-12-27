@@ -42,6 +42,7 @@ struct Surface {
     // ECLIPSE_ROWS
     // TERRAIN
     // REGIONS
+    // NODE
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;

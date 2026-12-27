@@ -8,6 +8,7 @@ struct Emissive {
     pixel: vec2f,
     pointScale: f32,
     exposure: f32,
+    // NODE
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;

@@ -22,7 +22,6 @@
 #include <Eigen/Eigenvalues>
 
 #include <celrender/device.h>
-#include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
@@ -334,8 +333,7 @@ void
 ModelRenderGeometry::render(RenderContext& rc, double t)
 {
     const auto* animation = m_model->animation.get();
-    if (!rc.setAnimatedMesh(animation != nullptr))
-        return;
+    rc.setAnimatedMesh(animation != nullptr);
     poseRadius(t);
     // Iterate over all meshes in the model
     m_blends.sort(rc.getModelView(), animation, m_pose);
@@ -361,7 +359,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                 continue;
             mirrored = m_winding[animation->meshNodes[meshIndex]] < 0;
             if (mirrored)
-                gpu::setFrontFace(gpu::Winding::Clockwise);
+                rc.setMirrored(true);
             if (lods)
                 unitsPerPixel /= transform.linear().operatorNorm();
         }
@@ -390,7 +388,7 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                 rc.drawGroup(*vertices, *group);
         }
         if (mirrored)
-            gpu::setFrontFace(gpu::Winding::CounterClockwise);
+            rc.setMirrored(false);
     }
 }
 

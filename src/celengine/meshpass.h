@@ -27,6 +27,14 @@ struct alignas(16) EmissiveParams
 
 static_assert(sizeof(EmissiveParams) == 240);
 
+struct NodeParams
+{
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> transform;
+    Eigen::Matrix<float, 4, 3, Eigen::DontAlign> normal;
+};
+
+static_assert(sizeof(NodeParams) == 112);
+
 struct MeshResources
 {
     struct Pipelines
@@ -39,7 +47,7 @@ struct MeshResources
         std::vector<gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
-    std::array<Pool, 4> uniforms;
+    std::array<Pool, 8> uniforms;
     std::map<gpu::Sampler, std::unique_ptr<gpu::SamplerState>> samplers;
     std::optional<EclipseTexture> eclipseProfiles;
 
@@ -67,6 +75,7 @@ struct MeshPass
     std::array<const gpu::SampledTexture*, 5> textures{};
     std::array<const gpu::SamplerState*, 5> samplers{};
     SurfaceParams surface{};
+    NodeParams node{};
     bool emissive{};
     const gpu::DataTexture* scattering{};
     const gpu::SampledTexture* ringShadow{};
@@ -81,7 +90,7 @@ struct MeshPass
     bool billboard{ false };
     bool staticSizeAttribute{ false };
 
-    bool bind(gpu::Device& device, unsigned int layout)
+    bool bind(gpu::Device& device, unsigned int layout, bool animated)
     {
         if (scattering && !encoder.setDataTexture(SurfaceParams::ScatteringSlot, *scattering))
             return false;
@@ -97,9 +106,10 @@ struct MeshPass
             const auto alignment = device.uniformBufferOffsetAlignment();
             const auto data = emissive ? std::as_bytes(std::span{ &params, 1 })
                                        : std::as_bytes(std::span{ &surface, 1 }).first(SurfaceParams::size(layout));
-            const auto stride = (data.size() + alignment - 1) / alignment * alignment;
+            const auto size = data.size() + (animated ? sizeof(node) : 0);
+            const auto stride = (size + alignment - 1) / alignment * alignment;
             constexpr std::size_t PageSize = 32;
-            auto& pool = resources.uniforms[emissive ? 3 : layout];
+            auto& pool = resources.uniforms[(animated ? 4 : 0) + (emissive ? 3 : layout)];
             const auto page = pool.next / PageSize;
             if (page == pool.pages.size())
                 pool.pages.push_back(device.createBuffer(gpu::Buffer::Type::Uniform, stride * PageSize, gpu::Buffer::Usage::Stream));
@@ -108,6 +118,8 @@ struct MeshPass
                 return false;
             offset = (pool.next++ % PageSize) * stride;
             buffer->setSubData(offset, data);
+            if (animated)
+                buffer->setSubData(offset + data.size(), std::as_bytes(std::span{ &node, 1 }));
             dirty = false;
         }
         return encoder.setUniformBuffer(emissive ? EmissiveParams::Slot : SurfaceParams::Slot, *buffer, offset);

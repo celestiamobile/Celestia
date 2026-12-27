@@ -313,6 +313,13 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         sources.uniformBlocks = blocks;
     }
+    gpu::ShaderProgram::UniformBlock animatedBlock;
+    if (props && props->animatedMesh && device.requiresExplicitPasses() && !sources.uniformBlocks.empty())
+    {
+        animatedBlock = sources.uniformBlocks.front();
+        animatedBlock.size += sizeof(celestia::engine::NodeParams);
+        sources.uniformBlocks = std::span{ &animatedBlock, 1 };
+    }
     if (props != nullptr && props->effects == LightingEffects::AtmosphereDualSource)
         sources.outputs = atmosphereOutputs;
     auto program = device.createShaderProgram(sources, features);

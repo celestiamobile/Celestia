@@ -59,7 +59,8 @@ public:
     bool hasAlphaTexture() const;
     float meshUnitsPerPixel{ -1.0f };
     void setMaterial(const cmod::Material*, MaterialColorSpace);
-    [[nodiscard]] bool setAnimatedMesh(bool);
+    void setAnimatedMesh(bool);
+    void setMirrored(bool);
     virtual void setNodeTransform(const Eigen::Affine3f&, bool mirrored = false);
     void lock() { locked = true; }
     void unlock() { locked = false; }
@@ -89,6 +90,7 @@ protected:
     MeshPass* meshPass{ nullptr };
     CelestiaGLProgram* meshProgram{ nullptr };
     bool animatedMesh{ false };
+    bool clockwise{ false };
     cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
     bool skipDraw{ false };
     bool usePointSize{ false };

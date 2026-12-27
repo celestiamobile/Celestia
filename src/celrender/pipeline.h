@@ -36,7 +36,7 @@ class RenderPipeline : private util::NoMove
 public:
     explicit RenderPipeline(const PipelineDescriptor& desc) :
         program(desc.program), target(desc.target), state(desc.state),
-        transparentBackground(desc.transparentBackground), cullBackFaces(desc.cullBackFaces),
+        transparentBackground(desc.transparentBackground), cullBackFaces(desc.cullBackFaces), clockwise(desc.clockwise),
         m_primitive(desc.vertices.primitive), m_indexType(desc.vertices.indexType),
         m_attributes(desc.vertices.attributes.begin(), desc.vertices.attributes.end())
     {
@@ -60,6 +60,7 @@ public:
     const PipelineState state;
     const bool transparentBackground;
     const bool cullBackFaces;
+    const bool clockwise;
 
 private:
     const VertexObject::Primitive m_primitive;

@@ -31,6 +31,18 @@ class ShaderSources final : public ShaderSourceProvider
         const bool sizeAttribute = sized || uses(TexUsage::StaticSizeAttribute);
         const bool point = sized || uses(TexUsage::StaticPointSize);
         const bool billboard = uses(TexUsage::Billboard);
+        auto addNode = [&](std::string& code)
+        {
+            if (!props.animatedMesh)
+                return true;
+            constexpr std::string_view marker = "// NODE";
+            auto pos = code.find(marker);
+            if (pos == std::string::npos)
+                return false;
+            code.replace(pos, marker.size(), "node: mat4x4f, nodeNormal: mat3x3f,");
+            code += "fn unitOrZero(v: vec3f) -> vec3f { return select(vec3f(0), normalize(v), dot(v,v) > 0.0); }\n";
+            return true;
+        };
         auto appendPointShader = [&](std::string& code)
         {
             auto source = readShader("shaders/meshpoint.wgsl");
@@ -97,7 +109,7 @@ class ShaderSources final : public ShaderSourceProvider
                  !(gltf && props.effects == LightingEffects::CalibratedEmission)))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
-            if (code.empty())
+            if (code.empty() || !addNode(code))
                 return {};
             if (props.surfaceLayout() != 0)
             {
@@ -278,11 +290,16 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                 code += source;
                 flag("unlit", props.effects == LightingEffects::CalibratedEmission);
                 flag("mapped", (props.gltfMaps & 4) != 0);
+                flag("animated", props.animatedMesh);
                 code += "@vertex fn vs(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) uv: vec2f,"
                         " @location(6) tangent: vec4f, @location(8) color: vec4f";
                 if (props.gltfSecondaryUV)
                     code += ", @location(3) a: vec4f, @location(4) b: vec4f, @location(5) c: vec2f";
-                code += ") -> Vertex { return gltfVertex(pos, normal, uv, tangent, color, ";
+                code += ") -> Vertex { return gltfVertex(";
+                code += props.animatedMesh
+                    ? "(p.node * vec4f(pos, 1)).xyz, unitOrZero(p.nodeNormal * normal), uv,"
+                      " vec4f(unitOrZero((p.node * vec4f(tangent.xyz, 0)).xyz), tangent.w * sign(determinant(p.nodeNormal))), color, "
+                    : "pos, normal, uv, tangent, color, ";
                 code += props.gltfSecondaryUV ? "a, b, c); }\n" : "vec4f(0), vec4f(0), vec2f(0)); }\n";
                 code += "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4f { return gltfShade(v, front";
                 constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy" };
@@ -324,8 +341,15 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
                     code += ", @location(7) size: f32";
                 if (point || billboard)
                     code += ", @builtin(vertex_index) id: u32";
-                code += ") -> Vertex { var v = vertex(pos, pos, ";
-                code += normals ? "normal, " : props.isLitMesh() ? "vec3f(0,0,1), " : "pos, ";
+                code += ") -> Vertex { ";
+                if (props.animatedMesh)
+                    code += "let position = (p.node * vec4f(pos, 1)).xyz; var v = vertex(position, position, ";
+                else
+                    code += "var v = vertex(pos, pos, ";
+                if (normals && props.animatedMesh)
+                    code += "unitOrZero(p.nodeNormal * normal), ";
+                else
+                    code += normals ? "normal, " : props.isLitMesh() ? "vec3f(0,0,1), " : "pos, ";
                 code += authoredUV ? "uv, " : "vec2f(0), ";
                 code += normal ? "tangent);\n" : "vec3f(0));\n";
                 if (particle)
@@ -406,7 +430,7 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         if (!sky && props.lightModel != LightingModel::EmissiveModel)
             return {};
         auto code = readShader("shaders/emissive.wgsl");
-        if (code.empty() || !appendPointShader(code))
+        if (code.empty() || !addNode(code) || !appendPointShader(code))
             return {};
         const bool emission = uses(TexUsage::EmissiveTexture);
         code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
@@ -418,7 +442,8 @@ fn ringVisibility(u: f32, i: u32) -> f32 {
         const bool authoredUV = !point && (diffuse || emission);
         if (authoredUV)
             code += ", @location(2) uv: vec2f";
-        code += ") -> Vertex {\nreturn vertex(pos, id, ";
+        code += props.animatedMesh ? ") -> Vertex {\nreturn vertex(p.node * pos, id, "
+                                   : ") -> Vertex {\nreturn vertex(pos, id, ";
         code += sky ? "color, " : uses(TexUsage::VertexColors) ? "vec4f(color.rgb, p.diffuse.a), " : "p.diffuse, ";
         code += sizeAttribute ? "size, " : "1.0, ";
         code += authoredUV ? "uv); }\n" : "vec2f(0)); }\n";

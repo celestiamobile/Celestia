@@ -58,7 +58,12 @@ fn gltfShade(input: Vertex, front: bool, albedo: vec4f, metalRough: vec4f, norma
     let ao = mix(1.0, occlusion.r, p.uv[1].w);
     let light = p.uv[2].rgb * emissionMap.rgb;
     let blend = p.uv[3].y != 0.0;
-    var n = normalize(input.normal);
+    var n = input.normal;
+    if animated {
+        let face = cross(dpdy(input.position), dpdx(input.position));
+        n = select(select(-face, face, front), n, dot(n, n) > 0.0);
+    }
+    n = normalize(n);
     if mapped { n = mappedNormal(input, n, front, normal.xyz); }
     if base.a < p.uv[2].w || (blend && base.a == 0.0) { discard; }
     let alpha = select(1.0, base.a, blend);
