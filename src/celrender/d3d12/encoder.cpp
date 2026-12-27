@@ -22,17 +22,25 @@ bool Bindings::apply(Commands& cmd, UINT mip, UINT levels)
     // Each recorded table is immutable until its command list retires.
     constexpr UINT tables = 128;
     auto& q = cmd.queue;
-    if (!views || !filters || used == tables)
+    auto& views = cmd.views;
+    auto& filters = cmd.filters;
+    if (used == tables)
+    {
+        cmd.retained.push_back(std::move(views));
+        cmd.retained.push_back(std::move(filters));
+        used = 0;
+    }
+    if (!views || !filters)
     {
         views = q.heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, TextureCount * tables, true);
         filters = q.heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, SamplerCount * tables, true);
         if (!views || !filters)
             return false;
-        cmd.retained.push_back(views);
-        cmd.retained.push_back(filters);
+    }
+    if (used == 0)
+    {
         ID3D12DescriptorHeap* heaps[]{ views.Get(), filters.Get() };
         cmd.list->SetDescriptorHeaps(2, heaps);
-        used = 0;
     }
     auto table = [&](ID3D12DescriptorHeap* heap, UINT slot, UINT count, auto write)
     {
@@ -84,7 +92,7 @@ namespace
 class Encoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
 {
 public:
-    Encoder(Context& q, bool alpha) : queue(q), transparent(alpha), commands(std::make_unique<Commands>(q)) {}
+    Encoder(Context& q, bool alpha) : queue(q), transparent(alpha), commands(q.acquire()) {}
 
     gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& desc) override
     {

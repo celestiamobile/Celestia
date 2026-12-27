@@ -12,6 +12,8 @@
 namespace celestia::d3d12
 {
 
+constexpr std::size_t MaxPending = 3;
+
 bool Context::initialize()
 {
     D3D12_COMMAND_QUEUE_DESC desc{};
@@ -48,9 +50,32 @@ Context::~Context()
         fence->SetEventOnCompletion(serial, nullptr);
 }
 
+std::unique_ptr<Commands> Context::acquire()
+{
+    // Reclaim before the next frame's uploads, not after they have already
+    // had to replace buffers still referenced by the completed list.
+    if (pending.empty())
+        return std::make_unique<Commands>(*this);
+    auto oldest = pending.front()->serial;
+    if (fence->GetCompletedValue() < oldest)
+    {
+        if (pending.size() < MaxPending)
+            return std::make_unique<Commands>(*this);
+        if (FAILED(fence->SetEventOnCompletion(oldest, nullptr)))
+            return nullptr;
+    }
+    auto cmd = std::move(pending.front());
+    pending.pop_front();
+    cmd->buffers.clear();
+    cmd->retained.clear();
+    if (FAILED(cmd->allocator->Reset()) || FAILED(cmd->list->Reset(cmd->allocator.Get(), nullptr)))
+        cmd->list.Reset();
+    return cmd;
+}
+
 bool Context::submit(std::unique_ptr<Commands> cmd, bool wait)
 {
-    if (FAILED(cmd->list->Close()))
+    if (!cmd->list || FAILED(cmd->list->Close()))
         return false;
     ID3D12CommandList* lists[]{ cmd->list.Get() };
     handle->ExecuteCommandLists(1, lists);
@@ -59,15 +84,16 @@ bool Context::submit(std::unique_ptr<Commands> cmd, bool wait)
     if (FAILED(handle->Signal(fence.Get(), serial + 1)))
         return false;
     ++serial;
-    if (wait || pending.size() > 3)
+    if (wait || pending.size() > MaxPending)
     {
         if (FAILED(fence->SetEventOnCompletion(wait ? serial : pending.front()->serial, nullptr)))
             return false;
+        if (wait)
+            pending.clear();
+        else
+            pending.pop_front();
     }
-    auto completed = fence->GetCompletedValue();
-    while (!pending.empty() && pending.front()->serial <= completed)
-        pending.pop_front();
-    return completed != UINT64_MAX;
+    return fence->GetCompletedValue() != UINT64_MAX;
 }
 
 Heap Context::heap(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count, bool visible)
@@ -121,6 +147,7 @@ void Buffer::allocate(std::size_t size)
 void Buffer::setData(std::span<const std::byte> data, Usage)
 {
     allocate(data.size());
+    writtenEnd = storage->size;
     if (storage->bytes)
         std::memcpy(storage->bytes, data.data(), data.size());
 }
@@ -130,6 +157,7 @@ void Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
     auto size = storage->size;
     if (offset > size || data.size() > size - offset || data.empty())
         return;
+    auto end = offset + data.size();
     // Appends are safe, but an earlier draw may still reference overwritten bytes.
     if (storage.use_count() > 1 && offset < storage->readEnd)
     {
@@ -137,11 +165,14 @@ void Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
         allocate(size);
         if (!storage->bytes)
             return;
-        auto end = offset + data.size();
-        std::memcpy(storage->bytes, old->bytes, offset);
-        std::memcpy(storage->bytes + end, old->bytes + end, size - end);
+        // Upload memory can be write-combined. Avoid reading unused capacity.
+        if (offset)
+            std::memcpy(storage->bytes, old->bytes, std::min(offset, writtenEnd));
+        if (end < writtenEnd)
+            std::memcpy(storage->bytes + end, old->bytes + end, writtenEnd - end);
     }
     std::memcpy(storage->bytes + offset, data.data(), data.size());
+    writtenEnd = std::max(writtenEnd, end);
 }
 
 std::vector<char> loadShader(const std::string& name)

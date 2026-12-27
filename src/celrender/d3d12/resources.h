@@ -42,6 +42,7 @@ struct Commands final : gpu::CommandBuffer
     Context& queue;
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList> list;
+    Heap views, filters;
     std::vector<ComPtr<IUnknown>> retained;
     std::vector<std::shared_ptr<Storage>> buffers;
     UINT64 serial{};
@@ -51,6 +52,7 @@ struct Context
 {
     ~Context();
     bool initialize();
+    std::unique_ptr<Commands> acquire();
     bool submit(std::unique_ptr<Commands>, bool wait = false);
     Resource buffer(UINT64, D3D12_HEAP_TYPE);
     Heap heap(D3D12_DESCRIPTOR_HEAP_TYPE, UINT count = 1, bool visible = false);
@@ -69,8 +71,9 @@ struct Buffer final : gpu::Buffer
     void allocate(std::size_t);
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t, std::span<const std::byte>) override;
-    void invalidateData() override { allocate(storage->size); }
+    void invalidateData() override { allocate(storage->size); writtenEnd = 0; }
     Context& queue;
+    std::size_t writtenEnd{};
     std::shared_ptr<Storage> storage = std::make_shared<Storage>();
     std::array<std::shared_ptr<Storage>, 2> previous;
 };
@@ -167,7 +170,6 @@ struct Bindings
     std::array<Resource, TextureCount> images;
     std::array<D3D12_SAMPLER_DESC, SamplerCount> samplers{};
     bool apply(Commands&, UINT mip = 0, UINT levels = UINT(-1));
-    Heap views, filters;
     UINT used{};
 };
 DXGI_FORMAT colorFormat(gpu::RenderTarget::ColorFormat);
