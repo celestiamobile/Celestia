@@ -1625,13 +1625,10 @@ void Renderer::renderScene(const Observer& observer,
             clearSceneIfNeeded();
         withCurrentPass(*this, pass, [&](auto& skyPass) { renderSkyGrids(observer, skyPass); });
     }
-    if (!pass)
-    {
-        if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
-            renderDeepSkyObjects(universe, observer, faintestMag);
-        else
-            clearSceneIfNeeded();
-    }
+    if (util::is_set(renderFlags, RenderFlags::ShowDeepSpaceObjects) && universe.getDSOCatalog() != nullptr)
+        renderDeepSkyObjects(universe, observer, faintestMag);
+    else if (!pass)
+        clearSceneIfNeeded();
 
     m_starPipelineOwner->pass = pass;
     // Planets also use the star buffers, even when stars are hidden.
@@ -5170,6 +5167,13 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                                     const Observer& observer,
                                     const float     faintestMagNight)
 {
+    // Explicit passes share catalog selection and labels, but not the GL geometry draws.
+    constexpr auto labels = RenderLabels::GalaxyLabels | RenderLabels::GlobularLabels |
+                            RenderLabels::NebulaLabels | RenderLabels::OpenClusterLabels;
+    const bool labelsOnly = device().requiresExplicitPasses();
+    if (labelsOnly && !util::is_set(labelMode, labels))
+        return;
+
     DSORenderer dsoRenderer;
 
     auto cameraOrientation = getCameraOrientationf();
@@ -5200,7 +5204,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     dsoRenderer.averageLogIrradiance = -static_cast<double>(dsoDB->getAverageAbsoluteMagnitude()) / astro::LN_MAG;
     dsoRenderer.minimumLogIrradiance = -static_cast<double>(faintestMag) / astro::LN_MAG;
     dsoRenderer.brightnessCorrection = 2.3f * (faintestMag - 4.75f) / getFaintestAM45deg();
-    dsoRenderer.renderFlags      = renderFlags;
+    dsoRenderer.renderFlags      = labelsOnly ? RenderFlags::ShowNothing : renderFlags;
     dsoRenderer.labelMode        = labelMode;
 
     dsoRenderer.frustum = projectionMode->getInfiniteFrustum(MinNearPlaneDistance, observer.getZoom());
@@ -5232,6 +5236,9 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
                            searchFov,
                            getAspectRatio(),
                            astro::magToIrradiance(2 * faintestMagNight));
+
+    if (labelsOnly)
+        return;
 
     m_galaxyRenderer->render(*m_resourceSystem);
     m_globularRenderer->render();
