@@ -335,12 +335,21 @@ void LODSphereMesh::render(unsigned int attributes,
             (static_cast<float>(tex[i]->getWidth()) / 2.0f);
         double l = std::log2(pixelsPerTexel);
 
-        // replacing below with std::clamp will fail if l < 0
-        ri.texLOD[i] = std::max(std::min(tex[i]->getLODCount() - 1, static_cast<int>(l)), 0);
-        if (tex[i]->getUTileCount(ri.texLOD[i]) > minSplit)
-            minSplit = tex[i]->getUTileCount(ri.texLOD[i]);
-        if (tex[i]->getVTileCount(ri.texLOD[i]) > minSplit)
-            minSplit = tex[i]->getVTileCount(ri.texLOD[i]);
+        int lod = std::max(std::min(tex[i]->getLODCount() - 1, static_cast<int>(l)), 0);
+        // Each patch must span at least one latitude step. Deep virtual
+        // textures may need a coarser level even when their root fits.
+        for (;; --lod)
+        {
+            int tiles = std::max(tex[i]->getUTileCount(lod), tex[i]->getVTileCount(lod));
+            if (tiles <= phiDivisions)
+            {
+                ri.texLOD[i] = lod;
+                minSplit = std::max(minSplit, tiles);
+                break;
+            }
+            if (lod == 0)
+                return;
+        }
     }
 
     if (split < minSplit)
