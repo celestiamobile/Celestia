@@ -96,6 +96,7 @@ public:
 
     bool created() const { return m_bindings != nullptr; }
     Layout layout() const;
+    void setPrimitive(Primitive primitive) { m_primitive = primitive; }
     int count() const { return m_count; }
     VertexObject& setCount(int count)
     {

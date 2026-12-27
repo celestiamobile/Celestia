@@ -10,6 +10,9 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
@@ -33,6 +36,12 @@ class RenderTarget;
 class RenderContext
 {
 public:
+    struct MeshPass
+    {
+        celestia::gpu::RenderPassEncoder& encoder;
+        std::vector<std::unique_ptr<celestia::gpu::RenderPipeline>>& pipelines;
+    };
+
     explicit RenderContext(Renderer*);
     virtual ~RenderContext() = default;
 
@@ -78,6 +87,7 @@ protected:
                        const Eigen::Matrix4f& modelView, float scale);
 
     Renderer* renderer;
+    MeshPass* meshPass{ nullptr };
     CelestiaGLProgram* meshProgram{ nullptr };
     bool animatedMesh{ false };
     cmod::BlendMode blendMode{ cmod::BlendMode::InvalidBlend };
@@ -168,7 +178,8 @@ class GLSLUnlit_RenderContext : public RenderContext
 public:
     GLSLUnlit_RenderContext(Renderer* r,
                             const Eigen::Matrix4f *_modelViewMatrix,
-                            const Eigen::Matrix4f *_projectionMatrix);
+                            const Eigen::Matrix4f *_projectionMatrix,
+                            MeshPass* = nullptr);
     ~GLSLUnlit_RenderContext() override;
 
     const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }

@@ -93,7 +93,8 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
 
     if (renderPass == PrimaryPass)
     {
-        if (newMaterial != material || colorSpace != materialColorSpace)
+        if (newMaterial != material || colorSpace != materialColorSpace ||
+            (meshPass && !meshProgram && !skipDraw))
         {
             material = newMaterial;
             materialColorSpace = colorSpace;
@@ -230,18 +231,47 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
             renderer->device().setVertexConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
-        gpu::setProgramPointSize(true);
+        if (!meshPass)
+            gpu::setProgramPointSize(true);
         gpu::TextureSlot::restoreDefault();
     }
 
     bool twoSided = material && material->pbr && material->pbr->doubleSided && gpu::cullingEnabled();
     if (twoSided)
         gpu::setCulling(false);
-    vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
+    if (meshPass)
+    {
+        auto& pass = meshPass->encoder;
+        auto& pipelines = meshPass->pipelines;
+        vao.setPrimitive(convert(group.prim));
+        vao.setCount(group.indicesCount);
+        const auto layout = vao.layout();
+        const auto state = renderer->getPipelineState();
+        const bool transparent = renderer->getTransparentBackground();
+        const auto& program = meshProgram->shaderProgram();
+        auto it = std::find_if(pipelines.begin(), pipelines.end(), [&](const auto& pipeline)
+        {
+            return &pipeline->program == &program && pipeline->state == state
+                && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
+                && pipeline->accepts(layout);
+        });
+        if (it == pipelines.end())
+        {
+            auto pipeline = renderer->device().createRenderPipeline({ program, layout, pass.targetLayout(), state, transparent });
+            if (pipeline)
+                it = pipelines.insert(it, std::move(pipeline));
+        }
+        if (it != pipelines.end() && meshProgram->bindPipeline(pass, **it))
+            static_cast<void>(pass.draw(vao, 1, group.indicesOffset));
+    }
+    else
+    {
+        vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
+    }
     if (twoSided)
         gpu::setCulling(true);
 
-    if (drawPoints)
+    if (drawPoints && !meshPass)
         gpu::setProgramPointSize(false);
 }
 
@@ -712,11 +742,13 @@ GLSL_RenderContext::setShadowMap(const celestia::gpu::RenderTarget* _shadowMap, 
 
 GLSLUnlit_RenderContext::GLSLUnlit_RenderContext(Renderer* renderer,
                                                  const Eigen::Matrix4f* _modelViewMatrix,
-                                                 const Eigen::Matrix4f* _projectionMatrix) :
+                                                 const Eigen::Matrix4f* _projectionMatrix,
+                                                 MeshPass* pass) :
     RenderContext(renderer),
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
+    meshPass = pass;
     if (renderer->usesCalibratedLighting())
     {
         calibrated = true;

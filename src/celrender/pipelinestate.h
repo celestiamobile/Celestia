@@ -19,6 +19,7 @@ struct PipelineState
     Blend blend{ Blend::Disabled };
     bool depthTest{ false };
     bool depthMask{ false };
+    bool operator==(const PipelineState&) const = default;
 };
 
 struct PipelineDescriptor;

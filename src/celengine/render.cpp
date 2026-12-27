@@ -5242,7 +5242,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
     withCurrentPass(*this, pass, [&](auto& skyPass) { m_globularRenderer->render(skyPass); });
     if (pass)
         return;
-    m_nebulaRenderer->render();
+    withCurrentPass(*this, nullptr, [&](auto& skyPass) { m_nebulaRenderer->render(skyPass); });
     m_openClusterRenderer->render();
 
     // clog << "DSOs processed: " << dsoRenderer.dsosProcessed << endl;

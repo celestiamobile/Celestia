@@ -249,6 +249,7 @@ class Renderer
     bool isMSAAEnabled() const noexcept;
 
     void setPipelineState(const PipelineState &ps) noexcept;
+    PipelineState getPipelineState() const noexcept { return m_pipelineState.current(); }
     void bindPipeline(const CelestiaGLProgram&, const celestia::gpu::VertexObject&,
                       const FramebufferObject&, const PipelineState& = {});
     celestia::gpu::PassLoad scenePassLoad(bool meterScene) const;

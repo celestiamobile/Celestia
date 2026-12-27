@@ -10,12 +10,21 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
+
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
 class CelestiaGLProgram;
 class Renderer;
 class Nebula;
+
+namespace celestia::gpu
+{
+class RenderPassEncoder;
+class RenderPipeline;
+}
 
 namespace celestia::render
 {
@@ -30,15 +39,16 @@ public:
 
     void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom);
 
-    void render();
+    void render(gpu::RenderPassEncoder&);
 
 private:
     struct Object;
 
-    void renderNebula(const Object &obj) const;
+    void renderNebula(const Object &obj, gpu::RenderPassEncoder&);
 
     // global state
     std::vector<Object> m_objects;
+    std::vector<std::unique_ptr<gpu::RenderPipeline>> m_pipelines;
     Renderer           &m_renderer;
 
     // per-frame state
