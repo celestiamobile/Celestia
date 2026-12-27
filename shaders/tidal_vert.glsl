@@ -1,11 +1,6 @@
 layout(location = 3) in vec2 corner;
-uniform vec4 screenAxes;
-#ifdef CALIBRATED_LIGHTING
-uniform vec3 diffuseLight;
-#else
+#ifndef CALIBRATED_LIGHTING
 uniform sampler2D colorTex;
-uniform float brightness;
-uniform float pixelWeight;
 #endif
 
 out vec2 texCoord;

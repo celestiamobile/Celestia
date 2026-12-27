@@ -5241,7 +5241,7 @@ void Renderer::renderDeepSkyObjects(const Universe& universe,
         withCurrentPass(*this, pass, [&](auto& skyPass) { m_galaxyRenderer->renderSprites(skyPass); });
     if (pass)
         return;
-    m_globularRenderer->render();
+    withCurrentPass(*this, nullptr, [&](auto& skyPass) { m_globularRenderer->render(skyPass); });
     m_nebulaRenderer->render();
     m_openClusterRenderer->render();
 

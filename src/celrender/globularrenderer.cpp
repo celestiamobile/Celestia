@@ -35,6 +35,7 @@
 #include <celmath/randutils.h>
 #include <celrender/capabilities.h>
 #include <celrender/buffer.h>
+#include <celrender/pipeline.h>
 #include <celrender/texturebinding.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
@@ -299,7 +300,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
 
     auto bo = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{globularVtx}));
     using VO = gpu::VertexObject;
-    vo = device.createVertexObject(calibrated ? VO::Primitive::TriangleFan : VO::Primitive::Points);
+    vo = device.createVertexObject(calibrated ? VO::Primitive::TriangleStrip : VO::Primitive::Points);
     if (calibrated)
         vo.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex, 2, VO::DataType::Float);
     auto add = calibrated ? &VO::addInstanceBuffer : &VO::addVertexBuffer;
@@ -473,13 +474,20 @@ class GlobularRenderer::FormManager
 {
 public:
     explicit FormManager(gpu::Device& device) :
-        tidalQuad(device.createVertexObject(gpu::VertexObject::Primitive::TriangleFan)),
+        tidalQuad(device.createVertexObject(gpu::VertexObject::Primitive::TriangleStrip)),
+        tidalUniform(device.createBuffer(gpu::Buffer::Type::Uniform)),
         m_device(device)
     {
-        constexpr std::array<float, 8> quad{ -1, -1, 1, -1, 1, 1, -1, 1 };
+        constexpr std::array<float, 8> quad{ 1, -1, 1, 1, -1, -1, -1, 1 };
         corners = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{quad}));
         tidalQuad.addVertexBuffer(corners, CelestiaGLProgram::TextureCoord1AttributeIndex,
                                   2, gpu::VertexObject::DataType::Float);
+        tidalQuad.setCount(4);
+        gpu::Sampler sampler{ .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp,
+                              .anisotropy = engine::GetTextureAnisotropy() };
+        tidalSampler = device.createSampler(sampler);
+        sampler.mipFilter = gpu::Sampler::MipFilter::None;
+        colorSampler = device.createSampler(sampler);
         initializeForms();
     }
 
@@ -489,6 +497,9 @@ public:
     Texture* getColorTex();
     gpu::Buffer::SharedPtr corners;
     gpu::VertexObject tidalQuad;
+    gpu::Buffer::SharedPtr tidalUniform;
+    std::unique_ptr<gpu::SamplerState> tidalSampler, colorSampler;
+    std::unique_ptr<gpu::RenderPipeline> legacyPipeline, calibratedPipeline;
 
 private:
     void initializeForms();
@@ -612,7 +623,7 @@ GlobularRenderer::add(const Globular *globular, const Eigen::Vector3f &offset, f
 }
 
 void
-GlobularRenderer::render()
+GlobularRenderer::render(gpu::RenderPassEncoder& pass)
 {
     if (m_objects.empty())
         return;
@@ -620,12 +631,10 @@ GlobularRenderer::render()
     if (m_formManager == nullptr)
         m_formManager = std::make_unique<FormManager>(m_renderer.device());
 
-    m_formManager->getColorTex()->bind(0);
-
     gpu::setProgramPointSize(true);
 
     for (const auto &obj : m_objects)
-        renderForm(obj);
+        renderForm(obj, pass);
 
     m_objects.clear();
     gpu::setProgramPointSize(false);
@@ -633,7 +642,7 @@ GlobularRenderer::render()
 }
 
 void
-GlobularRenderer::renderForm(const Object &obj) const
+GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) const
 {
     const Globular *globular = obj.globular;
 
@@ -690,8 +699,36 @@ GlobularRenderer::renderForm(const Object &obj) const
     // Add-ons without AbsMag use legacy sprites authored for a dark sky.
     if (calibratedLighting && !hasMagnitude)
         exposure /= AutoExposure::MaximumExposure;
-    tidalProg->setCameraExposure(exposure);
     globProg->setCameraExposure(exposure);
+
+    auto drawTidal = [&](TidalParams& params)
+    {
+        auto& manager = *m_formManager;
+        auto& pipeline = calibrated ? manager.calibratedPipeline : manager.legacyPipeline;
+        const bool transparent = m_renderer.getTransparentBackground();
+        if (!pipeline || pipeline->target != pass.targetLayout() || pipeline->transparentBackground != transparent)
+        {
+            pipeline = m_renderer.device().createRenderPipeline({
+                tidalProg->shaderProgram(), manager.tidalQuad.layout(), pass.targetLayout(), ps, transparent });
+        }
+        if (!pipeline || !manager.tidalUniform || !tidalProg->bindPipeline(pass, *pipeline))
+            return;
+        if (!calibrated)
+        {
+            const auto* colors = manager.getColorTex()->getTile(0, 0, 0).texture;
+            const auto* mask = manager.getCenterTex(globular->getFormId())->getTile(0, 0, 0).texture;
+            if (!colors || !mask || !manager.colorSampler || !manager.tidalSampler ||
+                !pass.setTexture(0, *colors, *manager.colorSampler) || !pass.setTexture(1, *mask, *manager.tidalSampler))
+                return;
+        }
+        params.modelView = mv;
+        params.projection = pr;
+        params.mvp = pr * mv;
+        params.cameraExposure = exposure;
+        manager.tidalUniform->setData(std::as_bytes(std::span{ &params, 1 }), gpu::Buffer::Usage::Stream);
+        if (pass.setUniformBuffer(TidalParams::Slot, *manager.tidalUniform))
+            static_cast<void>(pass.draw(manager.tidalQuad));
+    };
 
     Eigen::Matrix3f mx = globular->getOrientation().conjugate().toRotationMatrix() * Eigen::Scaling(tidalSize);
     float dpi = m_renderer.getScaleFactor();
@@ -781,6 +818,7 @@ GlobularRenderer::renderForm(const Object &obj) const
             diffuseLight = remaining.cwiseProduct(scale);
             constexpr float sigma = 0.75f;
             constexpr float normalization = 1.f / (2.f * std::numbers::pi_v<float> * sigma * sigma);
+            m_formManager->getColorTex()->bind(0);
             globProg->use();
             globProg->setMVPMatrices(pr, mv);
             globProg->mat3Param("m") = mx;
@@ -801,12 +839,11 @@ GlobularRenderer::renderForm(const Object &obj) const
             float ratio = tidal / core;
             double d = profileDistance;
             float amplitude = static_cast<float>(1.0 / (d * d * engine::detail::globularProfileArea(core, tidal)));
-            tidalProg->use();
-            tidalProg->setMVPMatrices(pr, mv);
-            tidalProg->vec3Param("diffuseLight") = diffuseLight;
-            tidalProg->vec4Param("screenAxes") = screenAxes(tidal, projectedRadius / tidal);
-            tidalProg->vec3Param("kingProfile") = Eigen::Vector3f(ratio, 1.f / std::sqrt(1.f + ratio * ratio), amplitude);
-            m_formManager->tidalQuad.draw(4);
+            TidalParams params;
+            params.diffuseLight = diffuseLight;
+            params.screenAxes = screenAxes(tidal, projectedRadius / tidal);
+            params.kingProfile = Eigen::Vector3f(ratio, 1.f / std::sqrt(1.f + ratio * ratio), amplitude);
+            drawTidal(params);
         }
         return;
     }
@@ -821,13 +858,11 @@ GlobularRenderer::renderForm(const Object &obj) const
 
     if (visibleProfile && pixelWeight > 0.f)
     {
-        m_formManager->getCenterTex(obj.globular->getFormId())->bind(1);
-        tidalProg->use();
-        tidalProg->setMVPMatrices(pr, mv);
-        tidalProg->vec4Param("screenAxes")   = screenAxes(tidalSize / (distance * angularPixel), 1.f);
-        tidalProg->floatParam("brightness")  = obj.brightness;
-        tidalProg->floatParam("pixelWeight") = pixelWeight;
-        m_formManager->tidalQuad.draw(4);
+        TidalParams params;
+        params.screenAxes = screenAxes(tidalSize / (distance * angularPixel), 1.f);
+        params.brightness = obj.brightness;
+        params.pixelWeight = pixelWeight;
+        drawTidal(params);
     }
 
     /*! Next, render globular cluster via distinct "star" sprites (globularTex)
@@ -836,6 +871,7 @@ GlobularRenderer::renderForm(const Object &obj) const
      * This RGBA texture fades away when resolution decreases (e.g. via automag!),
      * or when distance from globular center decreases.
      */
+    m_formManager->getColorTex()->bind(0);
     m_formManager->getGlobularTex()->bind(2);
 
     int w, h; // NOSONAR

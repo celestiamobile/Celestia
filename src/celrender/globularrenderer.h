@@ -16,12 +16,30 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include <celrender/commandencoder.h>
+
 class Globular;
 class Renderer;
 class Texture;
 
 namespace celestia::render
 {
+
+struct alignas(16) TidalParams
+{
+    static constexpr unsigned int Slot = 2;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix modelView, projection, mvp;
+    Eigen::Vector4f screenAxes;
+    Eigen::Vector3f diffuseLight{ Eigen::Vector3f::Zero() };
+    float cameraExposure;
+    Eigen::Vector3f kingProfile{ Eigen::Vector3f::Zero() };
+    float brightness{};
+    float pixelWeight{};
+    float padding[3]{};
+};
+
+static_assert(sizeof(TidalParams) == 256);
 
 class GlobularRenderer
 {
@@ -33,7 +51,7 @@ public:
 
     void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float zoom);
 
-    void render();
+    void render(gpu::RenderPassEncoder&);
 
     static float spritePadding(float dpi);
 
@@ -41,7 +59,7 @@ private:
     class FormManager;
     struct Object;
 
-    void renderForm(const Object &obj) const;
+    void renderForm(const Object &obj, gpu::RenderPassEncoder&) const;
 
     // global state
     std::unique_ptr<FormManager> m_formManager;

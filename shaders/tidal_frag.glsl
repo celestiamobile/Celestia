@@ -1,8 +1,4 @@
 uniform sampler2D tidalTex;
-uniform highp float cameraExposure;
-#ifdef CALIBRATED_LIGHTING
-uniform vec3 kingProfile;
-#endif
 
 in vec2 texCoord;
 in vec4 color;

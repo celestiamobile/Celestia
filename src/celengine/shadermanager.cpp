@@ -29,6 +29,7 @@
 #include <celrender/capabilities.h>
 #include <celrender/device.h>
 #include <celrender/galaxyrenderer.h>
+#include <celrender/globularrenderer.h>
 #include <celrender/skylinerenderer.h>
 #include <celrender/pipeline.h>
 #include <celrender/sampledtexture.h>
@@ -69,7 +70,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "skyline", {} },
     { "star", {} },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
-    { "tidal", { { "colorTex", 0 }, { "tidalTex", 1 } } },
+    { "tidal", {} },
     { "warpmesh", { { "tex", 0 } } },
     { "exposuresample", { { "tex", 0 } } },
     { "exposurehistogram", { { "tex", 0 } } },
@@ -156,6 +157,17 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             { Params::Slot, "Galaxy", sizeof(Params) },
         };
         sources.textureSamplers = textures;
+        sources.uniformBlocks = blocks;
+    }
+    if (shader == StaticShader::Tidal)
+    {
+        using Params = celestia::render::TidalParams;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "colorTex", 0, 3 }, { "tidalTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
+            { Params::Slot, "Tidal", sizeof(Params) },
+        };
+        if (!util::is_set(variant.options, StaticShaderOptions::CalibratedLighting))
+            sources.textureSamplers = textures;
         sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Star)
