@@ -92,7 +92,7 @@ private:
         const gpu::RenderTarget* field{};
     };
 
-    bool prepareResources(bool resolved);
+    bool prepareResources(const engine::GalaxyLightModel* resolved);
     void preparePoints(float sigma);
     void drawPoints(CelestiaGLProgram&);
     void draw(CelestiaGLProgram&, gpu::VertexObject&, const Textures&, int instances = 1,

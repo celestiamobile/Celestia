@@ -731,7 +731,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         if (!pointFlux.allFinite())
             return false;
     }
-    if (!prepareResources(volumeWeight > 0))
+    if (!prepareResources(volumeWeight > 0 ? &volume->data->light : nullptr))
         return false;
     if (volumeWeight == 0)
     {
@@ -1426,7 +1426,7 @@ GalaxyVolumeRenderer::drawPoints(CelestiaGLProgram& program)
 }
 
 bool
-GalaxyVolumeRenderer::prepareResources(bool resolved)
+GalaxyVolumeRenderer::prepareResources(const engine::GalaxyLightModel* resolved)
 {
     auto& device = renderer.device();
     // Reserve the field, scene and cluster draws plus the pending point batch
@@ -1447,13 +1447,6 @@ GalaxyVolumeRenderer::prepareResources(bool resolved)
     {
         noiseSampler = device.createSampler(noise);
         constexpr std::array<std::uint8_t, 4> zero{};
-        // Point draws use the general shader but never sample the dust field.
-        if (!resolved)
-        {
-            noiseTexture = device.createSampledTexture(gpu::SampledTexture::Type::Volume, noise);
-            noiseTexture->uploadR8Volume(1, 1, 1, std::span{ zero }.first<1>());
-            finishUpload(device, *noiseTexture);
-        }
         auto sampler = noise;
         sampler.wrapS = sampler.wrapT = gpu::Sampler::AddressMode::EdgeClamp;
         fieldSampler = device.createSampler(sampler);
@@ -1462,14 +1455,14 @@ GalaxyVolumeRenderer::prepareResources(bool resolved)
         finishUpload(device, *dummy2DTexture);
         lightSampler = device.createSampler(lightSampling(device));
     }
-    if (resolved && !noiseReady)
+    if (resolved && resolved->isSeparableDisk() && !noiseReady)
     {
         if (noiseFailed)
             return false;
         auto dustTexture = device.createSampledTexture(gpu::SampledTexture::Type::Volume, noise);
         uploadTileableDustNoise(*dustTexture);
         finishUpload(device, *dustTexture);
-        // Keep the placeholder for queued points if the full upload failed.
+        // Keep the placeholder for non-disk draws if the full upload failed.
         if (!dustTexture->isSampleable())
         {
             noiseFailed = true;
@@ -1477,6 +1470,14 @@ GalaxyVolumeRenderer::prepareResources(bool resolved)
         }
         noiseTexture = std::move(dustTexture);
         noiseReady = true;
+    }
+    else if (!noiseTexture)
+    {
+        // The general shader needs a valid binding even when it never samples dust.
+        constexpr std::uint8_t zero{};
+        noiseTexture = device.createSampledTexture(gpu::SampledTexture::Type::Volume, noise);
+        noiseTexture->uploadR8Volume(1, 1, 1, std::span{ &zero, 1 });
+        finishUpload(device, *noiseTexture);
     }
     return lightSampler && noiseSampler && fieldSampler
         && noiseTexture && noiseTexture->isSampleable() && dummy2DTexture->isSampleable();
