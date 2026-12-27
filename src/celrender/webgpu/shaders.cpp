@@ -26,14 +26,22 @@ class ShaderSources final : public ShaderSourceProvider
     {
         auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
         const bool diffuse = uses(TexUsage::DiffuseTexture);
+        const auto model = props.lightModel & ~LightingModel::LunarLambertModel;
         if (uses(TexUsage::TextureCoordTransform) &&
-            (props.lightModel == LightingModel::DiffuseModel || props.lightModel == LightingModel::StarModel ||
-             props.lightModel == (LightingModel::DiffuseModel | LightingModel::LunarLambertModel)))
+            (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
+             model == LightingModel::PerPixelSpecularModel))
         {
-            constexpr auto supported = TexUsage::TextureCoordTransform | TexUsage::DiffuseTexture |
-                                       TexUsage::NormalTexture | TexUsage::CompressedNormalTexture;
+            auto supported = TexUsage::TextureCoordTransform | TexUsage::SpecularInDiffuseAlpha |
+                             TexUsage::CompressedNormalTexture;
+            bool textured = false;
+            for (auto map : SurfaceMaps)
+            {
+                supported |= map;
+                textured |= uses(map);
+            }
             if ((props.texUsage & ~supported) != TexUsage::None || props.shadowCounts != ShadowMask::None ||
-                (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf))
+                (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf &&
+                 props.effects != LightingEffects::SurfaceEmission))
                 return {};
             auto code = readShader("shaders/surface.wgsl");
             if (code.empty())
@@ -42,24 +50,36 @@ class ShaderSources final : public ShaderSourceProvider
             code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
             code += props.lightModel == LightingModel::StarModel ? "const star = true;\n" : "const star = false;\n";
+            code += model == LightingModel::PerPixelSpecularModel ? "const glossy = true;\n" : "const glossy = false;\n";
+            code += uses(TexUsage::SpecularInDiffuseAlpha) ? "const alphaGloss = true;\n" : "const alphaGloss = false;\n";
+            code += props.effects == LightingEffects::SurfaceEmission ? "const emission = true;\n" : "const emission = false;\n";
             code += normal ? "const bump = true;\n" : "const bump = false;\n";
             code += uses(TexUsage::CompressedNormalTexture)
                 ? "const compressed = true;\n" : "const compressed = false;\n";
             code += "@vertex fn vs(@location(0) pos: vec3f";
-            if (diffuse || normal)
+            if (textured)
                 code += ", @location(2) uv: vec2f";
             if (normal)
                 code += ", @location(6) tangent: vec3f";
             code += ") -> Vertex { return vertex(pos, ";
-            code += diffuse || normal ? "uv, " : "vec2f(0), ";
+            code += textured ? "uv, " : "vec2f(0), ";
             code += normal ? "tangent); }\n" : "vec3f(0)); }\n";
-            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v, ";
-            code += diffuse ? "textureSample(tex0, sampler0, v.uv.xy), " : "vec4f(1), ";
-            if (!normal)
-                code += "vec4f(0)); }\n";
-            else
-                code += diffuse ? "textureSample(tex1, sampler1, v.uv.zw)); }\n"
-                                : "textureSample(tex0, sampler0, v.uv.xy)); }\n";
+            code += "@fragment fn fs(v: Vertex) -> @location(0) vec4f { return shade(v";
+            constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
+            unsigned int slot = 0;
+            for (auto map : SurfaceMaps)
+            {
+                if (uses(map))
+                {
+                    auto index = std::to_string(slot);
+                    code += ", textureSample(tex" + index + ", sampler" + index + ", " + coords[slot++] + ")";
+                }
+                else
+                {
+                    code += map == TexUsage::DiffuseTexture ? ", vec4f(1)" : ", vec4f(0)";
+                }
+            }
+            code += "); }\n";
             return { code, std::move(code) };
         }
         if (props.lightModel != LightingModel::EmissiveModel)

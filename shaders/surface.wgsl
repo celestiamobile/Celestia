@@ -8,22 +8,41 @@ struct Surface {
     eye: vec4f,
     direction: array<vec4f, 4>,
     diffuse: array<vec4f, 4>,
-    uv: array<vec4f, 2>,
+    specular: array<vec4f, 4>,
+    halfVector: array<vec4f, 4>,
+    uv: array<vec4f, 6>,
     exposure: f32,
     meshWeight: f32,
+    shininess: f32,
+    nightScale: f32,
+    emissionScale: f32,
 }
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
 @group(0) @binding(1) var tex1: texture_2d<f32>;
-@group(0) @binding(2) var<uniform> p: Surface;
-@group(0) @binding(3) var sampler0: sampler;
-@group(0) @binding(4) var sampler1: sampler;
+@group(0) @binding(2) var tex2: texture_2d<f32>;
+@group(0) @binding(3) var tex3: texture_2d<f32>;
+@group(0) @binding(4) var tex4: texture_2d<f32>;
+@group(0) @binding(5) var tex5: texture_2d<f32>;
+@group(0) @binding(6) var<uniform> p: Surface;
+@group(0) @binding(7) var sampler0: sampler;
+@group(0) @binding(8) var sampler1: sampler;
+@group(0) @binding(9) var sampler2: sampler;
+@group(0) @binding(10) var sampler3: sampler;
+@group(0) @binding(11) var sampler4: sampler;
+@group(0) @binding(12) var sampler5: sampler;
 
 struct Vertex {
     @builtin(position) clip: vec4f,
     @location(0) normal: vec3f,
     @location(1) tangent: vec3f,
-    @location(2) uv: vec4f,
+    @location(2) uv01: vec4f,
+    @location(3) uv23: vec4f,
+    @location(4) uv45: vec4f,
+}
+
+fn transformUV(slot: u32, uv: vec2f) -> vec2f {
+    return p.uv[slot].xy + p.uv[slot].zw * uv;
 }
 
 fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
@@ -37,10 +56,14 @@ fn vertex(pos: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
         clip = p.projection * eye;
     }
     clip.z = 0.5 * (clip.z + clip.w);
-    return Vertex(clip, pos, tangent, vec4f(p.uv[0].xy + p.uv[0].zw * uv, p.uv[1].xy + p.uv[1].zw * uv));
+    return Vertex(clip, pos, tangent,
+                  vec4f(transformUV(0, uv), transformUV(1, uv)),
+                  vec4f(transformUV(2, uv), transformUV(3, uv)),
+                  vec4f(transformUV(4, uv), transformUV(5, uv)));
 }
 
-fn shade(v: Vertex, color: vec4f, texel: vec4f) -> vec4f {
+fn shade(v: Vertex, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
+         emissive: vec4f, overlay: vec4f) -> vec4f {
     let N = normalize(v.normal);
     var n = N;
     var eye = normalize(p.eye.xyz - N);
@@ -57,6 +80,8 @@ fn shade(v: Vertex, color: vec4f, texel: vec4f) -> vec4f {
     }
     let NV = dot(n, normalize(eye));
     var diff = p.ambient.rgb;
+    var spec = vec3f(0);
+    var totalLight = 0.0;
     for (var i = 0u; i < lightCount; i++) {
         var L = p.direction[i].xyz;
         var facing = 1.0;
@@ -72,11 +97,40 @@ fn shade(v: Vertex, color: vec4f, texel: vec4f) -> vec4f {
             let limb = 1.0 + phase * (-0.019 + phase * (0.242e-3 - phase * 1.46e-6));
             cosine = mix(NL, 2.0 * NL / (max(NV, 0.001) + NL), p.eye.w * max(limb, 0.0));
         }
-        diff += cosine * facing * p.diffuse[i].rgb;
+        totalLight += select(NL, cosine, bump) * facing * p.direction[i].w;
+        let illum = cosine * facing;
+        diff += illum * p.diffuse[i].rgb;
+        if glossy {
+            var H = p.halfVector[i].xyz;
+            if bump {
+                H = eye + L;
+            }
+            var highlight = 1.0;
+            if p.shininess != 0.0 {
+                highlight = pow(max(0.0, dot(n, normalize(H))), p.shininess);
+            }
+            spec += illum * highlight * p.specular[i].rgb;
+        }
     }
-    var rgb = color.rgb * mix(p.ambient.rgb, diff, p.meshWeight);
+    let color = mix(base.rgb, overlay.rgb, overlay.a);
+    var rgb = color * diff;
+    var alpha = base.a * p.ambient.a;
+    if alphaGloss {
+        rgb += base.a * spec;
+        alpha = p.ambient.a;
+    } else {
+        rgb += gloss.rgb * spec;
+    }
+    let darkness = saturate(1.0 - totalLight);
+    let weight = darkness * darkness * darkness * darkness;
+    if emission {
+        rgb += night.rgb * (weight * p.nightScale) + emissive.rgb * p.emissionScale;
+    } else {
+        rgb += night.rgb * weight;
+        alpha += night.a * weight;
+    }
     if star {
         rgb *= vec3f(1.0) - (1.0 - NV) * vec3f(0.56, 0.61, 0.72);
     }
-    return vec4f(rgb * p.exposure, color.a * p.ambient.a);
+    return vec4f(mix(color * p.ambient.rgb, rgb, p.meshWeight) * p.exposure, alpha);
 }

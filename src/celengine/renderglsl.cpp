@@ -417,7 +417,11 @@ bool renderEllipsoid_GLSL(const RenderInfo& ri,
         params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
         params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
         params.eye << ri.eyePos_obj, ri.lunarLambert;
-        params.meshWeight = ls.meshWeights.x();
+        if (shadprop.effects == LightingEffects::SurfacePsf)
+            params.meshWeight = ls.meshWeights.x();
+        params.shininess = ri.specularPower;
+        params.nightScale = ri.nightEmissiveScale;
+        params.emissionScale = ri.materialEmissiveScale;
     }
     prog->setLightParameters(ls, ri.color.toVector3(), ri.specularColor.toVector3(), Eigen::Vector3f::Zero(),
                              ri.color.alpha(), true, ri.baseTex != nullptr ? ri.textureCalibrationScale : 1.0f, block);

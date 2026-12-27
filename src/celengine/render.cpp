@@ -2200,6 +2200,7 @@ static bool renderSphereUnlit(const RenderInfo& ri,
         engine::SurfaceParams params;
         params.init(*m.modelview, *m.projection, r->getEffectiveCameraExposure());
         params.ambient << emission, 1.0f;
+        params.nightScale = ri.nightEmissiveScale;
         params.eye << ri.eyePos_obj, 0.0f;
         LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params };
         lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);

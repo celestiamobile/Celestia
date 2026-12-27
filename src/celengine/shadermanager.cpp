@@ -128,13 +128,17 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     else if (props && props->hasTextureCoordTransform() && device.requiresExplicitPasses())
     {
         using Params = celestia::engine::SurfaceParams;
-        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "diffTex", 0, 3 }, { "normTex", 1, 4 } };
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = {
+            { "tex0", 0, 7 }, { "tex1", 1, 8 }, { "tex2", 2, 9 },
+            { "tex3", 3, 10 }, { "tex4", 4, 11 }, { "tex5", 5, 12 },
+        };
+        static_assert(std::size(textures) == SurfaceMaps.size() && Params::Slot == SurfaceMaps.size());
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
             { Params::Slot, "Surface", sizeof(Params) },
         };
-        const bool diffuse = util::is_set(props->texUsage, TexUsage::DiffuseTexture);
-        const bool normal = util::is_set(props->texUsage, TexUsage::NormalTexture);
-        sources.textureSamplers = std::span{ textures }.first(unsigned(diffuse) + unsigned(normal));
+        const auto count = std::count_if(SurfaceMaps.begin(), SurfaceMaps.end(),
+                                         [&](auto map) { return util::is_set(props->texUsage, map); });
+        sources.textureSamplers = std::span{ textures }.first(count);
         sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Text && util::is_set(variant.options, StaticShaderOptions::PreserveDepth))
@@ -1004,22 +1008,26 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
         lights.direction[i] = light.direction_obj;
         const Eigen::Vector3f diffuse = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
         lights.diffuse[i] = diffuse;
-        if (surface)
-        {
-            static_assert(MaxShaderLights == std::tuple_size_v<decltype(surface->direction)>);
-            surface->direction[i] << light.direction_obj, 0.0f;
-            surface->diffuse[i] << diffuse, 0.0f;
-        }
         // Preserve relative illumination for night-texture blending.
-        lights.brightness[i] = ls.calibrated
+        const float brightness = ls.calibrated
             ? (totalIrradiance > 0.0f ? tint.maxCoeff() * light.irradiance / totalIrradiance : 0.0f)
             : lightColor.maxCoeff();
-        lights.specular[i] = lightColor.cwiseProduct(materialSpecular);
+        const Eigen::Vector3f specular = lightColor.cwiseProduct(materialSpecular);
+        lights.brightness[i] = brightness;
+        lights.specular[i] = specular;
 
         Eigen::Vector3f halfAngle_obj = ls.eyeDir_obj + light.direction_obj;
         if (halfAngle_obj.norm() != 0.0f)
             halfAngle_obj.normalize();
         lights.halfVector[i] = halfAngle_obj;
+        if (surface)
+        {
+            static_assert(MaxShaderLights == std::tuple_size_v<decltype(surface->direction)>);
+            surface->direction[i] << light.direction_obj, brightness;
+            surface->diffuse[i] << diffuse, 0.0f;
+            surface->specular[i] << specular, 0.0f;
+            surface->halfVector[i] << halfAngle_obj, 0.0f;
+        }
     }
 
     eyePosition = ls.eyePos_obj;

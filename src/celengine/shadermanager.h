@@ -149,6 +149,12 @@ enum class TexUsage : std::uint32_t
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
 
+// Packed in the same order as the ellipsoid's texture transforms.
+inline constexpr std::array SurfaceMaps{
+    TexUsage::DiffuseTexture, TexUsage::NormalTexture, TexUsage::SpecularTexture,
+    TexUsage::NightTexture, TexUsage::EmissiveTexture, TexUsage::OverlayTexture,
+};
+
 inline constexpr std::array RegionMaps{TexUsage::RegionSurface, TexUsage::RegionNormal, TexUsage::RegionAlbedo};
 // Unit 7 is otherwise used only by a ring shadow after seven surface maps. Leave unit 13 for a shadow map.
 inline constexpr std::array RegionMapUnits{12u, 14u, 7u};
