@@ -52,6 +52,7 @@
 #include "surfacepsf.h"
 #include "orbitsampler.h"
 #include "rendcontext.h"
+#include "selectionpointer.h"
 #include "textlayout.h"
 #include <celastro/astro.h>
 #include <celastro/date.h>
@@ -1443,14 +1444,24 @@ void Renderer::renderItem(const RenderListEntry& rle,
 }
 
 
-static void withCurrentPass(Renderer& renderer, gpu::RenderPassEncoder* pass, auto draw)
+static void withCurrentPass(Renderer& renderer, gpu::RenderPassEncoder* pass, auto draw,
+                            std::unique_ptr<gpu::CommandEncoder>* batch = nullptr)
 {
-    auto encoder = pass ? nullptr : renderer.createCommandEncoder();
-    auto* current = encoder ? encoder->beginCurrentRenderPass() : pass;
-    if (current)
+    if (pass)
+    {
+        draw(*pass);
+        return;
+    }
+
+    // Release the borrowed pass between legacy draws, even when reusing the encoder.
+    std::unique_ptr<gpu::CommandEncoder> local;
+    auto& encoder = batch ? *batch : local;
+    if (!encoder)
+        encoder = renderer.createCommandEncoder();
+    if (auto* current = encoder ? encoder->beginCurrentRenderPass() : nullptr)
     {
         draw(*current);
-        if (encoder && current->end())
+        if (current->end() && !batch)
             static_cast<void>(renderer.device().submit(encoder->finish()));
     }
 }
@@ -1723,7 +1734,7 @@ void Renderer::renderScene(const Observer& observer,
 
 bool Renderer::canSampleAnnotationDepth() const
 {
-    // Filled and hollow markers share general-purpose scene shaders.
+    // Keep the existing depth-copy path for non-cursor markers.
     auto needsSceneDepth = [](const Annotation& a)
     {
         return a.markerRep && a.markerRep->symbol() != celestia::engine::MarkerSymbol::Crosshair;
@@ -1744,6 +1755,8 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
     if (pass ? !sceneDepth || !util::is_set(renderFlags, RenderFlags::ShowMarkers) : !annotationsPending)
         return;
 
+    MarkerBatch markerBatch;
+    m_markerBatch = &markerBatch;
     m_annotationPass = pass;
     m_crosshairOffset = 0;
     m_annotationDepth = sceneDepth;
@@ -1810,6 +1823,9 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
     if (!pass)
         setPipelineState(m_annotationState);
     renderAnnotations(foregroundAnnotations, FontStyle::Normal);
+    m_markerBatch = nullptr;
+    if (markerBatch.encoder)
+        static_cast<void>(device().submit(markerBatch.encoder->finish()));
     if (selectionPointerPosition)
         withCurrentPass(*this, pass, [&](auto& overlay) { renderSelectionPointer(overlay); });
 
@@ -5366,6 +5382,30 @@ void Renderer::labelConstellations(const AsterismList& asterisms,
 
 
 void
+Renderer::renderMarker(celestia::engine::MarkerSymbol symbol, float size,
+                       const Color &color, const Matrices &m)
+{
+    if (m_markerBatch)
+    {
+        queueMarker(*m_markerBatch, symbol, size, color, m);
+        return;
+    }
+    MarkerBatch batch;
+    queueMarker(batch, symbol, size, color, m);
+    flushMarkers(batch);
+}
+
+void
+Renderer::flushMarkers(MarkerBatch& batch)
+{
+    if (batch.count == 0)
+        return;
+    withCurrentPass(*this, m_annotationPass, [&](auto& pass) { drawMarkers(batch, pass); },
+                    m_markerBatch ? &batch.encoder : nullptr);
+    batch.count = 0;
+}
+
+void
 Renderer::renderAnnotationMarker(const Annotation &a,
                                  TextLayout &layout,
                                  float depth,
@@ -5374,19 +5414,16 @@ Renderer::renderAnnotationMarker(const Annotation &a,
     const celestia::engine::MarkerRepresentation& markerRep = *a.markerRep;
     float size = a.size > 0.0f ? a.size : markerRep.size();
 
-    if (!m_annotationPass)
-        device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, a.color);
-
     Matrix4f mv = math::translate(*m.modelview, (float)(int)a.position.x(), (float)(int)a.position.y(), depth);
     Matrices mm = { m.projection, &mv };
 
-    if (markerRep.symbol() == celestia::engine::MarkerSymbol::Crosshair)
-        withCurrentPass(*this, m_annotationPass, [&](auto& pass) { renderCrosshair(size, realTime, a.color, mm, pass); });
-    else if (!m_annotationPass)
-        markerRep.render(*this, size, mm);
+    const auto color = markerRep.symbol() == celestia::engine::MarkerSymbol::Crosshair ? a.color : markerRep.color();
+    renderMarker(markerRep.symbol(), size, color, mm);
 
     if (!m_annotationPass && !markerRep.label().empty())
     {
+        flushMarkers(*m_markerBatch);
+        device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);
         layout.setHorizontalAlignment(rtl ? TextLayout::HorizontalAlignment::Left : TextLayout::HorizontalAlignment::Right);
         layout.begin(*m.projection, mv);
         float labelOffset = markerRep.size() / 2.0f;
@@ -5447,6 +5484,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
 
         if (!m_annotationPass && !annotation.labelText.empty())
         {
+            flushMarkers(*m_markerBatch);
             if (!textActive)
             {
                 layout.begin(*m.projection, *m.modelview);
@@ -5467,6 +5505,7 @@ void Renderer::renderAnnotations(std::span<const Annotation> annotations,
             layout.flushLine();
         }
     }
+    flushMarkers(*m_markerBatch);
     layout.end();
 }
 
@@ -5524,6 +5563,7 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
 
         if (!m_annotationPass && !iter->labelText.empty())
         {
+            flushMarkers(*m_markerBatch);
             TextLayout::HorizontalAlignment alignment = TextLayout::HorizontalAlignment::Left;
             float labelHOffset = 0.0f;
             float labelVOffset = 0.0f;
@@ -5535,6 +5575,7 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
         }
     }
 
+    flushMarkers(*m_markerBatch);
     return { iter, annotations.end() };
 }
 

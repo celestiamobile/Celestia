@@ -8,7 +8,7 @@
 # of the License, or (at your option) any later version.
 
 from enum import Enum
-from math import sin, cos, pi
+from math import copysign, sin, cos, pi
 
 SmallCircleCount = 10
 LargeCircleCount = 60
@@ -22,6 +22,12 @@ def FillCircleValues(size):
         ary.append(sin(angle))
         i+=1
     return ary
+
+def TriangulateFan(vertices):
+    result = []
+    for i in range(2, len(vertices) - 2, 2):
+        result += vertices[:2] + vertices[i:i+4]
+    return result
 
 def RearrangeForLines(ary, count):
     out = []
@@ -50,12 +56,12 @@ class FilledMarkers(Enum):
     LargeDisk = 8
 
 filledMarkers = [
-    [
+    TriangulateFan([
         -1.0,     -1.0,
          1.0,     -1.0,
          1.0,      1.0,
         -1.0,      1.0
-    ],
+    ]),
     [
         -3.0,  1.0/3.0,
         -3.0, -1.0/3.0,
@@ -122,6 +128,20 @@ offsets = []
 counts = []
 result = []
 
+filledMarkers.extend([TriangulateFan(smallCircle), TriangulateFan(largeCircle)])
+
+# At a horizontal pixel-center tie, move along the adjacent edge in whole
+# raster subpixels. The arrow shaft has slope 12, the head has slope 3/2.
+def EdgeBias(symbol, x, y):
+    if symbol == FilledMarkers.FilledSquare:
+        return 0, 1
+    if symbol in (FilledMarkers.UpArrow, FilledMarkers.DownArrow) and abs(y) >= 2:
+        direction = int(copysign(1, x * y))
+        return (2 * direction, 3) if abs(x) > 0.5 else (direction, 12)
+    if symbol == FilledMarkers.Disk and abs(y) > 0.9:
+        return 0, 1
+    return 0, 0
+
 offset = 0
 for m in filledMarkers:
     offsets.append(offset)
@@ -130,63 +150,41 @@ for m in filledMarkers:
     offset += count
     result += m
 
-offsets.append(offset)
-counts.append(SmallCircleCount)
-offset += SmallCircleCount
-result += smallCircle
-
-offsets.append(offset)
-counts.append(LargeCircleCount)
-offset += LargeCircleCount
-result += largeCircle
-
 print("\n// Filled Markers\n")
-print("constexpr std::array<float, {}> FilledMarkersData = {{".format(len(result)))
+print("constexpr std::array<float, {}> FilledMarkersData = {{".format(2 * len(result)))
 i = 0
 n = 0
 while i < len(result):
     if n < len(offsets) and i // 2 == offsets[n]:
         print("    // {}".format(list(FilledMarkers)[n].name))
         n += 1
-    print("    {: f}f, {: f}f{}".format(result[i], result[i+1], ',' if i < len(result) - 2 else ''))
+    x, y = result[i:i+2]
+    dx, dy = EdgeBias(FilledMarkers(n - 1), x, y)
+    print("    {: f}f, {: f}f, {:2}, {:2}{}".format(x, y, dx, dy, ',' if i < len(result) - 2 else ''))
     i += 2
 print("};")
 
-print("\nvoid\nRenderFilledMarker(Renderer &r, gpu::VertexObject &vo, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)")
+print("\ngpu::VertexObject::Draw\nGetMarkerDraw(MarkerSymbol symbol, float size)")
 print("{")
-print("    ShaderProperties shadprop;")
-print("    shadprop.texUsage = TexUsage::VertexColors;")
-print("    shadprop.lightModel = LightingModel::UnlitModel;")
-print("    shadprop.fishEyeOverride = FisheyeOverrideMode::Disabled;")
-print("    auto* prog = r.getShaderManager().getShader(shadprop);")
-print("    if (prog == nullptr) return;")
-print("    r.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);")
-print("    prog->use();")
-print("    prog->setMVPMatrices(*m.projection, *m.modelview);")
-
+print("    constexpr auto triangles = gpu::VertexObject::Primitive::Triangles;")
 print("    switch (symbol)")
 print("    {")
 for i in FilledMarkers:
-    if not i.name in ['Disk', 'LargeDisk', 'SelPointer', 'Crosshair']:
-        prim = 'gpu::VertexObject::Primitive::TriangleFan' if i.name  == 'FilledSquare' else 'gpu::VertexObject::Primitive::Triangles'
+    if i not in [FilledMarkers.Disk, FilledMarkers.LargeDisk, FilledMarkers.SelPointer]:
         print("    case MarkerSymbol::{}:".format(i.name))
-        print("        vo.draw({}, {}, {});".format(prim, counts[i.value], offsets[i.value]))
-        print("        break;")
+        instances = 4 if i == FilledMarkers.Crosshair else 1
+        print(f"        return {{ triangles, {counts[i.value]}, {offsets[i.value]}, {instances} }};")
 print("    case MarkerSymbol::Disk:")
 print("        if (size <= 40.0f) // TODO: this should be configurable")
-print("            vo.draw(gpu::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.Disk.value], offsets[FilledMarkers.Disk.value]))
-print("        else")
-print("            vo.draw(gpu::VertexObject::Primitive::TriangleFan, {}, {});".format(counts[FilledMarkers.LargeDisk.value], offsets[FilledMarkers.LargeDisk.value]))
-print("        break;")
+print(f"            return {{ triangles, {counts[FilledMarkers.Disk.value]}, {offsets[FilledMarkers.Disk.value]} }};")
+print(f"        return {{ triangles, {counts[FilledMarkers.LargeDisk.value]}, {offsets[FilledMarkers.LargeDisk.value]} }};")
 print("    default:")
-print("        break;")
+print("        return {};")
 print("    }")
 print("}\n")
 
 print("constexpr int SelPointerCount  = {};".format(counts[FilledMarkers.SelPointer.value]))
 print("constexpr int SelPointerOffset = {};".format(offsets[FilledMarkers.SelPointer.value]))
-print("constexpr int CrosshairCount   = {};".format(counts[FilledMarkers.Crosshair.value]))
-print("constexpr int CrosshairOffset  = {};".format(offsets[FilledMarkers.Crosshair.value]))
 
 ### Markers drawn with lines
 

@@ -28,6 +28,10 @@ class PipelineStateCache
 public:
     void bind(const PipelineDescriptor&);
     void apply(const PipelineState&, bool transparentBackground) noexcept;
+    PipelineState current() const noexcept
+    {
+        return { m_blending ? m_state.blend : Blend::Disabled, m_state.depthTest, m_state.depthMask };
+    }
     void setDepthMask(bool) noexcept;
     bool depthMask() const noexcept { return m_state.depthMask; }
 

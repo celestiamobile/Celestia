@@ -60,6 +60,7 @@ namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
 namespace celestia::engine { class SurfacePsf; }
+namespace celestia::engine { struct MarkerBatch; }
 class Observer;
 struct Surface;
 struct RenderInfo;
@@ -576,8 +577,10 @@ class Renderer
 
     void renderAsterisms(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
     void renderBoundaries(const Universe&, float, const Matrices&, celestia::gpu::RenderPassEncoder&);
-    void renderCrosshair(float size, double tsec, const Color &color, const Matrices &m,
-                         celestia::gpu::RenderPassEncoder&);
+    void initializeMarkers();
+    void queueMarker(celestia::engine::MarkerBatch&, celestia::engine::MarkerSymbol, float, const Color&, const Matrices&);
+    void flushMarkers(celestia::engine::MarkerBatch&);
+    void drawMarkers(const celestia::engine::MarkerBatch&, celestia::gpu::RenderPassEncoder&);
 
     void buildNearSystemsLists(const Universe &universe,
                                const Observer &observer,
@@ -932,6 +935,7 @@ class Renderer
     std::vector<Annotation> foregroundAnnotations;
     CelestiaGLProgram* m_annotationTextShader{ nullptr };
     celestia::gpu::RenderPassEncoder* m_annotationPass{ nullptr };
+    celestia::engine::MarkerBatch* m_markerBatch{ nullptr };
     const FramebufferObject* m_annotationDepth{ nullptr };
     Eigen::Vector2f m_annotationOrigin{ Eigen::Vector2f::Zero() };
     PipelineState m_annotationState;

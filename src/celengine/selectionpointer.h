@@ -2,7 +2,11 @@
 
 #pragma once
 
+#include <array>
+#include <memory>
 #include <Eigen/Core>
+#include <celrender/commandencoder.h>
+#include <celrender/vertexobject.h>
 
 namespace celestia::engine
 {
@@ -22,15 +26,28 @@ struct alignas(16) SelectionPointerParams
 
 static_assert(sizeof(SelectionPointerParams) == 256);
 
+struct MarkerInstance
+{
+    SelectionPointerParams::Matrix mvp{ SelectionPointerParams::Matrix::Zero() };
+    Eigen::Vector4f color{ Eigen::Vector4f::Zero() };
+};
+
 struct alignas(16) CrosshairParams
 {
     static constexpr unsigned int Slot = 1;
-    SelectionPointerParams::Matrix mvp;
-    Eigen::Vector4f color;
     Eigen::Vector4f shape;
     Eigen::Vector4f viewOrigin;
+    std::array<MarkerInstance, 16> markers;
 };
 
-static_assert(sizeof(CrosshairParams) == 112);
+static_assert(sizeof(CrosshairParams) == 1312);
+
+struct MarkerBatch
+{
+    CrosshairParams params;
+    gpu::VertexObject::Draw draw{};
+    std::size_t count{};
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+};
 
 } // namespace celestia::engine

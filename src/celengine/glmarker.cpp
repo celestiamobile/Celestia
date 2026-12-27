@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <numbers>
 #include <span>
@@ -26,6 +25,7 @@
 #include "selectionpointer.h"
 
 using celestia::render::LineRenderer;
+using celestia::engine::MarkerBatch;
 
 namespace gpu = celestia::gpu;
 namespace math = celestia::math;
@@ -38,21 +38,11 @@ constexpr float pif = std::numbers::pi_v<float>;
 
 #include "markers.inc"
 
-void
-initialize(gpu::Device& device, LineRenderer &lr, gpu::VertexObject &vo)
+Eigen::Matrix4f
+markerModelView(const Matrices& m, float size, float scale)
 {
-    auto bo = device.createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
-
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gpu::VertexObject::DataType::Float);
-
-    lr.setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
-
-    for (std::size_t i = 0; i < HollowMarkersData.size(); i+=2)
-        lr.addVertex(HollowMarkersData[i], HollowMarkersData[i+1]);
+    const float s = size / 2.0f * scale;
+    return *m.modelview * math::scale(Eigen::Vector3f(s, s, 0));
 }
 
 template<typename Params>
@@ -74,44 +64,18 @@ bool bindParams(gpu::Device& device, gpu::RenderPassEncoder& pass, gpu::Buffer::
 } // end unnamed namespace
 
 void
-Renderer::renderMarker(MarkerSymbol symbol,
-                       float size,
-                       const Color &color,
-                       const Matrices &m)
+Renderer::initializeMarkers()
 {
-    assert(shaderManager != nullptr);
+    if (m_markerDataInitialized)
+        return;
 
-    if (!m_markerDataInitialized)
-    {
-        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
-    }
-
-    float s = size / 2.0f * getScaleFactor();
-    Eigen::Matrix4f mv = (*m.modelview) * math::scale(Eigen::Vector3f(s, s, 0));
-
-    using enum MarkerSymbol;
-    switch (symbol)
-    {
-    case Diamond:
-    case Plus:
-    case X:
-    case Square:
-    case Triangle:
-    case Circle:
-        RenderHollowMarker(*m_hollowMarkerRenderer, symbol, size, color, {m.projection, &mv});
-        break;
-    case FilledSquare:
-    case RightArrow:
-    case LeftArrow:
-    case UpArrow:
-    case DownArrow:
-    case Disk:
-        RenderFilledMarker(*this, *m_markerVO, symbol, size, color, {m.projection, &mv});
-        break;
-    default:
-        break;
-    }
+    auto bo = device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
+    m_markerVO->addVertexBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex, 4,
+                                gpu::VertexObject::DataType::Float);
+    m_hollowMarkerRenderer->setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
+    for (std::size_t i = 0; i < HollowMarkersData.size(); i += 2)
+        m_hollowMarkerRenderer->addVertex(HollowMarkersData[i], HollowMarkersData[i+1]);
+    m_markerDataInitialized = true;
 }
 
 /*! Draw an arrow at the view border pointing to an offscreen selection. This method
@@ -148,11 +112,7 @@ Renderer::renderSelectionPointer(gpu::RenderPassEncoder& pass)
     x0 *= t;
     y0 *= t;
 
-    if (!m_markerDataInitialized)
-    {
-        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
-    }
+    initializeMarkers();
 
     const auto target = pass.targetLayout();
     const bool transparent = getTransparentBackground();
@@ -177,19 +137,9 @@ Renderer::renderSelectionPointer(gpu::RenderPassEncoder& pass)
         static_cast<void>(pass.draw(m_markerVO->setCount(SelPointerCount), 1, SelPointerOffset));
 }
 
-void
-Renderer::renderCrosshair(float selectionSizeInPixels,
-                          double tsec,
-                          const Color &color,
-                          const Matrices &m,
-                          gpu::RenderPassEncoder& pass)
+static Eigen::Vector3f
+crosshairShape(float selectionSizeInPixels, double tsec, float scale)
 {
-    if (!m_markerDataInitialized)
-    {
-        initialize(device(), *m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
-    }
-
     const float cursorMinRadius = 6.0f;
     const float cursorRadiusVariability = 4.0f;
     const float minCursorWidth = 7.0f;
@@ -203,6 +153,47 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     // Enlarge the size of the cross hair sligtly when the selection
     // has a large apparent size
     float cursorGrow = std::clamp((selectionSizeInPixels - 10.0f) / 100.0f, 1.0f, 2.5f);
+    return { cursorRadius, minCursorWidth * cursorGrow * scale, 2.0f * cursorGrow * scale };
+}
+
+void
+Renderer::queueMarker(MarkerBatch& batch, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
+{
+    const auto draw = GetMarkerDraw(symbol, size);
+    if (batch.count == batch.params.markers.size() || batch.draw.first != draw.first || draw.count == 0)
+        flushMarkers(batch);
+
+    initializeMarkers();
+    const float scale = getScaleFactor();
+    const bool crosshair = symbol == MarkerSymbol::Crosshair;
+    const auto mv = crosshair ? *m.modelview : markerModelView(m, size, scale);
+    if (draw.count == 0)
+    {
+        if (!m_annotationPass)
+            RenderHollowMarker(*m_hollowMarkerRenderer, symbol, size, color, {m.projection, &mv});
+        return;
+    }
+
+    auto& params = batch.params;
+    if (batch.count == 0)
+    {
+        batch.draw = draw;
+        params.shape = { 0.f, 0.f, 0.f, m_annotationState.depthTest ? 1.f : 0.f };
+        params.viewOrigin = { m_annotationOrigin.x(), m_annotationOrigin.y(), crosshair ? 1.f : 0.f, 0.f };
+        if (crosshair)
+            params.shape.head<3>() = crosshairShape(size, realTime, scale);
+        else if (m_annotationPass)
+            params.shape.head<2>() = Eigen::Vector2f(0.5f * viewportWidth, 0.5f * viewportHeight);
+    }
+    params.markers[batch.count++] = { *m.projection * mv, color.toVector4() };
+    // Crosshair instances select arms rather than independent markers.
+    if (crosshair)
+        flushMarkers(batch);
+}
+
+void
+Renderer::drawMarkers(const MarkerBatch& batch, gpu::RenderPassEncoder& pass)
+{
 
     auto options = StaticShaderOptions::None;
     if (m_annotationPass)
@@ -216,9 +207,10 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     const auto target = pass.targetLayout();
     const bool transparent = getTransparentBackground();
     // Explicit display targets can be color-only; compare against scene depth in the fragment shader.
-    const auto state = m_annotationPass ? PipelineState{ .blend = Blend::Alpha } : m_annotationState;
+    const auto state = m_annotationPass ? PipelineState{ .blend = Blend::Alpha } : m_pipelineState.current();
     auto& pipeline = !state.depthTest ? m_foregroundCursor : state.depthMask ? m_sortedCursor : m_backgroundCursor;
     if (!pipeline || pipeline->target != target || pipeline->transparentBackground != transparent ||
+        pipeline->state.blend != state.blend || pipeline->state.depthMask != state.depthMask ||
         &pipeline->program != &prog->shaderProgram())
     {
         pipeline = device().createRenderPipeline({
@@ -227,13 +219,7 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     if (!pipeline || !pass.setPipeline(*pipeline) || (m_annotationDepth && !pass.setDepthTexture(*m_annotationDepth)))
         return;
 
-    const float scale = getScaleFactor();
-    const celestia::engine::CrosshairParams params{
-        *m.projection * *m.modelview, color.toVector4(),
-        { cursorRadius, minCursorWidth * cursorGrow * scale, 2.0f * cursorGrow * scale,
-          m_annotationState.depthTest ? 1.f : 0.f },
-        { m_annotationOrigin.x(), m_annotationOrigin.y(), 0.f, 0.f },
-    };
+    const auto& params = batch.params;
     const auto offset = m_crosshairOffset;
     if (m_annotationPass)
     {
@@ -251,6 +237,7 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
         }
         m_crosshairOffset += stride;
     }
+    const auto& draw = batch.draw;
     if (bindParams(device(), pass, m_crosshairParams, params, offset))
-        static_cast<void>(pass.draw(m_markerVO->setCount(CrosshairCount), 4, CrosshairOffset));
+        static_cast<void>(pass.draw(m_markerVO->setCount(draw.count), draw.instances * static_cast<int>(batch.count), draw.first));
 }
