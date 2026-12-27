@@ -2179,7 +2179,9 @@ static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
     if (ri.terrain)
     {
         shadprop.texUsage |= TexUsage::Terrain;
-        if (ri.terrain->materialUsage().surface)
+        const auto usage = ri.terrain->materialUsage();
+        shadprop.streamedTerrain = usage.streamed && pass != nullptr;
+        if (usage.surface)
             shadprop.texUsage |= TexUsage::RegionSurface;
     }
 

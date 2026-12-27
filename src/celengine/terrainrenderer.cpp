@@ -102,7 +102,8 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
     if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
-    if (system.device().requiresExplicitPasses() && (map->tiles || surface.regionalMaterials))
+    if (system.device().requiresExplicitPasses() &&
+        (map->materials[0] || map->materials[1] || map->materials[2] || (map->tiles && map->tiles->regionalHeights())))
         return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
@@ -166,7 +167,7 @@ TerrainRenderer::materialUsage() const
 {
     const auto& maps = heightMap->materials;
     return {maps[0] != nullptr, maps[1] != nullptr, maps[2] != nullptr,
-            heightMap->tiles && heightMap->tiles->regionalHeights()};
+            heightMap->tiles && heightMap->tiles->regionalHeights(), heightMap->tiles != nullptr};
 }
 
 Texture*
@@ -240,12 +241,33 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     view.previousFrame = previousFrame;
     if (heightMap->tiles)
         view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
-    if (view.detail.level > 0)
-        heightMap->tiles->bind(view, program, historyObserver, historySurface);
-    else if (!surface)
+    TerrainTiles::Bindings atlas;
+    const bool streaming = view.detail.level > 0;
+    if (streaming)
+        atlas = heightMap->tiles->select(view, program.derivesTerrainNormals(), historyObserver, historySurface);
+    if (!surface)
     {
-        heightMap->bind(9);
-        program.heightTile = Eigen::Vector4f::Zero();
+        if (!streaming)
+            heightMap->bind(9);
+        else if (atlas.detail)
+            atlas.detail->bind(9);
+        else
+            gpu::TextureSlot(9).clear2D();
+        program.heightTile = atlas.tile;
+        if (atlas.tile.z() > 0.0f)
+        {
+            program.heightWindowFade = atlas.fade;
+            program.heightPages = atlas.pages;
+            program.intParam("wideDetail") = atlas.wide ? 1 : 0;
+            program.vec2Param("surveyRange") = Eigen::Vector2f(atlas.survey.offset, atlas.survey.scale);
+            program.vec4Param("heightParent") = atlas.parentTile;
+            if (atlas.parent)
+            {
+                atlas.parent->bind(11);
+                gpu::TextureSlot(9).select();
+                program.intParam("heightParentPages") = atlas.parentPages;
+            }
+        }
     }
     if (program.regionalBase.isValid() && heightMap->tiles)
         heightMap->tiles->bindCoverage(program, view);
@@ -321,9 +343,19 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             params->terrainEye << eye, 0.0f;
             params->groundTransform.setZero();
             params->cloudTransform.setZero();
+            params->heightTile = atlas.tile;
+            params->heightParent = atlas.parentTile;
+            params->heightSurvey << atlas.survey.offset, atlas.survey.scale, atlas.fade, float(atlas.wide);
+            params->heightPages << atlas.pages, atlas.parentPages, 0, 0;
+            const auto* base = heightMap->getTile(0, 0, 0).texture;
+            auto bindHeight = [&](unsigned int slot, const gpu::DataTexture* map)
+            {
+                return map ? surface->pass.setDataTexture(slot, *map) : sphere->bindTile(surface->pass, slot, base, false);
+            };
             surface->bound = sphere->bindSurface(*surface, program, vao, 0) &&
-                             sphere->bindTile(surface->pass, SurfaceParams::HeightSlot,
-                                              heightMap->getTile(0, 0, 0).texture, false);
+                             sphere->bindTile(surface->pass, SurfaceParams::HeightSlot, base, false) &&
+                             bindHeight(SurfaceParams::DetailSlot, atlas.detail) &&
+                             bindHeight(SurfaceParams::ParentSlot, atlas.parent);
         }
         else
         {

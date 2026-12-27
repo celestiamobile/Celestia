@@ -4,10 +4,26 @@
 @group(0) @binding(22) var heightSampler: sampler;
 const terrainPi = 3.141592653589793;
 
-fn heightTap(cell: vec2i) -> f32 {
-    let value = textureLoad(heightMap, cell, 0);
-    if p.heightRange.w == 0.0 { return value.r; }
-    return (256.0 * value.r + value.a) / 257.0;
+fn heightTap(map: texture_2d<f32>, cell: vec2i, atlas: bool) -> f32 {
+    let value = textureLoad(map, cell, 0);
+    if select(p.heightRange.w, p.heightSurvey.w, atlas) == 0.0 { return value.r; }
+    return (256.0 * value.r + select(value.a, value.g, atlas)) / 257.0;
+}
+
+fn filteredHeight(map: texture_2d<f32>, cell: vec2f, atlas: bool) -> f32 {
+    let size = vec2i(textureDimensions(map));
+    let f = fract(cell);
+    var i = vec2i(floor(cell));
+    var j: vec2i;
+    if atlas {
+        i &= size - 1;
+        j = (i + 1) & (size - 1);
+    } else {
+        if i.x < 0 { i.x += size.x; }
+        j = vec2i(select(i.x + 1, 0, i.x + 1 == size.x), min(i.y + 1, size.y - 1));
+    }
+    return mix(mix(heightTap(map, i, atlas), heightTap(map, vec2i(j.x, i.y), atlas), f.x),
+               mix(heightTap(map, vec2i(i.x, j.y), atlas), heightTap(map, j, atlas), f.x), f.y);
 }
 
 fn baseHeight(uv: vec2f, texel: vec2f, shadowRay: bool) -> f32 {
@@ -19,16 +35,7 @@ fn baseHeight(uv: vec2f, texel: vec2f, shadowRay: bool) -> f32 {
     let size = vec2i(textureDimensions(heightMap));
     var cell = vec2f(fract(uv.x), uv.y) * vec2f(size) - 0.5;
     cell.y = clamp(cell.y, 0.0, f32(size.y - 1));
-    let f = fract(cell);
-    var i = vec2i(floor(cell));
-    if i.x < 0 { i.x += size.x; }
-    let j = vec2i(select(i.x + 1, 0, i.x + 1 == size.x), min(i.y + 1, size.y - 1));
-    return mix(mix(heightTap(i), heightTap(vec2i(j.x, i.y)), f.x),
-               mix(heightTap(vec2i(i.x, j.y)), heightTap(j), f.x), f.y);
-}
-
-fn elevation(uv: vec2f, texel: vec2f) -> f32 {
-    return p.heightRange.x + p.heightRange.y * baseHeight(uv, texel, false);
+    return filteredHeight(heightMap, cell, false);
 }
 
 // Match terrain.glsl's exact quadrant split at the seam and poles.
@@ -57,17 +64,24 @@ fn terrainPoint(uv: vec2f) -> TerrainPoint {
     var normal = vec3f(c * lon.y, lat.x, -c * lon.x);
     let tangent = vec3f(-lon.x, 0.0, -lon.y);
     let texel = 1.0 / vec2f(textureDimensions(heightMap));
-    let h = elevation(uv, texel);
-    let radius = 1.0 + h / length(p.terrainAxes.xyz * normal);
+    let h = elevation(uv, texel, vec2f(0), false, false);
+    let axisLength = length(p.terrainAxes.xyz * normal);
+    let radius = 1.0 + h / axisLength;
     let position = normal * radius;
     let clearance = terrainLight(uv, texel, normal, tangent, c, h);
     if deriveNormals && c > 0.00001 && p.heightRange.y > 0.0 {
-        let spacing = 2.0 * p.heightRange.y / (p.heightRange.z * terrainPi * radius);
-        let delta = max(texel, min(vec2f(0.25), spacing * vec2f(0.5 / c, 1.0)));
-        let dx = vec2f(delta.x, 0);
-        let dy = vec2f(0, delta.y);
-        let gradient = vec2f(elevation(uv + dx, texel) - elevation(uv - dx, texel),
-                             elevation(uv + dy, texel) - elevation(uv - dy, texel)) / (delta * radius);
+        var delta = terrainStep(uv, texel);
+        if hasTerrainParent() {
+            delta = min(delta, max(0.03125, outsideWindow(uv)) / (vec2f(2, 1) * p.heightTile.z));
+        }
+        let weight = select(0.0, p.heightParent.w, streamed);
+        var gradient = vec2f(0);
+        if weight < 1.0 { gradient = terrainGradient(uv, texel, delta, radius, c, false); }
+        if weight > 0.0 {
+            let oldRadius = 1.0 + elevation(uv, texel, vec2f(0), false, true) / axisLength;
+            let stepUV = vec2f(0.5, 1) / (p.heightParent.z * p.heightTile.w);
+            gradient = mix(gradient, terrainGradient(uv, texel, stepUV, oldRadius, c, true), weight);
+        }
         normal = normalize(normal - tangent * (gradient.x / (4.0 * terrainPi * c))
                            + cross(normal, tangent) * (gradient.y / (2.0 * terrainPi)));
     }

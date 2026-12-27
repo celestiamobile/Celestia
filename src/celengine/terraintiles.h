@@ -42,7 +42,18 @@ public:
     TerrainWindow window(float pixWidth, TerrainView&, int viewportSpan);
     float clearance(const TerrainBounds&, const Eigen::Vector3f& direction, float distance,
                     const Eigen::Vector3f& axes, float low, float high, float target) const;
-    void bind(TerrainView&, CelestiaGLProgram&, const Observer*, const Surface*);
+    struct Bindings
+    {
+        const gpu::DataTexture* detail{};
+        const gpu::DataTexture* parent{};
+        Eigen::Vector4f tile{ Eigen::Vector4f::Zero() };
+        Eigen::Vector4f parentTile{ Eigen::Vector4f::Zero() };
+        int pages{}, parentPages{};
+        float fade{};
+        bool wide{};
+        SurveyPages survey;
+    };
+    Bindings select(TerrainView&, bool deriveNormals, const Observer*, const Surface*);
     std::size_t drainReady(std::size_t byteBudget) override;
     void purgeStale(std::uint64_t) override {}
 

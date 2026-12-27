@@ -112,7 +112,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     if (stages.vertex.empty() || stages.fragment.empty())
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
-    std::array<gpu::ShaderProgram::TextureSampler, 10> surfaceTextures;
+    std::array<gpu::ShaderProgram::TextureSampler, 12> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
     {
@@ -163,7 +163,11 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         if (util::is_set(props->texUsage, TexUsage::RingShadowTexture))
             surfaceTextures[n++] = { "ringTex", Params::RingSlot, 20 };
         if (util::is_set(props->texUsage, TexUsage::Terrain))
+        {
             surfaceTextures[n++] = { "heightMap", Params::HeightSlot, 22 };
+            surfaceTextures[n++] = { "heightDetail", Params::DetailSlot, 24 };
+            surfaceTextures[n++] = { "heightFallback", Params::ParentSlot, 26 };
+        }
         sources.textureSamplers = std::span{ surfaceTextures }.first(n);
         sources.uniformBlocks = std::span{ blocks }.subspan(props->surfaceLayout(), 1);
         if (props->hasEclipseShadows())
@@ -534,6 +538,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
     boost::hash_combine(seed, props.defaultMeshUV);
+    boost::hash_combine(seed, props.streamedTerrain);
     boost::hash_combine(seed, props.regionalSlopes);
     return seed;
 }

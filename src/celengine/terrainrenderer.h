@@ -29,7 +29,7 @@ class TerrainTexture;
 class TextureManager;
 struct TerrainMaterialUsage
 {
-    bool surface, normal, albedo, regionalHeights;
+    bool surface, normal, albedo, regionalHeights, streamed;
 };
 inline constexpr float TerrainNearFraction = 0.001f;
 const Surface* terrainSurface(const Body&, std::string_view);

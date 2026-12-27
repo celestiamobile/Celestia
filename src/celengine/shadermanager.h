@@ -285,6 +285,7 @@ struct ShaderProperties
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
     bool defaultMeshUV{ false };
+    bool streamedTerrain{ false };
     // The body and every region supply normal maps, so slopes would be hidden.
     bool regionalSlopes{ false };
 };

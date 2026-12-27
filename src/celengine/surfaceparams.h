@@ -25,6 +25,8 @@ struct alignas(16) SurfaceParams
     static constexpr unsigned int ScatteringSlot = 17;
     static constexpr unsigned int RingSlot = 19;
     static constexpr unsigned int HeightSlot = 21;
+    static constexpr unsigned int DetailSlot = 23;
+    static constexpr unsigned int ParentSlot = 25;
     Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
@@ -39,6 +41,8 @@ struct alignas(16) SurfaceParams
     };
     std::array<Eclipse, 12> eclipses;
     Eigen::Vector4f terrainAxes, terrainEye, heightRange, groundTransform, cloudTransform;
+    Eigen::Vector4f heightTile, heightParent, heightSurvey;
+    Eigen::Vector4i heightPages;
 
     void clearEclipses()
     {
@@ -75,7 +79,7 @@ struct alignas(16) SurfaceParams
     }
 };
 
-static_assert(sizeof(SurfaceParams) == 1600);
+static_assert(sizeof(SurfaceParams) == 1664);
 static_assert(SurfaceParams::size(2) == 1520);
 static_assert(SurfaceParams::size(0) == 608);
 static_assert(SurfaceParams::size(1) == 752);

@@ -372,8 +372,8 @@ private:
     std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format format, int width, int height,
                                                        gpu::Sampler sampler, std::span<const gpu::DataTexture::Region> initial) override
     {
-        const bool filtered = format == gpu::DataTexture::Format::RGBA16F;
-        if ((!filtered && format != gpu::DataTexture::Format::RGBA32F) || width <= 0 || height <= 0 ||
+        using Format = gpu::DataTexture::Format;
+        if (width <= 0 || height <= 0 ||
             static_cast<unsigned>(width) > m_limits.maxTextureDimension2D ||
             static_cast<unsigned>(height) > m_limits.maxTextureDimension2D)
             return nullptr;
@@ -381,8 +381,14 @@ private:
         result->owner = m_device;
         wgpu::TextureDescriptor desc;
         desc.size = { static_cast<unsigned>(width), static_cast<unsigned>(height), 1 };
-        desc.format = filtered ? wgpu::TextureFormat::RGBA16Float : wgpu::TextureFormat::RGBA32Float;
-        if (filtered)
+        switch (format)
+        {
+        case Format::R8: desc.format = wgpu::TextureFormat::R8Unorm; break;
+        case Format::RG8: desc.format = wgpu::TextureFormat::RG8Unorm; break;
+        case Format::RGBA16F: desc.format = wgpu::TextureFormat::RGBA16Float; break;
+        case Format::RGBA32F: desc.format = wgpu::TextureFormat::RGBA32Float; break;
+        }
+        if (format != Format::RGBA32F)
         {
             result->sampler = createSampler(sampler);
             if (!result->sampler)

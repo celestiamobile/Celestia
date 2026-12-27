@@ -264,6 +264,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     {
         shadprop.texUsage |= TexUsage::Terrain;
         auto regional = ri.terrain->materialUsage();
+        shadprop.streamedTerrain = regional.streamed && renderer->device().requiresExplicitPasses();
         if (regional.surface)
             shadprop.texUsage |= TexUsage::RegionSurface;
         // Without authored normals on either side there is nothing to mask.

@@ -25,18 +25,22 @@ static std::vector<Eigen::half> halfPixels(std::span<const std::byte> pixels, st
 
 void DataTexture::update(const Region& region)
 {
+    const auto format = texture.GetFormat();
+    const unsigned int bytes = format == wgpu::TextureFormat::R8Unorm ? 1u :
+                               format == wgpu::TextureFormat::RG8Unorm ? 2u : 4u * sizeof(float);
+    const auto pitch = (static_cast<unsigned>(region.width) * bytes + 3u) & ~3u;
     if (region.x < 0 || region.y < 0 || region.width <= 0 || region.height <= 0 ||
         static_cast<unsigned>(region.x) + region.width > texture.GetWidth() ||
         static_cast<unsigned>(region.y) + region.height > texture.GetHeight() ||
-        region.pixels.size() / (4 * sizeof(float)) / region.width < static_cast<unsigned>(region.height))
+        region.pixels.size() / pitch < static_cast<unsigned>(region.height))
         return;
     wgpu::TexelCopyTextureInfo dest;
     dest.texture = texture;
     dest.origin = { static_cast<unsigned>(region.x), static_cast<unsigned>(region.y), 0 };
     wgpu::TexelCopyBufferLayout layout;
-    layout.bytesPerRow = static_cast<unsigned>(region.width) * 4 * sizeof(float);
+    layout.bytesPerRow = pitch;
     wgpu::Extent3D size{ static_cast<unsigned>(region.width), static_cast<unsigned>(region.height), 1 };
-    if (texture.GetFormat() == wgpu::TextureFormat::RGBA16Float)
+    if (format == wgpu::TextureFormat::RGBA16Float)
     {
         auto data = halfPixels(region.pixels, static_cast<std::size_t>(region.width) * region.height * 4);
         layout.bytesPerRow = size.width * 4 * sizeof(Eigen::half);

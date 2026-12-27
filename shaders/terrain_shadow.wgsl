@@ -8,7 +8,7 @@ const horizonTexels = 213.97;
 const maxHorizon = 0.04;
 
 fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
-                spacing: f32, limit: f32) -> f32 {
+                spacing: f32, reachStep: f32, limit: f32) -> f32 {
     const maxClearance = 2.0;
     const filterTexels = 8.0;
     var clearance = maxClearance;
@@ -17,8 +17,15 @@ fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
     var best = 0.0;
     var bestGap = 0.0;
     let filterWidth = filterTexels * spacing;
-    let stepGrowth = mix(0.034, 0.16, smoothstep(0.25, 1.0, bias * 2.0 / spacing));
-    let horizon = min(maxHorizon, horizonTexels * spacing);
+    var stepGrowth = mix(0.034, 0.16, smoothstep(0.25, 1.0, bias * 2.0 / spacing));
+    if reachStep > spacing {
+        stepGrowth = max(stepGrowth, 0.034 + 0.017 * log2(reachStep / spacing));
+    }
+    let horizon = min(maxHorizon, horizonTexels * reachStep);
+    let local = insideWindow(uv, limit * rate, p.heightTile.xyz, p.heightPages.x, p.heightSurvey.z);
+    let covered = !local && hasTerrainParent() &&
+        insideWindow(uv, limit * rate, p.heightParent.xyz, p.heightPages.y, 0.0);
+    let resident = covered && insideWindow(uv, limit * rate, p.heightTile.xyz, p.heightPages.x, 0.0);
     // March to the horizon, then refine on both sides of the lowest unfiltered gap.
     const marchSteps = 64;
     for (var i = 0; i < marchSteps + 6; i++) {
@@ -37,7 +44,23 @@ fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
             if !refining { i = marchSteps - 1; }
             continue;
         }
-        let e = p.heightRange.x + p.heightRange.y * baseHeight(sampleUV, texel, true);
+        var e: f32;
+        if local || covered {
+            var fine = 1.0;
+            if covered {
+                fine = windowWeight(uv, d * rate, p.heightTile.xyz, p.heightPages.x, p.heightSurvey.z, resident);
+            }
+            var value = 0.0;
+            if fine > 0.0 {
+                value = fine * atlasHeight(heightDetail, detailSampler, p.heightTile.z, uv, d * rate, true);
+            }
+            if fine < 1.0 {
+                value += (1.0 - fine) * atlasHeight(heightFallback, fallbackSampler, p.heightParent.z, uv, d * rate, true);
+            }
+            e = p.heightRange.x + p.heightRange.y * value;
+        } else {
+            e = elevation(uv, texel, d * rate, true, false);
+        }
         let gap = slope + 0.5 * d + (h + bias - e) / d;
         clearance = min(clearance, filteredGap(gap, d, filterWidth));
         if refining { continue; }
@@ -63,8 +86,15 @@ fn terrainLight(uv: vec2f, texel: vec2f, up: vec3f, east: vec3f, c: f32, h: f32)
     let horizontal = length(dir);
     let slope = vertical / horizontal;
     let rate = dir / (horizontal * terrainPi * vec2f(2.0 * c, 1.0));
-    let spacing = terrainPi * texel.y;
-    let limit = min(min(maxHorizon, 241.0 * spacing), max(spacing, (p.heightRange.x + p.heightRange.y - h) / slope));
+    var reachStep = terrainPi * terrainStep(uv, texel).y;
+    var spacing = reachStep;
+    if hasTerrainParent() {
+        let span = terrainPi / p.heightTile.z;
+        spacing = min(reachStep, span * max(1.0 / p.heightTile.w, c * outsideWindow(uv)));
+        let parentStep = terrainPi / (p.heightParent.z * p.heightTile.w);
+        reachStep = max(reachStep, min(parentStep, maxHorizon / horizonTexels));
+    }
+    let limit = min(min(maxHorizon, 241.0 * reachStep), max(spacing, (p.heightRange.x + p.heightRange.y - h) / slope));
     if spacing > limit { return filteredGap(0.4, 1.0, 8.0); }
-    return traceHorizon(uv, texel, rate, slope, h, spacing, limit);
+    return traceHorizon(uv, texel, rate, slope, h, spacing, reachStep, limit);
 }

@@ -791,8 +791,8 @@ TerrainTiles::bindCoverage(CelestiaGLProgram& program, const TerrainView& view) 
     program.intParam("regionalParent") = view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0;
 }
 
-void
-TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Observer* observer, const Surface* surface)
+TerrainTiles::Bindings
+TerrainTiles::select(TerrainView& terrain, bool deriveNormals, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
     requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
@@ -810,25 +810,18 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
         else
             endBlend();
     }
-    if (map)
-        map->bind(9);
-    else
-        gpu::TextureSlot(9).clear2D();
+    Bindings result;
+    result.detail = map;
     if (!view.total.valid())
-    {
-        program.heightTile = Eigen::Vector4f::Zero();
-        return;
-    }
+        return result;
     // Don't let the first draw after a gap revive an undisplayed survey.
-    const bool deriveNormals = program.derivesTerrainNormals();
     if (deriveNormals)
         normalFrame = terrain.displayFrame;
-    program.heightTile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
-    program.heightWindowFade = view.anchored ? 0.0f : 1.0f;
-    program.heightPages = pageMask(view);
-    program.intParam("wideDetail") = wide ? 1 : 0;
-    const auto survey = separate.value_or(SurveyPages{});
-    program.vec2Param("surveyRange") = Eigen::Vector2f(survey.offset, survey.scale);
+    result.tile = Eigen::Vector4f(view.x + view.offsetX, view.y + view.offsetY, 1 << view.level, size);
+    result.fade = view.anchored ? 0.0f : 1.0f;
+    result.pages = pageMask(view);
+    result.wide = wide;
+    result.survey = separate.value_or(SurveyPages{});
     // A stationary survey can reuse the fallback sampler for the outgoing
     // atlas. Only its normals are needed; it must not affect mesh selection.
     const Atlas* secondary = nullptr;
@@ -847,13 +840,11 @@ TerrainTiles::bind(TerrainView& terrain, CelestiaGLProgram& program, const Obser
     if (secondary)
     {
         const auto& parent = secondary->window;
-        secondary->map->bind(11);
-        gpu::TextureSlot(9).select();
-        program.vec4Param("heightParent") = Eigen::Vector4f(parent.x, parent.y, 1 << parent.level, weight);
-        program.intParam("heightParentPages") = pageMask(parent);
+        result.parent = secondary->map.get();
+        result.parentTile = Eigen::Vector4f(parent.x, parent.y, 1 << parent.level, weight);
+        result.parentPages = pageMask(parent);
     }
-    else
-        program.vec4Param("heightParent") = Eigen::Vector4f::Zero();
+    return result;
 }
 
 std::size_t

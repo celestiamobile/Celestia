@@ -112,13 +112,17 @@ class ShaderSources final : public ShaderSourceProvider
             if (terrain)
             {
                 auto source = readShader("shaders/terrain.wgsl");
+                auto atlas = readShader("shaders/terrain_atlas.wgsl");
                 constexpr std::string_view marker = "// TERRAIN";
                 auto pos = code.find(marker);
-                if (source.empty() || pos == std::string::npos)
+                if (source.empty() || atlas.empty() || pos == std::string::npos)
                     return {};
                 code.replace(pos, marker.size(), "terrainAxes: vec4f, terrainEye: vec4f, heightRange: vec4f, "
-                                                 "groundTransform: vec4f, cloudTransform: vec4f,");
+                                                 "groundTransform: vec4f, cloudTransform: vec4f, heightTile: vec4f, "
+                                                 "heightParent: vec4f, heightSurvey: vec4f, heightPages: vec4i,");
                 code += source;
+                code += atlas;
+                code += props.streamedTerrain ? "const streamed = true;\n" : "const streamed = false;\n";
                 code += props.derivesTerrainNormals() ? "const deriveNormals = true;\n" : "const deriveNormals = false;\n";
                 if (props.hasSelfShadows())
                 {
