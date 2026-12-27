@@ -11,6 +11,7 @@
 //
 #include "binder.h"
 #include "buffer.h"
+#include "scriptdraw.h"
 #include "texturebinding.h"
 #include "pipelinestate.inc"
 #include "rasterstate.inc"
@@ -19,6 +20,60 @@
 
 namespace celestia::gl
 {
+
+void setTextureParameter(GLenum target, GLenum name, GLint value)
+{
+    glTexParameteri(target, name, value);
+}
+
+ScopedScriptDraw::ScopedScriptDraw(GLuint colorIndex, bool blend, GLenum source, GLenum destination) :
+    m_colorIndex(colorIndex),
+    m_pointSizeEnabled(gpu::programPointSizeEnabled()),
+    m_blendEnabled(glIsEnabled(GL_BLEND)),
+    m_scriptBlend(blend)
+{
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &m_vao);
+    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &m_vbo);
+    glGetIntegerv(GL_CURRENT_PROGRAM, &m_program);
+    glGetVertexAttribfv(m_colorIndex, GL_CURRENT_VERTEX_ATTRIB, m_color.data());
+    if (!m_pointSizeEnabled)
+        gpu::setProgramPointSize(true);
+    if (m_scriptBlend)
+    {
+        glGetIntegerv(GL_BLEND_SRC_RGB, &m_srcRGB);
+        glGetIntegerv(GL_BLEND_DST_RGB, &m_dstRGB);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &m_srcAlpha);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &m_dstAlpha);
+        if (!m_blendEnabled)
+            glEnable(GL_BLEND);
+        glBlendFuncSeparate(source, destination, GL_ZERO, GL_ONE);
+    }
+    else if (m_blendEnabled)
+    {
+        glDisable(GL_BLEND);
+    }
+}
+
+ScopedScriptDraw::~ScopedScriptDraw()
+{
+    if (m_scriptBlend)
+    {
+        glBlendFuncSeparate(m_srcRGB, m_dstRGB, m_srcAlpha, m_dstAlpha);
+        if (!m_blendEnabled)
+            glDisable(GL_BLEND);
+    }
+    else if (m_blendEnabled)
+    {
+        glEnable(GL_BLEND);
+    }
+    if (!m_pointSizeEnabled)
+        gpu::setProgramPointSize(false);
+    glBindBuffer(GL_ARRAY_BUFFER, m_vbo);
+    glBindVertexArray(m_vao);
+    glVertexAttrib4fv(m_colorIndex, m_color.data());
+    if (m_program >= 0)
+        glUseProgram(m_program);
+}
 
 void Device::setVertexConstant(unsigned int location, float x, float y, float z, float w)
 {

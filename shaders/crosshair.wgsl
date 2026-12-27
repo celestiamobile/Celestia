@@ -26,7 +26,7 @@ struct MarkerVertex {
     }
     let marker = cursor.markers[select(instance, 0u, cursor.viewOrigin.z != 0)];
     var p = marker.mvp * vec4f(position, 0, 1);
-    // GL includes the lower horizontal edge at pixel-center ties; Metal includes the upper.
+    // Bias pixel-center ties toward GL's lower horizontal edge.
     let halfSize = cursor.shape.xy;
     if vertex.w != 0 && fract(round((1.0 - p.y) * halfSize.y * 256.0) / 256.0) == 0.5 {
         p = vec4f(p.xy - vertex.zw / (256.0 * halfSize), p.zw);

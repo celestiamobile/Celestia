@@ -27,7 +27,7 @@ fn project(point: vec3f) -> vec4f {
 
 fn nativePosition(point: vec3f) -> vec4f {
     var p = project(point);
-    // Metal picks the row above an exact horizontal boundary; GL picks the row below.
+    // Match GL's lower-row tie break at exact horizontal boundaries.
     let halfHeight = line.width.y;
     if halfHeight > 0.0 && p.w > 0.0 && fract((1.0 - p.y / p.w) * halfHeight) == 0.0 {
         p.y -= p.w / (256.0 * halfHeight);

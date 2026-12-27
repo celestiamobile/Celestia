@@ -54,6 +54,7 @@ set(CELRENDER_SOURCES
   gl/rendertarget.h
   gl/sampledtexture.h
   gl/sampler.h
+  gl/scriptdraw.h
   gl/texturebinding.h
   gl/vertexarray.cpp
   gl/vertexarray.h

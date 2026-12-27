@@ -22,6 +22,7 @@
 #include <celengine/overlayrenderer.h>
 #include <celengine/texture.h>
 #include <celrender/device.h>
+#include <celrender/gl/scriptdraw.h>
 #include <celengine/shadermanager.h>    // CelestiaGLProgram::*Index
 #include <celmath/vecgl.h>              // math::translate
 #include <celrender/rasterstate.h>
@@ -246,7 +247,7 @@ void fpcTexParameter(CelestiaCore& core, GLenum target, GLenum name, GLenum valu
 {
     if (!core.getRenderer()->device().requiresExplicitPasses())
     {
-        glTexParameteri(target, name, value);
+        celestia::gl::setTextureParameter(target, name, value);
         return;
     }
     using Filter = gpu::Sampler::Filter;
@@ -296,7 +297,7 @@ void fpcTexParameter(CelestiaCore& core, GLenum target, GLenum name, GLenum valu
 void fpcLineWidth(CelestiaCore& core, float width)
 {
     if (!core.getRenderer()->device().requiresExplicitPasses())
-        glLineWidth(width);
+        gpu::setLineWidth(width);
     else if (width > 0)
         LuaDrawResources::get(core).lineWidth = width;
 }
@@ -349,22 +350,7 @@ void Draw(Renderer& renderer, LuaDrawResources& resources)
         return;
     }
 
-    // Core profile needs a VAO + a real VBO; client-side arrays are gone.
-    GLint prevVao = 0;
-    GLint prevVbo = 0;
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prevVao);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevVbo);
-
-    // Save the engine's generic color attribute — celx_gl.cpp::gl_Color
-    // calls glVertexAttrib4f on location 8 directly, so without this the
-    // engine's HUD (which reads the generic value when its color array is
-    // disabled) inherits whatever the last Lua gl.Color set.
-    std::array<GLfloat, 4> prevGenericColor{};
-    glGetVertexAttribfv(CelestiaGLProgram::ColorAttributeIndex,
-                        GL_CURRENT_VERTEX_ATTRIB, prevGenericColor.data());
-    GLint prevProgram = 0;
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
-
+    celestia::gl::ScopedScriptDraw state(CelestiaGLProgram::ColorAttributeIndex, g_blendEnabled, g_blendSrc, g_blendDst);
     auto& buffer = resources.buffer;
     if (!buffer)
         buffer = device.createBuffer(gpu::Buffer::Type::Vertex, sizeof(vertices), gpu::Buffer::Usage::Dynamic);
@@ -388,49 +374,8 @@ void Draw(Renderer& renderer, LuaDrawResources& resources)
         prog->use();
         prog->setMVPMatrix(fpcProjection() * fpcModelView());
         prog->setPointSize(g_pointSize);
-        bool wasPointSizeEnabled = gpu::programPointSizeEnabled();
-        if (!wasPointSizeEnabled)
-            gpu::setProgramPointSize(true);
-        // Snapshot real GL blend state, apply Lua-emulator blend state for this
-        // draw only, then restore. This keeps the engine's Renderer pipeline
-        // state cache in sync with actual GL state across the Lua hook.
-        GLboolean prevBlend = glIsEnabled(GL_BLEND);
-        GLint prevSrcRGB = 0, prevDstRGB = 0, prevSrcA = 0, prevDstA = 0;
-        glGetIntegerv(GL_BLEND_SRC_RGB, &prevSrcRGB);
-        glGetIntegerv(GL_BLEND_DST_RGB, &prevDstRGB);
-        glGetIntegerv(GL_BLEND_SRC_ALPHA, &prevSrcA);
-        glGetIntegerv(GL_BLEND_DST_ALPHA, &prevDstA);
-        if (g_blendEnabled && !prevBlend)
-            glEnable(GL_BLEND);
-        else if (!g_blendEnabled && prevBlend)
-            glDisable(GL_BLEND);
-        if (g_blendEnabled)
-            glBlendFuncSeparate(g_blendSrc, g_blendDst, GL_ZERO, GL_ONE);
-
         layout.draw(primitives[gPrimitive], gVertexCounter);
-
-        // Restore blend state exactly as the engine left it.
-        if (g_blendEnabled && !prevBlend)
-            glDisable(GL_BLEND);
-        else if (!g_blendEnabled && prevBlend)
-            glEnable(GL_BLEND);
-        glBlendFuncSeparate(static_cast<GLenum>(prevSrcRGB),
-                                  static_cast<GLenum>(prevDstRGB),
-                                  static_cast<GLenum>(prevSrcA),
-                                  static_cast<GLenum>(prevDstA));
-        if (!wasPointSizeEnabled)
-            gpu::setProgramPointSize(false);
     }
-
-    // Restore previous binding so we don't pollute the engine's VAO.
-    glBindBuffer(GL_ARRAY_BUFFER, static_cast<GLuint>(prevVbo));
-    glBindVertexArray(static_cast<GLuint>(prevVao));
-
-    // Restore generic color attribute so the engine's HUD/labels don't
-    // inherit the last Lua gl.Color value.
-    glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, prevGenericColor.data());
-    if (prevProgram >= 0)
-        glUseProgram(static_cast<GLuint>(prevProgram));
 }
 
 void PushVertex(float x, float y)
@@ -713,7 +658,7 @@ void fpcColor4f(CelestiaCore& core, float r, float g, float b, float a) noexcept
     else if (core.getRenderer()->device().requiresExplicitPasses())
         LuaDrawResources::get(core).color = { r, g, b, a };
     else
-        glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+        core.getRenderer()->device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 void fpcVertex2f(float x, float y) noexcept

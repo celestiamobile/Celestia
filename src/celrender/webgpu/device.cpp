@@ -7,6 +7,7 @@
 #include <iostream>
 #include <iterator>
 #include <new>
+#include <span>
 
 #include <celengine/shadersource.h>
 #include <celimage/pixelformat.h>
@@ -174,6 +175,15 @@ namespace
 {
 using Format = gpu::RenderTarget::ColorFormat;
 
+wgpu::TextureFormat surfaceFormat(std::span<const wgpu::TextureFormat> formats)
+{
+    // Respect surface preference, but avoid a second sRGB conversion on output.
+    for (auto format : formats)
+        if (format == wgpu::TextureFormat::BGRA8Unorm || format == wgpu::TextureFormat::RGBA8Unorm)
+            return format;
+    return wgpu::TextureFormat::Undefined;
+}
+
 wgpu::TextureFormat colorFormat(Format format)
 {
     if (format == Format::BGRA8)
@@ -287,14 +297,18 @@ public:
     {
         if (!surface || !width || !height || width > m_limits.maxTextureDimension2D || height > m_limits.maxTextureDimension2D)
             return nullptr;
+        wgpu::SurfaceCapabilities capabilities;
+        if (surface.GetCapabilities(m_device.GetAdapter(), &capabilities) != wgpu::Status::Success)
+            return nullptr;
+
         wgpu::SurfaceConfiguration config;
         config.device = m_device;
-        config.format = wgpu::TextureFormat::BGRA8Unorm;
+        config.format = surfaceFormat({ capabilities.formats, capabilities.formatCount });
+        if (config.format == wgpu::TextureFormat::Undefined)
+            return nullptr;
         config.width = width;
         config.height = height;
-        wgpu::SurfaceCapabilities capabilities;
-        if (surface.GetCapabilities(m_device.GetAdapter(), &capabilities) == wgpu::Status::Success &&
-            (capabilities.usages & wgpu::TextureUsage::CopySrc))
+        if (capabilities.usages & wgpu::TextureUsage::CopySrc)
             config.usage |= wgpu::TextureUsage::CopySrc;
         surface.Configure(&config);
         wgpu::SurfaceTexture frame;
