@@ -19,7 +19,6 @@ public:
     std::size_t size() const noexcept { return static_cast<std::size_t>(m_size); }
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t offset, std::span<const std::byte>) override;
-    void invalidateData() override;
     void allocate(std::size_t size, Usage, const void* data);
 
 private:
@@ -27,7 +26,6 @@ private:
 
     GLuint m_id{ 0 };
     GLsizeiptr m_size{ 0 };
-    GLenum m_usage{ GL_STATIC_DRAW };
 };
 
 } // namespace celestia::gl

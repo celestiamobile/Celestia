@@ -63,23 +63,10 @@ public:
     void setMirrored(bool);
     virtual void setNodeTransform(const Eigen::Affine3f&, bool mirrored = false);
     void lock() { locked = true; }
-    void unlock() { locked = false; }
     bool isLocked() const { return locked; }
-
-    enum RenderPass
-    {
-        PrimaryPass,
-        EmissivePass,
-    };
-
-    RenderPass getRenderPass() const { return renderPass; }
-    void setRenderPass(RenderPass rp) { renderPass = rp; }
 
     void setPointScale(float);
     float getPointScale() const;
-
-    void setCameraOrientation(const Eigen::Quaternionf& q);
-    Eigen::Quaternionf getCameraOrientation() const;
 
 protected:
     cmod::Color convertMaterialColor(const cmod::Color&) const;
@@ -105,9 +92,7 @@ private:
     const cmod::Material* material{ &defaultMaterial };
     MaterialColorSpace materialColorSpace{ MaterialColorSpace::sRGB };
     bool locked{ false };
-    RenderPass renderPass{ PrimaryPass };
     float pointScale{ 1.0f };
-    Eigen::Quaternionf cameraOrientation;  // required for drawing billboards
 };
 
 

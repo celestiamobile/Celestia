@@ -30,8 +30,6 @@ public:
     // Replace the entire store, including its size and update policy.
     virtual void setData(std::span<const std::byte> data, Usage = Usage::Static) = 0;
     virtual void setSubData(std::size_t offset, std::span<const std::byte> data) = 0;
-    // Discard the contents without changing the size or update policy.
-    virtual void invalidateData() = 0;
 
 protected:
     explicit Buffer(Type type) : m_type(type) {}

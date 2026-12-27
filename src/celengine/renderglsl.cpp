@@ -611,7 +611,6 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         rc.setShadowMap(shadowBuffer, &lightMatrix);
     }
 
-    rc.setCameraOrientation(ri.orientation);
     rc.setPointScale(ri.pointScale);
 
     // Handle extended material attributes (per model only, not per submesh)

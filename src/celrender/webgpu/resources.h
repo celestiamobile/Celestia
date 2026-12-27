@@ -78,7 +78,6 @@ struct Buffer final : gpu::Buffer
     void allocate(std::size_t);
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t, std::span<const std::byte>) override;
-    void invalidateData() override { allocate(size); }
 
     wgpu::Instance instance;
     wgpu::Device owner;

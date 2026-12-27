@@ -97,7 +97,7 @@ PsfStarVertexBuffer::render()
 
     std::array<int, 4> vp;
     m_renderer.getViewport(vp);
-    const auto& model = m_renderer.getCurrentModelViewMatrix();
+    const auto& model = m_renderer.getModelViewMatrix();
     const auto& projection = m_renderer.getCurrentProjectionMatrix();
     const auto& shaders = m_renderer.getShaderManager();
     const float a = m_pointRadius > 0.0f ? m_optimization / m_pointRadius : 0.0f;

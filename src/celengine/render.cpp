@@ -2660,16 +2660,6 @@ Renderer::renderObject(const Vector3f& pos,
     float altitude = static_cast<float>(distance - obj.radius);
     float discSizeInPixels = obj.radius / (max(nearPlaneDistance, altitude) * pixelSize);
 
-    ri.sunDir_eye = Vector3f::UnitY();
-    ri.sunDir_obj = Vector3f::UnitY();
-    ri.sunColor = Color::Black;
-    if (ls.nLights > 0)
-    {
-        ri.sunDir_eye = ls.lights[0].direction_eye;
-        ri.sunDir_obj = ls.lights[0].direction_obj;
-        ri.sunColor   = ls.lights[0].color;// * ls.lights[0].intensity;
-    }
-
     // Get the object's geometry; nullptr indicates that object is an
     // ellipsoid.
     RenderGeometry* geometry = nullptr;
@@ -2757,7 +2747,6 @@ Renderer::renderObject(const Vector3f& pos,
 
     Matrix3f planetRotation = obj.orientation.toRotationMatrix();
 
-    ri.eyeDir_obj = -(planetRotation * pos).normalized();
     if (obj.isStar)
         ri.eyePos_obj = -(planetRotation * (pos.cwiseQuotient(scaleFactors)));
     else
@@ -2768,8 +2757,6 @@ Renderer::renderObject(const Vector3f& pos,
         (scaleFactors.x() == scaleFactors.y() && scaleFactors.x() == scaleFactors.z()
              ? distance < static_cast<double>(scaleFactors.x())
              : (planetRotation * pos).cwiseQuotient(scaleFactors).squaredNorm() < 1.0f);
-
-    ri.orientation = getCameraOrientationf() * obj.orientation.conjugate();
 
     ri.pixWidth = discSizeInPixels;
 
@@ -3052,7 +3039,7 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
                 pos,
                 obj.orientation,
                 scaleFactors,
-                ri.sunDir_eye,
+                ls.nLights > 0 ? ls.lights[0].direction_eye : Vector3f::UnitY(),
                 thicknessInPixels,
                 lit,
                 mvp, pass);
@@ -3178,15 +3165,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     ri.isMesh = rp.geometry != engine::GeometryHandle::Invalid;
     ri.terrainScattering = util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
                            !ri.isMesh && rp.surface->heightTexture != util::TextureHandle::Invalid;
-    ri.sunDir_eye = Vector3f::UnitY();
-    ri.sunDir_obj = Vector3f::UnitY();
-    ri.sunColor = Color::Black;
-    if (ls.nLights > 0)
-    {
-        ri.sunDir_eye = ls.lights[0].direction_eye;
-        ri.sunDir_obj = ls.lights[0].direction_obj;
-        ri.sunColor   = ls.lights[0].color;
-    }
 
     const RenderGeometry* geometry = nullptr;
     if (rp.geometry != engine::GeometryHandle::Invalid)
@@ -3216,7 +3194,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     Matrix4f planetMV  = (*m.modelview) * (transform * Scaling(scaleFactors)).matrix();
 
     Matrix3f planetRotation = rp.orientation.toRotationMatrix();
-    ri.eyeDir_obj = -(planetRotation * pos).normalized();
     ri.eyePos_obj = -(planetRotation * (pos.cwiseQuotient(scaleFactors)));
 
     bool insidePlanet =
@@ -3233,7 +3210,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     if (insidePlanet)
         return;
 
-    ri.orientation = getCameraOrientationf() * rp.orientation.conjugate();
     ri.pixWidth = discSizeInPixels;
 
     const bool lit = !util::is_set(rp.surface->appearanceFlags, Surface::Flags::Emissive);
@@ -5164,7 +5140,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
     starRenderer.psf.glowBuffer        = psfGlowBuffer.get();
     starRenderer.psf.glowLargeRenderer = m_psfGlowLargeRenderer.get();
     starRenderer.psf.proj              = &getCurrentProjectionMatrix();
-    starRenderer.psf.modelView         = &getCurrentModelViewMatrix();
+    starRenderer.psf.modelView         = &getModelViewMatrix();
     starRenderer.cosFOV            = std::cos(math::degToRad(calcMaxFOV(fov, getAspectRatio())) / 2.0f);
 
     starRenderer.pixelSize         = pixelSize;

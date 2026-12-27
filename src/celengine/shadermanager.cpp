@@ -443,12 +443,6 @@ ShaderProperties::needsTransmission() const
            (usesPlanetshine() && lightModel != LightingModel::AtmosphereModel);
 }
 
-bool
-ShaderProperties::usesShadows() const
-{
-    return shadowCounts != ShadowMask::None;
-}
-
 unsigned int
 ShaderProperties::getEclipseShadowCountForLight(unsigned int lightIndex) const
 {

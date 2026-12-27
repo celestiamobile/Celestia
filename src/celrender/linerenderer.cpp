@@ -482,15 +482,6 @@ LineRenderer::clear()
 }
 
 void
-LineRenderer::orphan()
-{
-    if (m_lnBO)
-        m_lnBO->invalidateData();
-    if (m_trBO)
-        m_trBO->invalidateData();
-}
-
-void
 LineRenderer::finish()
 {
     m_inUse = false;
@@ -644,21 +635,9 @@ LineRenderer::dropLast()
 }
 
 void
-LineRenderer::setVertexCount(int count)
-{
-    m_vertices.reserve(count);
-}
-
-void
 LineRenderer::setHints(int hints)
 {
     m_hints = hints;
-}
-
-void
-LineRenderer::setCustomShader(CelestiaGLProgram *prog)
-{
-    m_prog = prog;
 }
 
 } // namespace celestia::render

@@ -139,9 +139,6 @@ public:
     //! Clear CPU side memory buffers
     void clear();
 
-    //! Clear GPU side memory buffers
-    void orphan();
-
     //! Finish renderring
     void finish();
 
@@ -167,21 +164,11 @@ public:
     void dropLast();
 
     /**
-     * @brief Preallocate CPU buffer.
-     *
-     * @param count Number of expected vertices.
-     */
-    void setVertexCount(int count);
-
-    /**
      * @brief Set rendering hints
      *
      * @param hints OR-ed LineRenderer::Hints
      */
     void setHints(int hints);
-
-    //! Set a custom shader compiled into CelestiaGLProgram to use instead of default one
-    void setCustomShader(CelestiaGLProgram *prog);
 
     /**
      * @brief Return the line width

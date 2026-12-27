@@ -72,8 +72,7 @@ void
 Buffer::allocate(std::size_t size, Usage usage, const void* data)
 {
     m_size = static_cast<GLsizeiptr>(size);
-    m_usage = usageHint(usage);
-    glBufferData(bindForUpload(), m_size, data, m_usage);
+    glBufferData(bindForUpload(), m_size, data, usageHint(usage));
 }
 
 void
@@ -87,12 +86,6 @@ Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
 {
     glBufferSubData(bindForUpload(), static_cast<GLintptr>(offset),
                     static_cast<GLsizeiptr>(data.size()), data.data());
-}
-
-void
-Buffer::invalidateData()
-{
-    glBufferData(bindForUpload(), m_size, nullptr, m_usage);
 }
 
 Buffer::SharedPtr

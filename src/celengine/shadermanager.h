@@ -225,7 +225,6 @@ ENUM_CLASS_BITSHIFT_OPS(ShadowMask)
 struct ShaderProperties
 {
     ShaderProperties() = default;
-    bool usesShadows() const;
     bool usesTangentSpaceLighting() const;
     bool derivesTerrainNormals() const;
     bool usePointSize() const;

@@ -357,21 +357,6 @@ class Renderer
         return m_orthoProjMatrix;
     }
 
-    const Eigen::Matrix4f& getCurrentModelViewMatrix() const
-    {
-        return *m_modelViewPtr;
-    }
-
-    void setCurrentModelViewMatrix(const Eigen::Matrix4f& m)
-    {
-        m_modelViewPtr = &m;
-    }
-
-    void setDefaultModelViewMatrix()
-    {
-        m_modelViewPtr = &m_modelMatrix;
-    }
-
     const Eigen::Matrix4f& getCurrentProjectionMatrix() const
     {
         return *m_projectionPtr;
@@ -1052,7 +1037,6 @@ class Renderer
     Eigen::Matrix4f m_projMatrix;
     Eigen::Matrix4f m_MVPMatrix;
     Eigen::Matrix4f m_orthoProjMatrix;
-    const Eigen::Matrix4f *m_modelViewPtr  { &m_modelMatrix };
     const Eigen::Matrix4f *m_projectionPtr { &m_projMatrix };
 
     DetailOptions detailOptions;

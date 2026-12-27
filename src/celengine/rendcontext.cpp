@@ -92,25 +92,11 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
         colorSpace = MaterialColorSpace::sRGB;
     }
 
-    if (renderPass == PrimaryPass)
+    if (newMaterial != material || colorSpace != materialColorSpace || (!meshProgram && !skipDraw))
     {
-        if (newMaterial != material || colorSpace != materialColorSpace || (!meshProgram && !skipDraw))
-        {
-            material = newMaterial;
-            materialColorSpace = colorSpace;
-            makeCurrent(*material);
-        }
-    }
-    else if (renderPass == EmissivePass)
-    {
-        if (material->getMap(cmod::TextureSemantic::EmissiveMap) !=
-            newMaterial->getMap(cmod::TextureSemantic::EmissiveMap) ||
-            colorSpace != materialColorSpace)
-        {
-            material = newMaterial;
-            materialColorSpace = colorSpace;
-            makeCurrent(*material);
-        }
+        material = newMaterial;
+        materialColorSpace = colorSpace;
+        makeCurrent(*material);
     }
 }
 
@@ -130,18 +116,6 @@ float
 RenderContext::getPointScale() const
 {
     return pointScale;
-}
-
-void
-RenderContext::setCameraOrientation(const Eigen::Quaternionf& q)
-{
-    cameraOrientation = q;
-}
-
-Eigen::Quaternionf
-RenderContext::getCameraOrientation() const
-{
-    return cameraOrientation;
 }
 
 void
@@ -258,14 +232,6 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     {
         if (meshPass)
             meshPass->incomplete = true;
-        return;
-    }
-
-    // Skip rendering if this is the emissive pass but there's no
-    // emissive texture.
-    if (util::TextureHandle emissiveMap = material->getMap(cmod::TextureSemantic::EmissiveMap);
-        renderPass == EmissivePass && emissiveMap == util::TextureHandle::Invalid)
-    {
         return;
     }
 

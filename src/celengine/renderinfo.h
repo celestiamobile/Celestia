@@ -10,7 +10,6 @@
 #pragma once
 
 #include <Eigen/Core>
-#include <Eigen/Geometry>
 
 #include <celutil/color.h>
 
@@ -19,8 +18,6 @@ namespace celestia::engine { class TerrainRenderer; }
 
 struct RenderInfo
 {
-    Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
-
     Texture* baseTex{ nullptr };
     Texture* bumpTex{ nullptr };
     Texture* nightTex{ nullptr };
@@ -37,11 +34,7 @@ struct RenderInfo
     Color uncoveredColor{ 1.0f, 1.0f, 1.0f }; // around regional photos on an untextured body
     Color specularColor{ 0.0f, 0.0f, 0.0f };
     float specularPower{ 0.0f };
-    Eigen::Vector3f sunDir_eye{ Eigen::Vector3f::UnitZ() };
-    Eigen::Vector3f sunDir_obj{ Eigen::Vector3f::UnitZ() };
-    Eigen::Vector3f eyeDir_obj{ Eigen::Vector3f::UnitZ() };
     Eigen::Vector3f eyePos_obj{ Eigen::Vector3f::Zero() };
-    Color sunColor{ 1.0f, 1.0f, 1.0f };
     Color ambientColor{ 0.0f, 0.0f, 0.0f };
     float lunarLambert{ 0.0f };
     float pixWidth{ 1.0f };
