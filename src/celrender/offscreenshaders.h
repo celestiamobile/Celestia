@@ -13,9 +13,29 @@ public:
 
 private:
     std::string (*readModule)(const std::string&);
-    Sources load(const ShaderProperties&, bool) override { return {}; }
+    Sources load(const ShaderProperties& props, bool fisheye) override
+    {
+        constexpr auto supported = TexUsage::TextureCoordTransform | TexUsage::DiffuseTexture |
+                                   TexUsage::NormalTexture | TexUsage::CompressedNormalTexture;
+        auto uses = [&](TexUsage usage) { return util::is_set(props.texUsage, usage); };
+        if (!uses(TexUsage::TextureCoordTransform) || (props.texUsage & ~supported) != TexUsage::None ||
+            (props.lightModel != LightingModel::DiffuseModel &&
+             props.lightModel != (LightingModel::DiffuseModel | LightingModel::LunarLambertModel)) ||
+            props.shadowCounts != ShadowMask::None || props.nLights > MaxShaderLights ||
+            (props.effects != LightingEffects::None && props.effects != LightingEffects::SurfacePsf))
+            return {};
+        std::string name = "surface_";
+        if (uses(TexUsage::DiffuseTexture))
+            name += uses(TexUsage::NormalTexture) ? "diffuse_" : "diffuse";
+        else if (!uses(TexUsage::NormalTexture))
+            name += "plain";
+        if (uses(TexUsage::NormalTexture))
+            name += uses(TexUsage::CompressedNormalTexture) ? "compressed" : "normal";
+        auto code = readModule(name + "_" + std::to_string(props.nLights) + (fisheye ? "_true" : "_false"));
+        return { code, std::move(code) };
+    }
     Sources error() const override { return {}; }
-    Sources load(StaticShaderProperties props, std::string_view, bool) override
+    Sources load(StaticShaderProperties props, std::string_view, bool fisheye) override
     {
         using S = StaticShader;
         using O = StaticShaderOptions;
@@ -24,6 +44,19 @@ private:
         switch (props.shader)
         {
         case S::Galaxy: name = "galaxy"; break;
+        case S::GalaxyVolume:
+            name = "volume_";
+            if (has(O::GalaxyComposite))
+                name += "composite";
+            else if (has(O::GalaxyPoints))
+                name += "points";
+            else if (has(O::GalaxyClusters))
+                name += has(O::SingleSampleDisk) ? "disk_cluster" : "cluster";
+            else
+                name += has(O::SingleSampleDisk) ? "disk" : "general";
+            name += !has(O::SurfaceBrightness) ? "_calibrated" : has(O::ConvertToSRGB) ? "_srgb" : "_linear";
+            name += fisheye ? "_true" : "_false";
+            break;
         case S::Text:
         case S::Crosshair:
             if (props.options != O::PreserveDepth)

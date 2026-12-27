@@ -209,6 +209,7 @@ class Device final : public gpu::Device, private gpu::TargetOperations
         };
         vk::SamplerCreateInfo info;
         info.addressModeU = address(desc.wrapS);
+        info.addressModeW = info.addressModeU;
         info.addressModeV = address(desc.wrapT);
         info.minFilter = desc.minFilter == S::Filter::Linear ? vk::Filter::eLinear : vk::Filter::eNearest;
         info.magFilter = desc.magFilter == S::Filter::Linear ? vk::Filter::eLinear : vk::Filter::eNearest;
@@ -225,7 +226,7 @@ class Device final : public gpu::Device, private gpu::TargetOperations
     }
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type type, const gpu::Sampler&) override
     {
-        return type == gpu::SampledTexture::Type::Image2D ? std::make_unique<Texture>(ctx) : nullptr;
+        return type == gpu::SampledTexture::Type::Cube ? nullptr : std::make_unique<Texture>(ctx, type);
     }
     std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override { return createShaderSources(); }
     std::unique_ptr<gpu::ShaderProgram> createShaderProgram(const gpu::ShaderProgram::Sources& src,
@@ -233,7 +234,7 @@ class Device final : public gpu::Device, private gpu::TargetOperations
     {
         if (src.vertex.empty() || src.fragment.empty() || src.vertex.size() % 4 || src.fragment.size() % 4 ||
             features.multisampleDepth || features.preferTextureGather ||
-            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 2)
+            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 3)
             return nullptr;
         return std::make_unique<Program>(ctx, src);
     }

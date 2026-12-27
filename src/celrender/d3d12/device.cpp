@@ -25,20 +25,20 @@ bool Context::initialize()
         FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))))
         return false;
 
-    // WGSL group zero maps directly to b0..2, t0..5 and s1..4 in register space zero.
+    // WGSL group zero maps directly to b0..3, t0..5 and s1..6 in register space zero.
     D3D12_DESCRIPTOR_RANGE ranges[]{
         { D3D12_DESCRIPTOR_RANGE_TYPE_SRV, TextureCount, 0, 0, 0 },
         { D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, SamplerCount, 1, 0, 0 },
     };
-    D3D12_ROOT_PARAMETER params[5]{};
-    for (UINT i = 0; i < 3; ++i)
+    D3D12_ROOT_PARAMETER params[UniformCount + 2]{};
+    for (UINT i = 0; i < UniformCount; ++i)
     {
         params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
         params[i].Descriptor.ShaderRegister = i;
     }
-    params[3].DescriptorTable = { 1, &ranges[0] };
-    params[4].DescriptorTable = { 1, &ranges[1] };
-    D3D12_ROOT_SIGNATURE_DESC signature{ 5, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
+    params[UniformCount].DescriptorTable = { 1, &ranges[0] };
+    params[UniformCount + 1].DescriptorTable = { 1, &ranges[1] };
+    D3D12_ROOT_SIGNATURE_DESC signature{ UniformCount + 2, params, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
     ComPtr<ID3DBlob> blob;
     return SUCCEEDED(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) &&
            SUCCEEDED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
@@ -265,7 +265,7 @@ private:
     }
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type type, const gpu::Sampler&) override
     {
-        return type == gpu::SampledTexture::Type::Image2D ? std::make_unique<Texture>(queue) : nullptr;
+        return type == gpu::SampledTexture::Type::Cube ? nullptr : std::make_unique<Texture>(queue, type);
     }
     std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override
     {
@@ -275,11 +275,11 @@ private:
                                                           gpu::ShaderProgram::Features features) override
     {
         if (src.vertex.empty() || src.fragment.empty() || features.multisampleDepth || features.preferTextureGather ||
-            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 2 ||
+            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 3 ||
             (src.depthTexture.slot.specified() && src.depthTexture.slot.index() >= TextureCount))
             return nullptr;
         for (const auto& pair : src.textureSamplers)
-            if (pair.volume || pair.texture.index() >= TextureCount || !pair.sampler || pair.sampler > SamplerCount)
+            if (pair.texture.index() >= TextureCount || !pair.sampler || pair.sampler > SamplerCount)
                 return nullptr;
         auto program = std::make_unique<Program>(queue);
         program->vertex = loadShader(std::string(src.vertex) + "_vs");
@@ -291,7 +291,7 @@ private:
         if (!src.uniformBlocks.empty())
         {
             const auto& block = src.uniformBlocks.front();
-            if (block.slot >= 3 || !block.size || block.size > D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16)
+            if (block.slot >= UniformCount || !block.size || block.size > D3D12_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16)
                 return nullptr;
             program->uniform = block.slot;
             program->uniformSize = block.size;

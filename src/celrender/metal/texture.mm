@@ -7,6 +7,7 @@
 #include <celimage/image.h>
 #include <celimage/pixelformat.h>
 #include <celrender/capabilities.h>
+#include <celrender/offscreenvolume.h>
 
 namespace celestia::metal
 {
@@ -81,7 +82,7 @@ bool readRGBA8(const gpu::RenderTarget& target, std::span<std::byte> output)
 void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 {
     image = nil;
-    if (!source.isValid() || face != 0)
+    if (kind != Type::Image2D || !source.isValid() || face != 0)
         return;
     using P = engine::PixelFormat;
     MTLPixelFormat format;
@@ -117,7 +118,7 @@ void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 
 void Texture::generateMipmaps()
 {
-    if (image.mipmapLevelCount < 2)
+    if (kind == Type::Volume || image.mipmapLevelCount < 2)
         return;
     auto cmd = [queue commandBuffer];
     auto blit = [cmd blitCommandEncoder];
@@ -126,9 +127,57 @@ void Texture::generateMipmaps()
     [cmd commit];
 }
 
+void Texture::uploadR8Volume(int w, int h, int d, std::span<const std::uint8_t> data)
+{
+    image = nil;
+    if (kind != Type::Volume || !gpu::validRaster(w, h, d, data.size(), 2048))
+        return;
+    auto* desc = [MTLTextureDescriptor new];
+    desc.textureType = MTLTextureType3D;
+    desc.pixelFormat = MTLPixelFormatR8Unorm;
+    desc.width = w;
+    desc.height = h;
+    desc.depth = d;
+    desc.usage = MTLTextureUsageShaderRead;
+    image = [queue.device newTextureWithDescriptor:desc];
+    [image replaceRegion:MTLRegionMake3D(0, 0, 0, w, h, d) mipmapLevel:0 slice:0
+               withBytes:data.data() bytesPerRow:w bytesPerImage:w * h];
+}
+
+void Texture::uploadRGBA16F(int w, int h, int d, std::span<const std::byte> data)
+{
+    image = nil;
+    const bool volume = kind == Type::Volume;
+    if ((!volume && d != 1) || !gpu::validRaster(w, h, d, data.size() / (4 * sizeof(float)), volume ? 2048 : 16384))
+        return;
+    auto* desc = [MTLTextureDescriptor new];
+    desc.textureType = volume ? MTLTextureType3D : MTLTextureType2D;
+    desc.pixelFormat = MTLPixelFormatRGBA16Float;
+    desc.width = w;
+    desc.height = h;
+    desc.depth = d;
+    desc.mipmapLevelCount = std::bit_width(unsigned(std::max({ w, h, d })));
+    desc.usage = MTLTextureUsageShaderRead;
+    image = [queue.device newTextureWithDescriptor:desc];
+    if (!image)
+        return;
+    auto pixels = gpu::halfPixels(data, std::size_t(w) * h * d * 4);
+    if (!volume)
+    {
+        [image replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:w * 8];
+        return;
+    }
+    gpu::uploadVolumeLevels(w, h, d, std::move(pixels), [&](unsigned level, int x, int y, int z, const auto* p)
+    {
+        [image replaceRegion:MTLRegionMake3D(0, 0, 0, x, y, z) mipmapLevel:level slice:0
+                   withBytes:p bytesPerRow:x * 8 bytesPerImage:x * y * 8];
+        return true;
+    });
+}
+
 void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 {
-    if (w <= 0 || h <= 0 || data.size() != std::size_t(w) * h * 4)
+    if (kind != Type::Image2D || w <= 0 || h <= 0 || data.size() != std::size_t(w) * h * 4)
         return;
     auto* desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                    width:w height:h mipmapped:NO];
@@ -139,7 +188,7 @@ void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 
 void Texture::updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> data)
 {
-    if (image.pixelFormat != MTLPixelFormatR8Unorm || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+    if (kind != Type::Image2D || image.pixelFormat != MTLPixelFormatR8Unorm || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         unsigned(x) + w > image.width || unsigned(y) + h > image.height || data.size() < std::size_t(w) * h)
         return;
     // Order atlas writes after earlier submissions sampling this texture.

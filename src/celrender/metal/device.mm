@@ -145,6 +145,7 @@ private:
         };
         auto* info = [MTLSamplerDescriptor new];
         info.sAddressMode = address(desc.wrapS);
+        info.rAddressMode = info.sAddressMode;
         info.tAddressMode = address(desc.wrapT);
         info.minFilter = desc.minFilter == S::Filter::Linear ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
         info.magFilter = desc.magFilter == S::Filter::Linear ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
@@ -158,7 +159,7 @@ private:
     }
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type type, const gpu::Sampler&) override
     {
-        return type == gpu::SampledTexture::Type::Image2D ? std::make_unique<Texture>(queue) : nullptr;
+        return type == gpu::SampledTexture::Type::Cube ? nullptr : std::make_unique<Texture>(queue, type);
     }
     std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override
     {
@@ -168,11 +169,11 @@ private:
                                                           gpu::ShaderProgram::Features features) override
     {
         if (src.vertex.empty() || src.fragment.empty() || features.multisampleDepth || features.preferTextureGather ||
-            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 2 ||
+            src.uniformBlocks.size() > 1 || src.textureSamplers.size() > 3 ||
             (src.depthTexture.slot.specified() && src.depthTexture.slot.index() >= 16))
             return nullptr;
         for (const auto& pair : src.textureSamplers)
-            if (pair.volume || pair.texture.index() >= 16 || pair.sampler >= 16)
+            if (pair.texture.index() >= 16 || pair.sampler >= 16)
                 return nullptr;
         auto program = std::make_unique<Program>();
         program->queue = queue;

@@ -47,9 +47,9 @@ public:
         pass = [commands->handle renderCommandEncoderWithDescriptor:info];
         if (!pass)
             return nullptr;
-        target = native;
+        m_target = native;
         [pass setFrontFacingWinding:MTLWindingCounterClockwise];
-        setRenderRegion(0, 0, target->width(), target->height());
+        setRenderRegion(0, 0, m_target->width(), m_target->height());
         return this;
     }
 
@@ -59,7 +59,8 @@ public:
     }
 
 private:
-    gpu::RenderTarget::Layout targetLayout() const override { return target->layout(); }
+    gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
+    const gpu::RenderTarget* target() const override { return m_target; }
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
     void setDepthRange(float nearDepth, float farDepth) override
     {
@@ -69,10 +70,10 @@ private:
     }
     bool setRenderRegion(int x, int y, int w, int h) override
     {
-        if (!target || x < 0 || y < 0 || w <= 0 || h <= 0 ||
-            x > static_cast<int>(target->width()) - w || y > static_cast<int>(target->height()) - h)
+        if (!m_target || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+            x > static_cast<int>(m_target->width()) - w || y > static_cast<int>(m_target->height()) - h)
             return false;
-        auto top = target->height() - y - h;
+        auto top = m_target->height() - y - h;
         viewport = { double(x), double(top), double(w), double(h), 0, 1 };
         [pass setViewport:viewport];
         [pass setScissorRect:MTLScissorRect{ unsigned(x), top, unsigned(w), unsigned(h) }];
@@ -81,7 +82,7 @@ private:
     bool setPipeline(const gpu::RenderPipeline& p) override
     {
         auto* native = dynamic_cast<const Pipeline*>(&p);
-        if (!target || !native || native->shader.queue != queue || p.target != target->layout() ||
+        if (!m_target || !native || native->shader.queue != queue || p.target != m_target->layout() ||
             p.transparentBackground != transparent)
             return false;
         pipeline = native;
@@ -96,7 +97,7 @@ private:
     bool setDepthTexture(const gpu::RenderTarget& source) override
     {
         auto* t = dynamic_cast<const Target*>(&source);
-        if (!pipeline || !pipeline->shader.depth.specified() || !t || t == target || !t->depth || t->queue != queue)
+        if (!pipeline || !pipeline->shader.depth.specified() || !t || t == m_target || !t->depth || t->queue != queue)
             return false;
         [pass setFragmentTexture:t->depth atIndex:pipeline->shader.depth.index()];
         hasDepth = true;
@@ -105,7 +106,7 @@ private:
     bool setColorTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source, const gpu::SamplerState& s) override
     {
         auto* t = dynamic_cast<const Target*>(&source);
-        return t && t != target && t->queue == queue && bind(slot, t->color, s);
+        return t && t != m_target && t->queue == queue && bind(slot, t->color, s);
     }
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& s) override
     {
@@ -122,6 +123,8 @@ private:
         {
             if (pairs[i].texture.index() != slot.index())
                 continue;
+            if (pairs[i].volume != (image.textureType == MTLTextureType3D))
+                return false;
             [pass setVertexTexture:image atIndex:slot.index()];
             [pass setFragmentTexture:image atIndex:slot.index()];
             [pass setVertexSamplerState:sampler->handle atIndex:pairs[i].sampler];
@@ -216,7 +219,7 @@ private:
         [pass endEncoding];
         pass = nil;
         vertexBuffers = {};
-        target = nullptr;
+        m_target = nullptr;
         pipeline = nullptr;
         return true;
     }
@@ -231,7 +234,7 @@ private:
     bool transparent;
     std::unique_ptr<Commands> commands = std::make_unique<Commands>();
     id<MTLRenderCommandEncoder> pass;
-    Target* target{};
+    Target* m_target{};
     MTLViewport viewport{};
     const Pipeline* pipeline{};
     unsigned int textures{};

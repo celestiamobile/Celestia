@@ -35,8 +35,8 @@ struct Buffer final : gpu::Buffer
 
 struct Texture final : gpu::SampledTexture
 {
-    explicit Texture(Queue q) : queue(q) {}
-    Type type() const override { return Type::Image2D; }
+    Texture(Queue q, Type type) : kind(type), queue(q) {}
+    Type type() const override { return kind; }
     bool isSampleable() const override { return image != nil; }
     void bind(gpu::TextureSlot) const override {}
     void setBorderColor(Color) override {}
@@ -44,8 +44,9 @@ struct Texture final : gpu::SampledTexture
     void generateMipmaps() override;
     void uploadRGBA8(int, int, std::span<const std::uint8_t>) override;
     void updateR8(int, int, int, int, std::span<const std::uint8_t>) override;
-    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override { image = nil; }
-    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override { image = nil; }
+    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override;
+    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override;
+    Type kind;
     Queue queue;
     id<MTLTexture> image;
 };

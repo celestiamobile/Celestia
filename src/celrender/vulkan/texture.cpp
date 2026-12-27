@@ -8,6 +8,7 @@
 #include <celimage/image.h>
 #include <celimage/pixelformat.h>
 #include <celrender/capabilities.h>
+#include <celrender/offscreenvolume.h>
 
 namespace celestia::vulkan
 {
@@ -44,10 +45,12 @@ vk::Format depthFormat(const Context& ctx, gpu::RenderTarget::DepthFormat format
     return format == gpu::RenderTarget::DepthFormat::None ? F::eUndefined : F::eD32Sfloat;
 }
 
-Image::Image(Context& c, vk::Format f, vk::Extent2D size, unsigned int levels, vk::ImageUsageFlags usage) :
-    ctx(c), format(f), extent(size), mipLevels(levels)
+Image::Image(Context& c, vk::Format f, vk::Extent2D size, unsigned int levels, vk::ImageUsageFlags usage,
+             unsigned int volumeDepth) :
+    ctx(c), format(f), extent(size), mipLevels(levels), volume(volumeDepth != 0)
 {
-    vk::ImageCreateInfo info({}, vk::ImageType::e2D, f, { size.width, size.height, 1 }, levels, 1,
+    vk::Extent3D dimensions(size.width, size.height, std::max(1u, volumeDepth));
+    vk::ImageCreateInfo info({}, volume ? vk::ImageType::e3D : vk::ImageType::e2D, f, dimensions, levels, 1,
                              vk::SampleCountFlagBits::e1, vk::ImageTiling::eOptimal, usage | U::eSampled);
     image = ctx.device->createImageUnique(info);
     auto req = ctx.device->getImageMemoryRequirements(*image);
@@ -58,7 +61,8 @@ Image::Image(Context& c, vk::Format f, vk::Extent2D size, unsigned int levels, v
     if (format == ctx.depthStencilFormat)
         aspect |= A::eStencil;
     vk::ImageSubresourceRange range(aspect, 0, levels, 0, 1);
-    view = ctx.device->createImageViewUnique({ {}, *image, vk::ImageViewType::e2D, f, {}, range });
+    auto viewType = volume ? vk::ImageViewType::e3D : vk::ImageViewType::e2D;
+    view = ctx.device->createImageViewUnique({ {}, *image, viewType, f, {}, range });
     if (aspect & A::eStencil)
     {
         vk::ImageSubresourceRange depthOnly(A::eDepth, 0, 1, 0, 1);
@@ -106,7 +110,7 @@ bool readRGBA8(const gpu::RenderTarget& target, std::span<std::byte> output)
 void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 {
     image.reset();
-    if (!source.isValid() || face != 0)
+    if (kind != Type::Image2D || !source.isValid() || face != 0)
         return;
     using P = engine::PixelFormat;
     F format;
@@ -136,7 +140,7 @@ void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 
 void Texture::generateMipmaps()
 {
-    if (!image || image->mipLevels < 2)
+    if (!image || image->volume || image->mipLevels < 2)
         return;
     auto cmd = ctx.begin();
     int w = static_cast<int>(image->extent.width);
@@ -156,9 +160,39 @@ void Texture::generateMipmaps()
     ctx.submit(*cmd);
 }
 
+void Texture::uploadR8Volume(int w, int h, int d, std::span<const std::uint8_t> data)
+{
+    image.reset();
+    if (kind != Type::Volume || !gpu::validRaster(w, h, d, data.size(), ctx.limits.maxImageDimension3D))
+        return;
+    image = std::make_shared<Image>(ctx, F::eR8Unorm, vk::Extent2D(w, h), 1, Transfer, d);
+    write(*image, 0, {}, vk::Extent3D(w, h, d), data.data(), std::size_t(w) * h * d);
+}
+
+void Texture::uploadRGBA16F(int w, int h, int d, std::span<const std::byte> data)
+{
+    image.reset();
+    const bool volume = kind == Type::Volume;
+    auto limit = volume ? ctx.limits.maxImageDimension3D : ctx.limits.maxImageDimension2D;
+    if ((!volume && d != 1) || !gpu::validRaster(w, h, d, data.size() / (4 * sizeof(float)), limit))
+        return;
+    auto levels = std::bit_width(unsigned(std::max({ w, h, d })));
+    image = std::make_shared<Image>(ctx, F::eR16G16B16A16Sfloat, vk::Extent2D(w, h), levels, Transfer, volume ? d : 0);
+    auto pixels = gpu::halfPixels(data, std::size_t(w) * h * d * 4);
+    auto upload = [&](unsigned level, int x, int y, int z, const auto* p)
+    {
+        write(*image, level, {}, vk::Extent3D(x, y, z), p, std::size_t(x) * y * z * 8);
+        return true;
+    };
+    if (volume)
+        gpu::uploadVolumeLevels(w, h, d, std::move(pixels), upload);
+    else
+        upload(0, w, h, 1, pixels.data());
+}
+
 void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 {
-    if (w <= 0 || h <= 0 || data.size() != std::size_t(w) * h * 4)
+    if (kind != Type::Image2D || w <= 0 || h <= 0 || data.size() != std::size_t(w) * h * 4)
         return;
     image = std::make_shared<Image>(ctx, F::eR8G8B8A8Unorm, vk::Extent2D(w, h), 1, Transfer);
     write(*image, 0, {}, vk::Extent3D(w, h, 1), data.data(), data.size());
@@ -166,7 +200,7 @@ void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 
 void Texture::updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> data)
 {
-    if (!image || image->format != F::eR8Unorm || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+    if (kind != Type::Image2D || !image || image->format != F::eR8Unorm || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         unsigned(x) + w > image->extent.width || unsigned(y) + h > image->extent.height ||
         data.size() < std::size_t(w) * h)
         return;

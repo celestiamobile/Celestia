@@ -53,11 +53,12 @@ struct Buffer final : gpu::Buffer
 
 struct Image
 {
-    Image(Context&, vk::Format, vk::Extent2D, unsigned int levels, vk::ImageUsageFlags);
+    Image(Context&, vk::Format, vk::Extent2D, unsigned int levels, vk::ImageUsageFlags, unsigned int volumeDepth = 0);
     Context& ctx;
     vk::Format format;
     vk::Extent2D extent;
     unsigned int mipLevels;
+    bool volume;
     vk::UniqueDeviceMemory memory;
     vk::UniqueImage image;
     vk::UniqueImageView view;
@@ -66,8 +67,8 @@ struct Image
 
 struct Texture final : gpu::SampledTexture
 {
-    explicit Texture(Context& c) : ctx(c) {}
-    Type type() const override { return Type::Image2D; }
+    Texture(Context& c, Type type) : kind(type), ctx(c) {}
+    Type type() const override { return kind; }
     bool isSampleable() const override { return image != nullptr; }
     void bind(gpu::TextureSlot) const override {}
     void setBorderColor(Color) override {}
@@ -75,8 +76,9 @@ struct Texture final : gpu::SampledTexture
     void generateMipmaps() override;
     void uploadRGBA8(int, int, std::span<const std::uint8_t>) override;
     void updateR8(int, int, int, int, std::span<const std::uint8_t>) override;
-    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override { image.reset(); }
-    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override { image.reset(); }
+    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override;
+    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override;
+    Type kind;
     Context& ctx;
     std::shared_ptr<Image> image;
 };

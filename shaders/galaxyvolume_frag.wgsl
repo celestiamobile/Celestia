@@ -129,6 +129,12 @@ fn integrateSpheroid(origin: vec3f, direction: vec3f, t0: f32, t1: f32) -> vec3f
     return vec3f(1.22, 1.0, 0.76) * light;
 }
 
+// Keep asinh in its own function: SPIRV-Cross otherwise emits duplicate HLSL
+// temporaries when the result is used for both the start and the step.
+fn warpCoordinate(y: f32, scale: f32) -> f32 {
+    return asinh(y / scale);
+}
+
 fn integrateGalaxy(pixel: vec2f, origin: vec3f, direction: vec3f, rayStart: f32) -> vec3f {
     if ((g.analyticElliptical != 0)) {
         return integrateSpheroid(origin, direction, rayStart, 1.0e30);
@@ -192,8 +198,8 @@ fn integrateGalaxy(pixel: vec2f, origin: vec3f, direction: vec3f, rayStart: f32)
     var expU = 1.0;
     var expDu = 1.0;
     if warped {
-        let first = asinh(yFirst / warpScale);
-        let last = asinh((origin.y + direction.y * diskExit) / warpScale);
+        let first = warpCoordinate(yFirst, warpScale);
+        let last = warpCoordinate(origin.y + direction.y * diskExit, warpScale);
         expU = exp(first);
         expDu = exp((last - first) / f32(steps));
     }

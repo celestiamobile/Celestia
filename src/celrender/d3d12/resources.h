@@ -22,7 +22,8 @@ using Resource = ComPtr<ID3D12Resource>;
 using Heap = ComPtr<ID3D12DescriptorHeap>;
 constexpr UINT UniformAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
 constexpr UINT TextureCount = 6;
-constexpr UINT SamplerCount = 4;
+constexpr UINT SamplerCount = 6;
+constexpr UINT UniformCount = 4;
 inline const auto Sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 struct Storage
@@ -80,8 +81,8 @@ struct Buffer final : gpu::Buffer
 
 struct Texture final : gpu::SampledTexture
 {
-    explicit Texture(Context& q) : queue(q) {}
-    Type type() const override { return Type::Image2D; }
+    Texture(Context& q, Type type) : kind(type), queue(q) {}
+    Type type() const override { return kind; }
     bool isSampleable() const override { return image != nullptr; }
     void bind(gpu::TextureSlot) const override {}
     void setBorderColor(Color) override {}
@@ -89,8 +90,9 @@ struct Texture final : gpu::SampledTexture
     void generateMipmaps() override;
     void uploadRGBA8(int, int, std::span<const std::uint8_t>) override;
     void updateR8(int, int, int, int, std::span<const std::uint8_t>) override;
-    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override { image.Reset(); }
-    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override { image.Reset(); }
+    void uploadR8Volume(int, int, int, std::span<const std::uint8_t>) override;
+    void uploadRGBA16F(int, int, int, std::span<const std::byte>) override;
+    Type kind;
     Context& queue;
     Resource image;
 };

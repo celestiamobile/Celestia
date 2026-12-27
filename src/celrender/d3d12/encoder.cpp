@@ -56,7 +56,7 @@ bool Bindings::apply(Commands& cmd, UINT mip, UINT levels)
         }
         cmd.list->SetGraphicsRootDescriptorTable(slot, gpu);
     };
-    table(views.Get(), 3, TextureCount, [&](UINT i, D3D12_CPU_DESCRIPTOR_HANDLE dst)
+    table(views.Get(), UniformCount, TextureCount, [&](UINT i, D3D12_CPU_DESCRIPTOR_HANDLE dst)
     {
         const auto& image = images[i];
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -65,14 +65,22 @@ bool Bindings::apply(Commands& cmd, UINT mip, UINT levels)
             srv.Format = DXGI_FORMAT_R32_FLOAT;
         else if (srv.Format == DXGI_FORMAT_R24G8_TYPELESS)
             srv.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-        srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
         srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        srv.Texture2D = { mip, image ? levels : 1, 0, 0 };
+        if (image && image->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D)
+        {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+            srv.Texture3D = { mip, levels, 0 };
+        }
+        else
+        {
+            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+            srv.Texture2D = { mip, image ? levels : 1, 0, 0 };
+        }
         q.device->CreateShaderResourceView(image.Get(), &srv, dst);
         if (image)
             cmd.retained.push_back(image);
     });
-    table(filters.Get(), 4, SamplerCount, [&](UINT i, D3D12_CPU_DESCRIPTOR_HANDLE dst)
+    table(filters.Get(), UniformCount + 1, SamplerCount, [&](UINT i, D3D12_CPU_DESCRIPTOR_HANDLE dst)
     {
         auto& sampler = samplers[i];
         if (!sampler.AddressU)
@@ -98,10 +106,10 @@ public:
     {
         using A = gpu::Attachment;
         auto* t = dynamic_cast<Target*>(&desc.target);
-        if (!commands || !commands->list || target || !t || &t->queue != &queue || desc.store.resolve != A::None ||
+        if (!commands || !commands->list || m_target || !t || &t->queue != &queue || desc.store.resolve != A::None ||
             (desc.load.clear & desc.load.discard) != A::None)
             return nullptr;
-        target = t;
+        m_target = t;
         auto* list = commands->list.Get();
         list->SetGraphicsRootSignature(queue.root.Get());
         auto rtv = t->rtv->GetCPUDescriptorHandleForHeapStart();
@@ -130,11 +138,12 @@ public:
 
     std::unique_ptr<gpu::CommandBuffer> finish() override
     {
-        return target ? nullptr : std::move(commands);
+        return m_target ? nullptr : std::move(commands);
     }
 
 private:
-    gpu::RenderTarget::Layout targetLayout() const override { return target->layout(); }
+    gpu::RenderTarget::Layout targetLayout() const override { return m_target->layout(); }
+    const gpu::RenderTarget* target() const override { return m_target; }
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
     void setDepthRange(float nearDepth, float farDepth) override
     {
@@ -144,10 +153,10 @@ private:
     }
     bool setRenderRegion(int x, int y, int w, int h) override
     {
-        if (!target || x < 0 || y < 0 || w <= 0 || h <= 0 ||
-            x > int(target->width()) - w || y > int(target->height()) - h)
+        if (!m_target || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+            x > int(m_target->width()) - w || y > int(m_target->height()) - h)
             return false;
-        int top = int(target->height()) - y - h;
+        int top = int(m_target->height()) - y - h;
         viewport = { float(x), float(top), float(w), float(h), 0, 1 };
         D3D12_RECT rect{ x, top, x + w, top + h };
         commands->list->RSSetViewports(1, &viewport);
@@ -157,7 +166,7 @@ private:
     bool setPipeline(const gpu::RenderPipeline& p) override
     {
         auto* native = dynamic_cast<const Pipeline*>(&p);
-        if (!target || !native || &native->shader.queue != &queue || p.target != target->layout() ||
+        if (!m_target || !native || &native->shader.queue != &queue || p.target != m_target->layout() ||
             p.transparentBackground != transparent)
             return false;
         pipeline = native;
@@ -172,7 +181,7 @@ private:
     bool setDepthTexture(const gpu::RenderTarget& source) override
     {
         auto* t = dynamic_cast<const Target*>(&source);
-        if (!pipeline || !pipeline->shader.depth.specified() || !t || t == target || !t->depth || &t->queue != &queue)
+        if (!pipeline || !pipeline->shader.depth.specified() || !t || t == m_target || !t->depth || &t->queue != &queue)
             return false;
         bindings.images[pipeline->shader.depth.index()] = t->depth;
         dirty = true;
@@ -181,7 +190,7 @@ private:
     bool setColorTexture(gpu::TextureSlot slot, const gpu::RenderTarget& source, const gpu::SamplerState& s) override
     {
         auto* t = dynamic_cast<const Target*>(&source);
-        return t && t != target && &t->queue == &queue && bind(slot, t->color, s);
+        return t && t != m_target && &t->queue == &queue && bind(slot, t->color, s);
     }
     bool setTexture(gpu::TextureSlot slot, const gpu::SampledTexture& source, const gpu::SamplerState& s) override
     {
@@ -197,6 +206,8 @@ private:
         {
             if (pair.texture.index() != slot.index())
                 continue;
+            if (pair.volume != (image->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D))
+                return false;
             bindings.images[slot.index()] = image;
             bindings.samplers[pair.sampler - 1] = sampler->desc;
             dirty = true;
@@ -278,12 +289,12 @@ private:
     }
     bool end() override
     {
-        if (!target)
+        if (!m_target)
             return false;
-        commands->transition(target->color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, Sampled);
-        if (target->depth)
-            commands->transition(target->depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, Sampled);
-        target = nullptr;
+        commands->transition(m_target->color.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, Sampled);
+        if (m_target->depth)
+            commands->transition(m_target->depth.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, Sampled);
+        m_target = nullptr;
         pipeline = nullptr;
         return true;
     }
@@ -291,7 +302,7 @@ private:
     Context& queue;
     bool transparent;
     std::unique_ptr<Commands> commands;
-    Target* target{};
+    Target* m_target{};
     D3D12_VIEWPORT viewport{};
     const Pipeline* pipeline{};
     Bindings bindings;

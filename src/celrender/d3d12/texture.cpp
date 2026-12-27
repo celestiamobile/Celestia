@@ -6,6 +6,7 @@
 
 #include <celimage/image.h>
 #include <celrender/capabilities.h>
+#include <celrender/offscreenvolume.h>
 
 namespace celestia::d3d12
 {
@@ -24,12 +25,18 @@ DXGI_FORMAT depthFormat(gpu::RenderTarget::DepthFormat format)
 
 namespace
 {
-Resource makeImage(Context& queue, UINT w, UINT h, DXGI_FORMAT format, UINT16 levels, D3D12_RESOURCE_FLAGS flags)
+Resource makeImage(Context& queue, UINT w, UINT h, DXGI_FORMAT format, UINT16 levels, D3D12_RESOURCE_FLAGS flags,
+                   UINT16 volumeDepth = 0)
 {
     D3D12_HEAP_PROPERTIES props{};
     props.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC desc{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, w, h, 1, levels, format,
                               { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, flags };
+    if (volumeDepth)
+    {
+        desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+        desc.DepthOrArraySize = volumeDepth;
+    }
     Resource result;
     queue.device->CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, Sampled, nullptr, IID_PPV_ARGS(&result));
     return result;
@@ -51,18 +58,19 @@ UINT alignedPitch(UINT bytes)
 }
 
 bool write(Commands& cmd, const Resource& image, UINT level, UINT x, UINT y, UINT w, UINT h,
-           const std::byte* data, UINT row, UINT stride)
+           const std::byte* data, UINT row, UINT stride, UINT depth = 1)
 {
     auto pitch = alignedPitch(row);
-    auto staging = cmd.queue.buffer(UINT64(pitch) * h, D3D12_HEAP_TYPE_UPLOAD);
+    auto staging = cmd.queue.buffer(UINT64(pitch) * h * depth, D3D12_HEAP_TYPE_UPLOAD);
     D3D12_RANGE empty{};
     void* bytes{};
     if (!cmd.list || !image || !staging || FAILED(staging->Map(0, &empty, &bytes)))
         return false;
-    for (UINT i = 0; i < h; ++i)
+    for (std::size_t i = 0; i < h * depth; ++i)
         std::memcpy(static_cast<std::byte*>(bytes) + i * pitch, data + i * stride, row);
     staging->Unmap(0, nullptr);
     auto src = footprint(staging.Get(), image->GetDesc().Format, w, h, pitch);
+    src.PlacedFootprint.Footprint.Depth = depth;
     D3D12_TEXTURE_COPY_LOCATION dst{};
     dst.pResource = image.Get();
     dst.SubresourceIndex = level;
@@ -131,7 +139,7 @@ bool readRGBA8(const gpu::RenderTarget& target, std::span<std::byte> output)
 void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 {
     image.Reset();
-    if (!source.isValid() || face != 0)
+    if (kind != Type::Image2D || !source.isValid() || face != 0)
         return;
     using P = engine::PixelFormat;
     DXGI_FORMAT format;
@@ -166,9 +174,44 @@ void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
         image.Reset();
 }
 
+void Texture::uploadR8Volume(int w, int h, int d, std::span<const std::uint8_t> data)
+{
+    image.Reset();
+    if (kind != Type::Volume || !gpu::validRaster(w, h, d, data.size(), D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION))
+        return;
+    image = makeImage(queue, w, h, DXGI_FORMAT_R8_UNORM, 1, D3D12_RESOURCE_FLAG_NONE, UINT16(d));
+    auto cmd = std::make_unique<Commands>(queue);
+    if (!write(*cmd, image, 0, 0, 0, w, h, std::as_bytes(data).data(), w, w, d) || !queue.submit(std::move(cmd)))
+        image.Reset();
+}
+
+void Texture::uploadRGBA16F(int w, int h, int d, std::span<const std::byte> data)
+{
+    image.Reset();
+    const bool volume = kind == Type::Volume;
+    int limit = volume ? D3D12_REQ_TEXTURE3D_U_V_OR_W_DIMENSION : D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+    if ((!volume && d != 1) || !gpu::validRaster(w, h, d, data.size() / (4 * sizeof(float)), limit))
+        return;
+    image = makeImage(queue, w, h, DXGI_FORMAT_R16G16B16A16_FLOAT, 0,
+                      volume ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                      volume ? UINT16(d) : 0);
+    if (!image)
+        return;
+    auto cmd = std::make_unique<Commands>(queue);
+    auto pixels = gpu::halfPixels(data, std::size_t(w) * h * d * 4);
+    auto upload = [&](UINT level, int x, int y, int z, const auto* p)
+    {
+        return write(*cmd, image, level, 0, 0, x, y, reinterpret_cast<const std::byte*>(p), x * 8, x * 8, z);
+    };
+    bool ok = volume ? gpu::uploadVolumeLevels(w, h, d, std::move(pixels), upload)
+                     : upload(0, w, h, 1, pixels.data());
+    if (!ok || !queue.submit(std::move(cmd)))
+        image.Reset();
+}
+
 void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 {
-    if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || data.size() != std::size_t(w) * h * 4)
+    if (kind != Type::Image2D || w <= 0 || h <= 0 || w > 16384 || h > 16384 || data.size() != std::size_t(w) * h * 4)
         return;
     image = makeImage(queue, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 1, D3D12_RESOURCE_FLAG_NONE);
     auto cmd = std::make_unique<Commands>(queue);
@@ -178,7 +221,7 @@ void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 
 void Texture::updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> data)
 {
-    if (!image || image->GetDesc().Format != DXGI_FORMAT_R8_UNORM || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+    if (kind != Type::Image2D || !image || image->GetDesc().Format != DXGI_FORMAT_R8_UNORM || x < 0 || y < 0 || w <= 0 || h <= 0 ||
         UINT(x) + w > image->GetDesc().Width || UINT(y) + h > image->GetDesc().Height || data.size() < std::size_t(w) * h)
         return;
     auto cmd = std::make_unique<Commands>(queue);
