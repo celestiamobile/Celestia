@@ -69,3 +69,7 @@ endif()
 if (ENABLE_VULKAN)
   add_subdirectory(vulkan)
 endif()
+
+if (ENABLE_METAL)
+  add_subdirectory(metal)
+endif()
