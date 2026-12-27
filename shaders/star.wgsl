@@ -39,10 +39,13 @@ struct Billboard {
     // Aliased GL points round half up; textured sprites retain fractional sizes.
     let diameter = select(spriteSize, floor(star.pointScale + 0.5), star.pointScale > 0.0);
     let extent = max(diameter, 1.0) * star.viewportRcp;
-    if star.pointScale > 0.0 {
-        // GL points and Metal quads include opposite horizontal edges at
-        // pixel-center ties. Shift plain points down one Metal raster subpixel.
-        clip.y -= (2.0 / 256.0) * star.viewportRcp.y * clip.w;
+    if star.pointScale > 0.0 && clip.w > 0.0 {
+        // Snap the lower-left corner once, including ties within half a
+        // 1/256-pixel raster step. All four corners then lie on pixel edges.
+        let pixel = 2.0 * star.viewportRcp;
+        let lower = (clip.xy / clip.w + 1.0 - extent) / pixel;
+        let origin = ceil(lower - (0.5 + 0.5 / 256.0));
+        clip = vec4f((origin * pixel + extent - 1.0) * clip.w, clip.zw);
     }
     let position = vec4f(clip.xy + corner * extent * clip.w, 0.5 * (clip.z + clip.w), clip.w);
     return Billboard(position, vec2f(uv.x, 1.0 - uv.y), color);
