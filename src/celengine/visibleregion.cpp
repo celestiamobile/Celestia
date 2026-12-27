@@ -13,6 +13,7 @@
 #include "visibleregion.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numbers>
 
 #include <Eigen/Geometry>
@@ -96,13 +97,13 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     float opacity = (discSizeInPixels - minDiscSize) / (fullOpacityDiscSize - minDiscSize);
 
     // Don't render the terminator if the it's smaller than the minimum size
-    if (opacity <= 0.0f)
+    if (!std::isfinite(discSizeInPixels) || opacity <= 0.0f)
         return;
     opacity = std::min(opacity, 1.0f) * m_opacity;
 
     // Base the amount of subdivision on the apparent size
-    auto nSections = static_cast<unsigned int>(30.0f + discSizeInPixels * 0.5f);
-    nSections = std::min(nSections, maxSections);
+    const auto nSections = static_cast<unsigned int>(std::min(30.0f + discSizeInPixels * 0.5f,
+                                                             static_cast<float>(maxSections)));
 
     Eigen::Quaterniond q = m_body.getEclipticToBodyFixed(tdb);
     Eigen::Quaternionf qf = q.cast<float>();
@@ -128,20 +129,28 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
     if (lightDir.norm() > 10000.0)
         lightDir *= (10000.0 / lightDir.norm());
 
-    // Pick two orthogonal axes both normal to the light direction
-    Eigen::Vector3d lightDirNorm = lightDir.normalized();
-
-    Eigen::Vector3d uAxis = lightDirNorm.unitOrthogonal();
-    Eigen::Vector3d vAxis = uAxis.cross(lightDirNorm);
-
     Eigen::Vector3d recipSemiAxes = maxSemiAxis * semiAxes.cast<double>().cwiseInverse();
     Eigen::Vector3d e = -lightDir;
     Eigen::Vector3d e_ = e.cwiseProduct(recipSemiAxes);
     double ee = e_.squaredNorm();
+    // A target on or inside the ellipsoid has no visible tangent circle.
+    if (!std::isfinite(ee) || ee <= 1.0)
+        return;
 
-    render::LineRenderer& lr = refMarkRenderer->visibleRegionRenderer();
-    lr.clear();
-    lr.startUpdate();
+    // Pick two orthogonal axes both normal to the light direction
+    Eigen::Vector3d lightDirNorm = lightDir.normalized();
+    Eigen::Vector3d uAxis = lightDirNorm.unitOrthogonal();
+    Eigen::Vector3d vAxis = uAxis.cross(lightDirNorm);
+
+    Renderer::PipelineState ps;
+    ps.blend = Renderer::Blend::Alpha;
+    ps.depthMask = true;
+    ps.depthTest = true;
+    refMarkRenderer->setPipelineState(ps);
+    auto* line = refMarkRenderer->visibleRegionRenderer(maxSections + 2);
+    if (!line)
+        return;
+    auto& lr = *line;
 
     for (unsigned i = 0; i <= nSections + 1; i++)
     {
@@ -152,19 +161,16 @@ VisibleRegion::render(render::ReferenceMarkRenderer* refMarkRenderer,
 
         Eigen::Vector3d toCenter = math::ellipsoidTangent(recipSemiAxes, w, e, e_, ee);
         toCenter *= maxSemiAxis * scale;
-        lr.addVertex(Eigen::Vector3f(toCenter.cast<float>()));
+        const Eigen::Vector3f vertex = toCenter.cast<float>();
+        if (!vertex.allFinite())
+            return;
+        lr.addVertex(vertex);
     }
 
     Eigen::Affine3f transform = Eigen::Translation3f(position) * qf.conjugate();
     Eigen::Matrix4f modelView = (*m.modelview) * transform.matrix();
 
-    Renderer::PipelineState ps;
-    ps.blend = Renderer::Blend::Alpha;
-    ps.depthMask = true;
-    ps.depthTest = true;
-    refMarkRenderer->renderer().setPipelineState(ps);
-
-    lr.render({ m.projection, &modelView }, Color(m_color, opacity), nSections+1, 0);
+    refMarkRenderer->drawLine(lr, { m.projection, &modelView }, Color(m_color, opacity), nSections+1, 0);
     lr.finish();
 }
 

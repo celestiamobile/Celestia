@@ -82,22 +82,13 @@ ArrowReferenceMark::render(render::ReferenceMarkRenderer* refMarkRenderer,
     ps.depthTest = true;
     ps.depthMask = true;
 
-    refMarkRenderer->renderer().setPipelineState(ps);
+    if (!refMarkRenderer->beginArrows(ps))
+        return;
 
     Eigen::Affine3f transform = Eigen::Translation3f(position) * q.cast<float>() * Eigen::Scaling(size);
     Eigen::Matrix4f mv = (*m.modelview) * transform.matrix();
 
-    render::ArrowRenderer& arrowRenderer = refMarkRenderer->arrowRenderer();
-    CelestiaGLProgram* prog = arrowRenderer.program();
-    if (prog == nullptr)
-        return;
-    prog->use();
-    prog->setMVPMatrices(*m.projection, mv);
-
-    refMarkRenderer->renderer().device().setVertexConstant(
-        CelestiaGLProgram::ColorAttributeIndex, color.red(), color.green(), color.blue(), 1.0f);
-
-    arrowRenderer.vertexObject().draw();
+    refMarkRenderer->drawArrow({m.projection, &mv}, {color.red(), color.green(), color.blue(), 1.0f});
 }
 
 
@@ -141,7 +132,8 @@ AxesReferenceMark::render(render::ReferenceMarkRenderer* refMarkRenderer,
     {
         ps.blend = Renderer::Blend::Alpha;
     }
-    refMarkRenderer->renderer().setPipelineState(ps);
+    if (!refMarkRenderer->beginArrows(ps))
+        return;
 
     Eigen::Affine3f transform = Eigen::Translation3f(position) * q.cast<float>() * Eigen::Scaling(size);
     Eigen::Matrix4f projection = *m.projection;
@@ -149,60 +141,35 @@ AxesReferenceMark::render(render::ReferenceMarkRenderer* refMarkRenderer,
 
     float labelScale = 0.1f;
 
-    render::ArrowRenderer& arrowRenderer = refMarkRenderer->arrowRenderer();
-    CelestiaGLProgram* prog = arrowRenderer.program();
-    if (prog == nullptr)
-        return;
-    prog->use();
-
     Eigen::Affine3f labelTransform = Eigen::Translation3f(Eigen::Vector3f(0.1f, 0.0f, 0.75f)) * Eigen::Scaling(labelScale);
     Eigen::Matrix4f labelTransformMatrix = labelTransform.matrix();
 
-    auto& device = refMarkRenderer->renderer().device();
-
     // x-axis
     Eigen::Matrix4f xModelView = modelView * math::YRot90Matrix<float>;
-    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 1.0f, 0.0f, 0.0f, opacity);
-    prog->setMVPMatrices(projection, xModelView);
-    arrowRenderer.vertexObject().draw();
+    const bool xDrawn = refMarkRenderer->drawArrow({&projection, &xModelView}, {1.0f, 0.0f, 0.0f, opacity});
 
     // y-axis
     Eigen::Matrix4f yModelView = modelView * math::YRot180Matrix<float>;
-    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 1.0f, 0.0f, opacity);
-    prog->setMVPMatrices(projection, yModelView);
-    arrowRenderer.vertexObject().draw();
+    const bool yDrawn = refMarkRenderer->drawArrow({&projection, &yModelView}, {0.0f, 1.0f, 0.0f, opacity});
 
     // z-axis
     Eigen::Matrix4f zModelView = modelView * math::XRot270Matrix<float>;
-    device.setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, 0.0f, 0.0f, 1.0f, opacity);
-    prog->setMVPMatrices(projection, zModelView);
-    arrowRenderer.vertexObject().draw();
+    const bool zDrawn = refMarkRenderer->drawArrow({&projection, &zModelView}, {0.0f, 0.0f, 1.0f, opacity});
 
-    LineRenderer& lr = arrowRenderer.lineRenderer();
-    lr.clear();
-    lr.startUpdate();
-    // X
-    lr.addSegment({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 1.0f});
-    lr.addSegment({1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f});
-    // Y
-    lr.addSegment({0.0f, 0.0f, 1.0f}, {0.5f, 0.0f, 0.5f});
-    lr.addSegment({1.0f, 0.0f, 1.0f}, {0.5f, 0.0f, 0.5f});
-    lr.addSegment({0.5f, 0.0f, 0.0f}, {0.5f, 0.0f, 0.5f});
-    // Z
-    lr.addSegment({0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 1.0f});
-    lr.addSegment({1.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f});
-    lr.addSegment({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f});
-
+    LineRenderer& lr = refMarkRenderer->arrowRenderer().lineRenderer();
     Eigen::Matrix4f mv;
     // X
     mv = xModelView * labelTransformMatrix;
-    lr.render({&projection, &mv}, {1.0f, 0.0f, 0.0f, opacity}, 4, 0);
+    if (xDrawn)
+        refMarkRenderer->drawLine(lr, {&projection, &mv}, {1.0f, 0.0f, 0.0f, opacity}, 4, 0);
     // Y
     mv = yModelView * labelTransformMatrix;
-    lr.render({&projection, &mv}, {0.0f, 1.0f, 0.0f, opacity}, 6, 4);
+    if (yDrawn)
+        refMarkRenderer->drawLine(lr, {&projection, &mv}, {0.0f, 1.0f, 0.0f, opacity}, 6, 4);
     // Z
     mv = zModelView * labelTransformMatrix;
-    lr.render({&projection, &mv}, {0.0f, 0.0f, 1.0f, opacity}, 6, 10);
+    if (zDrawn)
+        refMarkRenderer->drawLine(lr, {&projection, &mv}, {0.0f, 0.0f, 1.0f, opacity}, 6, 10);
 
     lr.finish();
 }

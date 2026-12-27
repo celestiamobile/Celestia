@@ -1372,6 +1372,7 @@ void Renderer::renderItem(const RenderListEntry& rle,
         rle.renderableType != RenderListEntry::RenderableRingSystemNear &&
         rle.renderableType != RenderListEntry::RenderableRingSystemFar &&
         rle.renderableType != RenderListEntry::RenderableCometTail &&
+        rle.renderableType != RenderListEntry::RenderableReferenceMark &&
         rle.renderableType != RenderListEntry::RenderableAtmosphere)
         return;
 
@@ -1643,6 +1644,7 @@ void Renderer::renderScene(const Observer& observer,
         m_lodSphere->beginFrame();
         m_atmosphereRenderer->beginFrame();
         m_ringRenderer->beginFrame();
+        m_referenceMarkRenderer->beginFrame(*pass);
         if (m_cometRenderer)
             m_cometRenderer->beginFrame();
         if (m_terrain)
@@ -1746,6 +1748,7 @@ void Renderer::renderScene(const Observer& observer,
         gpu::setPolygonMode(gpu::PolygonMode::Fill);
         annotationsPending = true;
     }
+    m_referenceMarkRenderer->endFrame();
     m_starPipelineOwner->pass = nullptr;
     shaderManager->setCameraExposure(1.0f);
 }

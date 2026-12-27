@@ -122,12 +122,16 @@ LineRenderer::setup_shader()
 
 //! Allocate GPU memory for vertices and define its layout.
 void
-LineRenderer::create_vbo_lines()
+LineRenderer::create_vbo_lines(std::size_t capacity)
 {
     using Primitive = gpu::VertexObject::Primitive;
     m_lnVO = m_renderer.device().createVertexObject(m_primType == PrimType::Lines ? Primitive::Lines :
                                m_primType == PrimType::LineLoop ? Primitive::LineLoop : Primitive::LineStrip);
-    m_lnBO = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{m_vertices}), m_storageType);
+    m_lnBO = capacity
+        ? m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, capacity, m_storageType)
+        : m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{m_vertices}), m_storageType);
+    if (!m_lnBO)
+        return;
 
     m_lnVO.addVertexBuffer(
         m_lnBO,
@@ -170,12 +174,16 @@ LineRenderer::setup_vbo_lines()
 
 //! Allocate GPU memory for vertices and define its layout.
 void
-LineRenderer::create_vbo_triangles()
+LineRenderer::create_vbo_triangles(std::size_t capacity)
 {
     using Primitive = gpu::VertexObject::Primitive;
     const bool segments = m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0;
     m_trVO = m_renderer.device().createVertexObject(segments ? Primitive::Triangles : Primitive::TriangleStrip);
-    m_trBO = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
+    m_trBO = capacity
+        ? m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, capacity, m_storageType)
+        : m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
+    if (!m_trBO)
+        return;
 
     int stride;
     std::array<std::size_t, 5> offset;
@@ -191,8 +199,11 @@ LineRenderer::create_vbo_triangles()
             offsetof(LineSegment, point1) + offsetof(Vertex, color)
         };
 
-        m_trBO->setData(std::as_bytes(std::span{m_segments}), m_storageType);
-        m_segments.clear();
+        if (!capacity)
+        {
+            m_trBO->setData(std::as_bytes(std::span{m_segments}), m_storageType);
+            m_segments.clear();
+        }
     }
     else
     {
@@ -206,8 +217,11 @@ LineRenderer::create_vbo_triangles()
             offsetof(LineVertex, point) + offsetof(Vertex, color)
         };
 
-        m_trBO->setData(std::as_bytes(std::span{m_verticesTr}), m_storageType);
-        m_verticesTr.clear();
+        if (!capacity)
+        {
+            m_trBO->setData(std::as_bytes(std::span{m_verticesTr}), m_storageType);
+            m_verticesTr.clear();
+        }
     }
     m_trVO.addVertexBuffer(
         m_trBO,

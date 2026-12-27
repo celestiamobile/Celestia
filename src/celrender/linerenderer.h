@@ -23,6 +23,8 @@ class CelestiaGLProgram;
 class Renderer;
 struct Matrices;
 
+namespace celestia::gpu { class RenderPassEncoder; }
+
 namespace celestia::render
 {
 
@@ -50,6 +52,7 @@ namespace celestia::render
 class LineRenderer
 {
     friend class SkyLineRenderer;
+    friend class ReferenceMarkRenderer;
     enum
     {
         VF_VOID             = 0,
@@ -248,10 +251,13 @@ private:
     void draw_triangles(int count, int offset);
     void draw_triangle_strip(int count, int offset);
     void setup_shader();
+    void startLineUpdate(gpu::RenderPassEncoder&);
+    Eigen::Vector3f lineWidths(bool marker) const;
+    int lineVertexFactor() const;
     void setup_vbo();
-    void create_vbo_lines();
+    void create_vbo_lines(std::size_t capacity = 0);
     void setup_vbo_lines();
-    void create_vbo_triangles();
+    void create_vbo_triangles(std::size_t capacity = 0);
     void setup_vbo_triangles();
     void triangulate_and_segment();
     void triangulate_segments();

@@ -159,6 +159,7 @@ private:
     Eigen::Vector3f semiAxes;
     float offset;
     Renderer& renderer;
+    render::ReferenceMarkRenderer& marks;
     render::PlanetGridRenderer& planetGridRenderer;
 };
 
@@ -173,6 +174,7 @@ RenderDetails::RenderDetails(render::ReferenceMarkRenderer& refMarkRenderer,
     posd(pos.cast<double>()),
     semiAxes(body.getSemiAxes()),
     renderer(refMarkRenderer.renderer()),
+    marks(refMarkRenderer),
     planetGridRenderer(refMarkRenderer.planetGridRenderer())
 {
     Eigen::Quaternionf qf = q.cast<float>();
@@ -214,19 +216,14 @@ RenderDetails::renderLatitude(int latitudeStep,
         if (latitude == 0)
         {
             latitudeRenderer.finish();
-            equatorRenderer.render({&projection, &mvcur},
-                                   renderer.colors.PlanetEquator,
-                                   circleSubdivisions+1);
+            marks.drawLine(equatorRenderer, {&projection, &mvcur}, renderer.colors.PlanetEquator, circleSubdivisions+1);
             equatorRenderer.finish();
+            continue;
         }
-        else
-        {
-            latitudeRenderer.render({&projection, &mvcur},
-                                    renderer.colors.PlanetographicGrid,
-                                    circleSubdivisions+1);
-        }
+        if (!marks.drawLine(latitudeRenderer, {&projection, &mvcur}, renderer.colors.PlanetographicGrid, circleSubdivisions+1))
+            continue;
 
-        if (showCoordinateLabels && latitude != 0 && std::abs(latitude) < 90)
+        if (showCoordinateLabels && std::abs(latitude) < 90)
         {
             latitudeLabel(buf, latitude, northDirection);
             longLatLabel(buf, 0.0, latitude, viewRayOrigin, viewNormal, posd, q, semiAxes, offset, renderer);
@@ -249,11 +246,8 @@ RenderDetails::renderLongitude(int longitudeStep,
         Eigen::Matrix4f mvcur = modelView * math::rotate(Eigen::AngleAxisf(math::degToRad(static_cast<float>(longitude)),
                                                                            Eigen::Vector3f::UnitY()));
 
-        longitudeRenderer.render({&projection, &mvcur},
-                                 renderer.colors.PlanetographicGrid,
-                                 circleSubdivisions + 1);
-
-        if (!showCoordinateLabels)
+        if (!marks.drawLine(longitudeRenderer, {&projection, &mvcur}, renderer.colors.PlanetographicGrid,
+                            circleSubdivisions + 1) || !showCoordinateLabels)
             continue;
 
         longitudeLabel(buf, longitude, longitudeConvention);
@@ -285,12 +279,10 @@ PlanetographicGrid::render(render::ReferenceMarkRenderer* refMarkRenderer,
 {
     RenderDetails renderDetails(*refMarkRenderer, body, pos, discSizeInPixels, tdb, m);
 
-    Renderer& renderer = refMarkRenderer->renderer();
-
     Renderer::PipelineState ps;
     ps.depthMask = true;
     ps.depthTest = true;
-    renderer.setPipelineState(ps);
+    refMarkRenderer->setPipelineState(ps);
 
     // Only show the coordinate labels if the body is sufficiently large on screen
     bool showCoordinateLabels = discSizeInPixels > 50;

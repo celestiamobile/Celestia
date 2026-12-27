@@ -12,8 +12,25 @@ namespace celestia::render
 
 void SkyLineRenderer::startUpdate(gpu::RenderPassEncoder& pass)
 {
+    startLineUpdate(pass);
+}
+
+void LineRenderer::startLineUpdate(gpu::RenderPassEncoder& pass)
+{
     m_useTriangles = !pass.trySetLineWidth(rasterized_width());
     m_verticesTriangulated = m_useTriangles && m_primType == PrimType::LineStrip;
+}
+
+Eigen::Vector3f LineRenderer::lineWidths(bool marker) const
+{
+    // Native strips and markers use the unused AA parameters to resolve pixel-row ties.
+    return m_useTriangles ? triangleWidths()
+        : Eigen::Vector3f(0.0f, marker || m_primType == PrimType::LineStrip ? 0.5f * m_renderer.getViewportHeight() : 0.0f, 0.0f);
+}
+
+int LineRenderer::lineVertexFactor() const
+{
+    return !m_useTriangles ? 1 : m_primType == PrimType::Lines ? 3 : 2;
 }
 
 int SkyLineRenderer::stripVertexCount() const
@@ -77,9 +94,7 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     if (!pipeline || !pass.setPipeline(*pipeline))
         return false;
 
-    // Native strips and markers use the unused AA parameters to resolve pixel-row ties.
-    const auto widths = m_useTriangles ? triangleWidths()
-        : Eigen::Vector3f(0.0f, m_marker || m_primType == PrimType::LineStrip ? 0.5f * m_renderer.getViewportHeight() : 0.0f, 0.0f);
+    const auto widths = lineWidths(m_marker);
     m_params = { *mvp.modelview, *mvp.projection, *mvp.projection * *mvp.modelview,
                  Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(),
                  !m_marker && shaders.fisheyeEnabled() ? 1.0f : 0.0f, Eigen::Vector4f::Zero() };
@@ -122,7 +137,7 @@ void SkyLineRenderer::draw(gpu::RenderPassEncoder& pass, const Color& color, int
         m_offset += m_stride;
     }
     auto& vertices = m_useTriangles ? m_trVO : m_lnVO;
-    const int factor = !m_useTriangles ? 1 : m_primType == PrimType::Lines ? 3 : 2;
+    const int factor = lineVertexFactor();
     vertices.setCount(count * factor);
     static_cast<void>(pass.draw(vertices, 1, offset * factor));
 }
