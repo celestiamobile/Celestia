@@ -161,6 +161,11 @@ public:
         return this;
     }
 
+    bool dispatch(const gpu::ComputePipeline& pipeline, const gpu::ComputeDispatch& work) override
+    {
+        return m_encoder && !m_pass && dispatchCompute(m_native, m_encoder, *m_commands, pipeline, work);
+    }
+
     std::unique_ptr<gpu::CommandBuffer> finish() override
     {
         if (!m_encoder || m_pass)

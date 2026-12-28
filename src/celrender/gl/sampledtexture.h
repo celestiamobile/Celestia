@@ -20,6 +20,7 @@ namespace celestia::gl
 
 class SampledTexture final : public gpu::SampledTexture
 {
+    friend class DataTexture;
     using Image = engine::Image;
     using PixelFormat = engine::PixelFormat;
     using Sampler = gpu::Sampler;
@@ -48,6 +49,8 @@ public:
 
     ~SampledTexture() override { glDeleteTextures(1, &id); }
 
+    bool isSampleable() const override { return target != GL_TEXTURE_2D || initialized; }
+
     Type type() const override
     {
         return target == GL_TEXTURE_2D ? Type::Image2D : target == GL_TEXTURE_3D ? Type::Volume : Type::Cube;
@@ -68,16 +71,21 @@ public:
 
     void upload(const Image& image, Mipmaps mode, int face) override
     {
+        if (!beginUpload(image.getWidth(), image.getHeight()) || !image.isValid() ||
+            image.getMipLevelCount() <= 0 || (target == GL_TEXTURE_2D && face != 0) ||
+            !supportsFormat(image.getFormat()))
+            return;
         bind();
         const auto levels = mode == Mipmaps::Supplied ? image.getMipLevelCount() : 1;
         if (face == 0)
         {
-            ApplyLegacyFormatSwizzle(image.getFormat(), target);
+            applyLegacyFormatSwizzle(image.getFormat());
             setMaxLevel(levels - 1);
             videoWidth = 0;
         }
         GLenum dest = target == GL_TEXTURE_CUBE_MAP ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + face : target;
         uploadLevels(image, dest, levels, mode == Mipmaps::Generate);
+        initialized = true;
     }
 
     void generateMipmaps() override
@@ -102,9 +110,11 @@ public:
 
     void uploadRGBA8(int width, int height, std::span<const std::uint8_t> pixels) override
     {
-        if (width <= 0 || height <= 0 || pixels.size() != static_cast<std::size_t>(width) * height * 4)
+        if (!beginUpload(width, height) || target != GL_TEXTURE_2D ||
+            pixels.size() / 4 / width < static_cast<std::size_t>(height))
             return;
         bind();
+        applyLegacyFormatSwizzle(PixelFormat::RGBA);
         setMaxLevel(0);
         if (width == videoWidth && height == videoHeight)
         {
@@ -116,11 +126,12 @@ public:
             videoWidth = width;
             videoHeight = height;
         }
+        initialized = true;
     }
 
     void uploadR8Volume(int width, int height, int depth, std::span<const std::uint8_t> pixels) override
     {
-        if (target != GL_TEXTURE_3D || width <= 0 || height <= 0 || depth <= 0 ||
+        if (!beginUpload(width, height) || target != GL_TEXTURE_3D || depth <= 0 ||
             pixels.size() / depth / height < static_cast<std::size_t>(width))
             return;
         bind();
@@ -134,15 +145,17 @@ public:
 
     void uploadRGBA16F(int width, int height, int depth, std::span<const std::byte> pixels) override
     {
-        if (width <= 0 || height <= 0 || depth <= 0 ||
+        if (!beginUpload(width, height) || depth <= 0 ||
             pixels.size() / (4 * sizeof(float)) / depth / height < static_cast<std::size_t>(width))
             return;
         bind();
         if (target == GL_TEXTURE_2D && depth == 1)
         {
+            applyLegacyFormatSwizzle(PixelFormat::RGBA);
             setMaxLevel(0);
             videoWidth = 0;
             glTexImage2D(target, 0, GL_RGBA16F, width, height, 0, GL_RGBA, GL_FLOAT, pixels.data());
+            initialized = true;
         }
         else if (target == GL_TEXTURE_3D)
         {
@@ -152,6 +165,14 @@ public:
     }
 
 private:
+    bool beginUpload(int width, int height)
+    {
+        // A rejected replacement must not expose the previous image to compute.
+        initialized = false;
+        return width > 0 && height > 0 &&
+               (target != GL_TEXTURE_2D || (width <= maxTextureSize && height <= maxTextureSize));
+    }
+
     // An independent sampler may request mipmaps even for a single-level upload.
     void setMaxLevel(GLint level)
     {
@@ -408,10 +429,11 @@ private:
     // Restore legacy GL_LUMINANCE/ALPHA/LUMINANCE_ALPHA shader visibility via
     // texture swizzle, since those formats are gone in 3.2 Core. On GLES this is
     // also used for the GL_SR8 sLuminance fast path (single-channel sRGB).
-    static void ApplyLegacyFormatSwizzle(PixelFormat format, GLenum target)
+    void applyLegacyFormatSwizzle(PixelFormat format)
     {
         format = effectiveFormat(format);
-        std::array<GLint, 4> swizzle{};
+        constexpr std::array<GLint, 4> identity{ GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
+        auto swizzle = identity;
 #ifndef GL_ES
         if (format == PixelFormat::Luminance)
         {
@@ -429,17 +451,11 @@ private:
 #endif
         if (format == PixelFormat::sLuminance)
         {
-#ifdef GL_ES
-            if (!gl::EXT_texture_sRGB_R8)
-                return;
-#endif
             swizzle = { GL_RED, GL_RED, GL_RED, GL_ONE };
         }
-        else
-        {
-            // sLumAlpha is pre-expanded into the right slots; no swizzle needed.
+        if (!swizzled && swizzle == identity)
             return;
-        }
+        swizzled = swizzle != identity;
 #ifndef GL_ES
         glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, swizzle.data());
 #else
@@ -449,6 +465,30 @@ private:
         glTexParameteri(target, GL_TEXTURE_SWIZZLE_B, swizzle[2]);
         glTexParameteri(target, GL_TEXTURE_SWIZZLE_A, swizzle[3]);
 #endif
+    }
+
+    static bool supportsFormat(PixelFormat format)
+    {
+        switch (effectiveFormat(format))
+        {
+        case PixelFormat::BC7:
+        case PixelFormat::BC7_sRGBA:
+            return gl::ARB_texture_compression_bptc;
+        case PixelFormat::DXT1:
+        case PixelFormat::DXT3:
+        case PixelFormat::DXT5:
+            return gl::EXT_texture_compression_s3tc;
+        case PixelFormat::DXT1_sRGBA:
+        case PixelFormat::DXT3_sRGBA:
+        case PixelFormat::DXT5_sRGBA:
+            return gl::EXT_texture_compression_s3tc && gl::EXT_texture_compression_s3tc_srgb;
+#ifdef GL_ES
+        case PixelFormat::sLuminance:
+            return gl::EXT_texture_sRGB_R8;
+#endif
+        default:
+            return getInternalFormat(format) != GL_NONE && getExternalFormat(format) != GL_NONE;
+        }
     }
 
     static void uploadLevels(const Image& img, GLenum target, int levels, bool generate)
@@ -484,13 +524,15 @@ private:
     GLenum target;
     int videoWidth{ 0 };
     int videoHeight{ 0 };
+    bool initialized{ false };
+    bool swizzled{ false };
 };
 
 class DataTexture final : public gpu::DataTexture
 {
 public:
     static std::unique_ptr<DataTexture> create(Format format, int width, int height, gpu::Sampler sampler,
-                                               std::span<const Region> initial)
+                                               std::span<const Region> initial, bool storageImage = false)
     {
         if (width <= 0 || height <= 0 || width > maxTextureSize || height > maxTextureSize)
             return nullptr;
@@ -505,7 +547,7 @@ public:
             util::GetLogger()->warn("GL error {} before data texture allocation\n", error);
         }
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
-        auto texture = std::make_unique<DataTexture>(format, width, height, sampler);
+        auto texture = std::make_unique<DataTexture>(format, width, height, sampler, storageImage);
         for (const auto& region : initial)
             texture->update(region);
         bindTexture({}, GL_TEXTURE_2D, previous);
@@ -517,9 +559,10 @@ public:
         return texture;
     }
 
-    DataTexture(Format format, int width, int height, const gpu::Sampler& sampler) :
+    DataTexture(Format format, int width, int height, const gpu::Sampler& sampler, bool storageImage) :
         m_texture(gpu::SampledTexture::Type::Image2D, sampler),
-        m_width(width), m_height(height)
+        m_width(width), m_height(height),
+        m_filterable(format != Format::RGBA32F)
     {
         GLint storage;
         switch (format)
@@ -541,9 +584,17 @@ public:
             m_type = GL_FLOAT;
             break;
         }
-        glTexImage2D(GL_TEXTURE_2D, 0, storage, width, height, 0, m_channels, m_type, nullptr);
+        if (storageImage)
+        {
+            glTexStorage2D(GL_TEXTURE_2D, 1, storage, width, height);
+            m_storageImage = m_texture.id;
+        }
+        else
+            glTexImage2D(GL_TEXTURE_2D, 0, storage, width, height, 0, m_channels, m_type, nullptr);
     }
 
+    GLuint storageImage() const { return m_storageImage; }
+    bool filterable() const { return m_filterable; }
     void bind(gpu::TextureSlot slot = {}) const override { m_texture.bind(slot); }
 
     void update(const Region& region) override
@@ -562,8 +613,10 @@ public:
 
 private:
     SampledTexture m_texture;
+    GLuint m_storageImage{};
     int m_width;
     int m_height;
+    bool m_filterable;
     GLenum m_channels;
     GLenum m_type;
 };

@@ -51,6 +51,8 @@ inline constexpr Version RequiredVersion = IsEmbedded ? GLES_3_0 : GL_3_3;
 #ifndef GL_ES
 extern CELAPI bool ARB_invalidate_subdata; //NOSONAR
 extern CELAPI bool ARB_texture_storage; //NOSONAR
+extern CELAPI bool ARB_compute_shader; //NOSONAR
+extern CELAPI bool ARB_shader_storage_buffer_object; //NOSONAR
 #endif
 extern CELAPI bool dualSourceBlending; //NOSONAR
 extern CELAPI bool colorBufferHalfFloat; //NOSONAR

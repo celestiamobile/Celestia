@@ -17,6 +17,8 @@
 #include <celrender/pipeline.h>
 #include <celrender/rasterstate.h>
 
+#include "compute.inc"
+
 namespace celestia::gl
 {
 namespace
@@ -66,8 +68,8 @@ void clearAttachments(const gpu::PassLoad& load, gpu::PipelineStateCache& cache)
 class CommandEncoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
 {
 public:
-    CommandEncoder(gpu::PipelineStateCache* cache, bool transparentBackground, bool& passActive) :
-        m_cache(cache), m_transparentBackground(transparentBackground), m_passActive(passActive)
+    CommandEncoder(Device& device, gpu::PipelineStateCache* cache, bool transparentBackground, bool& passActive) :
+        m_device(device), m_cache(cache), m_transparentBackground(transparentBackground), m_passActive(passActive)
     {
     }
 
@@ -104,6 +106,11 @@ public:
         m_passActive = true;
         m_borrowed = true;
         return this;
+    }
+
+    bool dispatch(const gpu::ComputePipeline& pipeline, const gpu::ComputeDispatch& work) override
+    {
+        return !m_finished && !m_passActive && dispatchCompute(m_device, pipeline, work);
     }
 
     std::unique_ptr<gpu::CommandBuffer> finish() override
@@ -146,13 +153,16 @@ private:
         return (m_required.volumeMask & (1u << unit)) ? Type::Volume : Type::Image2D;
     }
 
+    bool acceptsTexture(gpu::TextureSlot slot, gpu::SampledTexture::Type type) const
+    {
+        return m_pipeline && slot.index() < std::numeric_limits<unsigned int>::digits
+            && (m_required.textureMask & (1u << slot.index())) && textureType(slot.index()) == type;
+    }
+
     bool bindSampler(gpu::TextureSlot slot, const gpu::SamplerState& sampler, gpu::SampledTexture::Type type)
     {
-        if (!m_pipeline || slot.index() >= std::numeric_limits<unsigned int>::digits
-            || !(m_required.textureMask & (1u << slot.index())) || textureType(slot.index()) != type)
-            return false;
         const auto* state = dynamic_cast<const SamplerState*>(&sampler);
-        if (!state)
+        if (!state || !acceptsTexture(slot, type))
             return false;
         glBindSampler(slot.index(), state->id);
         m_boundTextures |= 1u << slot.index();
@@ -217,6 +227,17 @@ private:
         else
             source.bindDepth(slot);
         m_depthBound = true;
+        return true;
+    }
+
+    bool setDataTexture(gpu::TextureSlot slot, const gpu::DataTexture& source) override
+    {
+        const auto* texture = dynamic_cast<const DataTexture*>(&source);
+        if (!texture || !texture->filterable() || !acceptsTexture(slot, gpu::SampledTexture::Type::Image2D))
+            return false;
+        glBindSampler(slot.index(), 0);
+        texture->bind(slot);
+        m_boundTextures |= 1u << slot.index();
         return true;
     }
 
@@ -296,6 +317,7 @@ private:
         return ok;
     }
 
+    Device& m_device;
     gpu::PipelineStateCache* m_cache;
     const bool m_transparentBackground;
     bool& m_passActive;
@@ -321,13 +343,13 @@ Device::createRenderPipeline(const gpu::PipelineDescriptor& desc)
 std::unique_ptr<gpu::CommandEncoder>
 Device::createCommandEncoder(gpu::PipelineStateCache& cache, bool transparentBackground)
 {
-    return std::make_unique<CommandEncoder>(&cache, transparentBackground, m_passActive);
+    return std::make_unique<CommandEncoder>(*this, &cache, transparentBackground, m_passActive);
 }
 
 gpu::RenderPassEncoder* Device::beginImmediatePass()
 {
     if (!m_immediate)
-        m_immediate = std::make_unique<CommandEncoder>(nullptr, false, m_passActive);
+        m_immediate = std::make_unique<CommandEncoder>(*this, nullptr, false, m_passActive);
     return m_immediate->beginCurrentRenderPass();
 }
 

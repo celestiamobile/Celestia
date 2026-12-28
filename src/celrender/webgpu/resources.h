@@ -82,6 +82,7 @@ struct Buffer final : gpu::Buffer
     wgpu::Instance instance;
     wgpu::Device owner;
     wgpu::Buffer handle;
+    bool storage{};
     std::unique_ptr<std::byte[]> indexData;
     using Ranges = std::map<std::size_t, std::size_t>;
     mutable std::vector<std::weak_ptr<Ranges>> pending;
@@ -236,6 +237,11 @@ struct Commands final : gpu::CommandBuffer
     wgpu::Device owner;
     wgpu::CommandBuffer handle;
 };
+
+std::unique_ptr<gpu::ComputePipeline> createComputePipeline(const wgpu::Instance&, const wgpu::Device&,
+                                                            const wgpu::Limits&, const gpu::ComputePipelineDescriptor&);
+bool dispatchCompute(const wgpu::Device&, const wgpu::CommandEncoder&, Commands&,
+                     const gpu::ComputePipeline&, const gpu::ComputeDispatch&);
 
 std::unique_ptr<gpu::CommandEncoder> createEncoder(gpu::Device&, const wgpu::Device&, bool, MeterState&);
 

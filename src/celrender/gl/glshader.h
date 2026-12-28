@@ -3,11 +3,13 @@
 
 #pragma once
 
+#include <celengine/glsupport.h>
 #include <celrender/shaderprogram.h>
 
 namespace celestia::gl
 {
 class Buffer;
+GLuint createComputeProgram(std::string_view);
 struct ProgramBindings
 {
     unsigned int textureMask{};

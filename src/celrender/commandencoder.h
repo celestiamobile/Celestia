@@ -13,6 +13,8 @@ namespace celestia::gpu
 {
 
 class Buffer;
+class ComputePipeline;
+struct ComputeDispatch;
 class DataTexture;
 class RenderPipeline;
 class SamplerState;
@@ -81,6 +83,8 @@ public:
     virtual RenderPassEncoder* beginRenderPass(const RenderPassDescriptor&) = 0;
     // Immediate backends can borrow an already loaded target, preserving viewport and scissor.
     virtual RenderPassEncoder* beginCurrentRenderPass() { return nullptr; }
+    // One complete compute pass, outside render passes. Writes are visible to subsequent passes.
+    [[nodiscard]] virtual bool dispatch(const ComputePipeline&, const ComputeDispatch&) { return false; }
     // Finish once, after the last pass. Submit the result to the creating device.
     [[nodiscard]] virtual std::unique_ptr<CommandBuffer> finish() = 0;
 };

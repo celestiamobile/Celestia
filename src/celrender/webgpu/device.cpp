@@ -55,7 +55,11 @@ void Buffer::allocate(std::size_t bytes)
     desc.usage = wgpu::BufferUsage::CopyDst | wgpu::BufferUsage::CopySrc;
     switch (type())
     {
-    case Type::Vertex: desc.usage |= wgpu::BufferUsage::Vertex; break;
+    case Type::Vertex:
+        desc.usage |= wgpu::BufferUsage::Vertex;
+        if (storage)
+            desc.usage |= wgpu::BufferUsage::Storage;
+        break;
     case Type::Index:
         if (desc.size > SIZE_MAX)
             return;
@@ -279,6 +283,11 @@ public:
     bool supportsBlockAlignedBC() const noexcept override { return m_bc; }
     unsigned int maxSamples() const noexcept override { return 4; }
     bool requiresExplicitPasses() const noexcept override { return true; }
+    bool supportsCompute() const noexcept override { return m_limits.maxComputeInvocationsPerWorkgroup != 0; }
+    std::size_t storageBufferOffsetAlignment() const noexcept override
+    {
+        return supportsCompute() ? m_limits.minStorageBufferOffsetAlignment : 0;
+    }
     bool colorBufferHalfFloat() const noexcept override { return true; }
     bool needsRGBAExpansion(engine::PixelFormat format, bool) const override
     {
@@ -478,6 +487,25 @@ public:
     std::unique_ptr<gpu::ShaderProgram> createShaderProgram(const gpu::ShaderProgram::Sources&,
                                                            gpu::ShaderProgram::Features) override;
     std::unique_ptr<gpu::RenderPipeline> createRenderPipeline(const gpu::PipelineDescriptor&) override;
+    std::unique_ptr<gpu::ComputePipeline> createComputePipeline(const gpu::ComputePipelineDescriptor& desc) override
+    {
+        if (!supportsCompute() || !desc.valid())
+            return nullptr;
+        return webgpu::createComputePipeline(m_instance, m_device, m_limits, desc);
+    }
+
+    gpu::Buffer::SharedPtr createStorageBuffer(std::size_t size) override
+    {
+        if (!supportsCompute() || !size || size % 4 || size > m_limits.maxBufferSize)
+            return {};
+        auto buffer = createBuffer(gpu::Buffer::Type::Vertex);
+        auto& native = static_cast<Buffer&>(*buffer);
+        native.storage = true;
+        native.allocate(size);
+        if (!native.handle)
+            return {};
+        return buffer;
+    }
 
 private:
     gpu::RenderTarget* renderTarget(std::uintptr_t value) const override
@@ -507,6 +535,20 @@ private:
     std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format format, int width, int height,
                                                        gpu::Sampler sampler, std::span<const gpu::DataTexture::Region> initial) override
     {
+        return makeDataTexture(format, width, height, sampler, initial, false);
+    }
+
+    std::unique_ptr<gpu::DataTexture> createStorageTexture(int width, int height, gpu::Sampler sampler) override
+    {
+        if (!supportsCompute())
+            return nullptr;
+        return makeDataTexture(gpu::DataTexture::Format::RGBA16F, width, height, sampler, {}, true);
+    }
+
+    std::unique_ptr<gpu::DataTexture> makeDataTexture(gpu::DataTexture::Format format, int width, int height,
+                                                     gpu::Sampler sampler, std::span<const gpu::DataTexture::Region> initial,
+                                                     bool storage)
+    {
         using Format = gpu::DataTexture::Format;
         if (width <= 0 || height <= 0 ||
             static_cast<unsigned>(width) > m_limits.maxTextureDimension2D ||
@@ -530,6 +572,8 @@ private:
                 return nullptr;
         }
         desc.usage = wgpu::TextureUsage::TextureBinding | wgpu::TextureUsage::CopyDst;
+        if (storage)
+            desc.usage |= wgpu::TextureUsage::StorageBinding;
         m_device.PushErrorScope(wgpu::ErrorFilter::OutOfMemory);
         result->texture = m_device.CreateTexture(&desc);
         if (!endErrorScope(m_instance, m_device) || !result->texture)

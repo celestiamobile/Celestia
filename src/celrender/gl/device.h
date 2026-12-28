@@ -16,6 +16,8 @@ public:
     void initializeRasterState() override;
     gpu::TargetOperations& targets() override;
     bool supportsWireframe() const noexcept override { return gpu::supportsWireframe(); }
+    bool supportsCompute() const noexcept override;
+    std::size_t storageBufferOffsetAlignment() const noexcept override;
     bool enableInvertedReadback() override;
     int maxTextureSize() const noexcept override { return gpu::SampledTexture::maxSize(); }
     bool needsRGBAExpansion(engine::PixelFormat format, bool generateMipmaps) const override
@@ -39,6 +41,9 @@ public:
     void setVertexConstant(unsigned int, float, float, float, float) override;
     void setVertexConstant(unsigned int, const Color&) override;
     std::unique_ptr<gpu::RenderPipeline> createRenderPipeline(const gpu::PipelineDescriptor&) override;
+    std::unique_ptr<gpu::ComputePipeline> createComputePipeline(const gpu::ComputePipelineDescriptor&) override;
+    gpu::Buffer::SharedPtr createStorageBuffer(std::size_t) override;
+    std::unique_ptr<gpu::DataTexture> createStorageTexture(int, int, gpu::Sampler) override;
     std::unique_ptr<gpu::SamplerState> createSampler(const gpu::Sampler&) override;
     std::unique_ptr<gpu::SampledTexture> createSampledTexture(gpu::SampledTexture::Type, const gpu::Sampler&) override;
     std::unique_ptr<gpu::DataTexture> createDataTexture(gpu::DataTexture::Format, int, int, gpu::Sampler,

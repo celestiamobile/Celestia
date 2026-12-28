@@ -39,6 +39,10 @@ shaderType(GLenum shaderType)
         return "vertex"sv;
     case GL_FRAGMENT_SHADER:
         return "fragment"sv;
+#ifdef GL_COMPUTE_SHADER
+    case GL_COMPUTE_SHADER:
+        return "compute"sv;
+#endif
     default:
         assert(0);
         return std::string_view{};
@@ -357,6 +361,26 @@ private:
 
 namespace celestia::gl
 {
+
+#if defined(GL_COMPUTE_SHADER) && !defined(__EMSCRIPTEN__)
+GLuint createComputeProgram(std::string_view source)
+{
+    GLuint id = glCreateProgram();
+    if (!id)
+        return 0;
+    if (attachShader(id, GL_COMPUTE_SHADER, source))
+    {
+        glLinkProgram(id);
+        GLint linked;
+        glGetProgramiv(id, GL_LINK_STATUS, &linked);
+        if (linked == GL_TRUE)
+            return id;
+        writeShaderLog("Error linking compute program:\n{}", GetInfoLog(id));
+    }
+    glDeleteProgram(id);
+    return 0;
+}
+#endif
 
 ProgramBindings programBindings(const gpu::ShaderProgram& program)
 {

@@ -4,6 +4,7 @@
 
 #include "buffer.h"
 #include "commandencoder.h"
+#include "compute.h"
 #include "pipeline.h"
 #include "readback.h"
 #include "rendertarget.h"
@@ -26,6 +27,9 @@ public:
     virtual TargetOperations& targets() = 0;
     virtual bool requiresExplicitPasses() const noexcept { return false; }
     virtual bool supportsWireframe() const noexcept { return false; }
+    virtual bool supportsCompute() const noexcept { return false; }
+    // Zero if shader storage buffers are unavailable.
+    virtual std::size_t storageBufferOffsetAlignment() const noexcept { return 0; }
     virtual bool enableInvertedReadback() { return false; }
     // Texture decode workers query these capabilities without a graphics context.
     virtual int maxTextureSize() const noexcept = 0;
@@ -60,6 +64,10 @@ public:
     virtual void setVertexConstant(unsigned int location, float x, float y = 0, float z = 0, float w = 1) = 0;
     virtual void setVertexConstant(unsigned int location, const Color&) = 0;
     virtual std::unique_ptr<RenderPipeline> createRenderPipeline(const PipelineDescriptor&) = 0;
+    virtual std::unique_ptr<ComputePipeline> createComputePipeline(const ComputePipelineDescriptor&) { return nullptr; }
+    // Storage buffers can also supply vertex/instance attributes. Storage textures are single-level RGBA16F.
+    virtual Buffer::SharedPtr createStorageBuffer(std::size_t) { return {}; }
+    virtual std::unique_ptr<DataTexture> createStorageTexture(int, int, Sampler) { return nullptr; }
     virtual std::unique_ptr<SamplerState> createSampler(const Sampler&) = 0;
     virtual std::unique_ptr<SampledTexture> createSampledTexture(SampledTexture::Type, const Sampler&) = 0;
     virtual std::unique_ptr<DataTexture> createDataTexture(DataTexture::Format, int width, int height, Sampler,

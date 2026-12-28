@@ -7,6 +7,7 @@ set(CELRENDER_SOURCES
   boundariesrenderer.h
   buffer.h
   commandencoder.h
+  compute.h
   cometrenderer.cpp
   cometrenderer.h
   device.h
@@ -47,6 +48,7 @@ set(CELRENDER_SOURCES
   gl/buffer.cpp
   gl/buffer.h
   gl/commandencoder.cpp
+  gl/compute.inc
   gl/device.h
   gl/glshader.cpp
   gl/glshader.h

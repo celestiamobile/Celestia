@@ -79,6 +79,13 @@ void
 Buffer::setData(std::span<const std::byte> data, Usage usage)
 {
     allocate(data.size(), usage, data.data());
+    if (m_storage)
+    {
+        GLint allocated;
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &allocated);
+        if (allocated != m_size)
+            m_size = 0;
+    }
 }
 
 void

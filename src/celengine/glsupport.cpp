@@ -21,6 +21,8 @@ CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE = nullptr; 
 #else
 CELAPI bool ARB_invalidate_subdata             = false; //NOSONAR
 CELAPI bool ARB_texture_storage                = false; //NOSONAR
+CELAPI bool ARB_compute_shader                 = false; //NOSONAR
+CELAPI bool ARB_shader_storage_buffer_object   = false; //NOSONAR
 #endif
 CELAPI bool dualSourceBlending                 = false; //NOSONAR
 CELAPI bool colorBufferHalfFloat               = false; //NOSONAR
@@ -42,6 +44,8 @@ CELAPI bool expandLuminanceToRGBA8            = false; //NOSONAR
 namespace
 {
 
+int version = 0;
+
 inline bool has_extension(const char *name) noexcept
 {
     return epoxy_has_gl_extension(name);
@@ -57,6 +61,7 @@ bool check_extension(std::span<const std::string> list, const char *name) noexce
 
 bool init(std::span<const std::string> ignore) noexcept
 {
+    version = epoxy_gl_version();
 #ifdef GL_ES
 #ifdef EGL_VERSION_1_0
     texStorage2DMultisampleANGLE = nullptr;
@@ -83,6 +88,9 @@ bool init(std::span<const std::string> ignore) noexcept
 #else
     ARB_invalidate_subdata         = check_extension(ignore, "GL_ARB_invalidate_subdata");
     ARB_texture_storage            = check_extension(ignore, "GL_ARB_texture_storage");
+    ARB_compute_shader             = check_extension(ignore, "GL_ARB_compute_shader");
+    ARB_shader_storage_buffer_object = check_extension(ignore, "GL_ARB_shader_storage_buffer_object")
+                                       && check_extension(ignore, "GL_ARB_program_interface_query");
     ARB_texture_compression_bptc   = check_extension(ignore, "GL_ARB_texture_compression_bptc");
     dualSourceBlending             = true;
     colorBufferHalfFloat           = true;
@@ -130,7 +138,6 @@ bool init(std::span<const std::string> ignore) noexcept
 
 bool checkVersion(int v) noexcept
 {
-    static int version = 0;
     if (version == 0)
         version = epoxy_gl_version(); // this function always queries GL
     return version >= v;
