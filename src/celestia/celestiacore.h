@@ -523,7 +523,9 @@ private:
     celestia::gpu::FrameTarget currentFrameTarget();
     bool prepareFrameTarget(const celestia::gpu::FrameTarget&, const celestia::View* = nullptr);
     void drawFrame(const celestia::gpu::FrameTarget&);
-    bool drawView(celestia::View*, const celestia::gpu::FrameTarget&, bool resolveOutput = false);
+    enum class ViewOutput { Direct, Resolve, Defer };
+    bool drawView(celestia::View*, const celestia::gpu::FrameTarget&, ViewOutput = ViewOutput::Direct);
+    bool presentViews(const celestia::gpu::FrameTarget&);
     Eigen::Vector3f getPickRay(float x, float y, const celestia::View *view) const;
     void dragUpdate(const Eigen::Vector2f &delta, const std::optional<Eigen::Vector2f> &from,
                     bool orbit, std::optional<bool> &startFromSurface);

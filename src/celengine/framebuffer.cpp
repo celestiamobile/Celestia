@@ -94,6 +94,9 @@ public:
     TargetBinding current() override;
     int depthBits(std::uintptr_t) const override;
     int currentSamples() const override;
+#if defined(GL_ES) && !defined(__EMSCRIPTEN__)
+    bool deferPresentation(TargetBinding target) const override { return target == RenderTarget::framebuffer(0); }
+#endif
     bool supportsDirectReadback(std::uintptr_t) const override;
     bool bind(std::uintptr_t, bool drawOnly) override;
     bool beginPass(std::uintptr_t, const PassLoad&) override;

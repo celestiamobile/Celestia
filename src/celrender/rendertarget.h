@@ -74,6 +74,7 @@ public:
     virtual ~TargetOperations() = default;
     virtual TargetBinding current() { return {}; }
     virtual int currentSamples() const { return 1; }
+    virtual bool deferPresentation(TargetBinding) const { return false; }
     virtual bool supportsMetering() const { return true; }
     virtual void setMetering(bool) = 0;
     virtual void setMeterWrites(bool enabled) { setMetering(enabled); }
@@ -115,6 +116,17 @@ inline bool TargetBinding::supportsDirectReadbackWhileBound() const
     return m_ops && m_ops->supportsDirectReadback(m_value);
 }
 
+// Explicit passes may defer borrowing the window drawable until first use.
+class FrameSource
+{
+public:
+    virtual bool acquireDrawable() = 0;
+    virtual void discard() = 0;
+
+protected:
+    ~FrameSource() = default;
+};
+
 // Borrowed for one draw. The frontend owns the attachments, synchronization
 // and presentation. Output samples are independent of scene MSAA.
 struct FrameTarget
@@ -124,6 +136,7 @@ struct FrameTarget
     int height{ 0 };
     int depthBits{ 0 };
     int samples{ 1 };
+    FrameSource* source{};
 };
 
 class RenderTarget : private util::NoMove

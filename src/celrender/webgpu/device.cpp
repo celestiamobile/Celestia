@@ -162,7 +162,7 @@ Target::Layout Target::layout() const
     auto format = useFloatColor() ? ColorFormat::RGBA16F : ColorFormat::RGBA8;
     if (attachments == Attachment::Depth)
         format = ColorFormat::None;
-    if (texture && texture.GetFormat() == wgpu::TextureFormat::BGRA8Unorm)
+    if (bgra)
         format = ColorFormat::BGRA8;
     auto depthFormat = DepthFormat::None;
     if (util::is_set(attachments, Attachment::Depth))
@@ -312,6 +312,7 @@ public:
         config->width = width;
         config->height = height;
         auto target = std::make_unique<Target>(width, height, false, samples);
+        target->bgra = config->format == wgpu::TextureFormat::BGRA8Unorm;
         if (target->isMultisample())
         {
             wgpu::TextureDescriptor desc;
@@ -1012,6 +1013,8 @@ Surface::~Surface()
 
 void Surface::unconfigure()
 {
+    m_pending = false;
+    m_status = FrameStatus::Skip;
     if (m_target)
     {
         m_target.reset();
@@ -1027,8 +1030,19 @@ void Surface::setSurface(wgpu::Surface surface)
 
 FrameResult Surface::acquire(unsigned int width, unsigned int height, int samples)
 {
-    using Status = wgpu::SurfaceGetCurrentTextureStatus;
-    if (!m_surface || !width || !height || (samples != 1 && samples != 4) || (m_target && m_target->texture))
+    auto result = prepare(width, height, samples);
+    if (result.status != FrameStatus::Ready)
+        return result;
+    if (!acquireDrawable())
+        return { m_status };
+    result.frame.source = nullptr;
+    return result;
+}
+
+FrameResult Surface::prepare(unsigned int width, unsigned int height, int samples)
+{
+    if (!m_surface || !width || !height || (samples != 1 && samples != 4) ||
+        m_pending || (m_target && m_target->texture))
         return {};
 
     auto* native = dynamic_cast<Device*>(&m_device);
@@ -1048,13 +1062,28 @@ FrameResult Surface::acquire(unsigned int width, unsigned int height, int sample
             return { native->isLost() ? FrameStatus::DeviceLost : FrameStatus::Error };
     }
 
+    m_pending = true;
+    m_status = FrameStatus::Skip;
+    return { FrameStatus::Ready, { m_target->binding(), static_cast<int>(width), static_cast<int>(height), 0, samples, this } };
+}
+
+bool Surface::acquireDrawable()
+{
+    if (std::exchange(m_pending, false))
+        m_status = fetchDrawable();
+    return m_status == FrameStatus::Ready;
+}
+
+FrameStatus Surface::fetchDrawable()
+{
+    using Status = wgpu::SurfaceGetCurrentTextureStatus;
     wgpu::SurfaceTexture frame;
     m_surface.GetCurrentTexture(&frame);
     // Dawn can return SuccessOptimal with an error texture after device loss.
-    if (native->isLost())
+    if (static_cast<Device&>(m_device).isLost())
     {
         unconfigure();
-        return { FrameStatus::DeviceLost };
+        return FrameStatus::DeviceLost;
     }
     switch (frame.status)
     {
@@ -1062,26 +1091,27 @@ FrameResult Surface::acquire(unsigned int width, unsigned int height, int sample
     case Status::SuccessSuboptimal:
         break;
     case Status::Timeout:
-        return { FrameStatus::Skip };
+        return FrameStatus::Skip;
     case Status::Outdated:
         unconfigure();
-        return { FrameStatus::Skip };
+        return FrameStatus::Skip;
     case Status::Lost:
         setSurface(nullptr);
-        return { FrameStatus::SurfaceLost };
+        return FrameStatus::SurfaceLost;
     default:
         unconfigure();
-        return {};
+        return FrameStatus::Error;
     }
 
     m_target->texture = std::move(frame.texture);
     m_target->view = m_target->texture.CreateView();
     m_target->clearOnFirstPass = m_target->isMultisample();
-    return { FrameStatus::Ready, { m_target->binding(), static_cast<int>(width), static_cast<int>(height), 0, samples } };
+    return FrameStatus::Ready;
 }
 
 void Surface::discard()
 {
+    m_pending = false;
     // Dropping our texture reference alone leaves Dawn's drawable acquired.
     if (m_target && m_target->texture)
         unconfigure();
@@ -1089,10 +1119,12 @@ void Surface::discard()
 
 bool Surface::present()
 {
+    m_pending = false;
     if (!m_target || !m_target->texture)
         return false;
 
     const bool success = m_surface.Present() == wgpu::Status::Success;
+    m_status = FrameStatus::Skip;
     m_target->view = nullptr;
     m_target->texture = nullptr;
     if (!success)

@@ -2527,19 +2527,36 @@ void CelestiaCore::draw(const gpu::FrameTarget& output)
 
 void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
 {
-    // Render each view
+    // Keep the drawable free until every split view has finished its offscreen passes.
+    const bool split = viewManager->views().size() > 1;
+    const bool defer = split && (output.source ||
+        (!sceneDepthRequired && renderer->device().targets().deferPresentation(output.binding)));
     bool complete = true;
     resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
-        complete &= drawView(view, output);
+        complete &= drawView(view, output, defer ? ViewOutput::Defer : ViewOutput::Direct);
     resourceSystem->endViewGroup();
 
     if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
         renderer->setAutoCameraExposure(viewManager->activeView()->autoExposure->exposure());
 
+    if (defer && complete)
+        complete = presentViews(output);
+
     // Reset to render to the main window
-    if (viewManager->views().size() > 1)
+    if (split)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
+
+    if (!complete && (output.source || defer))
+    {
+        if (output.source)
+            output.source->discard();
+        else
+            output.binding.bind();
+        if (recording)
+            recordPause();
+        return;
+    }
 
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     const bool toggleAA = !explicitPasses && renderer->isMSAAEnabled();
@@ -2667,10 +2684,59 @@ void CelestiaCore::draw(View* view)
 void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
 {
     if (view->type == View::ViewWindow && prepareFrameTarget(output, view))
-        drawView(view, output, output.samples > 1);
+    {
+        if (!drawView(view, output, output.samples > 1 ? ViewOutput::Resolve : ViewOutput::Direct) && output.source)
+            output.source->discard();
+    }
 }
 
-bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool resolveOutput)
+bool CelestiaCore::presentViews(const gpu::FrameTarget& output)
+{
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+    gpu::RenderPassEncoder* pass = nullptr;
+    if (output.source)
+    {
+        encoder = renderer->createCommandEncoder();
+        if (!encoder || !output.source->acquireDrawable())
+            return false;
+        gpu::PassLoad load{ .clear = gpu::Attachment::Color };
+        load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
+        pass = encoder->beginRenderPass({ *output.binding.renderTarget(), load });
+        if (!pass)
+            return false;
+    }
+    else
+    {
+        renderer->setRenderRegion(0, 0, output.width, output.height, false);
+        if (!presentationEffect->beginPass(renderer, output.binding))
+            return false;
+    }
+
+    for (const auto view : viewManager->views())
+    {
+        if (view->type != View::ViewWindow)
+            continue;
+        auto [x, y, width, height] = view->pixelViewport(output.width, output.height);
+        if (width <= 0 || height <= 0)
+            continue;
+        auto* source = view->getFBO(static_cast<int>(viewportEffects.size()));
+        if (pass)
+        {
+            if (!pass->setRenderRegion(x, y, width, height) ||
+                !presentationEffect->encode(*renderer, *pass, *source, *output.binding.renderTarget()))
+                return false;
+        }
+        else
+        {
+            renderer->setRenderRegion(x, y, width, height);
+            if (!presentationEffect->render(renderer, source, width, height))
+                return false;
+        }
+    }
+    return !pass || (pass->end() && renderer->device().submit(encoder->finish()));
+}
+
+bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutput mode)
 {
     if (view->type != View::ViewWindow)
         return true;
@@ -2699,7 +2765,8 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
     const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0 && presentationEffect->isIdentity();
-    bool needsComposition = !presentationEffect->isIdentity() || (!explicitPasses && output.depthBits < 24);
+    bool needsComposition = mode == ViewOutput::Defer || !presentationEffect->isIdentity() ||
+                            (!explicitPasses && output.depthBits < 24);
     auto disableMeter = [&]()
     {
         renderer->setExposureMode(ExposureMode::Legacy);
@@ -2800,7 +2867,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
         const bool annotationDepth = renderer->annotationsRequireDepth();
         const bool preserveDepth = useOutputDepth || annotationDepth;
         const bool msDepth = sceneFbo->hasMultisampleDepth();
-        if (!annotationDepth && presentationEffect->isIdentity())
+        if (mode != ViewOutput::Defer && !annotationDepth && presentationEffect->isIdentity())
             needsComposition = false;
         restoreDepth = useOutputDepth && (needsComposition || renderer->annotationsWriteDepth());
         sampleDepth = annotationDepth && (!useOutputDepth || restoreDepth) && msDepth &&
@@ -2858,11 +2925,16 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
                                              target->layout().depth != gpu::RenderTarget::DepthFormat::None,
                                              sceneFbo->hasMultisampleDepth());
         gpu::PassStore outputStore;
-        if (resolveOutput)
+        if (mode == ViewOutput::Resolve)
             outputStore = { .resolve = Attachment::Color, .preserveResolvedColor = true };
         gpu::PassStore compositionStore;
         if (needsComposition && composition->isMultisample())
             compositionStore.resolve = Attachment::Color;
+        if (ok && !needsComposition && output.source && !output.source->acquireDrawable())
+        {
+            renderer->discardAnnotations();
+            return false;
+        }
         auto* display = ok ? encoder->beginRenderPass({
             .target = *composition,
             .load = { .discard = needsComposition ? Attachment::Color : Attachment::None },
@@ -2876,7 +2948,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
             encoder.reset();
             renderer->discardAnnotations();
             disableMeter();
-            return drawView(view, output, resolveOutput);
+            return drawView(view, output, mode);
         }
         if (ok)
         {
@@ -2884,7 +2956,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
                                         needsComposition ? 0 : output.height - y - viewHeight);
             ok = display->end();
         }
-        if (ok && needsComposition)
+        if (ok && needsComposition && mode != ViewOutput::Defer)
         {
             gpu::PassLoad load;
             if (viewWidth == output.width && viewHeight == output.height)
@@ -2892,12 +2964,14 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
                 load.clear = Attachment::Color;
                 load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
             }
+            if (output.source && !output.source->acquireDrawable())
+                return false;
             auto* present = encoder->beginRenderPass({ *target, load, outputStore });
             ok = present && present->setRenderRegion(x, y, viewWidth, viewHeight) &&
                  presentationEffect->encode(*renderer, *present, *composition, *target) && present->end();
         }
         ok = ok && renderer->device().submit(encoder->finish());
-        isViewportEffectUsed = ok && needsComposition;
+        isViewportEffectUsed = ok && !presentationEffect->isIdentity();
         if (!ok)
         {
             GetLogger()->error("Unable to present scene render pass.\n");
@@ -2944,6 +3018,11 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
         auto* composition = view->getFBO(nEffects);
         auto inputs = presentationEffect->sourceAttachments();
         ok = composition->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs });
+        if (mode == ViewOutput::Defer)
+        {
+            isViewportEffectUsed = ok;
+            return ok;
+        }
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
         ok = ok && presentationEffect->beginPass(renderer, screenFbo) &&
              presentationEffect->render(renderer, composition, viewWidth, viewHeight);

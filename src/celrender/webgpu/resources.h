@@ -142,6 +142,7 @@ struct Target final : gpu::RenderTarget
     wgpu::TextureView view;
     wgpu::TextureView meter;
     wgpu::TextureView multisampleColor;
+    bool bgra{ false };
     bool clearOnFirstPass{ false };
     wgpu::TextureView multisampleMeter;
     wgpu::Texture depthTexture;
