@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "device.h"
+#include "glshader.h"
 #include "buffer.h"
 #include "rendertarget.h"
 #include "sampledtexture.h"
@@ -12,7 +13,6 @@
 #include <cassert>
 #include <limits>
 #include <vector>
-#include <celengine/glshader.h>
 #include <celengine/glsupport.h>
 #include <celrender/pipeline.h>
 #include <celrender/rasterstate.h>

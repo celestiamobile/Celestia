@@ -703,6 +703,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
         uniform.binding = block.slot;
         uniform.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         uniform.buffer.type = wgpu::BufferBindingType::Uniform;
+        uniform.buffer.hasDynamicOffset = true;
         uniform.buffer.minBindingSize = block.size;
         program->uniform = block.slot;
         program->uniformSize = block.size;
@@ -733,7 +734,7 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
     layout.bindGroupLayouts = &program->bindings;
     program->layout = m_device.CreatePipelineLayout(&layout);
     program->vertex = compile(sources.vertex);
-    program->fragment = compile(sources.fragment);
+    program->fragment = sources.fragment == sources.vertex ? program->vertex : compile(sources.fragment);
     if (!endErrorScope(m_instance, m_device) || !program->vertex || !program->fragment ||
         (sources.compareDepth && !program->comparison))
         return nullptr;

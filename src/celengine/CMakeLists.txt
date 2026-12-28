@@ -68,9 +68,6 @@ set(CELENGINE_SOURCES
   glmarker.cpp
   globular.cpp
   globular.h
-  glshader.cpp
-  glshader.h
-  glshadersource.cpp
   glsupport.cpp
   glsupport.h
   lightenv.h

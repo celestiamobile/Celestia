@@ -8,7 +8,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
-#include "shadersource.h"
+#include <celengine/shadersource.h>
 
 #include <bit>
 #include <filesystem>
@@ -23,9 +23,9 @@
 #include <celrender/gl/device.h>
 #include <celutil/fsutils.h>
 #include <celutil/logger.h>
-#include "eclipse.h"
-#include "multiscattering.h"
-#include "shadermanager.h"
+#include <celengine/eclipse.h>
+#include <celengine/multiscattering.h>
+#include <celengine/shadermanager.h>
 
 using celestia::util::GetLogger;
 using namespace std::string_view_literals;

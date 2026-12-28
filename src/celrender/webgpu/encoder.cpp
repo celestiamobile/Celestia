@@ -216,6 +216,7 @@ private:
             return false;
         m_pipeline = native;
         m_pass.SetPipeline(m_meterActive ? native->metered : native->handle);
+        m_group = nullptr;
         m_uniform = nullptr;
         m_dataChanged = false;
         m_textures.assign(native->shader.pairs.size(), nullptr);
@@ -346,7 +347,8 @@ private:
     {
         auto* native = dynamic_cast<const Buffer*>(&buffer);
         if (!m_pipeline || !native || native->owner.Get() != m_native.Get() || !native->handle ||
-            buffer.type() != gpu::Buffer::Type::Uniform || offset % m_device.uniformBufferOffsetAlignment())
+            buffer.type() != gpu::Buffer::Type::Uniform || offset > UINT32_MAX ||
+            offset % m_device.uniformBufferOffsetAlignment())
             return false;
         const auto& shader = m_pipeline->shader;
         if (!shader.uniformSize || slot != shader.uniform || offset > native->size ||
@@ -354,9 +356,8 @@ private:
             return false;
         auto& entry = m_entries.back();
         entry.binding = slot;
-        entry.buffer = nullptr;
         m_uniform = native;
-        entry.offset = offset;
+        m_uniformOffset = static_cast<std::uint32_t>(offset);
         entry.size = shader.uniformSize;
         return true;
     }
@@ -374,8 +375,8 @@ private:
         if (shader.uniformSize)
         {
             auto& entry = m_entries.back();
-            if (!m_uniform || !m_uniform->handle || entry.offset > m_uniform->size ||
-                entry.size > m_uniform->size - entry.offset)
+            if (!m_uniform || !m_uniform->handle || m_uniformOffset > m_uniform->size ||
+                entry.size > m_uniform->size - m_uniformOffset)
                 return false;
         }
         bool texturesChanged = false;
@@ -440,8 +441,9 @@ private:
             m_pass.SetVertexBuffer(slot++, buffer.handle, attr.offset + (attr.perInstance ? firstInstance * stride : 0));
         }
         // Keep the previous group until a rebind or storage change.
-        if (texturesChanged || m_dataChanged ||
-            (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get()))
+        const bool rebuild = texturesChanged || m_dataChanged ||
+                             (shader.uniformSize && m_entries.back().buffer.Get() != m_uniform->handle.Get());
+        if (rebuild)
         {
             for (std::size_t i = 0; i < m_textures.size(); ++i)
             {
@@ -454,17 +456,24 @@ private:
                     m_commands->textures.push_back(source->version);
             }
             if (shader.uniformSize)
-            {
-                auto& entry = m_entries.back();
-                entry.buffer = m_uniform->handle;
-                m_commands->recordRead(*m_uniform, entry.offset, entry.offset + entry.size);
-            }
+                m_entries.back().buffer = m_uniform->handle;
             wgpu::BindGroupDescriptor group;
             group.layout = shader.bindings;
             group.entryCount = m_entries.size();
             group.entries = m_entries.data();
-            m_pass.SetBindGroup(0, m_native.CreateBindGroup(&group));
+            m_group = m_native.CreateBindGroup(&group);
             m_dataChanged = false;
+        }
+        if (shader.uniformSize && (rebuild || m_boundOffset != m_uniformOffset))
+        {
+            // Every dynamic range must survive queue writes until submission.
+            m_commands->recordRead(*m_uniform, m_uniformOffset, m_uniformOffset + shader.uniformSize);
+            m_pass.SetBindGroup(0, m_group, 1, &m_uniformOffset);
+            m_boundOffset = m_uniformOffset;
+        }
+        else if (rebuild)
+        {
+            m_pass.SetBindGroup(0, m_group);
         }
         if (indices)
         {
@@ -489,6 +498,7 @@ private:
         m_pass = nullptr;
         m_target = nullptr;
         m_pipeline = nullptr;
+        m_group = nullptr;
         m_entries.clear();
         return true;
     }
@@ -505,7 +515,10 @@ private:
     Target* m_target{};
     struct { unsigned int x, y, width, height; } m_viewport{};
     const Pipeline* m_pipeline{};
+    wgpu::BindGroup m_group;
     const Buffer* m_uniform{};
+    std::uint32_t m_uniformOffset{};
+    std::uint32_t m_boundOffset{};
     bool m_dataChanged{};
     std::vector<const SampledTexture*> m_textures;
     std::vector<wgpu::BindGroupEntry> m_entries;

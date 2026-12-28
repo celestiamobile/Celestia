@@ -48,6 +48,9 @@ set(CELRENDER_SOURCES
   gl/buffer.h
   gl/commandencoder.cpp
   gl/device.h
+  gl/glshader.cpp
+  gl/glshader.h
+  gl/glshadersource.cpp
   gl/pipelinestate.inc
   gl/profile.h
   gl/rasterstate.inc

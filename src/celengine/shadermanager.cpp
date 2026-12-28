@@ -57,6 +57,8 @@
 namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
+std::ostream* g_shaderLogFile = nullptr;
+
 namespace
 {
 struct StaticShaderInfo

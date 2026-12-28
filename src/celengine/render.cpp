@@ -22,7 +22,6 @@
 #include "boundaries.h"
 #include "dsorenderer.h"
 #include "asterism.h"
-#include "glshader.h"
 #include "spheremesh.h"
 #include "lodspheremesh.h"
 #include "terrainrenderer.h"

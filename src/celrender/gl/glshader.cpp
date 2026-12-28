@@ -8,7 +8,7 @@
 // of the License, or (at your option) any later version.
 
 #include "glshader.h"
-#include "glsupport.h"
+#include <celengine/glsupport.h>
 
 #include <algorithm>
 #include <cassert>
@@ -19,6 +19,7 @@
 
 #include <fmt/ostream.h>
 
+#include <celengine/shadermanager.h>
 #include <celrender/gl/buffer.h>
 #include <celrender/gl/device.h>
 #include <celutil/logger.h>
@@ -353,8 +354,6 @@ private:
 };
 
 } // namespace
-
-std::ostream* g_shaderLogFile = nullptr;
 
 namespace celestia::gl
 {

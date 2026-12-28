@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,9 +23,19 @@
 
 #include <celutil/color.h>
 #include <celutil/flag.h>
-#include <celengine/glshader.h>
+#include <celrender/shaderprogram.h>
 #include <celengine/shadersource.h>
 #include <celengine/eclipsetexture.h>
+
+using FloatShaderParameter = celestia::gpu::ShaderParameter<float>;
+using IntegerShaderParameter = celestia::gpu::ShaderParameter<int>;
+using Vec2ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector2f>;
+using Vec3ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector3f>;
+using Vec4ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector4f>;
+using Mat3ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix3f>;
+using Mat4ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix4f>;
+
+extern std::ostream* g_shaderLogFile;
 
 struct Atmosphere;
 class LightingState;
