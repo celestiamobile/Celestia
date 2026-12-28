@@ -644,8 +644,7 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     auto& survey = surveys.front();
     auto matches = [&](const SurveyHistory& entry)
     {
-        return entry.observer == observer && entry.surface == surface && entry.bounds == &view.bounds &&
-               entry.orthographic == view.orthographic;
+        return entry.observer == observer && entry.surface == surface && entry.bounds == &view.bounds;
     };
     if (!matches(survey))
     {
@@ -761,7 +760,6 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     survey.eye = view.eye;
     survey.preferredDepth = view.preferredDepth;
     survey.pixelSize = view.pixelSize;
-    survey.orthographic = view.orthographic;
     survey.address = view.detail.address();
     survey.gridLevel = gridLevel;
     survey.handoffLevel = view.detail.handoffLevel();

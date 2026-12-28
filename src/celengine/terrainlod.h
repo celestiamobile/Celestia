@@ -205,7 +205,6 @@ private:
         Eigen::Vector3f eye{ Eigen::Vector3f::Zero() };
         bool prioritizePrevious{};
         bool shadows{};
-        bool orthographic{};
         float resumeDepth{};
         std::int16_t finestGroups{};
         std::int16_t pendingMerges{};

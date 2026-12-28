@@ -542,10 +542,6 @@ TerrainMeshShadows::prepare(
         const Eigen::Matrix3d toBody
             = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
         const Eigen::Vector3d forward = -toBody.col(2);
-        auto inFront = [&](const Body &body, const Eigen::Vector3d &bodyCenter)
-        {
-            return forward.dot(bodyCenter - localEye) > -body.getCullingRadius();
-        };
         for (auto &caster : casters)
         {
             if (!caster.geometry)
@@ -559,17 +555,24 @@ TerrainMeshShadows::prepare(
             const float poseRadius = caster.body->getAnimationRadius() > 0.0f
                 ? std::max(radius, caster.meshScale() * caster.geometry->poseRadius(seconds)) : radius;
             caster.receives = isLocal(caster) && caster.body->hasVisibleGeometry() &&
-                inFront(*caster.body, caster.origin) &&
+                forward.dot(caster.origin - localEye) > -caster.body->getCullingRadius() &&
                 poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
                 !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
                 (overrides || caster.geometry->hasShadowReceivers());
             meshVisible |= caster.receives;
         }
         const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
-        hasTerrainMap = hasMeshCasters && visiblePlanet && inFront(*planet, Eigen::Vector3d::Zero()) &&
-                        !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
         if (!visiblePlanet && !hasMeshCasters)
             return;
+        // Test the entire light volume, not individual casters: an offscreen
+        // building can still shadow visible ground.
+        const Eigen::Vector3d axis = lightRotation.cast<double>() * forward;
+        const double reach = extent * (std::abs(axis.x()) + std::abs(axis.y())) +
+                             std::max(sunward * axis.z(), -depth * axis.z());
+        const float groundRadius = planet->getRadius() + std::max(0.0f, displayedSurface->heightMaxElevation);
+        hasTerrainMap = hasMeshCasters && visiblePlanet && forward.dot(localEye) < groundRadius &&
+                        forward.dot(localEye - center) <= reach &&
+                        !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
 
         if (meshVisible && useLod)
         {

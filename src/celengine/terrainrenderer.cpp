@@ -404,7 +404,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     // Even a stitched edge spans at most two grid steps. Keep each triangle
     // inside one clearance cell, including when the refinement budget runs out.
     const float maxHeight = std::max(0.0f, high);
-    if (!orthographic && !heightMap->tiles && (eye.norm() - 1.0f) * axes.minCoeff() <
+    if (!heightMap->tiles && (eye.norm() - 1.0f) * axes.minCoeff() <
         maxHeight + 2.0f * (1.0f + maxHeight) * TerrainNearFraction + 4.0e-6f)
         minLevel = std::max(minLevel, TerrainBounds::ClearanceLevel - 3);
 
