@@ -1,0 +1,8 @@
+"SoftProbe" "Sol"
+{
+ Class "spacecraft"
+ Radius 10
+ Mesh "probe.cmod"
+ FixedPosition [ 0.1 0 0 ]
+ FixedRotation { }
+}
