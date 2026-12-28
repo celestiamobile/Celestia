@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <bit>
 #include <deque>
 #include <map>
 #include <string>
@@ -21,9 +22,14 @@ using Microsoft::WRL::ComPtr;
 using Resource = ComPtr<ID3D12Resource>;
 using Heap = ComPtr<ID3D12DescriptorHeap>;
 constexpr UINT UniformAlignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
-constexpr UINT TextureCount = 6;
-constexpr UINT SamplerCount = 6;
-constexpr UINT UniformCount = 4;
+constexpr UINT TextureCount = 32;
+constexpr UINT SamplerCount = 16;
+constexpr std::array UniformSlots{ 0u, 1u, 2u, 3u, 16u };
+constexpr UINT ScaleRoot = UINT(UniformSlots.size());
+constexpr UINT SpecializationRoot = ScaleRoot + 1;
+constexpr UINT TextureRoot = SpecializationRoot + 1;
+constexpr UINT SamplerRoot = TextureRoot + 1;
+using Root = ComPtr<ID3D12RootSignature>;
 inline const auto Sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 
 struct Storage
@@ -59,7 +65,12 @@ struct Context
     Heap heap(D3D12_DESCRIPTOR_HEAP_TYPE, UINT count = 1, bool visible = false);
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> handle;
-    ComPtr<ID3D12RootSignature> root;
+    Root rootFor(UINT samplerMask);
+    std::map<UINT, Root> roots;
+    Resource dummy, frameReadback;
+    UINT maxSamples{ 1 };
+    bool meterWrites{ true };
+    bool meterFailed{};
     ComPtr<ID3D12Fence> fence;
     UINT64 serial{};
     std::deque<std::unique_ptr<Commands>> pending;
@@ -72,11 +83,14 @@ struct Buffer final : gpu::Buffer
     void allocate(std::size_t);
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t, std::span<const std::byte>) override;
-    void invalidateData() override { allocate(storage->size); writtenEnd = 0; }
     Context& queue;
     std::size_t writtenEnd{};
     std::shared_ptr<Storage> storage = std::make_shared<Storage>();
     std::array<std::shared_ptr<Storage>, 2> previous;
+    std::unique_ptr<std::byte[]> indices;
+    UINT lastIndex(std::size_t offset, UINT bytes, std::size_t width) const;
+    static constexpr UINT BlockSize = 256;
+    mutable std::vector<UINT> max16, max32;
 };
 
 struct Texture final : gpu::SampledTexture
@@ -97,15 +111,25 @@ struct Texture final : gpu::SampledTexture
     Resource image;
 };
 
+struct DataTexture final : gpu::DataTexture
+{
+    DataTexture(Context&, Format, UINT, UINT);
+    void bind(gpu::TextureSlot) const override {}
+    void update(const Region&) override;
+    Context& queue;
+    Resource image;
+    std::unique_ptr<gpu::SamplerState> sampler;
+};
+
 struct Target final : gpu::RenderTarget
 {
-    Target(Context&, unsigned int, unsigned int, Attachment, bool);
+    Target(Context&, unsigned int, unsigned int, Attachment, int, bool);
     Layout layout() const override { return formats; }
-    bool isValid() const override { return color && rtv && (formats.depth == DepthFormat::None || (depth && dsv)); }
-    bool isMultisample() const override { return false; }
+    bool isValid() const override;
+    bool isMultisample() const override { return samples() > 1; }
     gpu::TargetBinding binding() const override { return destination; }
-    bool hasMeter() const override { return false; }
-    bool hasMultisampleDepth() const override { return false; }
+    bool hasMeter() const override { return meter != nullptr; }
+    bool hasMultisampleDepth() const override { return isMultisample() && depth; }
     bool beginPass(const gpu::PassLoad&) const override { return false; }
     bool endPass(const gpu::PassStore&) override { return false; }
     bool resolve(Attachment) override { return false; }
@@ -116,9 +140,10 @@ struct Target final : gpu::RenderTarget
     void bindMeter(gpu::TextureSlot) const override {}
     void bindForReadback() const override {}
     Context& queue;
+    Attachment attachments;
     Layout formats;
     gpu::TargetBinding destination;
-    Resource color;
+    Resource color, meter, multisampleColor, multisampleMeter;
     Heap rtv, dsv;
     Resource depth;
 };
@@ -135,9 +160,17 @@ struct Program final : gpu::ShaderProgram
     Context& queue;
     explicit Program(Context& q) : queue(q) {}
     std::vector<char> vertex, fragment;
-    std::vector<TextureSampler> pairs;
-    gpu::TextureSlot depth;
-    unsigned int uniform{};
+    std::vector<TextureSampler> pairs, fallback;
+    gpu::TextureSlot depth, data;
+    bool multisampleDepth{}, comparison{}, sceneLight{}, fallbackData{};
+    Resource specialization;
+    UINT samplerMask{};
+    Root root;
+    UINT samplerIndex(UINT reg) const
+    {
+        return std::popcount(samplerMask & ((1u << (reg - 1)) - 1));
+    }
+    UINT uniformRoot{};
     std::size_t uniformSize{};
 
     int parameterSlot(const char*) const override { return -1; }
@@ -153,6 +186,7 @@ struct Program final : gpu::ShaderProgram
     void setParameter(int, const Eigen::Matrix4f&) const override {}
     void setParameter(int, std::span<const int>) const override {}
     void setParameter(int, std::span<const Eigen::Vector3f>) const override {}
+    void setParameter(int, std::span<const Eigen::Vector4f>) const override {}
     void setParameter(int, std::span<const Eigen::Matrix4f>) const override {}
 };
 
@@ -160,12 +194,14 @@ struct Pipeline final : gpu::RenderPipeline
 {
     Pipeline(const gpu::PipelineDescriptor&, const Program&, DXGI_FORMAT mipFormat = DXGI_FORMAT_UNKNOWN);
     const Program& shader;
-    ComPtr<ID3D12PipelineState> handle;
+    ComPtr<ID3D12PipelineState> handle, metered;
     D3D_PRIMITIVE_TOPOLOGY primitive;
-    std::vector<UINT> strides;
+    std::vector<UINT> strides, widths;
 };
 
 std::unique_ptr<gpu::CommandEncoder> createEncoder(Context&, bool);
+std::unique_ptr<gpu::PixelReadback> createReadback(Context&);
+bool readRegion(const Target&, int, int, int, int, std::byte*);
 std::vector<char> loadShader(const std::string&);
 struct Bindings
 {

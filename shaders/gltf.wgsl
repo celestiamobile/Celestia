@@ -34,6 +34,7 @@ fn mappedNormal(v: Vertex, n: vec3f, front: bool, texel: vec3f) -> vec3f {
 }
 
 fn gltfBRDF(n: vec3f, v: vec3f, l: vec3f, base: vec3f, mr: vec2f) -> vec3f {
+    if !gltf { return vec3f(1); }
     let nv = max(dot(n, v), 1e-5);
     let nl = max(dot(n, l), 0.0);
     if nl <= 0.0 { return vec3f(0); }

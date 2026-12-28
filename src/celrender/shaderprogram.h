@@ -5,6 +5,7 @@
 
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -94,6 +95,9 @@ public:
         TextureBinding dataTexture{};
         bool compareDepth{};
         bool sceneLight{};
+        std::span<const std::uint32_t> specialization{};
+        std::span<const TextureSampler> fallbackSamplers{};
+        bool fallbackData{};
     };
 
     struct Features

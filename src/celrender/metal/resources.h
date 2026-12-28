@@ -19,6 +19,8 @@ struct Storage
 {
     id<MTLBuffer> handle;
     std::size_t readEnd{};
+    std::vector<std::uint32_t> indexMax;
+    std::size_t indexWidth{};
 };
 
 struct Buffer final : gpu::Buffer
@@ -27,7 +29,6 @@ struct Buffer final : gpu::Buffer
     void allocate(std::size_t);
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t, std::span<const std::byte>) override;
-    void invalidateData() override { allocate(storage->handle.length); }
     Queue queue;
     std::shared_ptr<Storage> storage = std::make_shared<Storage>();
     std::array<std::shared_ptr<Storage>, 2> previous;
@@ -51,15 +52,24 @@ struct Texture final : gpu::SampledTexture
     id<MTLTexture> image;
 };
 
+struct DataTexture final : gpu::DataTexture
+{
+    void bind(gpu::TextureSlot) const override {}
+    void update(const Region&) override;
+    Queue queue;
+    id<MTLTexture> image;
+    std::unique_ptr<gpu::SamplerState> sampler;
+};
+
 struct Target final : gpu::RenderTarget
 {
-    Target(Queue, unsigned int, unsigned int, Attachment, bool);
+    Target(Queue, unsigned int, unsigned int, Attachment, int, bool);
     Layout layout() const override { return formats; }
-    bool isValid() const override { return color && (formats.depth == DepthFormat::None || depth); }
-    bool isMultisample() const override { return false; }
+    bool isValid() const override;
+    bool isMultisample() const override { return samples() > 1; }
     gpu::TargetBinding binding() const override { return destination; }
-    bool hasMeter() const override { return false; }
-    bool hasMultisampleDepth() const override { return false; }
+    bool hasMeter() const override { return meter != nil; }
+    bool hasMultisampleDepth() const override { return isMultisample() && depth; }
     bool beginPass(const gpu::PassLoad&) const override { return false; }
     bool endPass(const gpu::PassStore&) override { return false; }
     bool resolve(Attachment) override { return false; }
@@ -70,10 +80,20 @@ struct Target final : gpu::RenderTarget
     void bindMeter(gpu::TextureSlot) const override {}
     void bindForReadback() const override {}
     Queue queue;
+    Attachment attachments;
     Layout formats;
     gpu::TargetBinding destination;
     id<MTLTexture> color;
+    id<MTLTexture> multisampleColor;
+    id<MTLTexture> meter;
+    id<MTLTexture> multisampleMeter;
     id<MTLTexture> depth;
+};
+
+struct MeterState
+{
+    bool writes{ true };
+    bool failed{};
 };
 
 struct Sampler final : gpu::SamplerState
@@ -88,9 +108,19 @@ struct Program final : gpu::ShaderProgram
     id<MTLFunction> vertex;
     id<MTLFunction> fragment;
     std::vector<TextureSampler> pairs;
+    std::vector<TextureSampler> fallbacks;
+    id<MTLTexture> dummy;
+    id<MTLSamplerState> dummySampler;
+    id<MTLSamplerState> comparison;
     gpu::TextureSlot depth;
+    gpu::TextureSlot data;
+    bool fallbackData{};
+    bool multisampleDepth{};
+    bool sceneLight{};
+    std::vector<std::uint32_t> specialization;
     unsigned int uniform{};
     std::size_t uniformSize{};
+    unsigned int uniformIndex() const { return uniform == 16 ? 0 : uniform; }
 
     int parameterSlot(const char*) const override { return -1; }
     int attribIndex(const char*) const override { return -1; }
@@ -105,10 +135,21 @@ struct Program final : gpu::ShaderProgram
     void setParameter(int, const Eigen::Matrix4f&) const override {}
     void setParameter(int, std::span<const int>) const override {}
     void setParameter(int, std::span<const Eigen::Vector3f>) const override {}
+    void setParameter(int, std::span<const Eigen::Vector4f>) const override {}
     void setParameter(int, std::span<const Eigen::Matrix4f>) const override {}
 };
 
-// Reserve the low Metal buffer indices for WGSL uniform bindings.
+// Mirror the offline binding remap. Other shader families use the low slots directly.
+constexpr unsigned int samplerIndex(unsigned int binding)
+{
+    if (binding >= 7 && binding <= 13)
+        return binding - 7;
+    if (binding >= 18 && binding <= 32 && binding % 2 == 0)
+        return 7 + (binding - 18) / 2;
+    return binding;
+}
+constexpr unsigned int ScaleIndex = 6;
+constexpr unsigned int SpecializationIndex = 7;
 constexpr unsigned int FirstVertexBuffer = 8;
 constexpr unsigned int MaxBufferSlots = 31;
 struct Pipeline final : gpu::RenderPipeline
@@ -116,9 +157,13 @@ struct Pipeline final : gpu::RenderPipeline
     Pipeline(const gpu::PipelineDescriptor&, const Program&);
     const Program& shader;
     id<MTLRenderPipelineState> handle;
+    id<MTLRenderPipelineState> metered;
     id<MTLDepthStencilState> depth;
     MTLPrimitiveType primitive;
     MTLCullMode cull;
+    float bias{};
+    float slope{};
+    std::array<std::size_t, MaxBufferSlots - FirstVertexBuffer> widths{};
 };
 
 struct Commands final : gpu::CommandBuffer
@@ -128,7 +173,9 @@ struct Commands final : gpu::CommandBuffer
     Buffers buffers;
 };
 
-std::unique_ptr<gpu::CommandEncoder> createEncoder(Queue, bool);
+std::unique_ptr<gpu::CommandEncoder> createEncoder(Queue, bool, MeterState&);
+std::unique_ptr<gpu::PixelReadback> createPixelReadback(Queue);
+bool readRegion(const Target&, int, int, int, int, std::byte*);
 MTLPixelFormat colorFormat(gpu::RenderTarget::ColorFormat);
 MTLPixelFormat depthFormat(gpu::RenderTarget::DepthFormat);
 

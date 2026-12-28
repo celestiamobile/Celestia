@@ -7,7 +7,7 @@
 namespace celestia::vulkan
 {
 
-// Single-sample offscreen renderer. The device must outlive its resources.
+// Offscreen renderer. The device must outlive its resources. Resolve MSAA color before readback.
 std::unique_ptr<gpu::Device> createDevice();
 bool readRGBA8(const gpu::RenderTarget&, std::span<std::byte>);
 

@@ -4,11 +4,17 @@
 
 #include "device.h"
 
+#include <map>
+#include <unordered_map>
 #include <vulkan/vulkan.hpp>
 #include <celutil/color.h>
 
 namespace celestia::vulkan
 {
+
+struct Image;
+using SamplerHandle = std::shared_ptr<vk::UniqueSampler>;
+using PipelineHandle = std::shared_ptr<vk::UniquePipeline>;
 
 struct Context
 {
@@ -22,9 +28,17 @@ struct Context
     vk::PhysicalDeviceLimits limits;
     vk::Format depthStencilFormat{};
     bool anisotropy{};
+    bool compressionBC{};
+    bool independentBlend{};
+    bool meterFailed{};
+    bool meterWrites{ true };
+    bool multisample{};
     vk::UniqueDevice device;
     vk::Queue queue;
     vk::UniqueCommandPool pool;
+    std::shared_ptr<Image> dummy;
+    SamplerHandle dummySampler;
+    SamplerHandle comparison;
     PFN_vkCmdBeginRendering beginRendering{};
     PFN_vkCmdEndRendering endRendering{};
 };
@@ -38,6 +52,17 @@ struct Storage
     vk::UniqueBuffer buffer;
     std::byte* data;
     std::size_t size;
+    using Ranges = std::map<std::size_t, std::size_t>;
+    std::vector<std::weak_ptr<Ranges>> pending;
+    bool overlaps(std::size_t, std::size_t);
+    struct IndexBounds
+    {
+        std::uint32_t first{ UINT32_MAX };
+        std::uint32_t last{};
+    };
+    static constexpr std::size_t BlockSize = 1024;
+    std::vector<IndexBounds> bounds16;
+    std::vector<IndexBounds> bounds32;
 };
 
 struct Buffer final : gpu::Buffer
@@ -46,23 +71,33 @@ struct Buffer final : gpu::Buffer
     void allocate(std::size_t);
     void setData(std::span<const std::byte>, Usage) override;
     void setSubData(std::size_t, std::span<const std::byte>) override;
-    void invalidateData() override { if (storage) allocate(storage->size); }
     Context& ctx;
     std::shared_ptr<Storage> storage;
 };
 
 struct Image
 {
-    Image(Context&, vk::Format, vk::Extent2D, unsigned int levels, vk::ImageUsageFlags, unsigned int volumeDepth = 0);
+    Image(Context&, vk::Format, vk::Extent2D, unsigned int levels, vk::ImageUsageFlags, unsigned int volumeDepth = 0,
+          int samples = 1);
     Context& ctx;
     vk::Format format;
     vk::Extent2D extent;
     unsigned int mipLevels;
     bool volume;
+    bool mipmapsPending{};
     vk::UniqueDeviceMemory memory;
     vk::UniqueImage image;
     vk::UniqueImageView view;
     vk::UniqueImageView sampledDepth;
+};
+
+struct DataTexture final : gpu::DataTexture
+{
+    DataTexture(Context&, Format, int, int);
+    void bind(gpu::TextureSlot) const override {}
+    void update(const Region&) override;
+    std::shared_ptr<Image> image;
+    std::unique_ptr<gpu::SamplerState> sampler;
 };
 
 struct Texture final : gpu::SampledTexture
@@ -85,13 +120,13 @@ struct Texture final : gpu::SampledTexture
 
 struct Target final : gpu::RenderTarget
 {
-    Target(Context&, unsigned int, unsigned int, Attachment, bool);
+    Target(Context&, unsigned int, unsigned int, Attachment, int, bool);
     Layout layout() const override { return formats; }
-    bool isValid() const override { return color != nullptr; }
-    bool isMultisample() const override { return false; }
+    bool isValid() const override { return color || depth; }
+    bool isMultisample() const override { return samples() > 1; }
     gpu::TargetBinding binding() const override { return destination; }
-    bool hasMeter() const override { return false; }
-    bool hasMultisampleDepth() const override { return false; }
+    bool hasMeter() const override { return meter != nullptr; }
+    bool hasMultisampleDepth() const override { return depth && isMultisample(); }
     bool beginPass(const gpu::PassLoad&) const override { return false; }
     bool endPass(const gpu::PassStore&) override { return false; }
     bool resolve(Attachment) override { return false; }
@@ -101,9 +136,14 @@ struct Target final : gpu::RenderTarget
     void bindMultisampleDepth(gpu::TextureSlot) const override {}
     void bindMeter(gpu::TextureSlot) const override {}
     void bindForReadback() const override {}
+    Context& ctx;
+    Attachment attachments;
     Layout formats;
     gpu::TargetBinding destination;
     std::shared_ptr<Image> color;
+    std::shared_ptr<Image> meter;
+    std::shared_ptr<Image> multisampleColor;
+    std::shared_ptr<Image> multisampleMeter;
     std::shared_ptr<Image> depth;
 };
 
@@ -111,19 +151,29 @@ struct Sampler final : gpu::SamplerState
 {
     explicit Sampler(Context& c) : ctx(c) {}
     Context& ctx;
-    vk::UniqueSampler handle;
+    SamplerHandle handle;
 };
 
 struct Program final : gpu::ShaderProgram
 {
-    explicit Program(Context&, const Sources&);
+    static constexpr unsigned int ScaleBinding = 33;
+    static constexpr unsigned int SpecializationBinding = 34;
+    static constexpr unsigned int MaxImages = 16;
+    Program(Context&, const Sources&, Features);
     Context& ctx;
     vk::UniqueShaderModule vertex;
     vk::UniqueShaderModule fragment;
     vk::UniqueDescriptorSetLayout bindings;
     vk::UniquePipelineLayout layout;
     std::vector<TextureSampler> pairs;
+    std::vector<TextureSampler> fallbackPairs;
     gpu::TextureSlot depth;
+    gpu::TextureSlot data;
+    bool fallbackData;
+    bool multisampleDepth;
+    bool compareDepth;
+    bool sceneLight;
+    std::shared_ptr<Storage> specialization;
     unsigned int uniform{};
     std::size_t uniformSize{};
 
@@ -140,6 +190,7 @@ struct Program final : gpu::ShaderProgram
     void setParameter(int, const Eigen::Matrix4f&) const override {}
     void setParameter(int, std::span<const int>) const override {}
     void setParameter(int, std::span<const Eigen::Vector3f>) const override {}
+    void setParameter(int, std::span<const Eigen::Vector4f>) const override {}
     void setParameter(int, std::span<const Eigen::Matrix4f>) const override {}
 };
 
@@ -147,22 +198,30 @@ struct Pipeline final : gpu::RenderPipeline
 {
     Pipeline(const gpu::PipelineDescriptor&, const Program&);
     const Program& shader;
-    vk::UniquePipeline handle;
+    PipelineHandle handle;
+    PipelineHandle metered;
+    std::vector<std::size_t> widths;
 };
 
 struct Commands final : gpu::CommandBuffer
 {
     explicit Commands(Context&);
     Context& ctx;
+    void recordRead(const std::shared_ptr<Storage>&, std::size_t, std::size_t);
+    std::unordered_map<std::shared_ptr<Storage>, std::shared_ptr<Storage::Ranges>> reads;
     std::vector<std::shared_ptr<Storage>> buffers;
     std::vector<std::shared_ptr<Image>> images;
+    std::vector<SamplerHandle> samplers;
+    std::vector<PipelineHandle> pipelines;
     std::vector<vk::UniqueDescriptorPool> pools;
     vk::UniqueCommandBuffer cmd;
     vk::DescriptorSet allocate(vk::DescriptorSetLayout);
     unsigned int remaining{};
 };
 
-std::unique_ptr<gpu::CommandEncoder> createEncoder(Context&);
+std::unique_ptr<gpu::CommandEncoder> createEncoder(Context&, bool);
+std::unique_ptr<gpu::PixelReadback> createReadback(Context&);
+bool readRegion(const gpu::RenderTarget&, int, int, int, int, std::byte*);
 std::unique_ptr<ShaderSourceProvider> createShaderSources();
 vk::Format colorFormat(gpu::RenderTarget::ColorFormat);
 vk::Format depthFormat(const Context&, gpu::RenderTarget::DepthFormat);

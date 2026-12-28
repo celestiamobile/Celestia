@@ -13,7 +13,7 @@ struct Vertex {
 }
 
 @vertex fn vs(@builtin(vertex_index) vertex: u32) -> Vertex {
-    let i = array(0, 1, 2, 0, 2, 3)[vertex];
+    let i = array<u32, 6>(0, 1, 2, 0, 2, 3)[vertex];
     let corner = array(vec2f(0, 0), vec2f(1, 0), vec2f(1, 1), vec2f(0, 1))[i];
     let p = overlay.mvp * vec4f(corner, 0, 1);
     let uv = vec2f(corner.x, 1 - corner.y) + overlay.uvOffset.xy;

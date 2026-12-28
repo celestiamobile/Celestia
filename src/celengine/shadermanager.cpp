@@ -120,6 +120,9 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     sources.sceneLight = stages.sceneLight;
+    sources.specialization = stages.specialization;
+    sources.fallbackSamplers = stages.fallbackSamplers;
+    sources.fallbackData = stages.fallbackData;
     std::array<gpu::ShaderProgram::TextureSampler, 15> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())

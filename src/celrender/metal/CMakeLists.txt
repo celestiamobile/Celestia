@@ -26,9 +26,10 @@ function(add_metal_stage name stage entry)
     COMMAND "${SPIRV_CROSS_EXECUTABLE}" "${name}.spv" --msl --msl-version 20300
             --msl-decoration-binding --rename-entry-point ${entry} ${symbol} ${stage}
             --entry ${symbol} --stage ${stage} --output "${symbol}.metal"
+    COMMAND "${Python3_EXECUTABLE}" "${generator}" --metal "${symbol}.metal"
     COMMAND "${XCRUN_EXECUTABLE}" ${sdk_args} metal
             ${metal_target} -ffast-math -c "${symbol}.metal" -o "${symbol}.air"
-    WORKING_DIRECTORY "${output_dir}" DEPENDS "${output_dir}/${name}.spv" VERBATIM)
+    WORKING_DIRECTORY "${output_dir}" DEPENDS "${output_dir}/${name}.spv" "${generator}" VERBATIM)
   set_property(DIRECTORY APPEND PROPERTY METAL_OBJECTS "${output_dir}/${symbol}.air")
 endfunction()
 

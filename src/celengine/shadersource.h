@@ -4,6 +4,9 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include <celrender/shaderprogram.h>
 
 struct ShaderProperties;
 struct StaticShaderProperties;
@@ -16,6 +19,10 @@ public:
         std::string vertex;
         std::string fragment;
         bool sceneLight{};
+        // Offline variants share a fixed resource layout across materials.
+        std::vector<std::uint32_t> specialization{};
+        std::vector<celestia::gpu::ShaderProgram::TextureSampler> fallbackSamplers{};
+        bool fallbackData{};
     };
 
     virtual ~ShaderSourceProvider() = default;

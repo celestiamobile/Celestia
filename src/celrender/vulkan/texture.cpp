@@ -35,6 +35,10 @@ void write(Image& image, unsigned int level, vk::Offset3D offset, vk::Extent3D e
 
 vk::Format colorFormat(gpu::RenderTarget::ColorFormat format)
 {
+    if (format == gpu::RenderTarget::ColorFormat::BGRA8)
+        return F::eB8G8R8A8Unorm;
+    if (format == gpu::RenderTarget::ColorFormat::None)
+        return F::eUndefined;
     return format == gpu::RenderTarget::ColorFormat::RGBA16F ? F::eR16G16B16A16Sfloat : F::eR8G8B8A8Unorm;
 }
 
@@ -46,12 +50,15 @@ vk::Format depthFormat(const Context& ctx, gpu::RenderTarget::DepthFormat format
 }
 
 Image::Image(Context& c, vk::Format f, vk::Extent2D size, unsigned int levels, vk::ImageUsageFlags usage,
-             unsigned int volumeDepth) :
+             unsigned int volumeDepth, int samples) :
     ctx(c), format(f), extent(size), mipLevels(levels), volume(volumeDepth != 0)
 {
     vk::Extent3D dimensions(size.width, size.height, std::max(1u, volumeDepth));
+    if (samples == 1 || (usage & U::eDepthStencilAttachment))
+        usage |= U::eSampled;
     vk::ImageCreateInfo info({}, volume ? vk::ImageType::e3D : vk::ImageType::e2D, f, dimensions, levels, 1,
-                             vk::SampleCountFlagBits::e1, vk::ImageTiling::eOptimal, usage | U::eSampled);
+                             samples == 4 ? vk::SampleCountFlagBits::e4 : vk::SampleCountFlagBits::e1,
+                             vk::ImageTiling::eOptimal, usage);
     image = ctx.device->createImageUnique(info);
     auto req = ctx.device->getImageMemoryRequirements(*image);
     auto type = ctx.memoryType(req.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal);
@@ -77,42 +84,164 @@ Image::Image(Context& c, vk::Format f, vk::Extent2D size, unsigned int levels, v
     ctx.submit(*cmd);
 }
 
-Target::Target(Context& ctx, unsigned int w, unsigned int h, Attachment attachments, bool hdr) :
-    gpu::RenderTarget(w, h, 1, hdr),
-    formats{ hdr ? ColorFormat::RGBA16F : ColorFormat::RGBA8, ColorFormat::None,
-             attachments == Attachment::Color ? DepthFormat::None : DepthFormat::Depth24, 1 }
+Target::Target(Context& c, unsigned int w, unsigned int h, Attachment bits, int count, bool hdr) :
+    gpu::RenderTarget(w, h, count, hdr), ctx(c), attachments(bits),
+    formats{ ColorFormat::None, ColorFormat::None, DepthFormat::None, count }
 {
     vk::Extent2D size(w, h);
-    if (util::is_set(attachments, Attachment::Stencil))
-        formats.depth = DepthFormat::Depth24Stencil8;
-    color = std::make_shared<Image>(ctx, colorFormat(formats.color), size, 1, U::eColorAttachment | U::eTransferSrc);
-    if (formats.depth != DepthFormat::None)
-        depth = std::make_shared<Image>(ctx, depthFormat(ctx, formats.depth), size, 1, U::eDepthStencilAttachment);
+    auto makeColor = [&](ColorFormat format, auto& resolved, auto& multisampled)
+    {
+        resolved = std::make_shared<Image>(ctx, colorFormat(format), size, 1, U::eColorAttachment | U::eTransferSrc);
+        if (isMultisample())
+            multisampled = std::make_shared<Image>(ctx, colorFormat(format), size, 1, U::eColorAttachment, 0, count);
+    };
+    if (util::is_set(bits, Attachment::Color))
+    {
+        formats.color = hdr ? ColorFormat::RGBA16F : ColorFormat::RGBA8;
+        makeColor(formats.color, color, multisampleColor);
+    }
+    if (util::is_set(bits, Attachment::Meter))
+    {
+        formats.meter = ColorFormat::RGBA16F;
+        makeColor(formats.meter, meter, multisampleMeter);
+    }
+    if (util::is_set(bits, Attachment::Depth))
+    {
+        formats.depth = util::is_set(bits, Attachment::Stencil) ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
+        depth = std::make_shared<Image>(ctx, depthFormat(ctx, formats.depth), size, 1, U::eDepthStencilAttachment, 0, count);
+    }
+}
+
+namespace
+{
+vk::UniqueCommandBuffer copyRegion(const Image& image, Storage& staging, int x, int top, int w, int h)
+{
+    auto cmd = image.ctx.begin();
+    vk::BufferImageCopy copy(0, 0, 0, { A::eColor, 0, 0, 1 }, { x, top, 0 }, vk::Extent3D(w, h, 1));
+    cmd->copyImageToBuffer(*image.image, General, *staging.buffer, copy);
+    vk::MemoryBarrier host(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eHostRead);
+    cmd->pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, host, {}, {});
+    return cmd;
+}
+
+class PixelReadback final : public gpu::PixelReadback
+{
+public:
+    explicit PixelReadback(Context& c) :
+        ctx(c), staging(c, sizeof(Pixel), vk::BufferUsageFlagBits::eTransferDst), fence(c.device->createFenceUnique({})) {}
+
+    ~PixelReadback() override
+    {
+        if (pending())
+            (void)ctx.device->waitForFences(1, &*fence, true, UINT64_MAX);
+    }
+
+    bool start(const gpu::RenderTarget& source) override
+    {
+        auto* native = dynamic_cast<const Target*>(&source);
+        if (pending() || !native || &native->ctx != &ctx || !native->color || source.useFloatColor())
+            return false;
+        cmd = copyRegion(*native->color, staging, 0, 0, 1, 1);
+        cmd->end();
+        vk::SubmitInfo info;
+        info.setCommandBuffers(*cmd);
+        ctx.device->resetFences(*fence);
+        if (ctx.queue.submit(1, &info, *fence) != vk::Result::eSuccess)
+            return false;
+        image = native->color;
+        return true;
+    }
+    bool pending() const override { return image != nullptr; }
+    Status poll(Pixel& pixel) override
+    {
+        if (!pending())
+            return Status::Failed;
+        const auto status = ctx.device->waitForFences(1, &*fence, true, 0);
+        if (status == vk::Result::eTimeout)
+            return Status::Pending;
+        cmd.reset();
+        image.reset();
+        if (status != vk::Result::eSuccess)
+            return Status::Failed;
+        std::memcpy(pixel.data(), staging.data, sizeof(pixel));
+        return Status::Ready;
+    }
+
+private:
+    Context& ctx;
+    Storage staging;
+    vk::UniqueFence fence;
+    std::shared_ptr<Image> image;
+    vk::UniqueCommandBuffer cmd;
+};
+} // namespace
+
+std::unique_ptr<gpu::PixelReadback> createReadback(Context& ctx)
+{
+    return std::make_unique<PixelReadback>(ctx);
+}
+
+bool readRegion(const gpu::RenderTarget& target, int x, int y, int w, int h, std::byte* output)
+{
+    auto* native = dynamic_cast<const Target*>(&target);
+    if (!native || !native->color || target.useFloatColor() || !output || x < 0 || y < 0 || w <= 0 || h <= 0 ||
+        x > static_cast<int>(target.width()) - w || y > static_cast<int>(target.height()) - h)
+        return false;
+    auto& ctx = native->ctx;
+    Storage staging(ctx, std::size_t(w) * h * 4, vk::BufferUsageFlagBits::eTransferDst);
+    auto cmd = copyRegion(*native->color, staging, x, static_cast<int>(target.height()) - y - h, w, h);
+    ctx.submit(*cmd);
+    std::memcpy(output, staging.data, staging.size);
+    return true;
 }
 
 bool readRGBA8(const gpu::RenderTarget& target, std::span<std::byte> output)
 {
-    auto* native = dynamic_cast<const Target*>(&target);
-    if (!native || target.useFloatColor() || output.size() != std::size_t(target.width()) * target.height() * 4)
-        return false;
-    auto& ctx = native->color->ctx;
-    Storage staging(ctx, output.size(), vk::BufferUsageFlagBits::eTransferDst);
+    return output.size() == std::size_t(target.width()) * target.height() * 4 &&
+           readRegion(target, 0, 0, target.width(), target.height(), output.data());
+}
+
+DataTexture::DataTexture(Context& ctx, Format format, int w, int h)
+{
+    constexpr F formats[]{ F::eR8Unorm, F::eR8G8Unorm, F::eR16G16B16A16Sfloat, F::eR32G32B32A32Sfloat };
+    image = std::make_shared<Image>(ctx, formats[static_cast<unsigned>(format)], vk::Extent2D(w, h), 1, U::eTransferDst);
     auto cmd = ctx.begin();
-    vk::BufferImageCopy copy(0, 0, 0, { A::eColor, 0, 0, 1 }, {}, { target.width(), target.height(), 1 });
-    cmd->copyImageToBuffer(*native->color->image, General, *staging.buffer, copy);
-    vk::MemoryBarrier host(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eHostRead);
-    cmd->pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, host, {}, {});
+    cmd->clearColorImage(*image->image, General, vk::ClearColorValue{}, vk::ImageSubresourceRange(A::eColor, 0, 1, 0, 1));
+    barrier(*cmd);
     ctx.submit(*cmd);
-    std::memcpy(output.data(), staging.data, output.size());
-    return true;
+}
+
+void DataTexture::update(const Region& region)
+{
+    const auto& [x, y, w, h, pixels] = region;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 ||
+        unsigned(x) + w > image->extent.width || unsigned(y) + h > image->extent.height)
+        return;
+    const auto bytes = image->format == F::eR8Unorm ? 1u : image->format == F::eR8G8Unorm ? 2u : 16u;
+    const auto pitch = (unsigned(w) * bytes + 3u) & ~3u;
+    if (pixels.size() / pitch < unsigned(h))
+        return;
+    vk::Extent3D extent(w, h, 1);
+    if (image->format == F::eR16G16B16A16Sfloat)
+    {
+        auto data = gpu::halfPixels(pixels, std::size_t(w) * h * 4);
+        write(*image, 0, { x, y, 0 }, extent, data.data(), data.size() * sizeof(Eigen::half));
+    }
+    else
+        write(*image, 0, { x, y, 0 }, extent, pixels.data(), std::size_t(pitch) * h, pitch / bytes);
 }
 
 void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
 {
     image.reset();
-    if (kind != Type::Image2D || !source.isValid() || face != 0)
+    if (kind != Type::Image2D || !source.isValid() || source.getMipLevelCount() <= 0 || face != 0 ||
+        unsigned(source.getWidth()) > ctx.limits.maxImageDimension2D || unsigned(source.getHeight()) > ctx.limits.maxImageDimension2D)
         return;
     using P = engine::PixelFormat;
+    const bool compressed = source.isCompressed();
+    if (compressed && (!ctx.compressionBC || mode == Mipmaps::Generate ||
+                       source.getWidth() % 4 || source.getHeight() % 4))
+        return;
     F format;
     int bytes = 4;
     switch (source.getFormat())
@@ -122,25 +251,39 @@ void Texture::upload(const engine::Image& source, Mipmaps mode, int face)
     case P::BGRA: format = F::eB8G8R8A8Unorm; break;
     case P::R8: format = F::eR8Unorm; bytes = 1; break;
     case P::RG8: format = F::eR8G8Unorm; bytes = 2; break;
+    case P::DXT1: format = F::eBc1RgbaUnormBlock; break;
+    case P::DXT1_sRGBA: format = gpu::sRGBRendering() ? F::eBc1RgbaSrgbBlock : F::eBc1RgbaUnormBlock; break;
+    case P::DXT3: format = F::eBc2UnormBlock; break;
+    case P::DXT3_sRGBA: format = gpu::sRGBRendering() ? F::eBc2SrgbBlock : F::eBc2UnormBlock; break;
+    case P::DXT5: format = F::eBc3UnormBlock; break;
+    case P::DXT5_sRGBA: format = gpu::sRGBRendering() ? F::eBc3SrgbBlock : F::eBc3UnormBlock; break;
+    case P::BC7: format = F::eBc7UnormBlock; break;
+    case P::BC7_sRGBA: format = gpu::sRGBRendering() ? F::eBc7SrgbBlock : F::eBc7UnormBlock; break;
     default: return;
     }
     vk::Extent2D size(source.getWidth(), source.getHeight());
     int levels = mode == Mipmaps::Supplied ? source.getMipLevelCount() : 1;
-    int count = mode == Mipmaps::Generate ? std::bit_width(std::max(size.width, size.height)) : levels;
-    image = std::make_shared<Image>(ctx, format, size, count, Transfer);
+    const int fullChain = std::bit_width(std::max(size.width, size.height));
+    if (levels > fullChain)
+        return;
+    const int count = mode == Mipmaps::Generate ? fullChain : levels;
+    image = std::make_shared<Image>(ctx, format, size, count, compressed ? U::eTransferDst : Transfer);
     for (int i = 0; i < levels; ++i)
     {
         vk::Extent3D extent(std::max(1u, size.width >> i), std::max(1u, size.height >> i), 1);
         auto pitch = (extent.width * bytes + 3) & ~3u;
-        write(*image, i, {}, extent, source.getMipLevel(i), source.getMipLevelSize(i), pitch / bytes);
+        write(*image, i, {}, extent, source.getMipLevel(i), source.getMipLevelSize(i), compressed ? 0 : pitch / bytes);
     }
     if (count > levels)
+    {
+        image->mipmapsPending = true;
         generateMipmaps();
+    }
 }
 
 void Texture::generateMipmaps()
 {
-    if (!image || image->volume || image->mipLevels < 2)
+    if (!image || !image->mipmapsPending)
         return;
     auto cmd = ctx.begin();
     int w = static_cast<int>(image->extent.width);
@@ -158,6 +301,7 @@ void Texture::generateMipmaps()
         barrier(*cmd);
     }
     ctx.submit(*cmd);
+    image->mipmapsPending = false;
 }
 
 void Texture::uploadR8Volume(int w, int h, int d, std::span<const std::uint8_t> data)
@@ -187,15 +331,23 @@ void Texture::uploadRGBA16F(int w, int h, int d, std::span<const std::byte> data
     if (volume)
         gpu::uploadVolumeLevels(w, h, d, std::move(pixels), upload);
     else
+    {
         upload(0, w, h, 1, pixels.data());
+        image->mipmapsPending = levels > 1;
+    }
 }
 
 void Texture::uploadRGBA8(int w, int h, std::span<const std::uint8_t> data)
 {
-    if (kind != Type::Image2D || w <= 0 || h <= 0 || data.size() != std::size_t(w) * h * 4)
+    if (kind != Type::Image2D || !gpu::validRaster(w, h, 1, data.size() / 4, ctx.limits.maxImageDimension2D))
+    {
+        image.reset();
         return;
-    image = std::make_shared<Image>(ctx, F::eR8G8B8A8Unorm, vk::Extent2D(w, h), 1, Transfer);
-    write(*image, 0, {}, vk::Extent3D(w, h, 1), data.data(), data.size());
+    }
+    if (!image || image.use_count() != 1 || image->extent != vk::Extent2D(w, h) ||
+        image->format != F::eR8G8B8A8Unorm || image->mipLevels != 1)
+        image = std::make_shared<Image>(ctx, F::eR8G8B8A8Unorm, vk::Extent2D(w, h), 1, Transfer);
+    write(*image, 0, {}, vk::Extent3D(w, h, 1), data.data(), std::size_t(w) * h * 4);
 }
 
 void Texture::updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> data)
@@ -205,6 +357,7 @@ void Texture::updateR8(int x, int y, int w, int h, std::span<const std::uint8_t>
         data.size() < std::size_t(w) * h)
         return;
     write(*image, 0, { x, y, 0 }, vk::Extent3D(w, h, 1), data.data(), data.size());
+    image->mipmapsPending = image->mipLevels > 1;
 }
 
 } // namespace celestia::vulkan
