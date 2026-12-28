@@ -92,6 +92,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "surfacepsf", {} },
     { "overlay", {} },
     { "scriptoverlay", {} },
+    { "terrain_depth", {} },
 };
 
 static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader::_Count));
@@ -198,6 +199,18 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         sources.uniformBlocks = blocks;
         if (util::is_set(variant.options, StaticShaderOptions::BaseMap))
             sources.textureSamplers = textures;
+    }
+    if (shader == StaticShader::TerrainDepth)
+    {
+        static constexpr gpu::ShaderProgram::UniformBlock blocks[] = { { 0, "TerrainDepth", 176 } };
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = {
+            { "heightMap", 21, 22 }, { "heightDetail", 23, 24 }, { "heightFallback", 25, 26 },
+        };
+        static constexpr gpu::ShaderProgram::TextureSampler legacy[] = {
+            { "heightMap", 1, 2 }, { "heightDetail", 3, 4 }, { "heightFallback", 5, 6 },
+        };
+        sources.uniformBlocks = blocks;
+        sources.textureSamplers = device.requiresExplicitPasses() ? std::span{ textures } : std::span{ legacy };
     }
     if (shader == StaticShader::Overlay || shader == StaticShader::ScriptOverlay)
     {
@@ -375,8 +388,9 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             meshBlock.size += sizeof(celestia::engine::NodeParams);
         if (props->hasShadowMap())
         {
-            meshBlock.size += sizeof(Eigen::Matrix4f);
-            sources.depthTexture = { "shadowMapTex0", 21 };
+            using Local = celestia::engine::LocalShadowParams;
+            meshBlock.size += props->hasLocalShadowMap() ? sizeof(Local) : sizeof(Eigen::Matrix4f);
+            sources.depthTexture = { "shadowMapTex0", props->hasLocalShadowMap() ? Local::DepthSlot : 21u };
             sources.compareDepth = true;
         }
         sources.uniformBlocks = std::span{ &meshBlock, 1 };
@@ -535,7 +549,7 @@ ShaderProperties::hasShadowMap() const
 bool
 ShaderProperties::hasLocalShadowMap() const
 {
-    return hasShadowMap() && util::is_set(texUsage, TexUsage::LocalShadowMap);
+    return hasShadowMap() && localShadow;
 }
 
 void
@@ -621,6 +635,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.multipleScattering);
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
+    boost::hash_combine(seed, props.localShadow);
     boost::hash_combine(seed, props.gltfMaps);
     boost::hash_combine(seed, props.gltfSecondaryUV);
     boost::hash_combine(seed, props.defaultMeshUV);
@@ -658,7 +673,8 @@ ShaderManager::getShader(const ShaderProperties& props)
         it->second = loadShader(props);
         if (!it->second)
         {
-            it->second = getErrorProgram();
+            if (!props.hasLocalShadowMap())
+                it->second = getErrorProgram();
         }
         else
         {
@@ -681,6 +697,7 @@ ShaderManager::getShader(StaticShader staticShader, StaticShaderOptions options)
         // Exposure, bloom and volumetric galaxies have their own fallbacks.
         if (!it->second && !props.isExposure() && !isBloomShader(staticShader)
             && staticShader != StaticShader::GalaxyVolume && staticShader != StaticShader::SurfacePsf
+            && staticShader != StaticShader::TerrainDepth
             && !util::is_set(options, StaticShaderOptions::MultisampleDepth))
             it->second = getErrorProgram();
     }
@@ -1105,13 +1122,26 @@ CelestiaGLProgram::initSamplers()
     add(TexUsage::GroundAlbedoTexture, "groundAlbedoTex");
     add(TexUsage::CloudShadowTexture, "cloudShadowTex");
     add(TexUsage::RingShadowTexture, "ringTex");
-    add(TexUsage::ShadowMapTexture, "shadowMapTex0");
+    if (props.hasLocalShadowMap())
+        program->setTextureBinding({ "shadowMapTex0", celestia::engine::LocalShadowParams::TextureUnit });
+    else
+        add(TexUsage::ShadowMapTexture, "shadowMapTex0");
     if (props.multipleScattering)
     {
         // Terrain reserves units 8 and 9 for its base and detail height maps.
         scatterUnit = util::is_set(props.texUsage, TexUsage::Terrain) ? 10u : nSamplers;
         program->setTextureBinding({ "multipleScatteringTex", scatterUnit });
     }
+}
+
+void
+CelestiaGLProgram::bindLocalShadow(const gpu::RenderTarget& target, const celestia::engine::LocalShadowParams& params)
+{
+    target.bindShadowMap(params.TextureUnit);
+    gpu::TextureSlot::restoreDefault();
+    ShadowMatrix0 = params.matrix;
+    floatParam("shadowMapSize") = static_cast<float>(target.height());
+    vec4Param("localShadow") = params.nearAndScale;
 }
 
 void

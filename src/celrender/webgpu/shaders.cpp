@@ -146,6 +146,8 @@ private:
         if (terrain)
             supported |= TexUsage::Terrain | TexUsage::GroundAlbedoTexture | TexUsage::RegionSurface |
                          TexUsage::RegionNormal | TexUsage::RegionAlbedo;
+        if (props.hasLocalShadowMap())
+            supported |= TexUsage::ShadowMapTexture;
         if (props.isLitMesh())
             supported |= TexUsage::VertexColors | TexUsage::PointSprite | TexUsage::StaticPointSize |
                          TexUsage::Billboard | TexUsage::StaticSizeAttribute | TexUsage::MeshScattering |
@@ -185,7 +187,18 @@ private:
     {
         if (uses(TexUsage::Scattering) && !insert("// POSITION_INTERPOLATION", "@interpolate(perspective, centroid)"))
             return false;
-        if (props.hasShadowMap())
+        flag("localShadow", props.hasLocalShadowMap());
+        if (props.hasLocalShadowMap())
+        {
+            const auto init = props.isLitMesh()
+                ? ", vec4f(pos, dot(normal, p.direction[0].xyz))"
+                : ", vec4f((p.shadowMatrix * vec4f(offset, 1)).xyz - 0.5, dot(normal, p.direction[0].xyz))";
+            if (!insert("// SHADOW_MATRIX", "shadowMatrix: mat4x4f, nearAndScale: vec4f,") ||
+                !insert("// SHADOW_IO", "@location(13) shadow: vec4f,") ||
+                !insert("// SHADOW_INIT", init) || !append("shaders/localshadow.wgsl"))
+                return false;
+        }
+        else if (props.hasShadowMap())
         {
             const auto& source = files.load("shaders/meshshadow.wgsl");
             if (source.empty() || !insert("// SHADOW_MATRIX", "shadowMatrix: mat4x4f,") ||
@@ -216,7 +229,8 @@ private:
         if (!insert("// TERRAIN", "terrainAxes: vec4f, terrainEye: vec4f, heightRange: vec4f, "
                                  "groundTransform: vec4f, cloudTransform: vec4f, heightTile: vec4f, "
                                  "heightParent: vec4f, heightSurvey: vec4f, heightPages: vec4i,") ||
-            !append("shaders/terrain_height.wgsl") || !append("shaders/terrain.wgsl") || !append("shaders/terrain_atlas.wgsl"))
+            !append("shaders/terrain_height.wgsl") || !append("shaders/terrain_grid.wgsl") ||
+            !append("shaders/terrain.wgsl") || !append("shaders/terrain_atlas.wgsl"))
             return false;
         if (props.storedHorizons)
             code += R"(
@@ -243,7 +257,8 @@ fn storedClearance(grid: vec2i, row: i32) -> f32 {
         }
         flag("streamed", props.streamedTerrain);
         code += "fn deriveNormals() -> bool { return ";
-        code += !props.derivesTerrainNormals() ? "false" : uses(TexUsage::RegionNormal) ? "p.regionLoaded.y == 0.0" : "true";
+        code += !props.derivesTerrainNormals() ? "false" :
+                uses(TexUsage::RegionNormal) && !props.hasLocalShadowMap() ? "p.regionLoaded.y == 0.0" : "true";
         code += "; }\n";
         if (props.hasSelfShadows())
             return append("shaders/terrain_shadow.wgsl");
@@ -423,7 +438,9 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
             code += "return sceneLight(vec4f(c.rgb * p.exposure, c.a)); }\n";
             return;
         }
-        code += "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, true";
+        code += props.hasLocalShadowMap() && props.isLitMesh()
+            ? "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> SceneLight { return shade(v, meshShadow(v, front)"
+            : "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, meshShadow(v, true)";
         constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
         unsigned int slot = 0;
         for (auto map : SurfaceMaps)
@@ -627,6 +644,19 @@ private:
     {
         if (props.shader == StaticShader::Depth)
             return depth(props);
+        if (props.shader == StaticShader::TerrainDepth)
+        {
+            std::string code;
+            for (auto path : { "shaders/terrain_depth.wgsl", "shaders/terrain_grid.wgsl",
+                               "shaders/terrain_height.wgsl", "shaders/terrain_atlas.wgsl" })
+            {
+                const auto& source = m_files.load(path);
+                if (source.empty())
+                    return {};
+                code += source;
+            }
+            return { code, std::move(code) };
+        }
         if (props.shader == StaticShader::Comet)
         {
             auto code = m_files.load("shaders/comet.wgsl");

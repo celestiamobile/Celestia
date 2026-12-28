@@ -556,7 +556,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
         ri.surface->result = SurfaceDraw::Rejected;
         if (ri.surface->params && !ri.surface->bound)
         {
-            const auto& pool = uniformPools[program->surfaceLayout()];
+            const auto& pool = uniformPools[program->surfaceLayout() + (ri.surface->localShadow ? 5 : 0)];
             const auto page = pool.next / uniformPageSize;
             if (page < pool.pages.size() && !pool.pages[page])
                 return;
@@ -763,8 +763,9 @@ LODSphereMesh::drawSurface(Surface& surface, const CelestiaGLProgram& program, g
         const auto alignment = m_device.uniformBufferOffsetAlignment();
         const auto layout = program.surfaceLayout();
         const auto size = params->size(layout);
-        const auto stride = (size + alignment - 1) / alignment * alignment;
-        auto& pool = uniformPools[layout];
+        const auto extra = surface.localShadow ? sizeof(*surface.shadowParams) : 0;
+        const auto stride = (size + extra + alignment - 1) / alignment * alignment;
+        auto& pool = uniformPools[layout + (surface.localShadow ? 5 : 0)];
         const auto page = pool.next / uniformPageSize;
         if (page == pool.pages.size())
             pool.pages.push_back(m_device.createBuffer(gpu::Buffer::Type::Uniform, stride * uniformPageSize, gpu::Buffer::Usage::Stream));
@@ -773,6 +774,8 @@ LODSphereMesh::drawSurface(Surface& surface, const CelestiaGLProgram& program, g
             return;
         const auto offset = (pool.next++ % uniformPageSize) * stride;
         uniforms->setSubData(offset, std::as_bytes(std::span{ params, 1 }).first(size));
+        if (surface.localShadow)
+            uniforms->setSubData(offset + size, std::as_bytes(std::span{ surface.shadowParams, 1 }));
         if (!pass.setUniformBuffer(params->Slot, *uniforms, offset))
             return;
         surface.uniformsDirty = false;
@@ -839,6 +842,8 @@ LODSphereMesh::bindSurface(Surface& surface, const CelestiaGLProgram& program, c
         surface.bound = surface.pass.setDataTexture(Params::ScatteringSlot, *surface.scattering);
     if (surface.bound && m_device.requiresExplicitPasses() && surface.ringShadow)
         surface.bound = bindTile(surface.pass, Params::RingSlot, surface.ringShadow->getTile(0, 0, 0).texture, true);
+    if (surface.bound && surface.localShadow)
+        surface.bound = surface.pass.setDepthTexture(*surface.localShadow);
     return surface.bound;
 }
 

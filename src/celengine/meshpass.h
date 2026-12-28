@@ -64,7 +64,7 @@ struct MeshResources
             return page == pages.size() || pages[page];
         }
     };
-    std::array<Pool, 16> uniforms;
+    std::array<Pool, 24> uniforms;
     Pool casterUniforms;
     std::vector<std::unique_ptr<gpu::RenderTarget>> shadowMaps;
     std::size_t nextShadow{};
@@ -98,8 +98,10 @@ struct MeshPass
     SurfaceParams surface{};
     NodeParams node{};
     ShadowParams* caster{};
+    bool localCaster{};
     std::function<const gpu::RenderTarget*()> prepareShadow{};
     const gpu::RenderTarget* shadowMap{};
+    const LocalShadowParams* localShadow{};
     bool shadowUsed{};
     Eigen::Matrix<float, 4, 4, Eigen::DontAlign> shadowMatrix{};
     bool emissive{};
@@ -120,7 +122,8 @@ struct MeshPass
     MeshResources::Pool& uniformPool(unsigned int layout, bool animated, bool shadowed) const
     {
         return caster ? resources.casterUniforms
-                      : resources.uniforms[(shadowed ? 8 : 0) + (animated ? 4 : 0) + (emissive ? 3 : layout)];
+                      : resources.uniforms[(shadowed ? (localShadow ? 16 : 8) : 0) +
+                                           (animated ? 4 : 0) + (emissive ? 3 : layout)];
     }
 
     bool canReceiveShadow(unsigned int layout, bool animated) const
@@ -148,7 +151,9 @@ struct MeshPass
             const auto data = caster ? std::as_bytes(std::span{ caster, 1 })
                             : emissive ? std::as_bytes(std::span{ &params, 1 })
                                        : std::as_bytes(std::span{ &surface, 1 }).first(SurfaceParams::size(layout));
-            const auto size = data.size() + (animated ? sizeof(node) : 0) + (receiveShadow ? sizeof(shadowMatrix) : 0);
+            const auto shadow = localShadow ? std::as_bytes(std::span{ localShadow, 1 })
+                                            : std::as_bytes(std::span{ &shadowMatrix, 1 });
+            const auto size = data.size() + (animated ? sizeof(node) : 0) + (receiveShadow ? shadow.size() : 0);
             const auto stride = (size + alignment - 1) / alignment * alignment;
             auto& pool = uniformPool(layout, animated, receiveShadow);
             const auto page = pool.next / pool.PageSize;
@@ -169,7 +174,7 @@ struct MeshPass
             if (animated)
                 buffer->setSubData(offset + data.size(), std::as_bytes(std::span{ &node, 1 }));
             if (receiveShadow)
-                buffer->setSubData(offset + size - sizeof(shadowMatrix), std::as_bytes(std::span{ &shadowMatrix, 1 }));
+                buffer->setSubData(offset + size - shadow.size(), shadow);
             includesShadow = receiveShadow;
             dirty = false;
         }

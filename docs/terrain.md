@@ -287,7 +287,8 @@ change is rejected for an existing `LongLat` orbit, but works for `FixedPosition
 
 Enable **Terrain**, **Terrain Shadows**, and a nonzero `ShadowMapSize`
 (for example 1024 or 2048). Frontends that do not apply this configuration
-setting must call `Renderer::setShadowMapSize`. The shared pass casts terrain
+setting must call `Renderer::setShadowMapSize`. On both OpenGL and Dawn
+(WebGPU), the shared pass casts terrain
 onto meshes, meshes onto terrain, and meshes onto other opted-in meshes.
 Ambient and emissive light are not shadowed. Terrain retains its height-field
 self-shadow trace; its depth-map receiver uses only mesh casters, avoiding

@@ -25,7 +25,7 @@ uniform vec3 ringCenter, ringScale;
 #if CLOUD_MASK != 0
 uniform float cloudShadowTexOffset;
 #endif
-#ifdef SHADOW_MAP
+#if defined(SHADOW_MAP) && !defined(LOCAL_MESH_RECEIVER)
 uniform mat4 ShadowMatrix0;
 #endif
 
@@ -53,7 +53,19 @@ void main()
 #endif
 #ifdef SHADOW_MAP
     cosNormalLightDir = dot(in_Normal, light_direction[0]);
+#ifdef LOCAL_MESH_RECEIVER
+    // Interpolate in object space so thin triangles stay on their own shadow plane.
+    shadowTexCoord0 = vec4(in_Position.xyz, 1.0);
+#elif defined(LOCAL_SHADOW)
+#ifdef TERRAIN
+    shadowTexCoord0 = ShadowMatrix0 * vec4(terrainOffset, 1.0);
+#else
     shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);
+#endif
+    shadowTexCoord0.xyz -= vec3(0.5);
+#else
+    shadowTexCoord0 = ShadowMatrix0 * vec4(in_Position.xyz, 1.0);
+#endif
 #endif
 
     // Transforms follow the mesh's texture order. Only cloud layers use the offset.

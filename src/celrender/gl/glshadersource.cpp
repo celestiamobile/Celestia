@@ -189,6 +189,8 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
     number("NUM_TRANSFORMS", transforms);
     number("NUM_LIGHTS", props.nLights);
     define("SHADOW_MAP", props.hasShadowMap());
+    define("LOCAL_SHADOW", props.hasLocalShadowMap());
+    define("LOCAL_MESH_RECEIVER", props.hasLocalShadowMap() && props.isLitMesh());
     define("TERRAIN_SHADOWS", props.hasSelfShadows());
     define("STORED_HORIZONS", props.storedHorizons);
     unsigned int eclipses = 0;

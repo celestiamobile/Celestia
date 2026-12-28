@@ -11,12 +11,13 @@
 #include <vector>
 
 class Body;
-class FramebufferObject;
 class LightingState;
 class Observer;
 class Renderer;
 struct RenderInfo;
 struct Surface;
+
+namespace celestia::gpu { class RenderTarget; }
 
 namespace celestia::math
 {
@@ -27,6 +28,7 @@ namespace celestia::engine
 {
 class ResourceSystem;
 class TerrainRenderer;
+struct MeshResources;
 
 Eigen::Vector3d terrainMeshPosition(
     const Eigen::Vector3d &direction,
@@ -40,6 +42,7 @@ public:
 
     TerrainMeshShadows();
     ~TerrainMeshShadows();
+    void beginFrame() { nextMap = 0; ready = false; }
     void prepare(
         Renderer &,
         const ResourceSystem &,
@@ -78,10 +81,15 @@ private:
     // Center and magnification of the near map in the wide mesh map's texture coordinates.
     Eigen::Vector3f                    nearShadow{ Eigen::Vector3f::Zero() };
     Eigen::Quaterniond                 rotation{ Eigen::Quaterniond::Identity() };
-    std::unique_ptr<FramebufferObject> buffer;
-    std::unique_ptr<FramebufferObject> meshBuffer;
-    std::unique_ptr<TerrainRenderer>   wideTerrain;
-    std::unique_ptr<TerrainRenderer>   nearTerrain;
-    bool                               ready{ false };
+    struct Maps
+    {
+        std::unique_ptr<gpu::RenderTarget> combined, meshOnly;
+    };
+    std::vector<Maps> maps;
+    std::size_t nextMap{};
+    std::unique_ptr<MeshResources> meshResources;
+    std::unique_ptr<TerrainRenderer> wideTerrain;
+    std::unique_ptr<TerrainRenderer> nearTerrain;
+    bool ready{ false };
 };
 } // namespace celestia::engine

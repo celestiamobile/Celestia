@@ -60,6 +60,7 @@ namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner;
 namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
+namespace celestia::engine { class TerrainMeshShadows; }
 namespace celestia::engine { class SurfacePsf; }
 namespace celestia::engine { struct MarkerBatch; }
 namespace celestia::engine { struct MeshResources; }
@@ -621,6 +622,7 @@ class Renderer
                            double now, float distance, float radius) const;
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
+    void prepareTerrainShadows(const Observer&, const celestia::math::InfiniteFrustum&);
     struct ObjectRenderResult
     {
         SurfaceDraw status;
@@ -633,7 +635,7 @@ class Renderer
                                     float farPlaneDistance,
                                     const RenderProperties& obj,
                                     const LightingState&,
-                                    const Matrices&);
+                                    const Matrices&, bool shadowsOnly = false);
 
     void renderAtmosphere(const Atmosphere* atmosphere,
                           const RenderInfo& ri,
@@ -1115,6 +1117,7 @@ class Renderer
 
     std::unique_ptr<LODSphereMesh> m_lodSphere;
     std::unique_ptr<celestia::engine::TerrainRenderer> m_terrain;
+    std::unique_ptr<celestia::engine::TerrainMeshShadows> m_terrainMeshShadows;
     std::unique_ptr<celestia::engine::MeshResources> m_meshResources;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;

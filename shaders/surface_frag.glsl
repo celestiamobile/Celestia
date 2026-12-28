@@ -74,6 +74,11 @@ uniform sampler2D regionTex2;
 
 void main()
 {
+#ifdef LOCAL_MESH_RECEIVER
+    // Derivatives must precede the glTF alpha-mask discard.
+    shadowDx = dFdx(shadowTexCoord0.xyz);
+    shadowDy = dFdy(shadowTexCoord0.xyz);
+#endif
 #if defined(GLTF) && defined(ANIMATED_MESH)
     vec3 faceNormal = cross(dFdx(position), dFdy(position));
     vec3 N = normalize(dot(normal, normal) > 0.0 ? normal : (gl_FrontFacing ? faceNormal : -faceNormal));

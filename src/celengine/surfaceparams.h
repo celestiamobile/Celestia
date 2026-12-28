@@ -9,6 +9,23 @@
 namespace celestia::engine
 {
 
+struct LocalShadowParams
+{
+    static constexpr unsigned int TextureUnit = 13;
+    static constexpr unsigned int DepthSlot = 35;
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> matrix;
+    Eigen::Vector4f nearAndScale;
+
+    void init(const Eigen::Matrix4f& light, const Eigen::Vector3f& nearMap, float depthPerKm)
+    {
+        matrix = light;
+        matrix.topRows<3>() *= 0.5f;
+        matrix.col(3).head<3>().array() += 0.5f;
+        nearAndScale << nearMap, depthPerKm;
+    }
+};
+static_assert(sizeof(LocalShadowParams) == 80);
+
 struct alignas(16) RingParams
 {
     static constexpr unsigned int Slot = 2;

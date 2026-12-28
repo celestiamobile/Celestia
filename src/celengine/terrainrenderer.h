@@ -19,6 +19,7 @@
 class Body;
 class CelestiaGLProgram;
 class Observer;
+class Renderer;
 class ShaderManager;
 struct RenderInfo;
 struct Surface;
@@ -54,12 +55,15 @@ public:
     void beginFrame() { nextStream = nextHorizon = 0; }
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
-                                    const Eigen::Vector3f& eye, int viewportSpan);
+                                    const Eigen::Vector3f& eye, int viewportSpan, bool orthographic = false);
     void render(gpu::Device&, const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
                 std::size_t groundIndex, LODSphereMesh& sphere, LODSphereMesh::Surface& target);
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
+    void requestDetail(const math::Frustum&);
+    const Eigen::Vector3f& normalizedEye() const { return eye; }
+    bool renderDepth(gpu::RenderPassEncoder&, Renderer&, const math::Frustum&, const Eigen::Matrix4f& model);
     bool prepareHorizons(gpu::Device&, ShaderManager&, bool streamed, const Eigen::Vector3f& light);
 
 private:
@@ -75,6 +79,12 @@ private:
         gpu::VertexObject vao;
         gpu::Buffer::SharedPtr buffer;
     };
+    Stream& instanceStream(gpu::Device&, std::size_t index, bool preallocate);
+    static Instance patchInstance(const TerrainPatch&);
+    TerrainView terrainView(const math::Frustum&, int minLevel, int maxLevel, bool shadows) const;
+    gpu::Buffer::SharedPtr depthParams;
+    std::array<std::unique_ptr<gpu::RenderPipeline>, 2> depthPipelines;
+    std::array<bool, 2> depthAttempted{};
     gpu::Buffer::SharedPtr indices;
     std::vector<Stream> streams;
     std::size_t nextStream{};

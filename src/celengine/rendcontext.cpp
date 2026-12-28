@@ -257,7 +257,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         const bool billboard = drawPoints && explicitPass;
         const bool cull = explicitPass && !billboard && !twoSided;
         // Closed meshes cast with their back faces, single-sided glTF with their front faces.
-        const bool frontCW = clockwise != (meshPass->caster && !material->pbr && cull);
+        const bool frontCW = clockwise != (meshPass->caster && !meshPass->localCaster && !material->pbr && cull);
         auto layout = vao.layout();
         layout.primitive = billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim);
         const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
@@ -310,6 +310,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         {
             auto props = meshProgram->properties();
             props.texUsage &= ~TexUsage::ShadowMapTexture;
+            props.localShadow = false;
             if (auto* fallback = renderer->getShaderManager().getShader(props))
                 submitted = draw(*fallback, false);
         }
@@ -373,8 +374,9 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 
 /***** GLSL render context ******/
 
-Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light, MeshPass* pass) :
-    RenderContext(r), program(prog), lightMatrix(light)
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light,
+                                           MeshPass* pass, bool local) :
+    RenderContext(r), program(prog), lightMatrix(light), localShadow(local)
 {
     meshProgram = &program;
     meshPass = pass;
@@ -382,7 +384,8 @@ Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog,
     {
         pass->caster->mvp = light;
         pass->caster->mask.setZero();
-        pass->caster->mask.w() = 1.0f / pass->encoder.target()->width();
+        pass->localCaster = local;
+        pass->caster->mask.w() = 1.0f / pass->encoder.target()->height();
         return;
     }
     // The preceding color pass may have left the current depth attachment on unit zero.
@@ -469,7 +472,7 @@ Shadow_RenderContext::drawGroup(gpu::VertexObject& vao, const cmod::PrimitiveGro
         return;
 
     // Single-sided glTF sheets may have no back faces to cast a shadow.
-    bool frontCaster = !meshPass && pbr && !pbr->doubleSided;
+    bool frontCaster = !meshPass && !localShadow && pbr && !pbr->doubleSided;
     if (frontCaster)
         gpu::setCullFace(gpu::CullFace::Back);
     RenderContext::drawGroup(vao, group);
@@ -720,7 +723,9 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         shaderProps.defaultMeshUV = true;
 
     bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
-    if (block)
+    if (localShadow)
+        hasShadowMap = shaderProps.nLights > 0 && (m.pbr || useNormals);
+    else if (block)
     {
         hasShadowMap = (meshPass->prepareShadow || meshPass->shadowMap) &&
                        (m.pbr || (useNormals && !bumpTex && (shaderProps.hasSpecular() || shaderProps.hasEclipseShadows() ||
@@ -728,15 +733,15 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
-    if (hasShadowMap && localShadowMap)
-        shaderProps.texUsage |= TexUsage::LocalShadowMap;
+    shaderProps.localShadow = hasShadowMap && localShadow;
 
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
-    if (!prog && block && hasShadowMap)
+    if (!prog && (block || localShadow) && hasShadowMap)
     {
         shaderProps.texUsage &= ~TexUsage::ShadowMapTexture;
+        shaderProps.localShadow = false;
         prog = renderer->getShaderManager().getShader(shaderProps);
     }
     meshProgram = prog;
@@ -769,7 +774,9 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
             textures[i]->bind(i);
     }
 
-    if (hasShadowMap && !block)
+    if (!block && shaderProps.hasLocalShadowMap())
+        prog->bindLocalShadow(*shadowMap, *localShadow);
+    else if (!block && shaderProps.hasShadowMap())
     {
         shadowMap->bindShadowMap(nTextures);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());
@@ -946,6 +953,18 @@ GLSL_RenderContext::setShadowMap(const celestia::gpu::RenderTarget* _shadowMap, 
 {
     shadowMap = _shadowMap;
     lightMatrix = _lightMatrix;
+}
+
+void
+GLSL_RenderContext::setLocalShadow(const gpu::RenderTarget* target, const engine::LocalShadowParams* params)
+{
+    shadowMap = target;
+    localShadow = params;
+    if (meshPass)
+    {
+        meshPass->shadowMap = target;
+        meshPass->localShadow = params;
+    }
 }
 
 /***** GLSL-Unlit render context ******/

@@ -34,6 +34,9 @@ class Texture;
 namespace celestia::gpu { class RenderPassEncoder; }
 namespace celestia::engine { struct MeshPass; }
 
+void renderGeometryWithMaterialOverride(RenderGeometry*, const RenderInfo&, celestia::util::TextureHandle,
+                                        double tsec, RenderContext&);
+
 namespace celestia::math
 {
 class Frustum;

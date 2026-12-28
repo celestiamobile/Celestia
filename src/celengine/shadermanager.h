@@ -40,7 +40,7 @@ extern std::ostream* g_shaderLogFile;
 struct Atmosphere;
 class LightingState;
 class Renderer;
-namespace celestia::engine { struct SurfaceParams; }
+namespace celestia::engine { struct LocalShadowParams; struct SurfaceParams; }
 
 namespace celestia::gpu
 {
@@ -79,6 +79,7 @@ enum class StaticShader
     SurfacePsf,
     Overlay,
     ScriptOverlay,
+    TerrainDepth,
     _Count,
 };
 
@@ -305,6 +306,7 @@ struct ShaderProperties
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
+    bool localShadow{ false };
     std::uint8_t gltfMaps{};
     bool gltfSecondaryUV{};
     bool defaultMeshUV{ false };
@@ -362,6 +364,7 @@ public:
     bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
     bool hasCloudMap() const { return celestia::util::is_set(props.texUsage, TexUsage::CloudShadowTexture); }
     unsigned int surfaceLayout() const { return props.surfaceLayout(); }
+    void bindLocalShadow(const celestia::gpu::RenderTarget&, const celestia::engine::LocalShadowParams&);
     bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
     bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
     bool regionalSlopes() const { return props.regionalSlopes; }

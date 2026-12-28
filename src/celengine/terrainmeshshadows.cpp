@@ -5,9 +5,9 @@
 
 #include "body.h"
 #include "frame.h"
-#include "framebuffer.h"
 #include "frametree.h"
 #include "geometry.h"
+#include "meshpass.h"
 #include "observer.h"
 #include "projectionmode.h"
 #include "rendcontext.h"
@@ -30,8 +30,10 @@
 #include <celmath/frustum.h>
 #include <celmath/geomutil.h>
 #include <celmodel/meshlod.h>
-#include <celutil/logger.h>
+#include <celrender/capabilities.h>
+#include <celrender/rasterstate.h>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace celestia::engine
@@ -198,44 +200,6 @@ TerrainMeshShadows::prepare(
         || eye != viewPosition || surface != displayedSurface || sunDirection != direction
         || mapSize != settings->width())
     {
-        struct GeometryBindings
-        {
-            GLint program, vao, array, active;
-            struct Binding
-            {
-                GLenum unit;
-                GLint  texture{};
-            };
-            Binding bindings[4]
-                = { { GL_TEXTURE0 }, { GL_TEXTURE8 }, { GL_TEXTURE9 }, { GL_TEXTURE11 } };
-            GeometryBindings()
-            {
-                glGetIntegerv(GL_CURRENT_PROGRAM, &program);
-                glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
-                glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &array);
-                glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
-                for (auto &binding : bindings)
-                {
-                    glActiveTexture(binding.unit);
-                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding.texture);
-                }
-                glActiveTexture(GL_TEXTURE0);
-            }
-            ~GeometryBindings()
-            {
-                glUseProgram(program);
-                glBindVertexArray(vao);
-                glBindBuffer(GL_ARRAY_BUFFER, array);
-                for (const auto &binding : bindings)
-                {
-                    glActiveTexture(binding.unit);
-                    // A survey transition can retire the previously bound atlas.
-                    const GLuint texture = binding.texture;
-                    glBindTexture(GL_TEXTURE_2D, texture && glIsTexture(texture) ? texture : 0);
-                }
-                glActiveTexture(active);
-            }
-        };
         const Eigen::Quaterniond bodyRotation = planet->getGeometryOrientationDouble() * planet->getOrientation(now);
         const Eigen::Vector3d localEye = bodyRotation * viewPosition;
         struct Caster
@@ -303,7 +267,6 @@ TerrainMeshShadows::prepare(
         {
             return a.distance < b.distance;
         });
-        GeometryBindings restoreBindings;
         auto *models = renderer.getGeometryManager();
         float extent = 0.0f;
         const Caster *anchor = nullptr;
@@ -539,71 +502,22 @@ TerrainMeshShadows::prepare(
         light                      = projection;
         light.topLeftCorner<3, 3>() *= lightRotation;
 
-        GLint oldFbo, oldReadFbo;
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFbo);
+        auto &device = renderer.device();
+        const bool explicitPass = device.requiresExplicitPasses();
         // Match Renderer::renderObject: fisheye views keep full detail.
         const bool useLod = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom())(3, 3) == 0.0f;
         // The right half of the mesh receiver map holds the near map.
-        const bool hasNear = useLod && 2 * size <= gl::maxTextureSize;
-        if (!buffer || buffer->height() != settings->width())
-        {
-            buffer = std::make_unique<FramebufferObject>(
-                settings->width() * (hasNear ? 2 : 1),
-                settings->width(),
-                FramebufferObject::Attachment::Depth);
-            meshBuffer = std::make_unique<FramebufferObject>(
-                settings->width(),
-                settings->width(),
-                FramebufferObject::Attachment::Depth);
-            if (buffer->isValid())
-            {
-                glBindTexture(GL_TEXTURE_2D, buffer->depthTexture());
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
-                glBindTexture(GL_TEXTURE_2D, 0);
-            }
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFbo);
-        }
-        if (!buffer->isValid() || !meshBuffer->isValid())
-        {
-            util::GetLogger()->error("Unable to allocate terrain mesh shadow map.\n");
+        const bool hasNear = useLod && 2 * size <= device.maxTextureSize();
+        // A pending scene may still sample an earlier site's maps.
+        if (nextMap == maps.size())
+            maps.push_back({ device.createRenderTarget(size * (hasNear ? 2 : 1), size, gpu::Attachment::Depth),
+                             device.createRenderTarget(size, size, gpu::Attachment::Depth) });
+        auto &[buffer, meshBuffer] = maps[nextMap];
+        if (!buffer || !meshBuffer || !buffer->isValid() || !meshBuffer->isValid())
             return;
-        }
-        auto            *depthProgram = renderer.getShaderManager().getShader(StaticShader::Depth);
-        ShaderProperties properties;
-        properties.texUsage        = TexUsage::Terrain;
-        properties.fishEyeOverride = FisheyeOverrideMode::Disabled;
-        auto *terrainProgram       = renderer.getShaderManager().getShader(properties);
-        if (!depthProgram || !terrainProgram)
+        auto *depthProgram = renderer.getShaderManager().getShader(StaticShader::Depth);
+        if (!depthProgram)
             return;
-
-        GLint     viewport[4], cullFace, depthFunc, frontFace;
-        GLboolean depthMask;
-        glGetIntegerv(GL_VIEWPORT, viewport);
-        glGetIntegerv(GL_CULL_FACE_MODE, &cullFace);
-        glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
-        glGetIntegerv(GL_FRONT_FACE, &frontFace);
-        glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
-        const bool scissor   = glIsEnabled(GL_SCISSOR_TEST);
-        const bool cull      = glIsEnabled(GL_CULL_FACE);
-        const bool depthTest = glIsEnabled(GL_DEPTH_TEST);
-        GLfloat    range[2];
-        glGetFloatv(GL_DEPTH_RANGE, range);
-        meshBuffer->bind();
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_CULL_FACE);
-        glEnable(GL_DEPTH_TEST);
-        glDepthFunc(GL_LESS);
-        glDepthMask(GL_TRUE);
-        glDepthRange(0.0, 1.0);
-        glViewport(0, 0, size, size);
-        const GLfloat clearDepth = 1.0f;
-        glClearBufferfv(GL_DEPTH, 0, &clearDepth);
-
-        glEnable(GL_CULL_FACE);
-        glCullFace(GL_BACK);
-        glFrontFace(GL_CCW);
-        depthProgram->use();
         const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
         auto meshBasis = [&](const Caster &caster)
         {
@@ -750,11 +664,56 @@ TerrainMeshShadows::prepare(
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
+        auto encoder = explicitPass ? renderer.createCommandEncoder() : nullptr;
+        gpu::RenderPassEncoder *pass = nullptr;
+        const gpu::PipelineState state{ .depthTest = true, .depthMask = true };
+        auto &targets = device.targets();
+        const auto previous = targets.current();
+        const auto range = targets.depthRange();
+        const auto previousState = renderer.getPipelineState();
+        std::array<int, 4> viewport;
+        renderer.getViewport(viewport);
+        const bool scissor = !explicitPass && gpu::scissorEnabled();
+        const bool cull = !explicitPass && gpu::cullingEnabled();
+        if (explicitPass)
+        {
+            if (!encoder)
+                return;
+            if (!meshResources)
+                meshResources = std::make_unique<MeshResources>();
+            meshResources->casterUniforms.next = 0;
+        }
+        else
+        {
+            renderer.setPipelineState(state);
+            targets.setDepthRange(0.0f, 1.0f);
+        }
+        auto begin = [&](gpu::RenderTarget &target)
+        {
+            if (encoder)
+            {
+                pass = encoder->beginRenderPass({ .target = target, .load = { .clear = gpu::Attachment::Depth } });
+                return pass != nullptr;
+            }
+            renderer.removeScissor();
+            return target.beginPass({ .clear = gpu::Attachment::Depth });
+        };
+        auto region = [&](int left)
+        {
+            if (pass)
+                return pass->setRenderRegion(left, 0, size, size);
+            renderer.setRenderRegion(left, 0, size, size);
+            return true;
+        };
         Eigen::AlignedBox2f receivers;
         auto drawMeshes = [&](const Eigen::Matrix4f &target, float magnification)
         {
-            glEnable(GL_CULL_FACE);
-            depthProgram->use();
+            if (!pass)
+            {
+                gpu::setCulling(true);
+                gpu::setCullFace(gpu::CullFace::Back);
+                depthProgram->use();
+            }
             for (const auto &caster : casters)
             {
                 if (!caster.geometry)
@@ -804,8 +763,16 @@ TerrainMeshShadows::prepare(
                         receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
                     }
                 }
-                Shadow_RenderContext context(&renderer, *depthProgram, matrix, GL_BACK);
-                depthProgram->MVPMatrix = matrix;
+                ShadowParams params;
+                std::optional<MeshPass> draw;
+                if (pass)
+                {
+                    draw.emplace(MeshPass{ *pass, *meshResources, state, {} });
+                    draw->caster = &params;
+                }
+                else
+                    depthProgram->MVPMatrix = matrix;
+                Shadow_RenderContext context(&renderer, *depthProgram, matrix, draw ? &*draw : nullptr, true);
                 const auto *material    = view.getDisplayedSurface().empty() ?
                                               nullptr :
                                               GetBodyFeaturesManager()->getAlternateSurface(
@@ -815,8 +782,8 @@ TerrainMeshShadows::prepare(
                     material = &caster.body->getSurface();
                 RenderInfo materialInfo;
                 materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
-                materialInfo.color         = material->color.linearize(gl::sRGBRendering);
-                materialInfo.specularColor = material->specularColor.linearize(gl::sRGBRendering);
+                materialInfo.color         = material->color.linearize(gpu::sRGBRendering());
+                materialInfo.specularColor = material->specularColor.linearize(gpu::sRGBRendering());
                 materialInfo.specularPower = material->specularPower;
                 renderGeometryWithMaterialOverride(
                     caster.geometry,
@@ -824,13 +791,19 @@ TerrainMeshShadows::prepare(
                     renderer.getTextureManager()->meshHandle(material->baseTexture),
                     seconds,
                     context);
+                if (draw && draw->incomplete)
+                    return false;
             }
-            glDisable(GL_CULL_FACE);
+            if (!pass)
+                gpu::setCulling(false);
+            return true;
         };
-        drawMeshes(light, 0.0f);
+        bool success = begin(*meshBuffer) && region(0) && drawMeshes(light, 0.0f);
+        if (pass)
+            success = pass->end() && success;
 
         // Nothing samples the combined map unless a local mesh is in view.
-        if (meshVisible)
+        if (success && meshVisible)
         {
             // Only local meshes sample the combined map. Pad their clip-space bounds for
             // the filter: samples up to 9 texels away, each with a radius of 2.
@@ -848,28 +821,9 @@ TerrainMeshShadows::prepare(
 
             // Terrain already traces its own height field. Keep its receiver map
             // mesh-only so independently morphed depth triangles cannot cause acne.
-            buffer->bind();
-            glClearBufferfv(GL_DEPTH, 0, &clearDepth);
-            if (focus > 1.0f)
-            {
-                drawMeshes(meshLight, focus);
-            }
-            else
-            {
-                const auto [first, last] = receiverPixels(focus, focusCenter);
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, meshBuffer->id());
-                glBlitFramebuffer(
-                    first.x(), first.y(), last.x(), last.y(),
-                    first.x(), first.y(), last.x(), last.y(),
-                    GL_DEPTH_BUFFER_BIT,
-                    GL_NEAREST);
-            }
-            glBindFramebuffer(GL_READ_FRAMEBUFFER, buffer->id());
-            if (nearFocus > 0.0f)
-            {
-                glViewport(size, 0, size, size);
-                drawMeshes(nearLight, nearFocus);
-            }
+            success = begin(*buffer) && region(0) && drawMeshes(meshLight, focus);
+            if (success && nearFocus > 0.0f)
+                success = region(size) && drawMeshes(nearLight, nearFocus);
 
             const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
             RenderInfo terrainInfo;
@@ -886,15 +840,11 @@ TerrainMeshShadows::prepare(
             const auto  axes     = planet->getSemiAxes();
             const Eigen::Vector3f terrainEye
                 = localEye.cwiseQuotient(axes.cast<double>()).cast<float>();
-            if (visiblePlanet)
+            if (success && visiblePlanet)
             {
-                terrainProgram->use();
                 Eigen::Matrix4f bodyToLight        = Eigen::Matrix4f::Identity();
                 bodyToLight.topLeftCorner<3, 3>()  = lightRotation * axes.asDiagonal();
                 bodyToLight.topRightCorner<3, 1>() = -lightRotation * center.cast<float>();
-                GLint box[4];
-                glGetIntegerv(GL_SCISSOR_BOX, box);
-                glEnable(GL_SCISSOR_TEST);
                 // Each map resolves different detail, so each keeps its own terrain LOD history.
                 auto drawTerrain = [&](std::unique_ptr<TerrainRenderer> &terrain,
                                        const Eigen::Matrix4f            &target,
@@ -916,13 +866,12 @@ TerrainMeshShadows::prepare(
                         viewportSpan,
                         true);
                     if (!terrainDraw)
-                        return;
+                        return true;
                     const Eigen::Matrix4f model = localShadowTransform(
                         target,
                         center,
                         axes.cast<double>().cwiseProduct(terrainEye.cast<double>()),
                         axes.cast<double>().asDiagonal());
-                    terrainProgram->setMVPMatrices(Eigen::Matrix4f::Identity(), model);
                     const auto [first, last] = receiverPixels(magnification, middle);
                     const Eigen::Array2f low
                         = extent * (middle.array() + (first.cast<float>().array() * 2.0f / size - 1.0f) / magnification);
@@ -930,31 +879,46 @@ TerrainMeshShadows::prepare(
                         = extent * (middle.array() + (last.cast<float>().array() * 2.0f / size - 1.0f) / magnification);
                     const auto crop = math::Ortho(low.x(), high.x(), low.y(), high.y(), -sunward, depth);
                     math::Frustum frustum((crop * bodyToLight).eval());
-                    glViewport(left, 0, size, size);
-                    glScissor(left + first.x(), first.y(), last.x() - first.x(), last.y() - first.y());
-                    terrainDraw->render(frustum, {}, *terrainProgram);
+                    if (!region(left))
+                        return false;
+                    const auto span = last - first;
+                    if (pass)
+                    {
+                        pass->setScissor(left + first.x(), first.y(), span.x(), span.y());
+                        return terrainDraw->renderDepth(*pass, renderer, frustum, model);
+                    }
+                    renderer.setScissor(left + first.x(), first.y(), span.x(), span.y());
+                    // Unlike immediate mesh draws, terrain binds a pipeline and
+                    // needs the renderer's state cache for the current GL target.
+                    auto terrainEncoder = renderer.createCommandEncoder();
+                    auto *current = terrainEncoder ? terrainEncoder->beginCurrentRenderPass() : nullptr;
+                    if (!current)
+                        return false;
+                    const bool drawn = terrainDraw->renderDepth(*current, renderer, frustum, model);
+                    return current->end() && drawn && device.submit(terrainEncoder->finish());
                 };
-                drawTerrain(wideTerrain, meshLight, focus, focusCenter, 0);
-                if (nearFocus > 0.0f)
-                    drawTerrain(nearTerrain, nearLight, nearFocus, nearCenter, size);
-                glDisable(GL_SCISSOR_TEST);
-                glScissor(box[0], box[1], box[2], box[3]);
+                success = drawTerrain(wideTerrain, meshLight, focus, focusCenter, 0);
+                if (success && nearFocus > 0.0f)
+                    success = drawTerrain(nearTerrain, nearLight, nearFocus, nearCenter, size);
             }
+            if (pass)
+                success = pass->end() && success;
         }
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldFbo);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, oldReadFbo);
-        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-        glDepthMask(depthMask);
-        glDepthFunc(depthFunc);
-        glDepthRange(range[0], range[1]);
-        glCullFace(cullFace);
-        glFrontFace(frontFace);
-        if (scissor)
-            glEnable(GL_SCISSOR_TEST);
-        if (cull)
-            glEnable(GL_CULL_FACE);
-        if (!depthTest)
-            glDisable(GL_DEPTH_TEST);
+        if (encoder)
+            success = success && device.submit(encoder->finish());
+        else
+        {
+            previous.bind();
+            renderer.setRenderRegion(viewport[0], viewport[1], viewport[2], viewport[3], scissor);
+            renderer.setPipelineState(previousState);
+            targets.setDepthRange(range[0], range[1]);
+            gpu::setCulling(cull);
+        }
+        if (!success)
+            return;
+        if (!meshVisible)
+            localMeshes.clear();
+        ++nextMap;
         ready = true;
     }
     // Uncovered receivers retain conventional mesh self-shadows.
@@ -983,8 +947,8 @@ TerrainMeshShadows::prepare(
         basis  = (rotation * orientation.cast<double>().normalized().conjugate()).toRotationMatrix()
                  * scale.cast<double>().asDiagonal();
     }
-    info.localShadowMap = &receiver == planet ? meshBuffer->depthTexture() : buffer->depthTexture();
-    info.localShadowSize   = buffer->height();
+    const auto &[buffer, meshBuffer] = maps[nextMap - 1];
+    info.localShadowMap = &receiver == planet ? meshBuffer.get() : buffer.get();
     info.localShadowNear   = nearShadow;
     info.localShadowDepthPerKm = 0.5f * light.row(2).head<3>().norm();
     info.localShadowMatrix = localShadowTransform(&receiver == planet ? light : meshLight, center, origin, basis);

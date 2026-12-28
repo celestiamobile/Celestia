@@ -24,7 +24,7 @@
 #include <celrender/vertexobject.h>
 
 class Texture;
-namespace celestia::engine { struct SurfaceParams; }
+namespace celestia::engine { struct LocalShadowParams; struct SurfaceParams; }
 
 namespace celestia::math
 {
@@ -64,6 +64,8 @@ public:
         bool bound{};
         SurfaceDraw result{ SurfaceDraw::Rejected };
         bool uniformsDirty{true};
+        const celestia::gpu::RenderTarget* localShadow{};
+        const celestia::engine::LocalShadowParams* shadowParams{};
     };
 
     void render(unsigned int attributes, const celestia::math::Frustum&, float pixWidth,
@@ -160,7 +162,7 @@ public:
         std::vector<celestia::gpu::Buffer::SharedPtr> pages;
         std::size_t next{};
     };
-    std::array<UniformPool, 5> uniformPools;
+    std::array<UniformPool, 10> uniformPools;
     std::array<std::unique_ptr<celestia::gpu::SamplerState>, 2> samplers;
     std::unique_ptr<celestia::gpu::SampledTexture> missingTile;
 };

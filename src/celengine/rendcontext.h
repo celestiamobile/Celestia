@@ -100,7 +100,7 @@ class Shadow_RenderContext : public RenderContext
 {
 public:
     Shadow_RenderContext(Renderer*, CelestiaGLProgram&, const Eigen::Matrix4f& light = Eigen::Matrix4f::Identity(),
-                         MeshPass* = nullptr);
+                         MeshPass* = nullptr, bool local = false);
     void setNodeTransform(const Eigen::Affine3f&, bool) override;
     void makeCurrent(const cmod::Material&) override;
     void drawGroup(celestia::gpu::VertexObject&, const cmod::PrimitiveGroup&) override;
@@ -108,7 +108,7 @@ public:
 private:
     CelestiaGLProgram& program;
     Eigen::Matrix4f lightMatrix;
-    GLenum cullFace;
+    bool localShadow;
 };
 
 
@@ -137,6 +137,7 @@ public:
     void setEmissiveScale(float scale) { emissiveScale = scale; }
     void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
     void setShadowMap(const celestia::gpu::RenderTarget*, const Eigen::Matrix4f*);
+    void setLocalShadow(const celestia::gpu::RenderTarget*, const celestia::engine::LocalShadowParams*);
 
 private:
     void initLightingEnvironment();
@@ -160,6 +161,7 @@ private:
     const Eigen::Matrix4f *projectionMatrix;
     const Eigen::Matrix4f *lightMatrix { nullptr };
     const celestia::gpu::RenderTarget* shadowMap{ nullptr };
+    const celestia::engine::LocalShadowParams* localShadow{};
     Texture* borderTexture{ nullptr };
 };
 

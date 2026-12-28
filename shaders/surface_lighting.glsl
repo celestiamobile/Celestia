@@ -101,7 +101,7 @@
         vec3 illum = surfaceShadow(i, cosine, sky);
 #endif
 #ifdef GLTF
-#ifdef SHADOW_MAP
+#if defined(SHADOW_MAP) && !defined(LOCAL_SHADOW)
         if (i == 0)
             illum *= calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir);
 #endif
@@ -118,7 +118,7 @@
         float highlight = shininess == 0.0 ? 1.0 : pow(NH, shininess);
         spec.rgb += illum * highlight * light_specular[i] * transmission;
 #endif
-#if defined(SHADOW_MAP) && !defined(NORMAL_TEXTURE) && (defined(SPECULAR) || NUM_ECLIPSES || RING_MASK || CLOUD_MASK || TERRAIN_MASK)
+#if defined(SHADOW_MAP) && !defined(LOCAL_SHADOW) && !defined(NORMAL_TEXTURE) && (defined(SPECULAR) || NUM_ECLIPSES || RING_MASK || CLOUD_MASK || TERRAIN_MASK)
         if (i == 0 && cosNormalLightDir > 0.0)
         {
             float coeff = calculateShadow(cosNormalLightDir);
