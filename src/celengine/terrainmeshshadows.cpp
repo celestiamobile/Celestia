@@ -510,7 +510,9 @@ TerrainMeshShadows::prepare(
         auto &device = renderer.device();
         const bool explicitPass = device.requiresExplicitPasses();
         // Match Renderer::renderObject: fisheye views keep full detail.
-        const bool useLod = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom())(3, 3) == 0.0f;
+        const Eigen::Matrix4f viewProjection
+            = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
+        const bool useLod = viewProjection(3, 3) == 0.0f;
         // The right half of the mesh receiver map holds the near map.
         const bool hasNear = useLod && 2 * size <= device.maxTextureSize();
         const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
@@ -566,18 +568,19 @@ TerrainMeshShadows::prepare(
             return;
         // Test the entire light volume, not individual casters: an offscreen
         // building can still shadow visible ground.
-        const Eigen::Vector3d axis = lightRotation.cast<double>() * forward;
-        const double reach = extent * (std::abs(axis.x()) + std::abs(axis.y())) +
-                             std::max(sunward * axis.z(), -depth * axis.z());
         const float groundRadius = planet->getRadius() + std::max(0.0f, displayedSurface->heightMaxElevation);
-        hasTerrainMap = hasMeshCasters && visiblePlanet && forward.dot(localEye) < groundRadius &&
-                        forward.dot(localEye - center) <= reach &&
+        auto intersects = [&](const Eigen::Vector3d &normal)
+        {
+            const Eigen::Vector3d axis = lightRotation.cast<double>() * normal;
+            const double reach = extent * (std::abs(axis.x()) + std::abs(axis.y())) +
+                                 std::max(sunward * axis.z(), -depth * axis.z());
+            return normal.dot(localEye - center) <= reach && normal.dot(localEye) <= groundRadius * normal.norm();
+        };
+        hasTerrainMap = hasMeshCasters && visiblePlanet && intersects(forward) &&
                         !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
 
-        if (meshVisible && useLod)
+        if (useLod)
         {
-            const Eigen::Matrix4f viewProjection
-                = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
             auto ray = [&](double x, double y)
             {
                 const Eigen::Vector3d direction((x + viewProjection(0, 2)) / viewProjection(0, 0),
@@ -586,6 +589,8 @@ TerrainMeshShadows::prepare(
                 return Eigen::Vector3d(toBody * direction);
             };
             const std::array<Eigen::Vector3d, 4> rays{ ray(-1, -1), ray(1, -1), ray(1, 1), ray(-1, 1) };
+            for (std::size_t i = 0; hasTerrainMap && i < rays.size(); ++i)
+                hasTerrainMap = intersects(rays[(i + 1) % rays.size()].cross(rays[i]));
             const Eigen::Matrix4f eyeToLight
                 = localShadowTransform(light, center, localEye, Eigen::Matrix3d::Identity());
             std::vector<std::array<Eigen::Vector3d, 8>> boxes;
