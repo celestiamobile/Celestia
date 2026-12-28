@@ -56,6 +56,9 @@ public:
     [[nodiscard]] virtual bool draw(VertexObject&, int instances = 1, int first = 0, unsigned int firstInstance = 0) = 0;
     // Only for immediate passes inheriting the caller's shader, resources and raster state.
     [[nodiscard]] virtual bool drawBound(VertexObject&, const VertexObject::Draw&) { return false; }
+    // Independent work for subsequent draws. May run before the entire command
+    // buffer: inputs must already be uploaded and outputs must be fresh.
+    [[nodiscard]] virtual bool prepareDraw(const ComputePipeline&, const ComputeDispatch&) { return false; }
     [[nodiscard]] virtual bool end() = 0;
     // Clip draws to this viewport, in bottom-left framebuffer coordinates.
     [[nodiscard]] virtual bool setRenderRegion(int, int, int, int) { return false; }

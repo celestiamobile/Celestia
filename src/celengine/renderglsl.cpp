@@ -435,6 +435,10 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
 
+    // Ellipsoids don't use the mesh shadow map, leaving unit 13 available.
+    if (ri.terrain && shadprop.hasSelfShadows() && !shadprop.hasShadowMap())
+        shadprop.storedHorizons = ri.terrain->prepareHorizons(renderer->device(), renderer->getShaderManager(),
+                                                              shadprop.streamedTerrain, ls.lights[0].direction_obj);
 
     // Get a shader for the current rendering configuration
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);

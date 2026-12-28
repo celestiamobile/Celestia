@@ -39,6 +39,7 @@ public:
     Sources load(const ShaderProperties&, bool fisheye) override;
     Sources load(StaticShaderProperties, std::string_view name, bool fisheye) override;
     Sources error() const override;
+    std::string terrainCompute(bool) override { return std::string(loadSource("terrain_compute.glsl")); }
 
 private:
     std::string_view loadSource(const std::string& name);
@@ -189,6 +190,7 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
     number("NUM_LIGHTS", props.nLights);
     define("SHADOW_MAP", props.hasShadowMap());
     define("TERRAIN_SHADOWS", props.hasSelfShadows());
+    define("STORED_HORIZONS", props.storedHorizons);
     unsigned int eclipses = 0;
     unsigned int rings = 0;
     unsigned int clouds = 0;

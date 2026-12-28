@@ -1,4 +1,3 @@
-out vec4 terrainClearance;
 float filteredGap(float gap, float d, float width)
 {
     // Keep the angular penumbra intact. Outside it, attenuate near-field

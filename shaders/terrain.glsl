@@ -1,3 +1,4 @@
+#ifndef TERRAIN_COMPUTE
 layout(location = 0) in vec4 terrainPatch;
 uniform highp sampler2D heightMap;
 uniform highp sampler2D heightDetail;
@@ -14,6 +15,11 @@ uniform vec2 surveyRange;
 uniform float heightLevels;
 uniform vec3 terrainAxes;
 uniform vec3 terrainEye;
+#ifdef STORED_HORIZONS
+uniform highp sampler2D horizons;
+uniform highp int horizonStart;
+#endif
+#endif
 const float terrainPi = 3.141592653589793;
 
 float detailWeight(vec2 p, int mask)
@@ -238,6 +244,7 @@ vec2 terrainGradient(vec2 uv, vec2 texel, vec2 delta, float radius, float c, boo
     return (heights.xz - heights.yw) / (delta * radius);
 }
 
+#ifndef TERRAIN_COMPUTE
 ivec2 terrainGrid()
 {
     ivec2 grid = ivec2(gl_VertexID % 17, gl_VertexID / 17);
@@ -249,6 +256,10 @@ ivec2 terrainGrid()
     return grid;
 }
 
+#ifdef TERRAIN_SHADOWS
+out vec4 terrainClearance;
+#endif
+#endif
 #ifdef TERRAIN_SHADOWS
 #include "terrain_shadow.glsl"
 #endif
@@ -278,7 +289,7 @@ vec2 turnSinCos(float turn)
     return i < 2 ? v : -v;
 }
 
-TerrainPoint terrainPoint(vec2 uv)
+TerrainPoint terrainPoint(vec2 uv, ivec2 grid)
 {
     vec2 lon = turnSinCos(uv.x);
     vec2 lat = turnSinCos(0.25 - 0.5 * uv.y);
@@ -292,6 +303,15 @@ TerrainPoint terrainPoint(vec2 uv)
     vec3 pointPosition = in_Normal * radius;
     float clearance = 0.0;
 #ifdef TERRAIN_SHADOWS
+#ifdef STORED_HORIZONS
+    if (horizonStart >= 0)
+    {
+        ivec2 cell = ivec2(grid.y * 17 + grid.x, horizonStart + gl_InstanceID);
+        uvec3 bits = uvec3(texelFetch(horizons, cell, 0).xyz);
+        clearance = uintBitsToFloat(bits.x | (bits.y << 11) | (bits.z << 22));
+    }
+    else
+#endif
     clearance = terrainLight(uv, texel, in_Normal, in_Tangent, c, h, light_direction[0]);
 #endif
 #ifdef DERIVE_NORMALS
@@ -329,6 +349,7 @@ TerrainPoint terrainPoint(vec2 uv)
     return TerrainPoint(pointPosition, in_Normal, in_Tangent, clearance, clearance, 0.0);
 }
 
+#ifndef TERRAIN_COMPUTE
 TerrainPoint terrainVertex(ivec2 grid, vec2 uv, vec2 stepUV, out vec3 offset)
 {
     int weights = int(terrainPatch.w) >> 4;
@@ -357,7 +378,8 @@ TerrainPoint terrainVertex(ivec2 grid, vec2 uv, vec2 stepUV, out vec3 offset)
     float parentClearance = 0.0;
     for (int i = 0; i < count; ++i)
     {
-        TerrainPoint p = terrainPoint(i == 0 ? uv : (i == 1 ? uv - d : uv + d));
+        TerrainPoint p = terrainPoint(i == 0 ? uv : (i == 1 ? uv - d : uv + d),
+                                      i == 0 ? grid : (i == 1 ? grid - delta : grid + delta));
         if (i == 0)
             point = p;
         else
@@ -381,6 +403,7 @@ TerrainPoint terrainVertex(ivec2 grid, vec2 uv, vec2 stepUV, out vec3 offset)
     }
     return point;
 }
+#endif
 
 #ifdef REGIONAL_SLOPES
 uniform highp int regionalBase[64];

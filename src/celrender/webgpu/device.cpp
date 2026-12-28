@@ -347,7 +347,15 @@ public:
         auto* native = dynamic_cast<Commands*>(commands.get());
         if (!native || native->owner.Get() != m_device.Get() || !native->handle)
             return false;
-        m_device.GetQueue().Submit(1, &native->handle);
+        if (native->preparation)
+        {
+            const wgpu::CommandBuffer ordered[]{native->preparation, native->handle};
+            m_device.GetQueue().Submit(2, ordered);
+        }
+        else
+        {
+            m_device.GetQueue().Submit(1, &native->handle);
+        }
         return true;
     }
 

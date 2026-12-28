@@ -216,8 +216,18 @@ private:
         if (!insert("// TERRAIN", "terrainAxes: vec4f, terrainEye: vec4f, heightRange: vec4f, "
                                  "groundTransform: vec4f, cloudTransform: vec4f, heightTile: vec4f, "
                                  "heightParent: vec4f, heightSurvey: vec4f, heightPages: vec4i,") ||
-            !append("shaders/terrain.wgsl") || !append("shaders/terrain_atlas.wgsl"))
+            !append("shaders/terrain_height.wgsl") || !append("shaders/terrain.wgsl") || !append("shaders/terrain_atlas.wgsl"))
             return false;
+        if (props.storedHorizons)
+            code += R"(
+@group(0) @binding(14) var horizons: texture_2d<f32>;
+fn storedClearance(grid: vec2i, row: i32) -> f32 {
+    let bits = vec3u(textureLoad(horizons, vec2i(grid.y * 17 + grid.x, row), 0).xyz);
+    return bitcast<f32>(bits.x | (bits.y << 11u) | (bits.z << 22u));
+}
+)";
+        else
+            code += "fn storedClearance(grid: vec2i, row: i32) -> f32 { return 0.0; }\n";
         if (props.surfaceLayout() == 4)
         {
             const auto& regions = files.load("shaders/terrain_regions.wgsl");
@@ -531,6 +541,20 @@ private:
     }
 
     Sources error() const override { return {}; }
+
+    std::string terrainCompute(bool streamed) override
+    {
+        std::string code = streamed ? "const streamed = true;\n" : "const streamed = false;\n";
+        for (auto path : { "shaders/terrain_compute.wgsl", "shaders/terrain_height.wgsl",
+                           "shaders/terrain_atlas.wgsl", "shaders/terrain_shadow.wgsl" })
+        {
+            const auto& source = m_files.load(path);
+            if (source.empty())
+                return {};
+            code += source;
+        }
+        return code;
+    }
 
     using Options = StaticShaderOptions;
 

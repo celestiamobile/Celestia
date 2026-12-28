@@ -308,6 +308,7 @@ struct ShaderProperties
     bool gltfSecondaryUV{};
     bool defaultMeshUV{ false };
     bool streamedTerrain{ false };
+    bool storedHorizons{ false };
     // The body and every region supply normal maps, so slopes would be hidden.
     bool regionalSlopes{ false };
 };
@@ -356,6 +357,7 @@ public:
                       const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
                       bool transparentBackground) const;
     bool hasSelfShadows() const { return props.hasSelfShadows(); }
+    bool storedHorizons() const { return props.storedHorizons; }
     bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
     bool hasCloudMap() const { return celestia::util::is_set(props.texUsage, TexUsage::CloudShadowTexture); }
     unsigned int surfaceLayout() const { return props.surfaceLayout(); }
@@ -466,6 +468,7 @@ public:
     Vec4ShaderParameter heightTile;
     FloatShaderParameter heightWindowFade;
     IntegerShaderParameter heightPages;
+    IntegerShaderParameter horizonStart;
 
     // Parameters for atmospheric scattering; all distances are normalized for
     // a unit sphere.
@@ -562,6 +565,7 @@ public:
     ~ShaderManager() = default;
 
     CelestiaGLProgram* getShader(const ShaderProperties&);
+    std::string terrainCompute(bool streamed) { return sourceProvider().terrainCompute(streamed); }
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
     void setFisheyeEnabled(bool enabled);

@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <compare>
 #include <cstdint>
 #include <memory>
@@ -18,6 +19,7 @@
 class Body;
 class CelestiaGLProgram;
 class Observer;
+class ShaderManager;
 struct RenderInfo;
 struct Surface;
 class Texture;
@@ -49,7 +51,7 @@ public:
     TerrainRenderer(const TerrainRenderer&) = delete;
     TerrainRenderer& operator=(const TerrainRenderer&) = delete;
 
-    void beginFrame() { nextStream = 0; }
+    void beginFrame() { nextStream = nextHorizon = 0; }
     static TerrainRenderer* prepare(std::unique_ptr<TerrainRenderer>&, TextureManager&, const ResourceSystem&,
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
@@ -58,6 +60,7 @@ public:
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }
+    bool prepareHorizons(gpu::Device&, ShaderManager&, bool streamed, const Eigen::Vector3f& light);
 
 private:
     void initIndices(gpu::Device&);
@@ -75,6 +78,18 @@ private:
     gpu::Buffer::SharedPtr indices;
     std::vector<Stream> streams;
     std::size_t nextStream{};
+    struct Horizons
+    {
+        gpu::Buffer::SharedPtr patches, params;
+        std::unique_ptr<gpu::DataTexture> texture;
+    };
+    std::vector<Horizons> horizons;
+    std::size_t nextHorizon{};
+    std::array<std::unique_ptr<gpu::ComputePipeline>, 2> shadowPipelines;
+    std::array<bool, 2> shadowAttempted{};
+    std::unique_ptr<gpu::SamplerState> heightSampler;
+    gpu::ComputePipeline* shadowPipeline{};
+    Eigen::Vector3f shadowLight;
     TerrainTexture* heightMap{ nullptr };
     const Observer* historyObserver{ nullptr };
     const Surface* historySurface{ nullptr };

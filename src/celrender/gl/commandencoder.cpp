@@ -113,6 +113,12 @@ public:
         return !m_finished && !m_passActive && dispatchCompute(m_device, pipeline, work);
     }
 
+    bool prepareDraw(const gpu::ComputePipeline& pipeline, const gpu::ComputeDispatch& work) override
+    {
+        // Only the immediate caller can rebind the texture units used by compute.
+        return m_borrowed && !m_pipeline && dispatchCompute(m_device, pipeline, work);
+    }
+
     std::unique_ptr<gpu::CommandBuffer> finish() override
     {
         if (m_finished || m_target || m_borrowed)

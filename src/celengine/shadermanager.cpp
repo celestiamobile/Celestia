@@ -122,7 +122,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         return nullptr;
     gpu::ShaderProgram::Sources sources{ stages.vertex, stages.fragment };
     sources.sceneLight = stages.sceneLight;
-    std::array<gpu::ShaderProgram::TextureSampler, 15> surfaceTextures;
+    std::array<gpu::ShaderProgram::TextureSampler, 16> surfaceTextures;
     const auto shader = variant.shader;
     if (props && props->lightModel == LightingModel::RingIllumModel && device.requiresExplicitPasses())
     {
@@ -178,6 +178,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             surfaceTextures[n++] = { "heightMap", Params::HeightSlot, 22 };
             surfaceTextures[n++] = { "heightDetail", Params::DetailSlot, 24 };
             surfaceTextures[n++] = { "heightFallback", Params::ParentSlot, 26 };
+            if (props->storedHorizons)
+                surfaceTextures[n++] = { "horizons", Params::HorizonSlot, 34 };
             constexpr std::array names{ "regionTex0", "regionTex1", "regionTex2" };
             for (unsigned int i = 0; i < RegionMaps.size(); ++i)
                 if (util::is_set(props->texUsage, RegionMaps[i]))
@@ -616,6 +618,7 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.gltfSecondaryUV);
     boost::hash_combine(seed, props.defaultMeshUV);
     boost::hash_combine(seed, props.streamedTerrain);
+    boost::hash_combine(seed, props.storedHorizons);
     boost::hash_combine(seed, props.regionalSlopes);
     return seed;
 }
@@ -1058,6 +1061,11 @@ CelestiaGLProgram::initSamplers()
         terrainEye = vec3Param("terrainEye");
         program->setTextureBinding({ "heightDetail", 9 });
         program->setTextureBinding({ "heightFallback", 11 }); // unit 10 is the multiple-scattering LUT
+        if (props.storedHorizons)
+        {
+            program->setTextureBinding({ "horizons", 13 });
+            horizonStart = intParam("horizonStart");
+        }
         for (unsigned i = 0; i < RegionMaps.size(); ++i)
         {
             if (!util::is_set(props.texUsage, RegionMaps[i]))

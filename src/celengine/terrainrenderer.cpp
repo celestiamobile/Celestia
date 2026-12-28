@@ -28,6 +28,14 @@ namespace
 constexpr int Grid = TerrainLOD::Grid;
 static_assert(Grid == 16); // gl_VertexID decoding in terrain.glsl
 constexpr int IndexCount = 6 * Grid * Grid;
+constexpr int GridPoints = (Grid + 1) * (Grid + 1);
+
+struct HorizonParams
+{
+    Eigen::Vector4f direction, axes, range, tile, parent, survey;
+    Eigen::Vector4i pages;
+};
+static_assert(sizeof(HorizonParams) == 112);
 
 int tileLevel(const Texture& texture, int lod)
 {
@@ -187,6 +195,41 @@ TerrainRenderer::groundAlbedo(TextureManager& manager) const
     return texture;
 }
 
+bool
+TerrainRenderer::prepareHorizons(gpu::Device& device, ShaderManager& manager, bool streamed, const Eigen::Vector3f& light)
+{
+    auto& pipeline = shadowPipelines[streamed];
+    if (!shadowAttempted[streamed])
+    {
+        shadowAttempted[streamed] = true;
+        if (!device.supportsCompute() || !device.storageBufferOffsetAlignment())
+            return false;
+        using Access = gpu::ComputeBufferBinding::Access;
+        constexpr gpu::ComputeBufferBinding buffers[]{
+            {0, Access::Uniform, sizeof(HorizonParams)}, {1, Access::ReadOnly, sizeof(Instance)},
+        };
+        constexpr gpu::ComputeTextureBinding glMaps[]{{8, 21}, {9, 22}, {11, 23}};
+        constexpr gpu::ComputeTextureBinding dawnMaps[]{{21, 22}, {23, 24}, {25, 26}};
+        const auto source = manager.terrainCompute(streamed);
+        pipeline = device.createComputePipeline({source, buffers, device.requiresExplicitPasses() ? dawnMaps : glMaps, 2});
+        if (pipeline && !heightSampler)
+            heightSampler = device.createSampler({ .mipFilter = gpu::Sampler::MipFilter::None });
+    }
+    if (!pipeline || !heightSampler || !heightSampler->isValid())
+        return false;
+    if (nextHorizon == horizons.size())
+    {
+        auto& output = horizons.emplace_back();
+        output.patches = device.createStorageBuffer(TerrainLOD::MaxLeaves * sizeof(Instance));
+        output.params = device.createCheckedBuffer(gpu::Buffer::Type::Uniform, sizeof(HorizonParams), gpu::Buffer::Usage::Stream);
+        output.texture = device.createStorageTexture(GridPoints, TerrainLOD::MaxLeaves, {});
+    }
+    const auto& output = horizons[nextHorizon];
+    shadowPipeline = pipeline.get();
+    shadowLight = light;
+    return output.patches && output.params && output.texture;
+}
+
 void
 TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::span<Texture* const> textures,
                         CelestiaGLProgram& program, std::size_t groundIndex, LODSphereMesh& sphere,
@@ -245,12 +288,6 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         atlas = heightMap->tiles->select(view, program.derivesTerrainNormals(), historyObserver, historySurface);
     if (!params)
     {
-        if (!streaming)
-            heightMap->bind(9);
-        else if (atlas.detail)
-            atlas.detail->bind(9);
-        else
-            gpu::TextureSlot(9).clear2D();
         program.heightTile = atlas.tile;
         if (atlas.tile.z() > 0.0f)
         {
@@ -260,11 +297,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             program.vec2Param("surveyRange") = Eigen::Vector2f(atlas.survey.offset, atlas.survey.scale);
             program.vec4Param("heightParent") = atlas.parentTile;
             if (atlas.parent)
-            {
-                atlas.parent->bind(11);
-                gpu::TextureSlot(9).select();
                 program.intParam("heightParentPages") = atlas.parentPages;
-            }
         }
     }
     if (program.regionalBase.isValid() && heightMap->tiles)
@@ -336,7 +369,34 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     {
         auto& [vao, buffer] = streams[stream];
         const auto data = std::as_bytes(std::span{instances});
-        const auto* base = params ? heightMap->getTile(0, 0, 0).texture : nullptr;
+        const auto* base = heightMap->getTile(0, 0, 0).texture;
+        const gpu::DataTexture* clearance = nullptr;
+        if (program.storedHorizons() && base)
+        {
+            auto& output = horizons[nextHorizon];
+            HorizonParams inputs;
+            inputs.direction << shadowLight, 0.0f;
+            inputs.axes << axes, 0.0f;
+            inputs.range << low, high - low, heightMap->levels, float(heightMap->wide);
+            inputs.tile = atlas.tile;
+            inputs.parent = atlas.parentTile;
+            inputs.survey << atlas.survey.offset, atlas.survey.scale, atlas.fade, float(atlas.wide);
+            inputs.pages << atlas.pages, atlas.parentPages, 0, 0;
+            output.params->setSubData(0, std::as_bytes(std::span{&inputs, 1}));
+            output.patches->setSubData(0, data);
+            const gpu::ComputeBuffer buffers[]{{*output.params, 0, sizeof(inputs)}, {*output.patches, 0, data.size()}};
+            const gpu::ComputeTexture image{*base, *heightSampler};
+            const gpu::ComputeTexture heights[]{image, atlas.detail ? gpu::ComputeTexture(*atlas.detail) : image,
+                                                atlas.parent ? gpu::ComputeTexture(*atlas.parent) : image};
+            const gpu::ComputeDispatch work{{(GridPoints + 63) / 64, static_cast<unsigned int>(instances.size()), 1},
+                                            buffers, heights, output.texture.get()};
+            if (target.pass.prepareDraw(*shadowPipeline, work))
+            {
+                clearance = output.texture.get();
+                if (params)
+                    ++nextHorizon;
+            }
+        }
         if (params)
         {
             buffer->setSubData(0, data);
@@ -373,6 +433,8 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                            sphere.bindTile(target.pass, SurfaceParams::HeightSlot, base, false) &&
                            bindHeight(SurfaceParams::DetailSlot, atlas.detail) &&
                            bindHeight(SurfaceParams::ParentSlot, atlas.parent);
+            if (target.bound && program.storedHorizons())
+                target.bound = bindHeight(SurfaceParams::HorizonSlot, clearance);
             // WebGPU requires bindings even for channels masked out by regionLoaded.
             if (target.bound && program.regionalSlopes() && !heightMap->materials[1])
                 target.bound = sphere.bindTile(target.pass, SurfaceParams::RegionSlot + 2, base, false);
@@ -380,6 +442,16 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         else
         {
             buffer->setData(data, gpu::Buffer::Usage::Stream);
+            if (clearance)
+                clearance->bind(13);
+            if (atlas.parent)
+                atlas.parent->bind(11);
+            if (!streaming)
+                heightMap->bind(9);
+            else if (atlas.detail)
+                atlas.detail->bind(9);
+            else
+                gpu::TextureSlot(9).clear2D();
             heightMap->bind(8);
             program.heightRange = Eigen::Vector2f(low, high - low);
             program.wideHeights = heightMap->wide ? 1 : 0;
@@ -482,12 +554,15 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                     break;
                 if (hasRegions)
                     params->regionLoaded.head<3>() = loaded;
+                params->terrainAxes.w() = clearance ? static_cast<float>(start) : -1.0f;
                 target.uniformsDirty = true;
                 sphere.drawSurface(target, program, vao, static_cast<int>(end - start), static_cast<unsigned int>(start));
             }
             else
             {
                 program.regionLoaded = loaded;
+                if (program.storedHorizons())
+                    program.horizonStart = clearance ? static_cast<int>(start) : -1;
                 if (target.pass.drawBound(vao, { gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
                                                  static_cast<int>(end - start), start }))
                     target.result = SurfaceDraw::Drawn;

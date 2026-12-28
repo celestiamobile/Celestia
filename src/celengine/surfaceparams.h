@@ -22,6 +22,7 @@ static_assert(sizeof(RingParams) == 576);
 struct alignas(16) SurfaceParams
 {
     static constexpr unsigned int Slot = 16;
+    static constexpr unsigned int HorizonSlot = 14;
     static constexpr unsigned int ScatteringSlot = 17;
     static constexpr unsigned int RingSlot = 19;
     static constexpr unsigned int HeightSlot = 21;

@@ -235,6 +235,7 @@ struct Commands final : gpu::CommandBuffer
     std::map<WGPUBuffer, std::shared_ptr<Buffer::Ranges>> reads;
     std::vector<std::shared_ptr<SampledTexture::Version>> textures;
     wgpu::Device owner;
+    wgpu::CommandBuffer preparation;
     wgpu::CommandBuffer handle;
 };
 

@@ -22,4 +22,5 @@ public:
     virtual Sources load(const ShaderProperties&, bool fisheye) = 0;
     virtual Sources load(StaticShaderProperties, std::string_view name, bool fisheye) = 0;
     virtual Sources error() const = 0;
+    virtual std::string terrainCompute(bool /*streamed*/) { return {}; }
 };

@@ -166,11 +166,22 @@ public:
         return m_encoder && !m_pass && dispatchCompute(m_native, m_encoder, *m_commands, pipeline, work);
     }
 
+    bool prepareDraw(const gpu::ComputePipeline& pipeline, const gpu::ComputeDispatch& work) override
+    {
+        if (!m_pass)
+            return false;
+        if (!m_preparation)
+            m_preparation = m_native.CreateCommandEncoder();
+        return m_preparation && dispatchCompute(m_native, m_preparation, *m_commands, pipeline, work);
+    }
+
     std::unique_ptr<gpu::CommandBuffer> finish() override
     {
         if (!m_encoder || m_pass)
             return nullptr;
         m_commands->owner = m_native;
+        if (m_preparation)
+            m_commands->preparation = m_preparation.Finish();
         m_commands->handle = m_encoder.Finish();
         m_encoder = nullptr;
         return std::move(m_commands);
@@ -511,6 +522,7 @@ private:
     gpu::Device& m_device;
     wgpu::Device m_native;
     wgpu::CommandEncoder m_encoder;
+    wgpu::CommandEncoder m_preparation;
     wgpu::RenderPassEncoder m_pass;
     bool m_transparent;
     MeterState& m_meter;
