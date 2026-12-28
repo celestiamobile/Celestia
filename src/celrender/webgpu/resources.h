@@ -202,6 +202,7 @@ struct Program final : gpu::ShaderProgram
     void setParameter(int, const Eigen::Matrix4f&) const override {}
     void setParameter(int, std::span<const int>) const override {}
     void setParameter(int, std::span<const Eigen::Vector3f>) const override {}
+    void setParameter(int, std::span<const Eigen::Vector4f>) const override {}
     void setParameter(int, std::span<const Eigen::Matrix4f>) const override {}
 };
 

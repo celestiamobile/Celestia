@@ -23,6 +23,7 @@ concept ShaderValue = std::same_as<T, float> || std::same_as<T, int> ||
                       std::same_as<T, Eigen::Vector4f> || std::same_as<T, Eigen::Matrix3f> ||
                       std::same_as<T, Eigen::Matrix4f> || std::same_as<T, std::span<const int>> ||
                       std::same_as<T, std::span<const Eigen::Vector3f>> ||
+                      std::same_as<T, std::span<const Eigen::Vector4f>> ||
                       std::same_as<T, std::span<const Eigen::Matrix4f>>;
 
 class ShaderProgram;
@@ -125,6 +126,7 @@ private:
     virtual void setParameter(int slot, const Eigen::Matrix4f&) const = 0;
     virtual void setParameter(int slot, std::span<const int>) const = 0;
     virtual void setParameter(int slot, std::span<const Eigen::Vector3f>) const = 0;
+    virtual void setParameter(int slot, std::span<const Eigen::Vector4f>) const = 0;
     virtual void setParameter(int slot, std::span<const Eigen::Matrix4f>) const = 0;
 };
 

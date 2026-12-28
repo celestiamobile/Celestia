@@ -340,6 +340,10 @@ private:
     {
         glUniform3fv(slot, static_cast<GLsizei>(values.size()), values.front().data());
     }
+    void setParameter(int slot, std::span<const Eigen::Vector4f> values) const override
+    {
+        glUniform4fv(slot, static_cast<GLsizei>(values.size()), values.front().data());
+    }
     void setParameter(int slot, std::span<const Eigen::Matrix4f> values) const override
     {
         glUniformMatrix4fv(slot, static_cast<GLsizei>(values.size()), GL_FALSE, values.front().data());

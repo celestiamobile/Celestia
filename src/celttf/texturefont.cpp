@@ -30,6 +30,7 @@
 #include <celengine/texture.h>
 #include <celimage/image.h>
 #include <celrender/buffer.h>
+#include <celrender/shaderprogram.h>
 #include <celrender/vertexobject.h>
 #include <celutil/classops.h>
 #include <celutil/color.h>
@@ -280,16 +281,7 @@ LoadFontFace(FT_Library ft, const std::filesystem::path &path, unsigned int inde
 
 struct TextureFontPrivate
 {
-    using FontInstance = engine::FontInstance;
     static constexpr auto MaxInstances = engine::AnnotationTextParams::MaxInstances;
-
-    static constexpr int VertexLocation = 0;
-    static constexpr int PositionLocation = 1;
-    static constexpr int SizeLocation = 2;
-    static constexpr int TexCoordLocation = 3;
-    static constexpr int TexSizeLocation = 4;
-
-    static_assert(std::is_standard_layout_v<FontInstance>);
 
     explicit TextureFontPrivate(const std::shared_ptr<FontCache>& fontCache);
 
@@ -349,9 +341,10 @@ struct TextureFontPrivate
     engine::AnnotationTextParams m_batch;
     unsigned int m_instanceCount{ 0 };
 
-    gpu::VertexObject      m_vao;
-    gpu::VertexObject      m_colorVao;
-    gpu::Buffer::SharedPtr m_vbo;
+    gpu::VertexObject m_vao;
+    const CelestiaGLProgram* m_glyphProgram{ nullptr };
+    gpu::ShaderParameter<std::span<const Eigen::Vector4f>> m_glyphsParam;
+    gpu::ShaderParameter<int> m_useGlyphColorParam;
 
     Eigen::Vector4f m_color{ Eigen::Vector4f::Zero() };
     bool m_useInstanceColor{ false };
@@ -362,66 +355,15 @@ struct TextureFontPrivate
 TextureFontPrivate::TextureFontPrivate(const std::shared_ptr<FontCache>& fontCache) :
     m_renderer(fontCache->m_renderer),
     m_fontCache(fontCache),
-    m_vao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip)),
-    m_colorVao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip))
+    m_vao(m_renderer->device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip))
 {
     constexpr std::array<float, 8> vertexData{ 0, 0, 1, 0, 0, 1, 1, 1 };
     m_vao.addVertexBuffer(
         m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{vertexData})),
-        VertexLocation,
+        0,
         2,
         gpu::VertexObject::DataType::Float);
     m_vao.setCount(4);
-    if (m_renderer->device().requiresExplicitPasses())
-        return;
-
-    m_vbo = m_renderer->device().createBuffer(gpu::Buffer::Type::Vertex,
-                                              sizeof(FontInstance) * MaxInstances,
-                                              gpu::Buffer::Usage::Stream);
-
-    m_vao.addInstanceBuffer(
-        m_vbo,
-        PositionLocation,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        sizeof(FontInstance),
-        offsetof(FontInstance, position));
-
-    m_vao.addInstanceBuffer(
-        m_vbo,
-        SizeLocation,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        sizeof(FontInstance),
-        offsetof(FontInstance, size));
-
-    m_vao.addInstanceBuffer(
-        m_vbo,
-        TexCoordLocation,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        sizeof(FontInstance),
-        offsetof(FontInstance, texCoord));
-
-    m_vao.addInstanceBuffer(
-        m_vbo,
-        TexSizeLocation,
-        2,
-        gpu::VertexObject::DataType::Float,
-        false,
-        sizeof(FontInstance),
-        offsetof(FontInstance, texSize));
-
-    // Other text users supply a constant color, including floating-point HUD colors.
-    m_colorVao.setCount(m_vao.count());
-    for (const auto& attribute : m_vao.layout().attributes)
-        m_colorVao.addAttribute(attribute);
-    m_colorVao.addInstanceBuffer(m_vbo, CelestiaGLProgram::ColorAttributeIndex, 4,
-                                 gpu::VertexObject::DataType::Float, false,
-                                 sizeof(FontInstance), offsetof(FontInstance, color));
 }
 
 bool
@@ -910,11 +852,26 @@ TextureFontPrivate::flush()
         m_batch.mvp = m_projection * m_modelView;
         m_renderer->drawAnnotationText(m_vao, m_instanceCount, *m_tex, m_batch);
     }
-    else
+    else if (m_shaderInUse)
     {
         m_tex->bind(0);
-        m_vbo->setData(std::as_bytes(std::span{m_batch.glyphs.data(), m_instanceCount}), gpu::Buffer::Usage::Stream);
-        (m_useInstanceColor ? m_colorVao : m_vao).drawInstances(m_instanceCount);
+        m_useGlyphColorParam = m_useInstanceColor;
+        // Keep the uniform array small: some drivers upload the entire block even for short labels.
+        constexpr unsigned int GlyphsPerDraw = 16;
+        std::array<Eigen::Vector4f, 3 * GlyphsPerDraw> glyphs;
+        for (unsigned int first = 0; first < m_instanceCount; first += GlyphsPerDraw)
+        {
+            const auto count = std::min(GlyphsPerDraw, m_instanceCount - first);
+            for (unsigned int i = 0; i < count; ++i)
+            {
+                const auto& glyph = m_batch.glyphs[first + i];
+                glyphs[3 * i] << glyph.position, glyph.size;
+                glyphs[3 * i + 1] << glyph.texCoord, glyph.texSize;
+                glyphs[3 * i + 2] = glyph.color;
+            }
+            m_glyphsParam = std::span{ glyphs }.first(3 * count);
+            m_vao.drawInstances(count);
+        }
     }
 
     m_instanceCount = 0;
@@ -1012,6 +969,12 @@ TextureFont::bind()
         return;
 
     prog->use();
+    if (m_impl->m_glyphProgram != prog)
+    {
+        m_impl->m_glyphProgram = prog;
+        m_impl->m_glyphsParam = prog->shaderProgram().parameter<std::span<const Eigen::Vector4f>>("glyphs[0]");
+        m_impl->m_useGlyphColorParam = prog->intParam("useGlyphColor");
+    }
     prog->setMVPMatrices(m_impl->m_projection, m_impl->m_modelView);
     m_impl->m_shaderInUse = true;
 }
