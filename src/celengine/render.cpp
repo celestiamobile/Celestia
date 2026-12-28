@@ -6637,6 +6637,15 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
             {
                 float d = center.norm();
                 float nearZ = terrain ? terrainNearPlane(ri, *terrain, atmosphere, now, d, radius) : d - radius;
+                // Tighten loose catalog bounds along the view axis, not radially:
+                // the sphere can straddle the eye plane even when its center is distant.
+                if (ri.renderableType == RenderListEntry::RenderableBody && !convex &&
+                    !atmosphere && ringOuterRadius == 0.0f && m_projMatrix(3, 3) == 0.0f)
+                {
+                    auto* geometry = m_geometryManager->find(ri.body->getGeometry());
+                    if (geometry && geometry->hasStaticBoundingRadius())
+                        nearZ = std::max(nearZ, -center.z() - bodyPoseRadius(*ri.body, *geometry, now));
+                }
                 float maxSpan = std::hypot(static_cast<float>(viewportWidth), static_cast<float>(viewportHeight));
                 float nearZcoeff = std::cos(math::degToRad(fov / 2.0f)) * (static_cast<float>(viewportHeight) / maxSpan);
                 nearZ = -nearZ * nearZcoeff;

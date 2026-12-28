@@ -36,6 +36,7 @@ public:
     virtual bool hasShadowCasters() const { return true; }
     virtual bool isNormalized() const { return true; }
     virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
+    virtual bool hasStaticBoundingRadius() const { return false; }
     virtual float poseRadius(double) { return boundingRadius(); }
     virtual double animationDuration() const { return 0.0; }
 

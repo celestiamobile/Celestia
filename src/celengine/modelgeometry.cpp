@@ -139,6 +139,7 @@ public:
     bool hasShadowCasters() const override { return m_hasShadowCasters; }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
+    bool hasStaticBoundingRadius() const override { return m_hasStaticBoundingRadius; }
     float poseRadius(double) override;
     double animationDuration() const override { return m_model->animation ? m_model->animation->duration : 0.0; }
     std::size_t gpuBytes() const override { return m_gpuBytes; }
@@ -161,6 +162,7 @@ private:
     std::size_t m_gpuBytes{ 0 };
     unsigned int m_vboCount{ 0 };
     bool m_hasLods;
+    bool m_hasStaticBoundingRadius{ false };
     bool m_hasShadowCasters{ false };
     float m_boundingRadius{ 1.0f };
 };
@@ -177,6 +179,7 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
     // read-only later on for things like picking, but this could be a low
     // performance path.
     Eigen::AlignedBox<float, 3> bbox;
+    bool completeBounds = true;
     std::vector<cmod::Index32> indices;
     for (unsigned int i = 0; i < model->getMeshCount(); ++i)
     {
@@ -186,6 +189,10 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
             m_meshBounds.push_back(bounds.cast<double>());
         bbox.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
+        // Signed point sizes can make the box exclude a vertex even when it is nonempty.
+        if (bounds.isEmpty() ||
+            vertexDesc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format == cmod::VertexAttributeFormat::Float1)
+            completeBounds = false;
 
         const bool expand = device.requiresExplicitPasses();
         std::vector<cmod::VWord> records;
@@ -303,6 +310,7 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
     {
         Eigen::Vector3f maxAbs = bbox.min().cwiseAbs().cwiseMax(bbox.max().cwiseAbs());
         float norm = maxAbs.norm();
+        m_hasStaticBoundingRadius = completeBounds && std::isfinite(norm);
         m_boundingRadius = std::isfinite(norm) ? std::max(norm, 1e-6f) : 1.0f;
     }
 }
