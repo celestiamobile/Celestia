@@ -213,6 +213,7 @@ class Renderer
     void setRenderFlags(RenderFlags);
     AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
     void setAdditionalRenderFlags(AdditionalRenderFlags);
+    const Surface* displayedBodySurface(const Body&) const;
     RenderLabels getLabelMode() const;
     void setLabelMode(RenderLabels);
     std::shared_ptr<celestia::engine::ProjectionMode> getProjectionMode() const;
@@ -665,7 +666,6 @@ class Renderer
                       const Matrices&);
 
     bool usesCalibratedPlanetshine() const;
-    const Surface* displayedBodySurface(const Body&) const;
     std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&);
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,

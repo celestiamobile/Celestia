@@ -262,6 +262,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
         layout.primitive = billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim);
         const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
         const bool transparent = renderer->getTransparentBackground();
+        const float slopeBias = meshPass->caster && !meshPass->localCaster ? 0.001f : 0.0f;
         auto draw = [&](CelestiaGLProgram& shader, bool shadowed)
         {
             const auto& program = shader.shaderProgram();
@@ -269,7 +270,8 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
             {
                 return &pipeline->program == &program && pipeline->state == state
                     && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
-                    && pipeline->cullBackFaces == cull && pipeline->clockwise == frontCW && pipeline->accepts(layout);
+                    && pipeline->cullBackFaces == cull && pipeline->clockwise == frontCW
+                    && pipeline->depthOnlySlopeBias == slopeBias && pipeline->accepts(layout);
             };
             auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
             auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
@@ -278,6 +280,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
                 if (std::any_of(rejected.begin(), rejected.end(), matches))
                     return false;
                 gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull, frontCW };
+                desc.depthOnlySlopeBias = slopeBias;
                 auto pipeline = renderer->device().createRenderPipeline(desc);
                 if (!pipeline)
                 {
@@ -724,7 +727,9 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
     if (localShadow)
+    {
         hasShadowMap = shaderProps.nLights > 0 && (m.pbr || useNormals);
+    }
     else if (block)
     {
         hasShadowMap = (meshPass->prepareShadow || meshPass->shadowMap) &&
@@ -775,7 +780,9 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (!block && shaderProps.hasLocalShadowMap())
+    {
         prog->bindLocalShadow(*shadowMap, *localShadow);
+    }
     else if (!block && shaderProps.hasShadowMap())
     {
         shadowMap->bindShadowMap(nTextures);

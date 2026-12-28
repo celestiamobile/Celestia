@@ -541,7 +541,9 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             surface.shadowParams = &shadow;
         }
         else
+        {
             prog->bindLocalShadow(*ri.localShadowMap, shadow);
+        }
     }
     if (ri.terrain)
     {

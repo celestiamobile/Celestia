@@ -320,7 +320,7 @@ TerrainRenderer::renderDepth(gpu::RenderPassEncoder& pass, Renderer& renderer, c
     {
         depthAttempted[transparent] = true;
         pipeline = device.createRenderPipeline({program->shaderProgram(), vao.layout(), pass.targetLayout(),
-                                                {.depthTest = true, .depthMask = true}, transparent, true});
+                                                {.depthTest = true, .depthMask = true}, transparent});
         if (pipeline && !depthParams)
             depthParams = device.createCheckedBuffer(gpu::Buffer::Type::Uniform, sizeof(TerrainDepth), gpu::Buffer::Usage::Stream);
         if (pipeline && !heightSampler)

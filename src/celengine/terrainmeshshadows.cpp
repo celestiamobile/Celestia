@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <boost/container/static_vector.hpp>
 #include <celastro/astro.h>
 #include <celastro/date.h>
 #include <celephem/orbit.h>
@@ -95,7 +96,8 @@ extendVisibleBounds(
     std::array<bool, 5> inside;
     inside.fill(true);
     const Eigen::Vector3d        middle = 0.5 * (corners[0] + corners[7]);
-    std::vector<Eigen::Vector3d> polygon, clipped;
+    // Clipping a convex quad adds at most one vertex per plane.
+    boost::container::static_vector<Eigen::Vector3d, 9> polygon, clipped;
     for (const auto &face : faces)
     {
         polygon.clear();
@@ -508,16 +510,6 @@ TerrainMeshShadows::prepare(
         const bool useLod = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom())(3, 3) == 0.0f;
         // The right half of the mesh receiver map holds the near map.
         const bool hasNear = useLod && 2 * size <= device.maxTextureSize();
-        // A pending scene may still sample an earlier site's maps.
-        if (nextMap == maps.size())
-            maps.push_back({ device.createRenderTarget(size * (hasNear ? 2 : 1), size, gpu::Attachment::Depth),
-                             device.createRenderTarget(size, size, gpu::Attachment::Depth) });
-        auto &[buffer, meshBuffer] = maps[nextMap];
-        if (!buffer || !meshBuffer || !buffer->isValid() || !meshBuffer->isValid())
-            return;
-        auto *depthProgram = renderer.getShaderManager().getShader(StaticShader::Depth);
-        if (!depthProgram)
-            return;
         const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
         auto meshBasis = [&](const Caster &caster)
         {
@@ -664,6 +656,34 @@ TerrainMeshShadows::prepare(
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
+        hasMeshCasters = std::any_of(casters.begin(), casters.end(), [&](const Caster &caster)
+        {
+            return caster.geometry && (caster.geometry->hasShadowCasters() ||
+                   renderer.displayedBodySurface(*caster.body)->baseTexture != util::TextureHandle::Invalid);
+        });
+        if (!hasMeshCasters && !meshVisible)
+            return;
+
+        // Pending draws keep their maps until the next frame.
+        if (nextMap == maps.size())
+            maps.emplace_back();
+        auto &[buffer, meshBuffer, triedCombined, triedMeshOnly] = maps[nextMap];
+        if (meshVisible && !triedCombined)
+        {
+            triedCombined = true;
+            buffer = device.createRenderTarget(size * (hasNear ? 2 : 1), size, gpu::Attachment::Depth);
+        }
+        if (hasMeshCasters && !triedMeshOnly)
+        {
+            triedMeshOnly = true;
+            meshBuffer = device.createRenderTarget(size, size, gpu::Attachment::Depth);
+        }
+        if ((meshVisible && (!buffer || !buffer->isValid())) ||
+            (hasMeshCasters && (!meshBuffer || !meshBuffer->isValid())))
+            return;
+        auto *depthProgram = renderer.getShaderManager().getShader(StaticShader::Depth);
+        if (!depthProgram)
+            return;
         auto encoder = explicitPass ? renderer.createCommandEncoder() : nullptr;
         gpu::RenderPassEncoder *pass = nullptr;
         const gpu::PipelineState state{ .depthTest = true, .depthMask = true };
@@ -674,6 +694,7 @@ TerrainMeshShadows::prepare(
         std::array<int, 4> viewport;
         renderer.getViewport(viewport);
         const bool scissor = !explicitPass && gpu::scissorEnabled();
+        const auto scissorBox = scissor ? gpu::scissorBox() : std::array<int, 4>{};
         const bool cull = !explicitPass && gpu::cullingEnabled();
         if (explicitPass)
         {
@@ -696,7 +717,9 @@ TerrainMeshShadows::prepare(
                 return pass != nullptr;
             }
             renderer.removeScissor();
-            return target.beginPass({ .clear = gpu::Attachment::Depth });
+            target.binding().bindForDrawing();
+            targets.clearAttachments(gpu::Attachment::Depth);
+            return true;
         };
         auto region = [&](int left)
         {
@@ -708,7 +731,7 @@ TerrainMeshShadows::prepare(
         Eigen::AlignedBox2f receivers;
         auto drawMeshes = [&](const Eigen::Matrix4f &target, float magnification)
         {
-            if (!pass)
+            if (!pass && hasMeshCasters)
             {
                 gpu::setCulling(true);
                 gpu::setCullFace(gpu::CullFace::Back);
@@ -763,6 +786,8 @@ TerrainMeshShadows::prepare(
                         receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
                     }
                 }
+                if (!hasMeshCasters)
+                    continue;
                 ShadowParams params;
                 std::optional<MeshPass> draw;
                 if (pass)
@@ -771,15 +796,11 @@ TerrainMeshShadows::prepare(
                     draw->caster = &params;
                 }
                 else
+                {
                     depthProgram->MVPMatrix = matrix;
+                }
                 Shadow_RenderContext context(&renderer, *depthProgram, matrix, draw ? &*draw : nullptr, true);
-                const auto *material    = view.getDisplayedSurface().empty() ?
-                                              nullptr :
-                                              GetBodyFeaturesManager()->getAlternateSurface(
-                                                  caster.body,
-                                                  view.getDisplayedSurface());
-                if (!material)
-                    material = &caster.body->getSurface();
+                const auto *material = renderer.displayedBodySurface(*caster.body);
                 RenderInfo materialInfo;
                 materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
                 materialInfo.color         = material->color.linearize(gpu::sRGBRendering());
@@ -794,11 +815,13 @@ TerrainMeshShadows::prepare(
                 if (draw && draw->incomplete)
                     return false;
             }
-            if (!pass)
+            if (!pass && hasMeshCasters)
                 gpu::setCulling(false);
             return true;
         };
-        bool success = begin(*meshBuffer) && region(0) && drawMeshes(light, 0.0f);
+        bool success = (!hasMeshCasters || (begin(*meshBuffer) && region(0))) && drawMeshes(light, 0.0f);
+        if (!explicitPass && !hasMeshCasters)
+            gpu::setCulling(false);
         if (pass)
             success = pass->end() && success;
 
@@ -828,7 +851,9 @@ TerrainMeshShadows::prepare(
             const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
             RenderInfo terrainInfo;
             if (&receiver == planet)
+            {
                 terrainInfo = info;
+            }
             else if (visiblePlanet)
             {
                 if (displayedSurface->baseTexture != util::TextureHandle::Invalid)
@@ -908,8 +933,10 @@ TerrainMeshShadows::prepare(
             success = success && device.submit(encoder->finish());
         else
         {
-            previous.bind();
+            previous.bindForDrawing();
             renderer.setRenderRegion(viewport[0], viewport[1], viewport[2], viewport[3], scissor);
+            if (scissor)
+                renderer.setScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);
             renderer.setPipelineState(previousState);
             targets.setDepthRange(range[0], range[1]);
             gpu::setCulling(cull);
@@ -922,7 +949,7 @@ TerrainMeshShadows::prepare(
         ready = true;
     }
     // Uncovered receivers retain conventional mesh self-shadows.
-    if (!ready)
+    if (!ready || (&receiver == planet && !hasMeshCasters))
         return;
     const auto drawn = std::find_if(localMeshes.begin(), localMeshes.end(),
                                     [&](const auto &entry) { return entry.first == &receiver; });
@@ -947,8 +974,8 @@ TerrainMeshShadows::prepare(
         basis  = (rotation * orientation.cast<double>().normalized().conjugate()).toRotationMatrix()
                  * scale.cast<double>().asDiagonal();
     }
-    const auto &[buffer, meshBuffer] = maps[nextMap - 1];
-    info.localShadowMap = &receiver == planet ? meshBuffer.get() : buffer.get();
+    const auto &map = maps[nextMap - 1];
+    info.localShadowMap = &receiver == planet ? map.meshOnly.get() : map.combined.get();
     info.localShadowNear   = nearShadow;
     info.localShadowDepthPerKm = 0.5f * light.row(2).head<3>().norm();
     info.localShadowMatrix = localShadowTransform(&receiver == planet ? light : meshLight, center, origin, basis);

@@ -2666,6 +2666,9 @@ setupObjectLighting(const vector<LightSource>& suns,
 
 void Renderer::prepareTerrainShadows(const Observer& observer, const math::InfiniteFrustum& frustum)
 {
+    if (device().targets().currentSamples() <= 1)
+        return;
+
     auto mesh = std::ranges::find_if(renderList, [&](const RenderListEntry& entry)
     {
         return entry.renderableType == RenderListEntry::RenderableBody &&
@@ -2673,7 +2676,7 @@ void Renderer::prepareTerrainShadows(const Observer& observer, const math::Infin
                entry.discSizeInPixels > 1.0f && entry.body->isTerrainMesh() &&
                frustum.testSphere(entry.position, entry.radius) != math::FrustumAspect::Outside;
     });
-    if (mesh == renderList.end() || device().targets().currentSamples() <= 1)
+    if (mesh == renderList.end())
         return;
 
     Body* planet = mesh->body->getSystem()->getPrimaryBody();
@@ -2927,7 +2930,8 @@ Renderer::renderObject(const Vector3f& pos,
     viewFrustum.transform(invMV);
 
     if (m_shadowFBO && obj.body && (obj.body->isTerrainMesh() ||
-        (obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid)))
+        (obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid &&
+         obj.body->getSatellites() && obj.body->getSatellites()->mayHaveTerrainMeshes())))
     {
         if (!m_terrainMeshShadows)
             m_terrainMeshShadows = std::make_unique<engine::TerrainMeshShadows>();

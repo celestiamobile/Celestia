@@ -66,10 +66,12 @@ fn gltfShade(input: Vertex, front: bool, albedo: vec4f, metalRough: vec4f, norma
     n = normalize(n);
     if mapped { n = mappedNormal(input, n, front, normal.xyz); }
     // Local shadow filtering needs derivatives before alpha-mask discard.
-    let shadow = meshShadow(input, front);
+    var shadow = 1.0;
+    if localShadow { shadow = meshShadow(input, front); }
     if base.a < p.uv[2].w || (blend && base.a == 0.0) { discard; }
     let alpha = select(1.0, base.a, blend);
     if unlit { return sceneLight(vec4f((base.rgb + light) * p.emissionScale * p.exposure, alpha)); }
+    if !localShadow { shadow = meshShadow(input, front); }
     var v = input;
     v.normal = select(-n, n, front);
     v.tint = vec4f(1);

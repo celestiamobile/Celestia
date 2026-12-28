@@ -16,6 +16,7 @@
 #include <celengine/surface.h>
 #include <celengine/terrain.h>
 #include <celengine/terrainlod.h>
+#include <celengine/terrainmeshshadows.h>
 #include <celmath/frustum.h>
 
 namespace
@@ -29,6 +30,18 @@ Image flatMap()
         std::fill_n(image.getPixelRow(y), 256, std::byte{128});
     return image;
 }
+}
+
+TEST_CASE("Terrain mesh elevation follows the radial direction of the scaled terrain grid")
+{
+    const Eigen::Vector3d axes(10, 5, 8);
+    const Eigen::Vector3d direction(0.6, 0.8, 0);
+    const Eigen::Vector3d datum(6, 4, 0);
+    for (double elevation : { -0.25, 0.0, 0.75 })
+    {
+        const auto point = terrainMeshPosition(direction, axes, elevation);
+        CHECK(point.isApprox(datum + elevation * datum.normalized()));
+    }
 }
 
 TEST_CASE("Terrain camera preserves ground clearance on a rotated ellipsoid")
@@ -140,6 +153,28 @@ TEST_CASE("Returning toward resident terrain cancels an overlapping replacement"
     CHECK(onward.needsReplacement(replacement));
     CHECK_FALSE((TerrainWindow{3, 8, 2, 7}.needsReplacement(replacement)));
     CHECK((TerrainWindow{3, 15, 2, 7}.needsReplacement({3, 0, 2, 7})));
+}
+
+TEST_CASE("A coarser shadow request cannot evict camera terrain detail")
+{
+    auto settings = std::make_shared<ObserverSettings>();
+    Observer eye(settings);
+    Surface surface;
+    for (bool shadowFirst : { false, true })
+    {
+        TerrainRequest request;
+        TerrainWindow camera{4, 8, 4, 8};
+        TerrainWindow shadow{2, 2, 1, 6};
+        if (shadowFirst)
+            request.select(shadow, &eye, &surface, 1, 0, true);
+        request.select(camera, &eye, &surface, 1, 0);
+        CHECK(camera.level == 4);
+        request.select(shadow, &eye, &surface, 1, 0, true);
+        CHECK(shadow.address() == camera.address());
+        TerrainWindow next{2, 2, 1, 6};
+        request.select(next, &eye, &surface, 2, 1, true);
+        CHECK(next.address() == camera.address());
+    }
 }
 
 TEST_CASE("Split terrain views still prefer the coarser request in either order")

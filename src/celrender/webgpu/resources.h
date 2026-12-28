@@ -164,7 +164,8 @@ struct Program final : gpu::ShaderProgram
             return target.color == desc.target.color && target.depth == desc.target.depth && target.samples == desc.target.samples &&
                    state == desc.state && colorBlend == desc.colorBlend && transparentBackground == desc.transparentBackground &&
                    cullBackFaces == desc.cullBackFaces && clockwise == desc.clockwise &&
-                   depthBias == desc.depthBias && stencil == desc.stencil && overwriteDepth == desc.overwriteDepth &&
+                   depthBias == desc.depthBias && depthOnlySlopeBias == desc.depthOnlySlopeBias &&
+                   stencil == desc.stencil && overwriteDepth == desc.overwriteDepth &&
                    accepts(desc.vertices);
         }
 

@@ -84,6 +84,7 @@ private:
     struct Maps
     {
         std::unique_ptr<gpu::RenderTarget> combined, meshOnly;
+        bool triedCombined{}, triedMeshOnly{};
     };
     std::vector<Maps> maps;
     std::size_t nextMap{};
@@ -91,5 +92,6 @@ private:
     std::unique_ptr<TerrainRenderer> wideTerrain;
     std::unique_ptr<TerrainRenderer> nearTerrain;
     bool ready{ false };
+    bool hasMeshCasters{};
 };
 } // namespace celestia::engine

@@ -841,7 +841,7 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         if (desc.vertices.primitive == V::Primitive::Triangles || desc.vertices.primitive == V::Primitive::TriangleStrip)
         {
             depth.depthBias = desc.depthBias;
-            depth.depthBiasSlopeScale = desc.target.color == Format::None ? 0.001f : static_cast<float>(desc.depthBias);
+            depth.depthBiasSlopeScale = desc.target.color == Format::None ? desc.depthOnlySlopeBias : static_cast<float>(desc.depthBias);
         }
         if (desc.stencil != gpu::StencilMode::Disabled)
         {
