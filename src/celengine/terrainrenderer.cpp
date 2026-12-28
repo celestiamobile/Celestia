@@ -40,7 +40,7 @@ static_assert(sizeof(HorizonParams) == 112);
 
 struct TerrainDepth
 {
-    Eigen::Matrix4f model;
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> model;
     Eigen::Vector4f axes, eye, range, tile, parent, survey;
     Eigen::Vector4i pages;
 };
