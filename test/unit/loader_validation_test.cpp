@@ -646,6 +646,41 @@ TEST_CASE("Software DXT1 decoding respects partial blocks and RGBA rows")
     }
 }
 
+TEST_CASE("DXT5 retains a complete base image when the final mip is missing")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("incomplete.dxt5nm");
+    for (bool software : { false, true })
+    {
+        CAPTURE(software);
+        std::size_t reserved = 0;
+        const DDSOptions options{
+            .requireUncompressed = software,
+            .blockAlignedBC = true,
+            .reserve = [&](std::size_t bytes) { reserved = bytes; return true; },
+        };
+        writeDDS(path, 4, 4, 3, 0x35545844, 0);
+        std::array<char, 32> blocks{ 96 }; // First DXT5 alpha endpoint; all selectors are zero.
+        blocks[16] = 32;
+        std::ofstream(path, std::ios::binary | std::ios::app).write(blocks.data(), blocks.size());
+        auto image = LoadDDSImage(path, options);
+        CHECK(image != nullptr);
+        if (image)
+        {
+            CHECK(image->getMipLevelCount() == 1);
+            CHECK(image->isCompressed() == !software);
+            CHECK(image->getPixels()[software ? 3 : 0] == std::byte{96});
+            CHECK(image->getMipLevel(1) == nullptr);
+            CHECK(static_cast<std::size_t>(image->getSize()) == reserved);
+            CHECK(image->getPixels()[image->getMipLevelSize(0)] == std::byte{});
+        }
+
+        writeDDS(path, 4, 4, 3, 0x35545844, 15);
+        CHECK_FALSE(LoadDDSImage(path, options));
+    }
+}
+
 TEST_CASE("Software DDS decoding skips oversized mip levels before decompression")
 {
     using celestia::engine::DDSOversize;

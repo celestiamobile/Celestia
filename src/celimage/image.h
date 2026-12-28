@@ -41,6 +41,7 @@ public:
     std::int32_t getHeight() const;
     std::int32_t getPitch() const;
     std::int32_t getMipLevelCount() const;
+    void discardMipmaps();
     PixelFormat getFormat() const;
     std::int32_t getComponents() const;
     int redOffset() const { return format == PixelFormat::BGR || format == PixelFormat::BGRA ? 2 : 0; }

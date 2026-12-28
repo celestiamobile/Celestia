@@ -203,6 +203,17 @@ Image::getMipLevelCount() const
     return mipLevels;
 }
 
+void
+Image::discardMipmaps()
+{
+    if (mipLevels <= 1)
+        return;
+
+    // The tile queue still owns the full allocation even when only level zero is usable.
+    mipLevels = 1;
+    std::fill(pixels.get() + getMipLevelSize(0), pixels.get() + size, std::byte{});
+}
+
 std::int32_t
 Image::getSize() const
 {

@@ -443,6 +443,7 @@ LoadDDSImage(const std::filesystem::path& filename, DDSOptions options)
     if (options.reserve && !options.reserve(Image::dataSize(storage, ddsdWidth, ddsdHeight, reservedLevels) + 1))
         return nullptr;
     auto img = std::make_unique<Image>(output, ddsdWidth, ddsdHeight, mipMapLevels);
+    bool completeBase = false;
     if (decompress)
     {
         // BC1's transparent selector is sampled, but native BC1 does not enable material blending.
@@ -451,8 +452,8 @@ LoadDDSImage(const std::filesystem::path& filename, DDSOptions options)
         {
             if (!DecompressLevel(*img, mip, format, in))
             {
-                util::GetLogger()->error("Failed to decompress DDS texture file {}.\n", filename);
-                return nullptr;
+                completeBase = mip > 0;
+                break;
             }
         }
     }
@@ -472,9 +473,17 @@ LoadDDSImage(const std::filesystem::path& filename, DDSOptions options)
     {
         const auto bytes = Image::dataSize(format, ddsdWidth, ddsdHeight, mipMapLevels);
         in.read(reinterpret_cast<char*>(img->getPixels()), bytes); /* Flawfinder: ignore */
+        if (!in)
+            completeBase = IsCompressedFormat(format) && in.gcount() >= img->getMipLevelSize(0);
     }
     if (!in)
     {
+        // Some DDS writers omit the last small blocks. Keep only the intact base.
+        if (completeBase && in.eof() && !in.bad())
+        {
+            img->discardMipmaps();
+            return img;
+        }
         util::GetLogger()->error("Failed reading data from DDS texture file {}.\n", filename);
         return nullptr;
     }
