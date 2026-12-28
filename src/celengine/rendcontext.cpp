@@ -728,7 +728,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
     if (localShadow)
     {
-        hasShadowMap = shaderProps.nLights > 0 && (m.pbr || useNormals);
+        hasShadowMap = shaderProps.nLights > 0 && shaderProps.lightModel != LightingModel::ParticleModel;
     }
     else if (block)
     {

@@ -79,7 +79,7 @@ fn filterLocalShadow(position: vec3f, dx: vec3f, dy: vec3f, gradient: vec2f, bia
 }
 
 fn meshShadow(v: Vertex, front: bool, skip: bool) -> f32 {
-    let cosine = select(-v.shadow.w, v.shadow.w, front);
+    let cosine = select(select(-v.shadow.w, v.shadow.w, front), 1.0, particleDiffuse);
     let size = f32(textureDimensions(shadowMap).y);
     var position = v.shadow.xyz + 0.5;
     var dx = vec3f(0);

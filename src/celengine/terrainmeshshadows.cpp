@@ -212,6 +212,7 @@ TerrainMeshShadows::prepare(
             int             catalogIndex;
             RenderGeometry *geometry{};
             bool            inSite{};
+            bool            receives{};
 
             bool fixedTo(const Body *planet, double time) const
             {
@@ -533,8 +534,14 @@ TerrainMeshShadows::prepare(
         Eigen::Vector2f focusCenter = Eigen::Vector2f::Zero();
         float           nearFocus   = 0.0f;
         Eigen::Vector2f nearCenter  = Eigen::Vector2f::Zero();
-        bool            meshVisible = true;
-        if (useLod)
+        bool            meshVisible = false;
+        for (auto &caster : casters)
+        {
+            caster.receives = caster.geometry && isLocal(caster) &&
+                !util::is_set(renderer.displayedBodySurface(*caster.body)->appearanceFlags, Surface::Flags::Emissive);
+            meshVisible |= caster.receives;
+        }
+        if (meshVisible && useLod)
         {
             const Eigen::Matrix4f viewProjection
                 = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
@@ -555,7 +562,7 @@ TerrainMeshShadows::prepare(
             double farthest = 0.0;
             for (const auto &caster : casters)
             {
-                if (!caster.geometry || !isLocal(caster))
+                if (!caster.receives)
                     continue;
                 const auto *bounds = caster.geometry->staticBounds();
                 const float radius = caster.geometry->poseRadius(seconds);
@@ -770,9 +777,12 @@ TerrainMeshShadows::prepare(
                     if (!overlaps(caster, target, magnification))
                         continue;
                 }
-                else if (isLocal(caster))
+                else if (isLocal(caster) && (meshVisible || !caster.receives))
                 {
                     localMeshes.emplace_back(mesh, meshUnitsPerPixel);
+                }
+                if (magnification == 0.0f && meshVisible && caster.receives)
+                {
                     if (const auto *bounds = caster.geometry->staticBounds())
                     {
                         const auto box = bounds->transformed(Eigen::Affine3f(matrix));
@@ -943,8 +953,6 @@ TerrainMeshShadows::prepare(
         }
         if (!success)
             return;
-        if (!meshVisible)
-            localMeshes.clear();
         ++nextMap;
         ready = true;
     }
@@ -954,9 +962,15 @@ TerrainMeshShadows::prepare(
     const auto drawn = std::find_if(localMeshes.begin(), localMeshes.end(),
                                     [&](const auto &entry) { return entry.first == &receiver; });
     if (drawn != localMeshes.end())
+    {
         info.meshUnitsPerPixel = drawn->second;
+        if (util::is_set(renderer.displayedBodySurface(receiver)->appearanceFlags, Surface::Flags::Emissive))
+            return;
+    }
     else if (&receiver != planet)
+    {
         return;
+    }
 
     Eigen::Vector3d origin;
     Eigen::Matrix3d basis;

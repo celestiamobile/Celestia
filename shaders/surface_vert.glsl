@@ -52,7 +52,11 @@ void main()
     diff = in_Color;
 #endif
 #ifdef SHADOW_MAP
+#ifdef PARTICLE_DIFFUSE
+    cosNormalLightDir = 1.0;
+#else
     cosNormalLightDir = dot(in_Normal, light_direction[0]);
+#endif
 #ifdef LOCAL_MESH_RECEIVER
     // Interpolate in object space so thin triangles stay on their own shadow plane.
     shadowTexCoord0 = vec4(in_Position.xyz, 1.0);

@@ -79,6 +79,8 @@ vec3 surfaceShadow(int light, float cosine, inout vec3 sky)
     {
 #ifdef TERRAIN_SHADOWS
         shadow *= min(terrainVisibility(), calculateShadow(cosNormalLightDir));
+#elif defined(PARTICLE_DIFFUSE)
+        shadow *= calculateShadow(1.0);
 #else
         shadow *= calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir);
 #endif

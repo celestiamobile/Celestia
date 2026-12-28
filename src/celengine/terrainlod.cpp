@@ -32,7 +32,9 @@ TerrainRequest::select(TerrainWindow& view, const Observer* eye, const Surface* 
         frame = displayFrame;
     }
     else if (preferred(request, current))
+    {
         current = request;
+    }
 
     if (previous.observer == eye && previous.surface == body && previous.shadow == shadow)
         previous.window.level = 0;
