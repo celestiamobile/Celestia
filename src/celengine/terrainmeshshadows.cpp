@@ -541,6 +541,10 @@ TerrainMeshShadows::prepare(
         const Eigen::Matrix3d toBody
             = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
         const Eigen::Vector3d forward = -toBody.col(2);
+        auto inFront = [&](const Body &body, const Eigen::Vector3d &bodyCenter)
+        {
+            return forward.dot(bodyCenter - localEye) > -body.getCullingRadius();
+        };
         for (auto &caster : casters)
         {
             if (!caster.geometry)
@@ -553,7 +557,7 @@ TerrainMeshShadows::prepare(
             const float poseRadius = caster.body->getAnimationRadius() > 0.0f
                 ? std::max(radius, caster.meshScale() * caster.geometry->poseRadius(seconds)) : radius;
             caster.receives = isLocal(caster) && caster.body->hasVisibleGeometry() &&
-                forward.dot(caster.origin - localEye) > -caster.body->getCullingRadius() &&
+                inFront(*caster.body, caster.origin) &&
                 poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
                 !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
                 (overrides || caster.geometry->hasShadowReceivers());
@@ -679,7 +683,7 @@ TerrainMeshShadows::prepare(
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
         const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
-        hasTerrainMap = hasMeshCasters && visiblePlanet &&
+        hasTerrainMap = hasMeshCasters && visiblePlanet && inFront(*planet, Eigen::Vector3d::Zero()) &&
                         !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
         if (!hasTerrainMap && !meshVisible)
             return;
