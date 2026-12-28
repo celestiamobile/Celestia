@@ -2700,7 +2700,7 @@ void Renderer::prepareTerrainShadows(const Observer& observer, const math::Infin
     Quaterniond q;
     setupPlanetLighting(*planet, entry->position, now, MinNearPlaneDistance,
                         static_cast<float>(entry->distance - planet->getRadius()),
-                        rp, lights, q, std::nullopt, true);
+                        rp, lights, q, std::nullopt, PlanetLighting::TerrainPrepass);
     rp.terrainCamera.emplace(*planet, q, observer.getPosition().offsetFromKm(planet->getPosition(now)));
     renderObject(entry->position, entry->distance, observer, MinNearPlaneDistance,
                  static_cast<float>(entry->distance) + 2.0f * rp.radius, rp, lights,
@@ -3693,9 +3693,10 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                                    LightingState& lights,
                                    Quaterniond& q,
                                    const std::optional<Vector3d>& modelPosition,
-                                   bool drawMesh)
+                                   PlanetLighting mode)
 {
     auto bodyFeaturesManager = GetBodyFeaturesManager();
+    const bool drawMesh = mode != PlanetLighting::Point;
 
         rp.body = &body;
         rp.atmosphere = bodyFeaturesManager->getAtmosphere(&body);
@@ -3710,7 +3711,7 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
 
         rp.orientation = body.getGeometryOrientation() * q.cast<float>();
 
-        if (drawMesh && util::is_set(labelMode, RenderLabels::LocationLabels))
+        if (mode == PlanetLighting::Surface && util::is_set(labelMode, RenderLabels::LocationLabels))
             bodyFeaturesManager->computeLocations(&body, *m_geometryManager->geometryManager());
 
         Vector3f scaleFactors;
@@ -3761,6 +3762,9 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             &body,
                             lights);
         assert(lights.nLights <= MaxLights);
+
+        if (mode == PlanetLighting::TerrainPrepass)
+            return lightingRadius;
 
         if (lights.calibrated)
             lights.surfaceReflectanceScale = engine::detail::geometricAlbedoScale(body.getGeomAlbedo(),
@@ -3926,7 +3930,8 @@ void Renderer::renderPlanet(Body& body,
         LightingState lights;
         Quaterniond q;
         const float lightingRadius = setupPlanetLighting(body, pos, now, nearPlaneDistance, altitude,
-                                                         rp, lights, q, receiver, drawMesh);
+                                                         rp, lights, q, receiver,
+                                                         drawMesh ? PlanetLighting::Surface : PlanetLighting::Point);
         filterPoint(lightingRadius);
         if (lights.nLights == 0)
             filter = nullptr;

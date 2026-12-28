@@ -667,6 +667,7 @@ class Renderer
 
     bool usesCalibratedPlanetshine() const;
     std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&);
+    enum class PlanetLighting { Surface, Point, TerrainPrepass };
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -676,7 +677,7 @@ class Renderer
                              LightingState& lights,
                              Eigen::Quaterniond& q,
                              const std::optional<Eigen::Vector3d>& modelPosition,
-                             bool drawMesh = true);
+                             PlanetLighting mode = PlanetLighting::Surface);
 
     void renderPlanetAtmosphere(Body& body,
                                 const Eigen::Vector3f& pos,

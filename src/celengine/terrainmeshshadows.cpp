@@ -538,6 +538,9 @@ TerrainMeshShadows::prepare(
         bool            meshVisible = false;
         bool hasMeshCasters = false;
         const float minPixels = renderer.getStarStyle() == StarStyle::ScaledDiscStars ? MaxScaledDiscStarSize : 1.0f;
+        const Eigen::Matrix3d toBody
+            = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
+        const Eigen::Vector3d forward = -toBody.col(2);
         for (auto &caster : casters)
         {
             if (!caster.geometry)
@@ -550,6 +553,7 @@ TerrainMeshShadows::prepare(
             const float poseRadius = caster.body->getAnimationRadius() > 0.0f
                 ? std::max(radius, caster.meshScale() * caster.geometry->poseRadius(seconds)) : radius;
             caster.receives = isLocal(caster) && caster.body->hasVisibleGeometry() &&
+                forward.dot(caster.origin - localEye) > -caster.body->getCullingRadius() &&
                 poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
                 !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
                 (overrides || caster.geometry->hasShadowReceivers());
@@ -559,8 +563,6 @@ TerrainMeshShadows::prepare(
         {
             const Eigen::Matrix4f viewProjection
                 = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
-            const Eigen::Matrix3d toBody
-                = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
             auto ray = [&](double x, double y)
             {
                 const Eigen::Vector3d direction((x + viewProjection(0, 2)) / viewProjection(0, 0),
@@ -569,7 +571,6 @@ TerrainMeshShadows::prepare(
                 return Eigen::Vector3d(toBody * direction);
             };
             const std::array<Eigen::Vector3d, 4> rays{ ray(-1, -1), ray(1, -1), ray(1, 1), ray(-1, 1) };
-            const Eigen::Vector3d forward = toBody * -Eigen::Vector3d::UnitZ();
             const Eigen::Matrix4f eyeToLight
                 = localShadowTransform(light, center, localEye, Eigen::Matrix3d::Identity());
             std::vector<std::array<Eigen::Vector3d, 8>> boxes;
@@ -774,12 +775,11 @@ TerrainMeshShadows::prepare(
                     // The visible surface of a local mesh uses the same reduction.
                     if (isLocal(caster))
                     {
-                        const Eigen::Vector3d eyeOffset = renderer.getCameraOrientation()
-                            * (rotation.conjugate() * (caster.origin - localEye));
+                        const double cameraDepth = forward.dot(caster.origin - localEye);
                         meshUnitsPerPixel = std::min(
                             meshUnitsPerPixel,
                             cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
-                                                    static_cast<float>(-eyeOffset.z()) / unitScale,
+                                                    static_cast<float>(cameraDepth) / unitScale,
                                                     caster.geometry->poseRadius(seconds), pixelSize));
                     }
                 }
