@@ -209,7 +209,7 @@ private:
         }
         else
         {
-            code += "fn meshShadow(v: Vertex, front: bool) -> f32 { return 1.0; }\n";
+            code += "fn meshShadow(v: Vertex, front: bool, skip: bool) -> f32 { return 1.0; }\n";
         }
         if (props.surfaceLayout() != 0)
         {
@@ -439,8 +439,8 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
             return;
         }
         code += props.hasLocalShadowMap() && props.isLitMesh()
-            ? "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> SceneLight { return shade(v, meshShadow(v, front)"
-            : "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, meshShadow(v, true)";
+            ? "@fragment fn fs(v: Vertex, @builtin(front_facing) front: bool) -> SceneLight { return shade(v, meshShadow(v, front, false)"
+            : "@fragment fn fs(v: Vertex) -> SceneLight { return shade(v, meshShadow(v, true, false)";
         constexpr std::array coords{ "v.uv01.xy", "v.uv01.zw", "v.uv23.xy", "v.uv23.zw", "v.uv45.xy", "v.uv45.zw" };
         unsigned int slot = 0;
         for (auto map : SurfaceMaps)

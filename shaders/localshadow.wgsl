@@ -78,7 +78,7 @@ fn filterLocalShadow(position: vec3f, dx: vec3f, dy: vec3f, gradient: vec2f, bia
     return visibility / f32(count);
 }
 
-fn meshShadow(v: Vertex, front: bool) -> f32 {
+fn meshShadow(v: Vertex, front: bool, skip: bool) -> f32 {
     let cosine = select(-v.shadow.w, v.shadow.w, front);
     let size = f32(textureDimensions(shadowMap).y);
     var position = v.shadow.xyz + 0.5;
@@ -89,7 +89,7 @@ fn meshShadow(v: Vertex, front: bool) -> f32 {
         dx = (p.shadowMatrix * vec4f(dpdx(v.shadow.xyz), 0)).xyz;
         dy = (p.shadowMatrix * vec4f(-dpdy(v.shadow.xyz), 0)).xyz;
     }
-    if any(position < vec3f(0)) || any(position > vec3f(1)) { return 1.0; }
+    if skip || any(position < vec3f(0)) || any(position > vec3f(1)) { return 1.0; }
     let biasKm = max(0.02 * (1.0 - cosine) / size, 0.000025);
     let bias = max(p.nearAndScale.w * biasKm, 4.0 / 16777215.0);
     if !mesh {
