@@ -275,6 +275,8 @@ public:
     void rotateUpdate(float focusX, float focusY, float rotation, bool orbit);
     void panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin);
     void resize(int w, int h);
+    // Preserve scene depth in depth-equipped outputs even without annotations.
+    void setSceneDepthRequired(bool required);
     void draw();
     void draw(celestia::View*);
     // Resize to the target's pixel extent. Immediate backends leave it bound.
@@ -650,10 +652,9 @@ private:
 
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;
     PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
+    bool sceneDepthRequired{ false };
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
-    celestia::gpu::TargetBinding annotationDepthFramebuffer;
-    int annotationDepthBits{ 0 };
     std::unique_ptr<ViewportEffect> presentationEffect;
     bool isViewportEffectUsed { false };
     bool needsUpdateFonts{ false };

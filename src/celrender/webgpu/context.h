@@ -3,6 +3,7 @@
 #pragma once
 
 #include <optional>
+#include <span>
 #include <webgpu/webgpu_cpp.h>
 
 namespace celestia::webgpu
@@ -20,7 +21,8 @@ struct Context
     // External instances must also enable TimedWaitAny.
     static wgpu::Instance createInstance();
     static std::optional<Context> create(wgpu::Instance, const wgpu::Surface&,
-                                         wgpu::BackendType = wgpu::BackendType::Undefined);
+                                         wgpu::BackendType = wgpu::BackendType::Undefined,
+                                         std::span<const wgpu::FeatureName> features = {});
 };
 
 std::optional<wgpu::SurfaceConfiguration> surfaceConfiguration(const wgpu::Surface&, const wgpu::Adapter&);

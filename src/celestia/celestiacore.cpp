@@ -2498,6 +2498,11 @@ void CelestiaCore::tick(double dt)
 }
 
 
+void CelestiaCore::setSceneDepthRequired(bool required)
+{
+    sceneDepthRequired = required;
+}
+
 void CelestiaCore::draw()
 {
     if (viewUpdateRequired())
@@ -2598,7 +2603,6 @@ void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
 void CelestiaCore::resize(int w, int h)
 {
     dragInertia.reset();
-    annotationDepthFramebuffer = {};
     if (h == 0)
         h = 1;
 
@@ -2621,12 +2625,8 @@ gpu::FrameTarget CelestiaCore::currentFrameTarget()
 {
     auto& targets = renderer->device().targets();
     auto framebuffer = targets.current();
-    if (annotationDepthFramebuffer != framebuffer)
-    {
-        annotationDepthFramebuffer = framebuffer;
-        annotationDepthBits = framebuffer.depthBitsWhileBound();
-    }
-    return { framebuffer, metrics.width, metrics.height, annotationDepthBits, targets.currentSamples() };
+    // A frontend can replace the depth attachment without changing the FBO name.
+    return { framebuffer, metrics.width, metrics.height, framebuffer.depthBitsWhileBound(), targets.currentSamples() };
 }
 
 bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View* view)
@@ -2642,7 +2642,6 @@ bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View
             target->height() != static_cast<unsigned int>(output.height) || target->samples() != output.samples)
             return false;
     }
-    annotationDepthFramebuffer = {};
     if (output.width != metrics.width || output.height != metrics.height)
     {
         // A resize hook can close the view that owns a standalone view's camera.
@@ -2699,6 +2698,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
     auto screenFbo = output.binding;
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
+    const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0 && presentationEffect->isIdentity();
     bool needsComposition = !presentationEffect->isIdentity() || (!explicitPasses && output.depthBits < 24);
     auto disableMeter = [&]()
     {
@@ -2790,18 +2790,22 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
 
     bool ok;
     bool sampleDepth = false;
+    bool restoreDepth = false;
     if (pass)
     {
         ok = pass->end() && (!autoExposure || renderer->device().targets().supportsMetering());
     }
     else
     {
-        const bool preserveDepth = renderer->annotationsRequireDepth();
+        const bool annotationDepth = renderer->annotationsRequireDepth();
+        const bool preserveDepth = useOutputDepth || annotationDepth;
         const bool msDepth = sceneFbo->hasMultisampleDepth();
-        sampleDepth = preserveDepth && msDepth && renderer->canSampleAnnotationDepth();
-        sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
-        if (!preserveDepth && presentationEffect->isIdentity())
+        if (!annotationDepth && presentationEffect->isIdentity())
             needsComposition = false;
+        restoreDepth = useOutputDepth && (needsComposition || renderer->annotationsWriteDepth());
+        sampleDepth = annotationDepth && (!useOutputDepth || restoreDepth) && msDepth &&
+                      renderer->canSampleAnnotationDepth();
+        sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
 
         // Direct multisample depth reads need the original samples, not a resolve.
         ok = sceneFbo->endPass({
@@ -2850,6 +2854,9 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
     {
         auto* target = screenFbo.renderTarget();
         auto* composition = needsComposition ? view->getFBO(nEffects) : target;
+        sceneDisplayEffect->setPreserveDepth(sceneDepthRequired && !needsComposition &&
+                                             target->layout().depth != gpu::RenderTarget::DepthFormat::None,
+                                             sceneFbo->hasMultisampleDepth());
         gpu::PassStore outputStore;
         if (resolveOutput)
             outputStore = { .resolve = Attachment::Color, .preserveResolvedColor = true };
@@ -2943,6 +2950,8 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, bool res
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");
     }
+    if (ok && restoreDepth)
+        ok = sceneDisplayEffect->restoreDepth(*renderer, *sceneFbo);
     screenFbo.bind();
     isViewportEffectUsed = ok;
     return ok;
@@ -3703,7 +3712,6 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 std::optional<unsigned int> aaSamples,
                                 bool useMesaPackInvert)
 {
-    annotationDepthFramebuffer = {};
     maxSceneSamples = renderer->device().maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
     const bool useSRGB = sRGBRendering.value_or(config->renderDetails.output.sRGB);

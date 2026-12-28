@@ -1871,10 +1871,15 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
 
 bool Renderer::annotationsRequireDepth() const
 {
+    return annotationsWriteDepth() ||
+        (annotationsPending && std::ranges::any_of(backgroundAnnotationBatches,
+                                                   [](const auto& batch) { return batch.start != batch.end; }));
+}
+
+bool Renderer::annotationsWriteDepth() const
+{
     return annotationsPending &&
         (!depthSortedAnnotations.empty() ||
-         std::ranges::any_of(backgroundAnnotationBatches,
-                             [](const auto& batch) { return batch.start != batch.end; }) ||
          std::ranges::any_of(objectAnnotationBatches,
                              [](const auto& batch) { return batch.start != batch.end; }));
 }

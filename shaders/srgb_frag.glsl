@@ -35,6 +35,18 @@ vec3 linearToSRGB(vec3 c)
 
 void main(void)
 {
+#ifdef PRESERVE_DEPTH
+#ifdef MULTISAMPLE_DEPTH
+    ivec2 size = textureSize(depthTex);
+#else
+    ivec2 size = textureSize(depthTex, 0);
+#endif
+    ivec2 coord = clamp(ivec2(texCoord * vec2(size)), ivec2(0), size - ivec2(1));
+    // Sample zero for multisample depth, mip level zero for resolved depth.
+    gl_FragDepth = texelFetch(depthTex, coord, 0).r;
+    if ((flags & 4u) != 0u)
+        return;
+#endif
     vec4 color = texture(scene, texCoord);
 #ifdef BLOOM
     // Keep the blend finite even at strength one when the HDR scene overflows.
@@ -73,14 +85,4 @@ void main(void)
     }
     fragColor = color;
     meterColor = vec4(0.0);
-#ifdef PRESERVE_DEPTH
-#ifdef MULTISAMPLE_DEPTH
-    ivec2 size = textureSize(depthTex);
-#else
-    ivec2 size = textureSize(depthTex, 0);
-#endif
-    ivec2 coord = clamp(ivec2(texCoord * vec2(size)), ivec2(0), size - ivec2(1));
-    // Sample zero for multisample depth, mip level zero for resolved depth.
-    gl_FragDepth = texelFetch(depthTex, coord, 0).r;
-#endif
 }

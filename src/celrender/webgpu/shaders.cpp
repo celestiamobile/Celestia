@@ -689,8 +689,30 @@ fn checkDepth(p: vec4f) {
                 fragment = readShader("shaders/exposureparams.wgsl") + fragment;
             return { std::move(vertex), std::move(fragment) };
         }
-        if (props.shader == StaticShader::sRGB && props.options == Options::Bloom)
-            return { std::move(vertex), readShader("shaders/srgb_frag.wgsl") };
+        if (props.shader == StaticShader::sRGB && util::is_set(props.options, Options::Bloom))
+        {
+            auto fragment = readShader("shaders/srgb_frag.wgsl");
+            if (util::is_set(props.options, Options::PreserveDepth))
+            {
+                fragment += annotationDepth;
+                fragment += R"(
+struct Output {
+    @location(0) color: vec4f,
+    @builtin(frag_depth) depth: f32,
+}
+@fragment fn fs(@location(0) uv: vec2f) -> Output {
+    let size = vec2i(textureDimensions(depthTex));
+    let coord = clamp(vec2i(uv * vec2f(size)), vec2i(0), size - vec2i(1));
+    return Output(displayColor(uv), textureLoad(depthTex, coord, 0));
+}
+)";
+            }
+            else
+            {
+                fragment += "@fragment fn fs(@location(0) uv: vec2f) -> @location(0) vec4f { return displayColor(uv); }";
+            }
+            return { std::move(vertex), std::move(fragment) };
+        }
         if (props.shader == StaticShader::BloomDownsample && props.options == Options::BloomPrefilter)
             return { std::move(vertex), readShader("shaders/bloomprefilter_frag.wgsl") };
         if (props.options != Options::None && props.options != Options::BloomCoarse)

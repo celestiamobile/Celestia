@@ -195,6 +195,7 @@ class Renderer
                            celestia::gpu::RenderPassEncoder* pass = nullptr, int x = 0, int top = 0);
     void renderSelectionPointer(celestia::gpu::RenderPassEncoder&);
     bool annotationsRequireDepth() const;
+    bool annotationsWriteDepth() const;
     bool canSampleAnnotationDepth() const;
     CelestiaGLProgram* annotationTextShader() const { return m_annotationTextShader; }
     void drawAnnotationText(celestia::gpu::VertexObject&, int, Texture&, celestia::engine::AnnotationTextParams&) const;

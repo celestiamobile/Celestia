@@ -172,6 +172,12 @@ wgpu::Texture colorTexture(const gpu::RenderTarget& target)
     return native ? native->texture : nullptr;
 }
 
+wgpu::Texture depthTexture(const gpu::RenderTarget& target)
+{
+    auto* native = dynamic_cast<const Target*>(&target);
+    return native ? native->depthTexture : nullptr;
+}
+
 namespace
 {
 using Format = gpu::RenderTarget::ColorFormat;
@@ -391,7 +397,7 @@ public:
                 }
             }
         }
-        wgpu::Texture depth;
+        auto& depth = target->depthTexture;
         if (attachments != A::Color)
         {
             desc.format = depthFormat(target->layout().depth);
@@ -775,7 +781,8 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     if (desc.target.depth != Depth::None)
     {
         depth.format = depthFormat(desc.target.depth);
-        depth.depthCompare = desc.state.depthTest ? wgpu::CompareFunction::LessEqual : wgpu::CompareFunction::Always;
+        depth.depthCompare = desc.state.depthTest && !desc.overwriteDepth ? wgpu::CompareFunction::LessEqual
+                                                                         : wgpu::CompareFunction::Always;
         depth.depthWriteEnabled = desc.state.depthTest && desc.state.depthMask;
         if (desc.vertices.primitive == V::Primitive::Triangles || desc.vertices.primitive == V::Primitive::TriangleStrip)
         {
@@ -965,43 +972,66 @@ void Surface::setSurface(wgpu::Surface surface)
     m_surface = std::move(surface);
 }
 
-std::optional<gpu::FrameTarget>
-Surface::acquire(unsigned int width, unsigned int height, wgpu::SurfaceGetCurrentTextureStatus& status, int samples)
+FrameResult Surface::acquire(unsigned int width, unsigned int height, int samples)
 {
     using Status = wgpu::SurfaceGetCurrentTextureStatus;
-    status = Status::Error;
     if (!m_surface || !width || !height || (samples != 1 && samples != 4) || (m_target && m_target->texture))
-        return std::nullopt;
+        return {};
 
     auto* native = dynamic_cast<Device*>(&m_device);
     if (!native)
-        return std::nullopt;
+        return {};
+    if (native->isLost())
+    {
+        unconfigure();
+        return { FrameStatus::DeviceLost };
+    }
 
     if (!m_target || m_target->width() != width || m_target->height() != height || m_target->samples() != samples)
     {
         unconfigure();
         m_target = native->configure(m_surface, width, height, samples);
         if (!m_target)
-            return std::nullopt;
+            return { native->isLost() ? FrameStatus::DeviceLost : FrameStatus::Error };
     }
 
     wgpu::SurfaceTexture frame;
     m_surface.GetCurrentTexture(&frame);
     // Dawn can return SuccessOptimal with an error texture after device loss.
-    status = native->isLost() ? Status::Error : frame.status;
-    if (status != Status::SuccessOptimal && status != Status::SuccessSuboptimal)
+    if (native->isLost())
     {
-        if (status == Status::Lost)
-            setSurface(nullptr);
-        else if (status != Status::Timeout)
-            unconfigure();
-        return std::nullopt;
+        unconfigure();
+        return { FrameStatus::DeviceLost };
+    }
+    switch (frame.status)
+    {
+    case Status::SuccessOptimal:
+    case Status::SuccessSuboptimal:
+        break;
+    case Status::Timeout:
+        return { FrameStatus::Skip };
+    case Status::Outdated:
+        unconfigure();
+        return { FrameStatus::Skip };
+    case Status::Lost:
+        setSurface(nullptr);
+        return { FrameStatus::SurfaceLost };
+    default:
+        unconfigure();
+        return {};
     }
 
     m_target->texture = std::move(frame.texture);
     m_target->view = m_target->texture.CreateView();
     m_target->clearOnFirstPass = m_target->isMultisample();
-    return gpu::FrameTarget{ m_target->binding(), static_cast<int>(width), static_cast<int>(height), 0, samples };
+    return { FrameStatus::Ready, { m_target->binding(), static_cast<int>(width), static_cast<int>(height), 0, samples } };
+}
+
+void Surface::discard()
+{
+    // Dropping our texture reference alone leaves Dawn's drawable acquired.
+    if (m_target && m_target->texture)
+        unconfigure();
 }
 
 bool Surface::present()

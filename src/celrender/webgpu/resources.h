@@ -143,6 +143,7 @@ struct Target final : gpu::RenderTarget
     wgpu::TextureView multisampleColor;
     bool clearOnFirstPass{ false };
     wgpu::TextureView multisampleMeter;
+    wgpu::Texture depthTexture;
     wgpu::TextureView depth;
     wgpu::TextureView sampledDepth;
 };
@@ -152,7 +153,8 @@ struct Program final : gpu::ShaderProgram
     struct RejectedPipeline : gpu::RenderPipeline
     {
         RejectedPipeline(const gpu::PipelineDescriptor& desc, bool meterOnly) :
-            gpu::RenderPipeline(desc), depthBias(desc.depthBias), stencil(desc.stencil), meterOnly(meterOnly) {}
+            gpu::RenderPipeline(desc), depthBias(desc.depthBias), stencil(desc.stencil),
+            overwriteDepth(desc.overwriteDepth), meterOnly(meterOnly) {}
 
         bool matches(const gpu::PipelineDescriptor& desc) const
         {
@@ -160,11 +162,13 @@ struct Program final : gpu::ShaderProgram
             return target.color == desc.target.color && target.depth == desc.target.depth && target.samples == desc.target.samples &&
                    state == desc.state && colorBlend == desc.colorBlend && transparentBackground == desc.transparentBackground &&
                    cullBackFaces == desc.cullBackFaces && clockwise == desc.clockwise &&
-                   depthBias == desc.depthBias && stencil == desc.stencil && accepts(desc.vertices);
+                   depthBias == desc.depthBias && stencil == desc.stencil && overwriteDepth == desc.overwriteDepth &&
+                   accepts(desc.vertices);
         }
 
         int depthBias;
         gpu::StencilMode stencil;
+        bool overwriteDepth;
         bool meterOnly;
     };
     mutable std::vector<std::unique_ptr<RejectedPipeline>> rejected;

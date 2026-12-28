@@ -37,6 +37,7 @@ struct PipelineDescriptor
     int depthBias{};
     StencilMode stencil{};
     std::optional<ColorBlend> colorBlend{}; // Explicit RGB factors, preserving destination alpha.
+    bool overwriteDepth{}; // Copy depth without testing against the previous frame.
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target

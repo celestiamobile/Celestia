@@ -2,10 +2,12 @@
 
 #include "context.h"
 
+#include <algorithm>
 #include <iostream>
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace celestia::webgpu
 {
@@ -49,7 +51,8 @@ Context::create(wgpu::BackendType backend)
 }
 
 std::optional<Context>
-Context::create(wgpu::Instance instance, const wgpu::Surface& surface, wgpu::BackendType backend)
+Context::create(wgpu::Instance instance, const wgpu::Surface& surface, wgpu::BackendType backend,
+                std::span<const wgpu::FeatureName> features)
 {
     if (!instance)
         return std::nullopt;
@@ -73,13 +76,17 @@ Context::create(wgpu::Instance instance, const wgpu::Surface& surface, wgpu::Bac
     if (surface && !surfaceConfiguration(surface, context.adapter))
         return std::nullopt;
 
-    wgpu::DeviceDescriptor deviceDescriptor;
+    std::vector<wgpu::FeatureName> required;
     constexpr auto bc = wgpu::FeatureName::TextureCompressionBC;
     if (context.adapter.HasFeature(bc))
-    {
-        deviceDescriptor.requiredFeatureCount = 1;
-        deviceDescriptor.requiredFeatures = &bc;
-    }
+        required.push_back(bc);
+    for (auto feature : features)
+        if (std::find(required.begin(), required.end(), feature) == required.end())
+            required.push_back(feature);
+
+    wgpu::DeviceDescriptor deviceDescriptor;
+    deviceDescriptor.requiredFeatureCount = required.size();
+    deviceDescriptor.requiredFeatures = required.data();
     deviceDescriptor.SetUncapturedErrorCallback([](const wgpu::Device&, wgpu::ErrorType, wgpu::StringView message)
     {
         std::cerr << "Dawn device error: " << std::string_view(message) << '\n';
