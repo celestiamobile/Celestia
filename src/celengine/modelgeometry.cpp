@@ -315,7 +315,9 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
     }
 
     if (model->animation)
+    {
         m_boundingRadius = model->animation->cullingRadius;
+    }
     else if (!m_bounds.isEmpty())
     {
         Eigen::Vector3f maxAbs = m_bounds.min().cwiseAbs().cwiseMax(m_bounds.max().cwiseAbs());

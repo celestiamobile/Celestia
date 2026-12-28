@@ -792,12 +792,13 @@ TerrainMeshShadows::prepare(
                     // The visible surface of a local mesh uses the same reduction.
                     if (isLocal(caster))
                     {
-                        const double cameraDepth = forward.dot(caster.origin - localEye);
-                        meshUnitsPerPixel = std::min(
-                            meshUnitsPerPixel,
-                            cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
-                                                    static_cast<float>(cameraDepth) / unitScale,
-                                                    caster.geometry->poseRadius(seconds), pixelSize));
+                        const float cameraDepth = static_cast<float>(forward.dot(caster.origin - localEye)) / unitScale;
+                        const float radius = caster.geometry->poseRadius(seconds);
+                        if (cameraDepth > -radius)
+                            meshUnitsPerPixel = std::min(
+                                meshUnitsPerPixel,
+                                cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
+                                                        cameraDepth, radius, pixelSize));
                     }
                 }
                 const Eigen::Matrix4f matrix
@@ -967,7 +968,9 @@ TerrainMeshShadows::prepare(
                 success = pass->end() && success;
         }
         if (encoder)
+        {
             success = success && device.submit(encoder->finish());
+        }
         else
         {
             previous.bindForDrawing();
