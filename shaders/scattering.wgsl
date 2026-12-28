@@ -210,12 +210,21 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
                 let mu = saturate(sqrt(max(rq * rq - (sampleSq - top * top), 0.0)) / top);
                 let sun = max(sunColumn(localR, rq / localR, solid) - boundary / ((grazing - 1.0) * mu + 1.0), Column(0));
                 let tau = opticalDepth(span);
-                let integral = select((1.0 - exp(-tau)) / max(tau, vec3f(1.0e-18)),
-                                      1.0 - tau * 0.5 + tau * tau / 6.0, tau < vec3f(1.0e-3));
-                let direct = exp(-opticalDepth(depth + sun)) * integral * visible;
+                let thin = 1.0 - tau * 0.5 + tau * tau / 6.0;
+                let transmission = exp(-opticalDepth(depth + sun));
                 let layers = vec2f(span);
-                mie += direct * layers.x;
-                rayleigh += direct * layers.y;
+                if separateHeights {
+                    let integral = select((1.0 - exp(-tau)) / max(tau, vec3f(1.0e-18)), thin, tau < vec3f(1.0e-3));
+                    let direct = transmission * integral * visible;
+                    mie += direct * layers.x;
+                    rayleigh += direct * layers.y;
+                } else {
+                    // As in single_scattering.glsl, cancel the shared span against tau.
+                    let integral = select((1.0 - exp(-tau)) / max(p.env.extinction.xyz, vec3f(1.0e-18)),
+                                          thin * layers.x, tau < vec3f(1.0e-3));
+                    mie += transmission * visible * integral;
+                    rayleigh = mie;
+                }
             }
             depth += span;
             point += delta;

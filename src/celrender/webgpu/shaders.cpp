@@ -296,6 +296,7 @@ fn storedClearance(grid: vec2i, row: i32) -> f32 {
         flag("extendBelowDatum", props.extendsBelowDatum());
         if (props.hasScattering())
         {
+            flag("separateHeights", props.dualScaleHeights);
             code += props.dualScaleHeights ? R"(
 alias Column = vec2f;
 fn heights() -> Column { return vec2f(p.env.mie.w, p.env.rayleigh.w); }

@@ -69,17 +69,23 @@ fn prefilter(s: array<vec3f, 13>) -> vec3f {
                   + averageBlock(s[8], s[9], s[12], s[11]));
 }
 
+fn tap(uv: vec2f, size: vec2i, i: u32, peak: ptr<function, vec3u>) -> vec3f {
+    let value = textureSampleLevel(sourceTexture, sourceSampler, uv + offsets[i] / vec2f(size), 0.0).rgb;
+    *peak = max(*peak, magnitudeBits(value));
+    return clamp(value, vec3f(0), vec3f(65504));
+}
+
 @fragment
 fn main(@location(0) texCoord: vec2f) -> @location(0) vec4f {
     let size = vec2i(textureDimensions(sourceTexture, 0));
-    var samples: array<vec3f, 13>;
     var peak = vec3u(0);
-    for (var i = 0; i < 13; i++) {
-        let uv = texCoord + offsets[i] / vec2f(size);
-        let value = textureSampleLevel(sourceTexture, sourceSampler, uv, 0.0).rgb;
-        peak = max(peak, magnitudeBits(value));
-        samples[i] = clamp(value, vec3f(0), vec3f(65504));
-    }
+    let samples = array(
+        tap(texCoord, size, 0, &peak), tap(texCoord, size, 1, &peak),
+        tap(texCoord, size, 2, &peak), tap(texCoord, size, 3, &peak),
+        tap(texCoord, size, 4, &peak), tap(texCoord, size, 5, &peak), tap(texCoord, size, 6, &peak),
+        tap(texCoord, size, 7, &peak), tap(texCoord, size, 8, &peak), tap(texCoord, size, 9, &peak),
+        tap(texCoord, size, 10, &peak), tap(texCoord, size, 11, &peak), tap(texCoord, size, 12, &peak),
+    );
     var color = prefilter(samples);
     // Keep the fast path's samples out of the dynamically indexed repair loop.
     if any(peak >= vec3u(0x7f800000u)) {
