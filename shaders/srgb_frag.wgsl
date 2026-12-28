@@ -17,9 +17,9 @@ fn displayColor(uv: vec2f) -> vec4f {
     var rgb = clean;
     if params.bloomStrength > 0 {
         let halo = textureSampleLevel(bloom, bloomSampler, uv, 0.0).rgb;
-        rgb = mix(clean, halo, params.bloomStrength);
+        rgb = clamp(mix(clean, halo, params.bloomStrength), vec3f(0), vec3f(65504));
     }
-    let x = params.exposure * clamp(rgb, vec3f(0), vec3f(65504));
+    let x = params.exposure * rgb;
     switch params.curve {
         case 1u: { rgb = 1.0 - exp(-x); }
         case 2u: { rgb = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14); }

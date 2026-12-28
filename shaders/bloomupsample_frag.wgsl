@@ -21,71 +21,40 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-@group(0u) @binding(0u) var sourceTexture : texture_2d<f32>;
-
-@group(0u) @binding(2u) var sourceSampler : sampler;
+@group(0) @binding(0) var sourceTexture: texture_2d<f32>;
+@group(0) @binding(2) var sourceSampler: sampler;
 
 struct BloomParams {
-  sceneSize : vec2<f32>,
-  zeroBorder : f32,
+    sceneSize: vec2f,
+    zeroBorder: f32,
 }
 
-@group(0u) @binding(1u) var<uniform> v : BloomParams;
+@group(0) @binding(1) var<uniform> params: BloomParams;
 
-var<private> fragColor : vec4<f32>;
-
-fn main_inner(texCoord : vec2<f32>) {
-  var size : vec2<f32>;
-  var pixelSpan : vec2<f32>;
-  var stepSize : vec2<f32>;
-  var color : vec3<f32>;
-  var param : vec2<f32>;
-  var param_1 : vec2<f32>;
-  var i : i32;
-  var param_2 : vec2<f32>;
-  var param_3 : vec2<f32>;
-  _ = sourceSampler;
-  size = vec2<f32>(vec2<i32>(textureDimensions(sourceTexture, 0i)));
-  pixelSpan = (v.sceneSize / size);
-  let v_1 = max(pixelSpan.x, pixelSpan.y);
-  stepSize = (vec2<f32>(v_1, v_1) / v.sceneSize);
-  param = texCoord;
-  param_1 = size;
-  color = (v_2(&(param), &(param_1)) * 0.5f);
-  i = 0i;
-  loop {
-    if ((i < 8i)) {
-      param_2 = (texCoord + (array<vec2<f32>, 8u>(vec2<f32>(0.92387950420379638672f, 0.3826834261417388916f), vec2<f32>(0.3826834261417388916f, 0.92387950420379638672f), vec2<f32>(-0.3826834261417388916f, 0.92387950420379638672f), vec2<f32>(-0.92387950420379638672f, 0.3826834261417388916f), vec2<f32>(-0.92387950420379638672f, -0.3826834261417388916f), vec2<f32>(-0.3826834261417388916f, -0.92387950420379638672f), vec2<f32>(0.3826834261417388916f, -0.92387950420379638672f), vec2<f32>(0.92387950420379638672f, -0.3826834261417388916f))[i] * stepSize));
-      param_3 = size;
-      let v_3 = (v_2(&(param_2), &(param_3)) * 0.0625f);
-      color = (color + v_3);
-      continue;
-    } else {
-      break;
+fn sampleColor(uv: vec2f, size: vec2f) -> vec3f {
+    let color = textureSampleLevel(sourceTexture, sourceSampler, uv, 0.0).rgb;
+    if params.zeroBorder > 0.5 {
+        let edge = saturate(min(uv * size + 0.5, (1.0 - uv) * size + 0.5));
+        return color * (edge.x * edge.y);
     }
-
-    continuing {
-      i = (i + 1i);
-    }
-  }
-  let v_4 = (min(color, vec3<f32>(65000.0f)) * 0.5f);
-  fragColor = vec4<f32>(v_4.x, v_4.y, v_4.z, 0.5f);
+    return color;
 }
 
-fn v_2(uv : ptr<function, vec2<f32>>, size : ptr<function, vec2<f32>>) -> vec3<f32> {
-  var color : vec3<f32>;
-  var edge : vec2<f32>;
-  color = textureSampleLevel(sourceTexture, sourceSampler, *(uv), 0.0f).xyz;
-  if ((v.zeroBorder > 0.5f)) {
-    edge = clamp(min(((*(uv) * *(size)) + vec2<f32>(0.5f)), (((vec2<f32>(1.0f) - *(uv)) * *(size)) + vec2<f32>(0.5f))), vec2<f32>(), vec2<f32>(1.0f));
-    let v_5 = (edge.x * edge.y);
-    color = (color * v_5);
-  }
-  return color;
-}
-
-@fragment
-fn main(@location(0u) texCoord : vec2<f32>) -> @location(0u) vec4<f32> {
-  main_inner(texCoord);
-  return fragColor;
+@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
+    let size = vec2f(textureDimensions(sourceTexture));
+    let pixelSpan = params.sceneSize / size;
+    let stepSize = max(pixelSpan.x, pixelSpan.y) / params.sceneSize;
+    // Match the rotated circular stencil in bloomupsample_frag.glsl.
+    const a = 0.923879533f;
+    const b = 0.382683432f;
+    var color = sampleColor(uv, size) * 0.5;
+    color += sampleColor(uv + vec2f( a,  b) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f( b,  a) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f(-b,  a) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f(-a,  b) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f(-a, -b) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f(-b, -a) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f( b, -a) * stepSize, size) * 0.0625;
+    color += sampleColor(uv + vec2f( a, -b) * stepSize, size) * 0.0625;
+    return vec4f(min(color, vec3f(65000)) * 0.5, 0.5);
 }
