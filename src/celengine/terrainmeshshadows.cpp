@@ -663,12 +663,15 @@ TerrainMeshShadows::prepare(
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
-        hasMeshCasters = std::any_of(casters.begin(), casters.end(), [&](const Caster &caster)
+        const bool hasMeshCasters = std::any_of(casters.begin(), casters.end(), [&](const Caster &caster)
         {
             return caster.geometry && (caster.geometry->hasShadowCasters() ||
                    renderer.displayedBodySurface(*caster.body)->baseTexture != util::TextureHandle::Invalid);
         });
-        if (!hasMeshCasters && !meshVisible)
+        const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
+        hasTerrainMap = hasMeshCasters && visiblePlanet &&
+                        !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
+        if (!hasTerrainMap && !meshVisible)
             return;
 
         // Pending draws keep their maps until the next frame.
@@ -680,13 +683,13 @@ TerrainMeshShadows::prepare(
             triedCombined = true;
             buffer = device.createRenderTarget(size * (hasNear ? 2 : 1), size, gpu::Attachment::Depth);
         }
-        if (hasMeshCasters && !triedMeshOnly)
+        if (hasTerrainMap && !triedMeshOnly)
         {
             triedMeshOnly = true;
             meshBuffer = device.createRenderTarget(size, size, gpu::Attachment::Depth);
         }
         if ((meshVisible && (!buffer || !buffer->isValid())) ||
-            (hasMeshCasters && (!meshBuffer || !meshBuffer->isValid())))
+            (hasTerrainMap && (!meshBuffer || !meshBuffer->isValid())))
             return;
         auto *depthProgram = renderer.getShaderManager().getShader(StaticShader::Depth);
         if (!depthProgram)
@@ -738,7 +741,8 @@ TerrainMeshShadows::prepare(
         Eigen::AlignedBox2f receivers;
         auto drawMeshes = [&](const Eigen::Matrix4f &target, float magnification)
         {
-            if (!pass && hasMeshCasters)
+            const bool drawCasters = magnification == 0.0f ? hasTerrainMap : hasMeshCasters;
+            if (!explicitPass && drawCasters)
             {
                 gpu::setCulling(true);
                 gpu::setCullFace(gpu::CullFace::Back);
@@ -796,7 +800,7 @@ TerrainMeshShadows::prepare(
                         receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
                     }
                 }
-                if (!hasMeshCasters)
+                if (!drawCasters)
                     continue;
                 ShadowParams params;
                 std::optional<MeshPass> draw;
@@ -825,13 +829,11 @@ TerrainMeshShadows::prepare(
                 if (draw && draw->incomplete)
                     return false;
             }
-            if (!pass && hasMeshCasters)
+            if (!explicitPass)
                 gpu::setCulling(false);
             return true;
         };
-        bool success = (!hasMeshCasters || (begin(*meshBuffer) && region(0))) && drawMeshes(light, 0.0f);
-        if (!explicitPass && !hasMeshCasters)
-            gpu::setCulling(false);
+        bool success = (!hasTerrainMap || (begin(*meshBuffer) && region(0))) && drawMeshes(light, 0.0f);
         if (pass)
             success = pass->end() && success;
 
@@ -858,7 +860,6 @@ TerrainMeshShadows::prepare(
             if (success && nearFocus > 0.0f)
                 success = region(size) && drawMeshes(nearLight, nearFocus);
 
-            const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
             RenderInfo terrainInfo;
             if (&receiver == planet)
             {
@@ -957,7 +958,7 @@ TerrainMeshShadows::prepare(
         ready = true;
     }
     // Uncovered receivers retain conventional mesh self-shadows.
-    if (!ready || (&receiver == planet && !hasMeshCasters))
+    if (!ready || (&receiver == planet && !hasTerrainMap))
         return;
     const auto drawn = std::find_if(localMeshes.begin(), localMeshes.end(),
                                     [&](const auto &entry) { return entry.first == &receiver; });

@@ -92,6 +92,6 @@ private:
     std::unique_ptr<TerrainRenderer> wideTerrain;
     std::unique_ptr<TerrainRenderer> nearTerrain;
     bool ready{ false };
-    bool hasMeshCasters{};
+    bool hasTerrainMap{};
 };
 } // namespace celestia::engine
