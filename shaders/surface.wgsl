@@ -38,6 +38,7 @@ struct Surface {
     eclipseLinear: f32,
     cloudOffset: f32,
     cloudHorizon: f32,
+    shadowLightRadius: f32,
     // ENVIRONMENT
     // ECLIPSE_ROWS
     // TERRAIN

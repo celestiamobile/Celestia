@@ -1179,6 +1179,8 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
     eyePosition = ls.eyePos_obj;
     if (surface && props.isLitMesh())
     {
+        if (props.hasShadowMap() && nLights != 0)
+            surface->shadowLightRadius = ls.lights[0].apparentSize;
         surface->ambient << ls.ambientColor.cwiseProduct(materialDiffuse), materialOpacity;
         if (props.effects == LightingEffects::SurfaceEmission)
             surface->uv.back().head<3>() = materialEmissive;

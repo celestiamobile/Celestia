@@ -36,7 +36,8 @@ struct alignas(16) SurfaceParams
     Eigen::Vector2f meshWeights;
     float exposure, shininess, nightScale, emissionScale;
     float eclipseLinear, cloudOffset, cloudHorizon;
-    std::array<float, 3> padding{};
+    float shadowLightRadius{};
+    std::array<float, 2> padding{};
     Eigen::Vector4f radii, mie, rayleigh, mieExtinction, extinction;
     Eigen::Vector4f ringPlane, ringCenter, ringScale, ringLOD;
     struct Eclipse
@@ -82,7 +83,7 @@ struct alignas(16) SurfaceParams
         meshWeights.setOnes();
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
-        eclipseLinear = cloudOffset = cloudHorizon = 0.0f;
+        eclipseLinear = cloudOffset = cloudHorizon = shadowLightRadius = 0.0f;
         radii = mie = rayleigh = mieExtinction = extinction = Eigen::Vector4f::Zero();
         ringPlane = ringCenter = ringScale = ringLOD = Eigen::Vector4f::Zero();
     }
