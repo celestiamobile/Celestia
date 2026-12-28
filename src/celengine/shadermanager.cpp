@@ -180,7 +180,7 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             surfaceTextures[n++] = { "heightDetail", Params::DetailSlot, 24 };
             surfaceTextures[n++] = { "heightFallback", Params::ParentSlot, 26 };
             if (props->storedHorizons)
-                surfaceTextures[n++] = { "horizons", Params::HorizonSlot, 34 };
+                surfaceTextures[n++] = { "horizons", Params::HorizonSlot, 34, false, true };
             constexpr std::array names{ "regionTex0", "regionTex1", "regionTex2" };
             for (unsigned int i = 0; i < RegionMaps.size(); ++i)
                 if (util::is_set(props->texUsage, RegionMaps[i]))

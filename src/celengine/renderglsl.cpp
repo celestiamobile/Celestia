@@ -443,8 +443,9 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
 
-    // The local map and stored horizons share texture unit 13 on GL.
-    if (ri.terrain && shadprop.hasSelfShadows() && !shadprop.hasShadowMap())
+    // With a local map GL shares unit 13. Only Dawn's streamed terrain
+    // amortizes the extra dispatch over the cost of tracing the height atlas.
+    if (ri.terrain && shadprop.hasSelfShadows() && (!shadprop.hasShadowMap() || shadprop.streamedTerrain))
         shadprop.storedHorizons = ri.terrain->prepareHorizons(renderer->device(), renderer->getShaderManager(),
                                                               shadprop.streamedTerrain, ls.lights[0].direction_obj);
 
