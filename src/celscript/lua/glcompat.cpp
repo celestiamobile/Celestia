@@ -374,7 +374,7 @@ void Draw(Renderer& renderer, LuaDrawResources& resources)
         prog->use();
         prog->setMVPMatrix(fpcProjection() * fpcModelView());
         prog->setPointSize(g_pointSize);
-        layout.draw(primitives[gPrimitive], gVertexCounter);
+        gpu::ImmediatePass(device).draw(layout, { primitives[gPrimitive], gVertexCounter });
     }
 }
 

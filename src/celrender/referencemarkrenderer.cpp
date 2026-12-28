@@ -259,8 +259,7 @@ ReferenceMarkRenderer::drawArrow(const Matrices& m, const Eigen::Vector4f& color
     }
     arrow.program()->setMVPMatrices(*m.projection, *m.modelview);
     m_renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color.x(), color.y(), color.z(), color.w());
-    arrow.vertexObject().draw();
-    return true;
+    return gpu::ImmediatePass(m_renderer.device()).draw(arrow.vertexObject());
 }
 
 bool

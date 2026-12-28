@@ -62,21 +62,21 @@ LineRenderer::color_type() const
 void
 LineRenderer::draw_triangles(int count, int offset)
 {
-    m_trVO.draw(gpu::VertexObject::Primitive::Triangles, count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_trVO, { gpu::VertexObject::Primitive::Triangles, count, offset });
 }
 
 //! Draw triangle strips.
 void
 LineRenderer::draw_triangle_strip(int count, int offset)
 {
-    m_trVO.draw(gpu::VertexObject::Primitive::TriangleStrip, count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_trVO, { gpu::VertexObject::Primitive::TriangleStrip, count, offset });
 }
 
 //! Draw lines defined with segments.
 void
 LineRenderer::draw_lines(int count, int offset)
 {
-    m_lnVO.draw(count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_lnVO, { m_lnVO.primitive(), count, offset });
 }
 
 //! Enable GPU shader and set it's uniform values. Set line width.

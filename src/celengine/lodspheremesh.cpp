@@ -403,6 +403,8 @@ void LODSphereMesh::render(unsigned int attributes,
     // An entirely culled ground mesh can still have visible clouds above it.
     if (surface)
         surface->result = SurfaceDraw::Culled;
+    else
+        ri.immediate.emplace(m_device);
     if (split == 1)
     {
         renderSection(0, 0, thetaExtent, ri, program);
@@ -743,7 +745,7 @@ LODSphereMesh::renderSection(int phi0, int theta0, int extent,
     input.setCount(cachedIB->indexCount);
     if (!ri.surface)
     {
-        input.draw();
+        ri.immediate->draw(input);
         return;
     }
 

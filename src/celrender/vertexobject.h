@@ -96,6 +96,7 @@ public:
 
     bool created() const { return m_bindings != nullptr; }
     Layout layout() const;
+    Primitive primitive() const { return m_primitive; }
     void setPrimitive(Primitive primitive) { m_primitive = primitive; }
     int count() const { return m_count; }
     VertexObject& setCount(int count)
@@ -124,14 +125,10 @@ public:
     }
     VertexObject& setIndexBuffer(const Buffer::SharedPtr&, std::size_t byteOffset, IndexType);
 
-    bool draw(const Draw&);
-    bool draw() { return draw(m_count); }
-    bool draw(int count, int first = 0) { return draw({m_primitive, count, first}); }
-    bool draw(Primitive primitive, int count, int first = 0) { return draw({primitive, count, first}); }
-    bool drawInstances(int instances) { return drawInstances(instances, m_count); }
-    bool drawInstances(int instances, int count) { return draw({m_primitive, count, 0, instances}); }
-
 private:
+    friend class RenderPassEncoder;
+    bool draw(const Draw&);
+
     std::unique_ptr<Bindings> m_bindings;
     Primitive m_primitive{ Primitive::Triangles };
     int m_count{ 0 };

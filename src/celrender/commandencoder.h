@@ -7,6 +7,7 @@
 
 #include "pipelinestate.h"
 #include "rendertarget.h"
+#include "vertexobject.h"
 
 namespace celestia::gpu
 {
@@ -16,7 +17,6 @@ class DataTexture;
 class RenderPipeline;
 class SamplerState;
 class SampledTexture;
-class VertexObject;
 
 struct RenderPassDescriptor
 {
@@ -52,6 +52,8 @@ public:
     [[nodiscard]] virtual bool setUniformBuffer(unsigned int slot, const Buffer&, std::size_t offset = 0) = 0;
     // first is relative to the bound range, in indices for indexed draws or vertices otherwise.
     [[nodiscard]] virtual bool draw(VertexObject&, int instances = 1, int first = 0, unsigned int firstInstance = 0) = 0;
+    // Only for immediate passes inheriting the caller's shader, resources and raster state.
+    [[nodiscard]] virtual bool drawBound(VertexObject&, const VertexObject::Draw&) { return false; }
     [[nodiscard]] virtual bool end() = 0;
     // Clip draws to this viewport, in bottom-left framebuffer coordinates.
     [[nodiscard]] virtual bool setRenderRegion(int, int, int, int) { return false; }
@@ -59,6 +61,7 @@ public:
     virtual void setScissor(int, int, int, int) {}
 
 protected:
+    static bool issueDraw(VertexObject& vertices, const VertexObject::Draw& args) { return vertices.draw(args); }
     ~RenderPassEncoder() = default;
 };
 

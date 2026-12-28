@@ -38,6 +38,7 @@ public:
 
     // The device and renderer state must outlive the encoder.
     virtual std::unique_ptr<CommandEncoder> createCommandEncoder(PipelineStateCache&, bool transparentBackground) = 0;
+    virtual RenderPassEncoder* beginImmediatePass() { return nullptr; }
     [[nodiscard]] virtual bool submit(std::unique_ptr<CommandBuffer>) = 0;
 
     virtual Buffer::SharedPtr createBuffer(Buffer::Type) = 0;
@@ -71,6 +72,29 @@ public:
     virtual std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() = 0;
     virtual std::unique_ptr<ShaderProgram> createShaderProgram(const ShaderProgram::Sources&,
                                                                ShaderProgram::Features = {}) = 0;
+};
+
+class ImmediatePass : private util::NoMove
+{
+public:
+    explicit ImmediatePass(Device& device) : pass(device.beginImmediatePass()) {}
+    ~ImmediatePass()
+    {
+        if (pass)
+            static_cast<void>(pass->end());
+    }
+
+    bool draw(VertexObject& vertices, const VertexObject::Draw& args) const
+    {
+        return pass && pass->drawBound(vertices, args);
+    }
+    bool draw(VertexObject& vertices, int instances = 1) const
+    {
+        return draw(vertices, { vertices.primitive(), vertices.count(), 0, instances });
+    }
+
+private:
+    RenderPassEncoder* pass;
 };
 
 } // namespace celestia::gpu

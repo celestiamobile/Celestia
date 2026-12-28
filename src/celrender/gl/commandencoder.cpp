@@ -66,7 +66,7 @@ void clearAttachments(const gpu::PassLoad& load, gpu::PipelineStateCache& cache)
 class CommandEncoder final : public gpu::CommandEncoder, private gpu::RenderPassEncoder
 {
 public:
-    CommandEncoder(gpu::PipelineStateCache& cache, bool transparentBackground, bool& passActive) :
+    CommandEncoder(gpu::PipelineStateCache* cache, bool transparentBackground, bool& passActive) :
         m_cache(cache), m_transparentBackground(transparentBackground), m_passActive(passActive)
     {
     }
@@ -82,15 +82,15 @@ public:
 
     gpu::RenderPassEncoder* beginRenderPass(const gpu::RenderPassDescriptor& pass) override
     {
-        if (m_finished || m_passActive || !pass.target.binding().belongsTo(targetOperations()) ||
+        if (!m_cache || m_finished || m_passActive || !pass.target.binding().belongsTo(targetOperations()) ||
             util::is_set(pass.store.resolve, gpu::Attachment::Stencil))
             return nullptr;
 
-        m_cache.removeScissor();
+        m_cache->removeScissor();
         if (!pass.target.beginPass({ .discard = pass.load.discard }))
             return nullptr;
         if (pass.load.clear != gpu::Attachment::None)
-            clearAttachments(pass.load, m_cache);
+            clearAttachments(pass.load, *m_cache);
         m_passActive = true;
         m_target = &pass.target;
         m_store = pass.store;
@@ -128,11 +128,11 @@ private:
 
     bool setPipeline(const gpu::RenderPipeline& pipeline) override
     {
-        if ((!m_borrowed && (!m_target || pipeline.target != m_target->layout()))
+        if (!m_cache || (!m_borrowed && (!m_target || pipeline.target != m_target->layout()))
             || pipeline.transparentBackground != m_transparentBackground)
             return false;
         releaseTextures();
-        m_cache.apply(pipeline.state, pipeline.transparentBackground);
+        m_cache->apply(pipeline.state, pipeline.transparentBackground);
         pipeline.program.use();
         m_pipeline = &pipeline;
         m_required = programBindings(pipeline.program);
@@ -248,23 +248,37 @@ private:
         return true;
     }
 
+    bool drawBound(gpu::VertexObject& vertices, const gpu::VertexObject::Draw& args) override
+    {
+        return m_borrowed && !m_pipeline && submitDraw(vertices, vertices.layout(), args);
+    }
+
     bool draw(gpu::VertexObject& vertices, int instances, int first, unsigned int firstInstance) override
     {
         const auto layout = vertices.layout();
         if (!m_pipeline || m_required.textureMask != m_boundTextures || m_required.blockCount != m_boundBlocks.size()
             || m_required.depthTexture.specified() != m_depthBound
-            || !vertices.created() || !m_pipeline->accepts(layout) || first < 0)
+            || !m_pipeline->accepts(layout))
+            return false;
+        return submitDraw(vertices, layout, { layout.primitive, vertices.count(), first, instances, firstInstance });
+    }
+
+    bool submitDraw(gpu::VertexObject& vertices, const gpu::VertexObject::Layout& layout,
+                    const gpu::VertexObject::Draw& args)
+    {
+        if (!vertices.created() || args.first < 0 || args.count < 0 || args.instances <= 0)
             return false;
         if (layout.indexType)
         {
             const auto* indices = dynamic_cast<const Buffer*>(layout.indexBuffer);
-            if (!indices || !layout.containsIndices(indices->size(), first, vertices.count()))
+            if (!indices || !layout.containsIndices(indices->size(), args.first, args.count))
                 return false;
         }
-        const bool points = layout.primitive == gpu::VertexObject::Primitive::Points;
+        // Direct-uniform callers own point-size state, including Lua's scoped restoration.
+        const bool points = m_pipeline && args.primitive == gpu::VertexObject::Primitive::Points;
         if (points)
             gpu::setProgramPointSize(true);
-        bool drawn = instances > 0 && vertices.draw({ layout.primitive, vertices.count(), first, instances, firstInstance });
+        const bool drawn = issueDraw(vertices, args);
         if (points)
             gpu::setProgramPointSize(false);
         return drawn;
@@ -282,7 +296,7 @@ private:
         return ok;
     }
 
-    gpu::PipelineStateCache& m_cache;
+    gpu::PipelineStateCache* m_cache;
     const bool m_transparentBackground;
     bool& m_passActive;
     bool m_finished{ false };
@@ -307,7 +321,14 @@ Device::createRenderPipeline(const gpu::PipelineDescriptor& desc)
 std::unique_ptr<gpu::CommandEncoder>
 Device::createCommandEncoder(gpu::PipelineStateCache& cache, bool transparentBackground)
 {
-    return std::make_unique<CommandEncoder>(cache, transparentBackground, m_passActive);
+    return std::make_unique<CommandEncoder>(&cache, transparentBackground, m_passActive);
+}
+
+gpu::RenderPassEncoder* Device::beginImmediatePass()
+{
+    if (!m_immediate)
+        m_immediate = std::make_unique<CommandEncoder>(nullptr, false, m_passActive);
+    return m_immediate->beginCurrentRenderPass();
 }
 
 bool Device::submit(std::unique_ptr<gpu::CommandBuffer> commands)

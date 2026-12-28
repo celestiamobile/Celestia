@@ -364,7 +364,7 @@ CometRenderer::render(const Body &body,
     stream.indices->setData(indices, gpu::Buffer::Usage::Stream);
 
     gpu::setCulling(false);
-    stream.object.draw(count);
+    gpu::ImmediatePass(m_renderer.device()).draw(stream.object, { stream.object.primitive(), count });
     gpu::setCulling(true);
 }
 

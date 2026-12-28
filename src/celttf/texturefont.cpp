@@ -859,6 +859,7 @@ TextureFontPrivate::flush()
         // Keep the uniform array small: some drivers upload the entire block even for short labels.
         constexpr unsigned int GlyphsPerDraw = 16;
         std::array<Eigen::Vector4f, 3 * GlyphsPerDraw> glyphs;
+        gpu::ImmediatePass pass(m_renderer->device());
         for (unsigned int first = 0; first < m_instanceCount; first += GlyphsPerDraw)
         {
             const auto count = std::min(GlyphsPerDraw, m_instanceCount - first);
@@ -870,7 +871,7 @@ TextureFontPrivate::flush()
                 glyphs[3 * i + 2] = glyph.color;
             }
             m_glyphsParam = std::span{ glyphs }.first(3 * count);
-            m_vao.drawInstances(count);
+            pass.draw(m_vao, count);
         }
     }
 

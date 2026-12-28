@@ -54,8 +54,7 @@ public:
                                     const Observer&, const Surface&, const RenderInfo&, const Eigen::Vector3f& axes, float pixelSize,
                                     const Eigen::Vector3f& eye, int viewportSpan);
     void render(gpu::Device&, const math::Frustum&, std::span<Texture* const>, CelestiaGLProgram&,
-                std::size_t groundIndex = std::dynamic_extent, LODSphereMesh* sphere = nullptr,
-                LODSphereMesh::Surface* surface = nullptr);
+                std::size_t groundIndex, LODSphereMesh& sphere, LODSphereMesh::Surface& target);
     Texture* groundAlbedo(TextureManager&) const;
     TerrainMaterialUsage materialUsage() const;
     bool displaced() const { return high != low; }

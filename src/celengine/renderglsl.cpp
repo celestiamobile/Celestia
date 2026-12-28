@@ -273,15 +273,12 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             return surface.result;
         }
 
-        Renderer::PipelineState ps;
-        ps.depthMask = true;
-        ps.depthTest = true;
-        renderer->setPipelineState(ps);
-
+        LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), nullptr,
+                                        LODSphereMesh::Layer::Interior };
         gpu::setCulling(false);
-        lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog);
+        lodSphere->render(LODSphereMesh::Normals, frustum, 1.0f, {}, prog, &surface);
         gpu::setCulling(true);
-        return SurfaceDraw::Drawn;
+        return surface.result;
     }
 
     // Set up the textures used by this object
@@ -518,14 +515,10 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     surface.ringShadow = ringsTex;
     if (ri.terrain)
     {
-        if (block)
-        {
-            ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex, lodSphere, &surface);
-            return surface.result;
-        }
-        renderer->setPipelineState({ .depthTest = true, .depthMask = true });
-        ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex);
-        return SurfaceDraw::Drawn;
+        if (!block)
+            renderer->setPipelineState({ .depthTest = true, .depthMask = true });
+        ri.terrain->render(renderer->device(), frustum, maps, *prog, groundIndex, *lodSphere, surface);
+        return surface.result;
     }
     lodSphere->render(attributes, frustum, ri.pixWidth, maps, prog, &surface);
     return surface.result;

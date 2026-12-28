@@ -194,10 +194,10 @@ bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, 
     prog->floatParam("screenRatio") = (float)height / width;
     fbo->bindColor(0);
     renderer->setPipelineState(ps);
-    vo.draw();
+    const bool drawn = gpu::ImmediatePass(renderer->device()).draw(vo);
     gpu::TextureSlot(0).clear2D();
 
-    return true;
+    return drawn;
 }
 
 bool WarpMeshViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,

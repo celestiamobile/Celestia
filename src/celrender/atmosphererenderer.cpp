@@ -396,7 +396,7 @@ AtmosphereRenderer::renderLegacy(
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
     prog->emissiveScale = scale;
-    sky.vertices.draw();
+    gpu::ImmediatePass(m_renderer.device()).draw(sky.vertices);
 }
 
 void

@@ -455,7 +455,7 @@ RingRenderer::renderScreenRing(CelestiaGLProgram& prog, unsigned int level, std:
     if (mode != gpu::PolygonMode::Fill)
         gpu::setPolygonMode(gpu::PolygonMode::Fill);
     gpu::setCulling(false);
-    slice->draw();
+    gpu::ImmediatePass(renderer.device()).draw(*slice);
     gpu::setCulling(true);
     if (mode != gpu::PolygonMode::Fill)
         gpu::setPolygonMode(mode);
@@ -515,7 +515,7 @@ RingRenderer::renderLOD(unsigned int level, std::uint32_t nSections)
     if (!vertexObjects[level].created())
         initializeLOD(level, nSections);
     gpu::setCulling(false);
-    vertexObjects[level].draw();
+    gpu::ImmediatePass(renderer.device()).draw(vertexObjects[level]);
     gpu::setCulling(true);
 }
 

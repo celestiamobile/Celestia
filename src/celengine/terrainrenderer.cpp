@@ -189,9 +189,10 @@ TerrainRenderer::groundAlbedo(TextureManager& manager) const
 
 void
 TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::span<Texture* const> textures,
-                        CelestiaGLProgram& program, std::size_t groundIndex, LODSphereMesh* sphere,
-                        LODSphereMesh::Surface* surface)
+                        CelestiaGLProgram& program, std::size_t groundIndex, LODSphereMesh& sphere,
+                        LODSphereMesh::Surface& target)
 {
+    auto* params = target.params;
     constexpr auto capacity = LODSphereMesh::MAX_SPHERE_MESH_TEXTURES + 3;
     std::array<int, capacity> levels{};
     std::array<bool, capacity> nearTransition{};
@@ -242,7 +243,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     const bool streaming = view.detail.level > 0;
     if (streaming)
         atlas = heightMap->tiles->select(view, program.derivesTerrainNormals(), historyObserver, historySurface);
-    if (!surface)
+    if (!params)
     {
         if (!streaming)
             heightMap->bind(9);
@@ -311,18 +312,18 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             instances.push_back(draw.instance);
     }
 
-    if (surface && instances.empty())
-        surface->result = SurfaceDraw::Culled;
-    const auto stream = surface && !instances.empty() ? nextStream++ : 0;
+    if (instances.empty())
+        target.result = SurfaceDraw::Culled;
+    const auto stream = params && !instances.empty() ? nextStream++ : 0;
     if (!instances.empty() && stream == streams.size())
     {
         if (streams.empty())
             initIndices(device);
         auto& [vao, buffer] = streams.emplace_back();
         if (indices)
-            buffer = surface ? device.createBuffer(gpu::Buffer::Type::Vertex, TerrainLOD::MaxLeaves * sizeof(Instance),
-                                                    gpu::Buffer::Usage::Stream)
-                             : device.createBuffer(gpu::Buffer::Type::Vertex);
+            buffer = params ? device.createBuffer(gpu::Buffer::Type::Vertex, TerrainLOD::MaxLeaves * sizeof(Instance),
+                                                   gpu::Buffer::Usage::Stream)
+                            : device.createBuffer(gpu::Buffer::Type::Vertex);
         if (buffer)
         {
             vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
@@ -335,9 +336,8 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     {
         auto& [vao, buffer] = streams[stream];
         const auto data = std::as_bytes(std::span{instances});
-        auto* params = surface ? surface->params : nullptr;
-        const auto* base = surface ? heightMap->getTile(0, 0, 0).texture : nullptr;
-        if (surface)
+        const auto* base = params ? heightMap->getTile(0, 0, 0).texture : nullptr;
+        if (params)
         {
             buffer->setSubData(0, data);
             if (!program.hasEclipseShadows())
@@ -367,15 +367,15 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             }
             auto bindHeight = [&](unsigned int slot, const gpu::DataTexture* map)
             {
-                return map ? surface->pass.setDataTexture(slot, *map) : sphere->bindTile(surface->pass, slot, base, false);
+                return map ? target.pass.setDataTexture(slot, *map) : sphere.bindTile(target.pass, slot, base, false);
             };
-            surface->bound = sphere->bindSurface(*surface, program, vao, 0) &&
-                             sphere->bindTile(surface->pass, SurfaceParams::HeightSlot, base, false) &&
-                             bindHeight(SurfaceParams::DetailSlot, atlas.detail) &&
-                             bindHeight(SurfaceParams::ParentSlot, atlas.parent);
+            target.bound = sphere.bindSurface(target, program, vao, 0) &&
+                           sphere.bindTile(target.pass, SurfaceParams::HeightSlot, base, false) &&
+                           bindHeight(SurfaceParams::DetailSlot, atlas.detail) &&
+                           bindHeight(SurfaceParams::ParentSlot, atlas.parent);
             // WebGPU requires bindings even for channels masked out by regionLoaded.
-            if (surface->bound && program.regionalSlopes() && !heightMap->materials[1])
-                surface->bound = sphere->bindTile(surface->pass, SurfaceParams::RegionSlot + 2, base, false);
+            if (target.bound && program.regionalSlopes() && !heightMap->materials[1])
+                target.bound = sphere.bindTile(target.pass, SurfaceParams::RegionSlot + 2, base, false);
         }
         else
         {
@@ -388,7 +388,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
             program.terrainEye = eye;
         }
 
-        for (std::size_t start = 0; start < instances.size() && (!surface || surface->bound);)
+        for (std::size_t start = 0; start < instances.size() && (!params || target.bound);)
         {
             Tile tile = tiled ? draws[start].tile : Tile{};
             std::size_t end = tiled ? start + 1 : instances.size();
@@ -411,9 +411,9 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                     if (!source.texture)
                     {
                         const auto slot = SurfaceParams::RegionSlot + 2 * static_cast<unsigned int>(channel);
-                        if (surface && !sphere->bindTile(surface->pass, slot, base, false))
+                        if (params && !sphere.bindTile(target.pass, slot, base, false))
                         {
-                            surface->bound = false;
+                            target.bound = false;
                             break;
                         }
                         continue;
@@ -443,7 +443,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 else if (level > 0 && nearTransition[i] &&
                          (regional ? tileLevel(*selected, level) == view.regionalLevels[i - textures.size()] : level == levels[i]))
                     selected->getTile(level - 1, x >> 1, y >> 1);
-                if (!surface)
+                if (!params)
                     t.bind(regional ? RegionMapUnits[i - textures.size()] : static_cast<unsigned int>(i));
                 // Zero scale signals missing coverage while a virtual albedo tile loads.
                 if (!t.texture && i == groundIndex)
@@ -451,14 +451,14 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                 if (t.texture && regional)
                     loaded[i - textures.size()] = 1.0f;
                 Eigen::Vector4f transform(t.u - x * t.du, t.v - y * t.dv, cols * t.du, rows * t.dv);
-                if (surface)
+                if (params)
                 {
                     const bool clamp = i == groundIndex || cols > 1 || rows > 1;
                     const auto slot = regional ? SurfaceParams::RegionSlot + 2 * (i - textures.size()) : i;
                     const auto* texture = regional && !t.texture ? base : t.texture;
-                    if (!sphere->bindTile(surface->pass, static_cast<unsigned int>(slot), texture, clamp))
+                    if (!sphere.bindTile(target.pass, static_cast<unsigned int>(slot), texture, clamp))
                     {
-                        surface->bound = false;
+                        target.bound = false;
                         break;
                     }
                     if (regional)
@@ -471,33 +471,36 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
                         params->uv[i] = transform;
                 }
                 else
+                {
                     (regional ? program.regionTransforms[i - textures.size()] : program.texCoordTransforms[i]) = transform;
+                }
             }
-            if (surface)
+            target.result = SurfaceDraw::Rejected;
+            if (params)
             {
-                surface->result = SurfaceDraw::Rejected;
-                if (!surface->bound)
+                if (!target.bound)
                     break;
                 if (hasRegions)
                     params->regionLoaded.head<3>() = loaded;
-                surface->uniformsDirty = true;
-                sphere->drawSurface(*surface, program, vao, static_cast<int>(end - start), static_cast<unsigned int>(start));
-                if (surface->result == SurfaceDraw::Rejected)
-                    break;
+                target.uniformsDirty = true;
+                sphere.drawSurface(target, program, vao, static_cast<int>(end - start), static_cast<unsigned int>(start));
             }
             else
             {
                 program.regionLoaded = loaded;
-                vao.draw({gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
-                          static_cast<int>(end - start), start});
+                if (target.pass.drawBound(vao, { gpu::VertexObject::Primitive::Triangles, IndexCount, 0,
+                                                 static_cast<int>(end - start), start }))
+                    target.result = SurfaceDraw::Drawn;
             }
+            if (target.result == SurfaceDraw::Rejected)
+                break;
             start = end;
         }
     }
     for (auto* texture : maps)
         if (texture)
             texture->endUsage();
-    if (!surface)
+    if (!params)
         gpu::TextureSlot::restoreDefault();
 }
 }

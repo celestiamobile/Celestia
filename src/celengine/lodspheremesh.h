@@ -100,6 +100,7 @@ public:
         std::array<Eigen::Vector3f, 8> fp{};    // frustum points, for culling
         std::array<int, MAX_SPHERE_MESH_TEXTURES> texLOD{};
         Surface* surface{};
+        std::optional<celestia::gpu::ImmediatePass> immediate;
     };
 
     void renderPatches(int phi0, int theta0,

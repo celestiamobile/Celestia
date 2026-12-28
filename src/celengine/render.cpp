@@ -2239,7 +2239,7 @@ static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
         params.eye << ri.eyePos_obj, 0.0f;
         LODSphereMesh::Surface surface{ *pass, r->getTransparentBackground(), &params };
         if (ri.terrain)
-            ri.terrain->render(r->device(), frustum, maps, *prog, std::dynamic_extent, lodSphere, &surface);
+            ri.terrain->render(r->device(), frustum, maps, *prog, std::dynamic_extent, *lodSphere, surface);
         else
             lodSphere->render(LODSphereMesh::Normals, frustum, ri.pixWidth, maps, prog, &surface);
         return surface.result;
@@ -2247,9 +2247,15 @@ static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
 
     r->setPipelineState({ .depthTest = true, .depthMask = true });
     if (ri.terrain)
-        ri.terrain->render(r->device(), frustum, maps, *prog);
-    else
-        lodSphere->render(frustum, ri.pixWidth, maps, prog);
+    {
+        auto* current = r->device().beginImmediatePass();
+        if (!current)
+            return SurfaceDraw::Rejected;
+        LODSphereMesh::Surface surface{ *current, r->getTransparentBackground(), nullptr };
+        ri.terrain->render(r->device(), frustum, maps, *prog, std::dynamic_extent, *lodSphere, surface);
+        return current->end() ? surface.result : SurfaceDraw::Rejected;
+    }
+    lodSphere->render(frustum, ri.pixWidth, maps, prog);
     return SurfaceDraw::Drawn;
 }
 
@@ -6402,7 +6408,7 @@ static void draw_rectangle_solid(const Renderer &renderer,
     prog->use();
     prog->setMVPMatrices(p, m);
 
-    vo.draw();
+    gpu::ImmediatePass(renderer.device()).draw(vo);
 }
 
 void Renderer::drawRectangle(const celestia::Rect &r,

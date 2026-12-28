@@ -27,6 +27,7 @@ public:
     std::size_t uniformBufferOffsetAlignment() const noexcept override;
 
     std::unique_ptr<gpu::CommandEncoder> createCommandEncoder(gpu::PipelineStateCache&, bool) override;
+    gpu::RenderPassEncoder* beginImmediatePass() override;
     bool submit(std::unique_ptr<gpu::CommandBuffer>) override;
 
     using gpu::Device::createBuffer;
@@ -53,6 +54,7 @@ public:
 
 private:
     bool m_passActive{ false };
+    std::unique_ptr<gpu::CommandEncoder> m_immediate;
 };
 
 } // namespace celestia::gl

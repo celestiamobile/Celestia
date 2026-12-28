@@ -318,7 +318,7 @@ RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& gro
     }
     else
     {
-        vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
+        gpu::ImmediatePass(renderer->device()).draw(vao, { convert(group.prim), group.indicesCount, group.indicesOffset });
     }
     if (disableCulling)
         gpu::setCulling(true);
