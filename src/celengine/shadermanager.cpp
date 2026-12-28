@@ -281,7 +281,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
             { Params::Slot, "Galaxy", sizeof(Params) },
         };
         sources.textureSamplers = textures;
-        sources.uniformBlocks = blocks;
+        if (device.requiresExplicitPasses())
+            sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Tidal)
     {
@@ -292,7 +293,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         if (!util::is_set(variant.options, StaticShaderOptions::CalibratedLighting))
             sources.textureSamplers = textures;
-        sources.uniformBlocks = blocks;
+        if (device.requiresExplicitPasses())
+            sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Globular)
     {
@@ -303,7 +305,8 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         const bool calibrated = util::is_set(variant.options, StaticShaderOptions::CalibratedLighting);
         sources.textureSamplers = std::span{ textures }.first(calibrated ? 1 : 2);
-        sources.uniformBlocks = blocks;
+        if (device.requiresExplicitPasses())
+            sources.uniformBlocks = blocks;
     }
     if (shader == StaticShader::Star)
     {

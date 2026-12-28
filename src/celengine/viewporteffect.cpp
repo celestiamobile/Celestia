@@ -116,6 +116,8 @@ bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncode
 bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
 {
     auto options = m_baseOptions;
+    if (m_convertToSRGB && renderer->getToneMappingMode() != ToneMappingMode::None)
+        options |= StaticShaderOptions::ToneMap;
     if (m_convertToSRGB && m_bloomSource)
         options |= StaticShaderOptions::Bloom;
     auto *prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);

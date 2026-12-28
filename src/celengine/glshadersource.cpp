@@ -327,6 +327,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
     }
     std::string_view surfaceBrightnessDefine =
         util::is_set(options, StaticShaderOptions::SurfaceBrightness) ? "#define SURFACE_BRIGHTNESS\n"sv : ""sv;
+    std::string_view toneMapDefine =
+        util::is_set(options, StaticShaderOptions::ToneMap) ? "#define TONE_MAP\n"sv : ""sv;
     std::string_view bloomDefine =
         util::is_set(options, StaticShaderOptions::Bloom) ? "#define BLOOM\n"sv : ""sv;
     std::string_view bloomPrefilterDefine =
@@ -386,7 +388,7 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
             return {};
     }
     std::string vsSrc = fmt::format("{}{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, star, projection, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, toneMapDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     return { std::move(vsSrc), std::move(fsSrc) };
 }

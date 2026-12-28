@@ -185,7 +185,7 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
     std::size_t offset = 0;
     const auto* mask = m_galaxyTex->getTile(0, 0, 0).texture;
     const auto* colors = m_colorTex->getTile(0, 0, 0).texture;
-    if (!mask || !colors || !m_uniform || !m_galaxySampler || !m_colorSampler)
+    if (!mask || !colors || (recorded && !m_uniform) || !m_galaxySampler || !m_colorSampler)
         return;
 
     GalaxyParams params;
@@ -198,6 +198,8 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
     params.maxSpriteRadius = kMaxSpriteRadius;
     params.cameraExposure = m_renderer.getEffectiveCameraExposure();
     const bool transparent = m_renderer.getTransparentBackground();
+    Mat4ShaderParameter transform;
+    FloatShaderParameter size, brightness, calibratedSamples;
     const gpu::RenderPipeline* active = nullptr;
     for (const auto &obj : m_objects)
     {
@@ -222,17 +224,35 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
             if (!prog->bindPipeline(pass, *pipeline) || !pass.setTexture(0, *mask, *m_galaxySampler) ||
                 !pass.setTexture(1, *colors, *m_colorSampler))
                 return;
+            if (!recorded && !active)
+            {
+                prog->vec4Param("viewAxis") = params.viewAxis;
+                prog->vec3Param("logicalPixel") = Eigen::Vector3f(params.pixelWidth, params.pixelHeight, params.angularWidth);
+                prog->floatParam("maxSpriteRadius") = params.maxSpriteRadius;
+                transform = prog->mat4Param("m");
+                size = prog->floatParam("size");
+                brightness = prog->floatParam("brightness");
+                calibratedSamples = prog->floatParam("calibratedSamples");
+            }
             active = pipeline.get();
         }
-        params.mvp = params.projection * params.modelView;
-        const auto bytes = std::as_bytes(std::span{ &params, 1 });
         if (recorded)
-            m_uniform->setSubData(offset, bytes);
+        {
+            params.mvp = params.projection * params.modelView;
+            m_uniform->setSubData(offset, std::as_bytes(std::span{ &params, 1 }));
+            if (!pass.setUniformBuffer(GalaxyParams::Slot, *m_uniform, offset))
+                continue;
+            offset += stride;
+        }
         else
-            m_uniform->setData(bytes, gpu::Buffer::Usage::Stream);
-        if (pass.setUniformBuffer(GalaxyParams::Slot, *m_uniform, offset))
-            static_cast<void>(pass.draw(vertices, nPoints));
-        offset += stride;
+        {
+            prog->setMVPMatrices(params.projection, params.modelView);
+            transform = params.transform;
+            size = params.size;
+            brightness = params.brightness;
+            calibratedSamples = params.calibratedSamples;
+        }
+        static_cast<void>(pass.draw(vertices, nPoints));
     }
 }
 
@@ -336,8 +356,6 @@ GalaxyRenderer::initialize()
     m_initialized = true;
 
     auto& device = m_renderer.device();
-    if (!device.requiresExplicitPasses())
-        m_uniform = device.createBuffer(gpu::Buffer::Type::Uniform);
     m_galaxyTex = ImageTexture::createProcedural(device, kGalaxyTextureSize, kGalaxyTextureSize,
                                                  engine::PixelFormat::R8, &galaxyTextureEval);
     // The color lookup table is authored in sRGB.

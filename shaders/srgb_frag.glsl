@@ -43,7 +43,7 @@ void main(void)
     if (bloomStrength > 0.0)
         color.rgb = mix(color.rgb, texture(bloom, texCoord).rgb, bloomStrength);
 #endif
-    if (curve != 0u)
+#ifdef TONE_MAP
     {
         vec3 x = exposure * clamp(color.rgb, vec3(0.0), vec3(65504.0));
         x = mix(x, vec3(0.0), isnan(x));
@@ -62,6 +62,7 @@ void main(void)
             color.rgb = vec3(1.0) - exp(-x);
         }
     }
+#endif
     if ((flags & 2u) == 0u)
         color.rgb = linearToSRGB(color.rgb);
     if ((flags & 1u) != 0u)

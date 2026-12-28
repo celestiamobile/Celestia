@@ -87,6 +87,7 @@ enum class StaticShaderOptions : std::uint32_t
     GalaxyClusters  = 0x200,
     SingleSampleDisk = 0x400,
     CalibratedLighting = 0x800,
+    ToneMap         = 0x1000,
     MultisampleDepth = 0x2000,
     LineAsTriangles = 0x4000,
     Orbit           = 0x8000,

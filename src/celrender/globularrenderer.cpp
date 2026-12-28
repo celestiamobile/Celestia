@@ -490,8 +490,6 @@ public:
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
         if (device.requiresExplicitPasses())
             sampler.anisotropy = 1;
-        else
-            uniform = device.createBuffer(gpu::Buffer::Type::Uniform);
         colorSampler = device.createSampler(sampler);
         initializeForms();
     }
@@ -508,6 +506,13 @@ public:
     struct Pipelines
     {
         std::unique_ptr<gpu::RenderPipeline> stars, tidal;
+        Mat3ShaderParameter transform;
+        Vec3ShaderParameter offset, starLight;
+        Vec2ShaderParameter starRadius;
+        FloatShaderParameter samples, scale, starBrightness, starWeight;
+        Vec4ShaderParameter screenAxes;
+        Vec3ShaderParameter diffuseLight, kingProfile;
+        FloatShaderParameter tidalBrightness, tidalWeight;
     };
     Pipelines legacy, calibrated;
 
@@ -731,8 +736,32 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
         {
             pipeline = m_renderer.device().createRenderPipeline({
                 prog->shaderProgram(), vertices.layout(), pass.targetLayout(), ps, transparent });
+            if (!manager.stride)
+            {
+                if constexpr (stars)
+                {
+                    pipelines.transform = prog->mat3Param("m");
+                    pipelines.offset = prog->vec3Param("offset");
+                    pipelines.starLight = prog->vec3Param("starLight");
+                    pipelines.samples = prog->floatParam("samples");
+                    pipelines.starRadius = prog->vec2Param("starRadius");
+                    pipelines.scale = prog->floatParam("scale");
+                    pipelines.starBrightness = prog->floatParam("brightness");
+                    pipelines.starWeight = prog->floatParam("pixelWeight");
+                }
+                else
+                {
+                    pipelines.screenAxes = prog->vec4Param("screenAxes");
+                    pipelines.diffuseLight = prog->vec3Param("diffuseLight");
+                    pipelines.kingProfile = prog->vec3Param("kingProfile");
+                    pipelines.tidalBrightness = prog->floatParam("brightness");
+                    pipelines.tidalWeight = prog->floatParam("pixelWeight");
+                }
+            }
         }
-        if (!pipeline || !manager.uniform || !prog->bindPipeline(pass, *pipeline))
+        if (!manager.stride)
+            prog->setCameraExposure(exposure);
+        if (!pipeline || (manager.stride && !manager.uniform) || !prog->bindPipeline(pass, *pipeline))
             return;
         Texture* maskTexture = nullptr;
         if (!calibrated)
@@ -749,18 +778,41 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
             if (!mask || !manager.maskSampler || !pass.setTexture(1, *mask, *manager.maskSampler))
                 return;
         }
-        params.modelView = mv;
-        params.projection = pr;
-        params.mvp = pr * mv;
-        params.cameraExposure = exposure;
-        const auto bytes = std::as_bytes(std::span{ &params, 1 });
         if (manager.stride)
-            manager.uniform->setSubData(manager.offset, bytes);
+        {
+            params.modelView = mv;
+            params.projection = pr;
+            params.mvp = pr * mv;
+            params.cameraExposure = exposure;
+            manager.uniform->setSubData(manager.offset, std::as_bytes(std::span{ &params, 1 }));
+            if (!pass.setUniformBuffer(Params::Slot, *manager.uniform, manager.offset))
+                return;
+            manager.offset += manager.stride;
+        }
         else
-            manager.uniform->setData(bytes, gpu::Buffer::Usage::Stream);
-        if (pass.setUniformBuffer(Params::Slot, *manager.uniform, manager.offset))
-            static_cast<void>(pass.draw(vertices, instances));
-        manager.offset += manager.stride;
+        {
+            prog->setMVPMatrices(pr, mv);
+            if constexpr (stars)
+            {
+                pipelines.transform = params.transform.template topRows<3>();
+                pipelines.offset = params.offset;
+                pipelines.starLight = params.starLight;
+                pipelines.samples = params.samples;
+                pipelines.starRadius = params.starRadius;
+                pipelines.scale = params.scale;
+                pipelines.starBrightness = params.brightness;
+                pipelines.starWeight = params.pixelWeight;
+            }
+            else
+            {
+                pipelines.screenAxes = params.screenAxes;
+                pipelines.diffuseLight = params.diffuseLight;
+                pipelines.kingProfile = params.kingProfile;
+                pipelines.tidalBrightness = params.brightness;
+                pipelines.tidalWeight = params.pixelWeight;
+            }
+        }
+        static_cast<void>(pass.draw(vertices, instances));
     };
 
     GlobularParams stars;
