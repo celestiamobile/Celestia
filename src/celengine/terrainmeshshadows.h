@@ -65,7 +65,13 @@ private:
     };
     std::vector<GridAxis> movingAxes;
     // Mesh LOD tolerance of each local caster, reused when it is drawn as a receiver.
-    std::vector<std::pair<const Body *, float>> localMeshes;
+    struct LocalMesh
+    {
+        const Body *body;
+        float unitsPerPixel;
+        bool receives;
+    };
+    std::vector<LocalMesh> localMeshes;
 
     const Body                        *parent{ nullptr };
     const Observer                    *observer{ nullptr };

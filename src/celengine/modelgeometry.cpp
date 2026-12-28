@@ -137,6 +137,7 @@ public:
 
     bool isOpaque() const override { return m_model->isOpaque(); }
     bool hasShadowCasters() const override { return m_hasShadowCasters; }
+    bool hasShadowReceivers() const override { return m_hasShadowReceivers; }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
     bool hasStaticBoundingRadius() const override { return m_hasStaticBoundingRadius; }
@@ -168,6 +169,7 @@ private:
     bool m_hasLods;
     bool m_hasStaticBoundingRadius{ false };
     bool m_hasShadowCasters{ false };
+    bool m_hasShadowReceivers{ false };
     float m_boundingRadius{ 1.0f };
     Eigen::AlignedBox3f m_bounds;
 };
@@ -216,10 +218,14 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
             const auto* group = mesh->getGroup(groupIndex);
             if (group->indices.empty())
                 continue;
-            if (!m_hasShadowCasters)
+            if (!m_hasShadowCasters || !m_hasShadowReceivers)
             {
                 const auto* material = model->getMaterial(group->materialIndex);
-                m_hasShadowCasters = !material || !material->pbr || !material->pbr->blend;
+                const auto* pbr = material && material->pbr ? &*material->pbr : nullptr;
+                m_hasShadowCasters |= !pbr || !pbr->blend;
+                m_hasShadowReceivers |= pbr ? !pbr->unlit :
+                    vertexDesc.getAttribute(cmod::VertexAttributeSemantic::Normal).format == cmod::VertexAttributeFormat::Float3 ||
+                    vertexDesc.getAttribute(cmod::VertexAttributeSemantic::Color0).format == cmod::VertexAttributeFormat::InvalidFormat;
             }
             if (expand && (group->prim == cmod::PrimitiveGroupType::PointList ||
                            group->prim == cmod::PrimitiveGroupType::SpriteList))

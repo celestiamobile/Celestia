@@ -9,6 +9,7 @@
 #include "geometry.h"
 #include "meshpass.h"
 #include "observer.h"
+#include "pointstarrenderer.h"
 #include "projectionmode.h"
 #include "rendcontext.h"
 #include "render.h"
@@ -535,10 +536,23 @@ TerrainMeshShadows::prepare(
         float           nearFocus   = 0.0f;
         Eigen::Vector2f nearCenter  = Eigen::Vector2f::Zero();
         bool            meshVisible = false;
+        bool hasMeshCasters = false;
+        const float minPixels = renderer.getStarStyle() == StarStyle::ScaledDiscStars ? MaxScaledDiscStarSize : 1.0f;
         for (auto &caster : casters)
         {
-            caster.receives = caster.geometry && isLocal(caster) &&
-                !util::is_set(renderer.displayedBodySurface(*caster.body)->appearanceFlags, Surface::Flags::Emissive);
+            if (!caster.geometry)
+                continue;
+            const auto *material = renderer.displayedBodySurface(*caster.body);
+            const bool overrides = material->baseTexture != util::TextureHandle::Invalid;
+            hasMeshCasters |= overrides || caster.geometry->hasShadowCasters();
+            // Conservative camera bound: the near plane can only reduce the disc size.
+            const float radius = caster.body->getRadius();
+            const float poseRadius = caster.body->getAnimationRadius() > 0.0f
+                ? std::max(radius, caster.meshScale() * caster.geometry->poseRadius(seconds)) : radius;
+            caster.receives = isLocal(caster) && caster.body->hasVisibleGeometry() &&
+                poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
+                !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
+                (overrides || caster.geometry->hasShadowReceivers());
             meshVisible |= caster.receives;
         }
         if (meshVisible && useLod)
@@ -663,11 +677,6 @@ TerrainMeshShadows::prepare(
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
-        const bool hasMeshCasters = std::any_of(casters.begin(), casters.end(), [&](const Caster &caster)
-        {
-            return caster.geometry && (caster.geometry->hasShadowCasters() ||
-                   renderer.displayedBodySurface(*caster.body)->baseTexture != util::TextureHandle::Invalid);
-        });
         const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
         hasTerrainMap = hasMeshCasters && visiblePlanet &&
                         !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
@@ -781,9 +790,9 @@ TerrainMeshShadows::prepare(
                     if (!overlaps(caster, target, magnification))
                         continue;
                 }
-                else if (isLocal(caster) && (meshVisible || !caster.receives))
+                else if (isLocal(caster))
                 {
-                    localMeshes.emplace_back(mesh, meshUnitsPerPixel);
+                    localMeshes.push_back({ mesh, meshUnitsPerPixel, meshVisible && caster.receives });
                 }
                 if (magnification == 0.0f && meshVisible && caster.receives)
                 {
@@ -961,11 +970,11 @@ TerrainMeshShadows::prepare(
     if (!ready || (&receiver == planet && !hasTerrainMap))
         return;
     const auto drawn = std::find_if(localMeshes.begin(), localMeshes.end(),
-                                    [&](const auto &entry) { return entry.first == &receiver; });
+                                    [&](const auto &entry) { return entry.body == &receiver; });
     if (drawn != localMeshes.end())
     {
-        info.meshUnitsPerPixel = drawn->second;
-        if (util::is_set(renderer.displayedBodySurface(receiver)->appearanceFlags, Surface::Flags::Emissive))
+        info.meshUnitsPerPixel = drawn->unitsPerPixel;
+        if (!drawn->receives)
             return;
     }
     else if (&receiver != planet)
