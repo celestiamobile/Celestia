@@ -213,6 +213,7 @@ TerrainMeshShadows::prepare(
             int             catalogIndex;
             RenderGeometry *geometry{};
             bool            inSite{};
+            bool            casts{};
             bool            receives{};
 
             bool fixedTo(const Body *planet, double time) const
@@ -551,7 +552,8 @@ TerrainMeshShadows::prepare(
                 continue;
             const auto *material = renderer.displayedBodySurface(*caster.body);
             const bool overrides = material->baseTexture != util::TextureHandle::Invalid;
-            hasMeshCasters |= overrides || caster.geometry->hasShadowCasters();
+            caster.casts = overrides || caster.geometry->hasShadowCasters();
+            hasMeshCasters |= caster.casts;
             // Conservative camera bound: the near plane can only reduce the disc size.
             const float radius = caster.body->getRadius();
             const float poseRadius = caster.body->getAnimationRadius() > 0.0f
@@ -563,6 +565,12 @@ TerrainMeshShadows::prepare(
                 (overrides || caster.geometry->hasShadowReceivers());
             meshVisible |= caster.receives;
         }
+        const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
+        hasTerrainMap = hasMeshCasters && visiblePlanet && inFront(*planet, Eigen::Vector3d::Zero()) &&
+                        !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
+        if (!visiblePlanet && !hasMeshCasters)
+            return;
+
         if (meshVisible && useLod)
         {
             const Eigen::Matrix4f viewProjection
@@ -663,6 +671,9 @@ TerrainMeshShadows::prepare(
                 }
             }
         }
+        if (!meshVisible && !hasTerrainMap)
+            return;
+
         auto magnified = [&](float magnification, const Eigen::Vector2f &middle)
         {
             Eigen::Matrix4f magnify = Eigen::Matrix4f::Identity();
@@ -681,12 +692,6 @@ TerrainMeshShadows::prepare(
         nearShadow.setZero();
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
-
-        const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
-        hasTerrainMap = hasMeshCasters && visiblePlanet && inFront(*planet, Eigen::Vector3d::Zero()) &&
-                        !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
-        if (!hasTerrainMap && !meshVisible)
-            return;
 
         // Pending draws keep their maps until the next frame.
         if (nextMap == maps.size())
@@ -764,7 +769,7 @@ TerrainMeshShadows::prepare(
             }
             for (const auto &caster : casters)
             {
-                if (!caster.geometry)
+                if (!caster.geometry || (magnification > 0.0f && !caster.casts))
                     continue;
                 const auto *mesh = caster.body;
                 float meshUnitsPerPixel = -1.0f;
@@ -813,7 +818,7 @@ TerrainMeshShadows::prepare(
                         receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
                     }
                 }
-                if (!drawCasters)
+                if (!drawCasters || !caster.casts)
                     continue;
                 ShadowParams params;
                 std::optional<MeshPass> draw;
