@@ -175,6 +175,8 @@ set(CELENGINE_SOURCES
   terrain.h
   terrainlod.cpp
   terrainlod.h
+  terrainmeshshadows.cpp
+  terrainmeshshadows.h
   terrainrenderer.cpp
   terrainrenderer.h
   terraintiles.cpp

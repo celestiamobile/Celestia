@@ -66,6 +66,8 @@ public:
     Body* getPrimaryBody() const { return primary; };
     int getSystemSize() const { return satellites.size(); };
     Body* getBody(int i) const { return satellites[i].get(); };
+    bool mayHaveTerrainMeshes() const { return terrainMeshes; }
+    void markTerrainMeshes() { terrainMeshes = true; }
 
     void addAlias(Body* body, const std::string& alias);
     Body* addBody(const std::string& name);
@@ -88,6 +90,7 @@ private:
 
     Star* star;
     Body* primary{nullptr};
+    bool terrainMeshes{false};
     std::vector<std::unique_ptr<Body>> satellites;
     ObjectIndex objectIndex;  // index of bodies by name
 };
@@ -264,8 +267,16 @@ public:
     celestia::engine::GeometryHandle getGeometry() const { return geometry; }
     void setGeometry(celestia::engine::GeometryHandle);
     Eigen::Quaternionf getGeometryOrientation() const;
+    Eigen::Quaterniond getGeometryOrientationDouble() const { return geometryOrientation.cast<double>().normalized(); }
     void setGeometryOrientation(const Eigen::Quaternionf& orientation);
     float getGeometryScale() const { return geometryScale; }
+    bool isTerrainMesh() const { return terrainMesh; }
+    void setTerrainMesh(bool enabled)
+    {
+        terrainMesh = enabled;
+        if (enabled && system)
+            system->markTerrainMeshes();
+    }
     float getAnimationRadius() const;
     void setAnimationRadius(float, bool normalized);
     void setGeometryScale(float scale);
@@ -385,6 +396,7 @@ private:
 
     celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
     float geometryScale{ 1.0f };
+    bool terrainMesh{ false };
     float animationRadius{ 0.0f };
     bool animationNormalized{ false };
     Surface surface{ Color(1.0f, 1.0f, 1.0f) };

@@ -3,6 +3,7 @@ layout(location = 0) in vec4 terrainPatch;
 uniform highp sampler2D heightMap;
 uniform highp sampler2D heightDetail;
 uniform highp sampler2D heightFallback;
+#ifndef TERRAIN_DEPTH
 uniform vec4 heightParent; // tile origin, rows, outgoing survey weight
 uniform highp int heightParentPages;
 uniform vec4 heightTile;
@@ -15,6 +16,7 @@ uniform vec2 surveyRange;
 uniform float heightLevels;
 uniform vec3 terrainAxes;
 uniform vec3 terrainEye;
+#endif
 #ifdef STORED_HORIZONS
 uniform highp sampler2D horizons;
 uniform highp int horizonStart;

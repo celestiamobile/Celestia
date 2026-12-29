@@ -6,6 +6,9 @@ uniform sampler2D cloudShadowTex;
 uniform float shadowMapSize;
 uniform sampler2DShadow shadowMapTex0;
 
+#ifdef LOCAL_SHADOW
+#include "localshadow.glsl"
+#else
 float calculateShadow(float normalLightCosine)
 {
     float texelSize = 1.0 / shadowMapSize;
@@ -16,6 +19,7 @@ float calculateShadow(float normalLightCosine)
             s += texture(shadowMapTex0, shadowTexCoord0.xyz + vec3(x * texelSize, y * texelSize, -bias));
     return s * 0.25;
 }
+#endif
 #endif
 
 #ifdef TERRAIN_SHADOWS
@@ -38,7 +42,7 @@ vec3 surfaceShadow(int light, float cosine, inout vec3 sky)
     vec3 shadow = light == 0 ? vec3(1.0) : vec3(cosine);
 #else
     vec3 shadow = vec3(cosine);
-#ifdef TERRAIN_SHADOWS
+#if defined(TERRAIN_SHADOWS) && !defined(LOCAL_SHADOW)
     if ((TERRAIN_MASK & (1 << light)) != 0)
         shadow *= terrainVisibility();
 #endif
@@ -65,10 +69,22 @@ vec3 surfaceShadow(int light, float cosine, inout vec3 sky)
         sky *= shadow;
         shadow *= cosine;
     }
-#ifdef TERRAIN_SHADOWS
+#if defined(TERRAIN_SHADOWS) && !defined(LOCAL_SHADOW)
     if ((TERRAIN_MASK & (1 << light)) != 0)
         shadow *= terrainVisibility();
 #endif
+#endif
+#ifdef LOCAL_SHADOW
+    if (light == 0)
+    {
+#ifdef TERRAIN_SHADOWS
+        shadow *= min(terrainVisibility(), calculateShadow(cosNormalLightDir));
+#elif defined(PARTICLE_DIFFUSE)
+        shadow *= calculateShadow(1.0);
+#else
+        shadow *= calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir);
+#endif
+    }
 #endif
     return shadow;
 }

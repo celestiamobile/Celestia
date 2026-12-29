@@ -701,14 +701,16 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& sources, gpu::Sha
     for (const auto& pair : sources.textureSamplers)
     {
         const auto slot = pair.texture.index();
+        const auto visibility = pair.vertexOnly ? wgpu::ShaderStage::Vertex
+                                                : wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
         auto& texture = entries.emplace_back();
         texture.binding = slot;
-        texture.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
+        texture.visibility = visibility;
         texture.texture.sampleType = wgpu::TextureSampleType::Float;
         texture.texture.viewDimension = pair.volume ? wgpu::TextureViewDimension::e3D : wgpu::TextureViewDimension::e2D;
         auto& sampler = entries.emplace_back();
         sampler.binding = pair.sampler;
-        sampler.visibility = wgpu::ShaderStage::Vertex | wgpu::ShaderStage::Fragment;
+        sampler.visibility = visibility;
         sampler.sampler.type = wgpu::SamplerBindingType::Filtering;
         program->pairs.push_back({ slot, pair.sampler, pair.volume });
     }
@@ -841,7 +843,7 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
         if (desc.vertices.primitive == V::Primitive::Triangles || desc.vertices.primitive == V::Primitive::TriangleStrip)
         {
             depth.depthBias = desc.depthBias;
-            depth.depthBiasSlopeScale = desc.target.color == Format::None ? 0.001f : static_cast<float>(desc.depthBias);
+            depth.depthBiasSlopeScale = desc.target.color == Format::None ? desc.depthOnlySlopeBias : static_cast<float>(desc.depthBias);
         }
         if (desc.stencil != gpu::StencilMode::Disabled)
         {

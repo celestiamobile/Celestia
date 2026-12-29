@@ -2493,6 +2493,44 @@ TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
     CHECK(config.renderDetails.output.presentAaSamples == 1);
 }
 
+TEST_CASE("SSC changes to the terrain datum require replacement LongLat coordinates")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"(
+"World" "Sol" { Radius 10 Oblateness 0.2 FixedPosition [ 1 0 0 ] FixedRotation {} }
+"Legacy" "Sol/World" { Radius 0.1 LongLat [ 0 90 1 ] }
+"Site" "Sol/World" { Radius 0.1 LongLat [ 0 90 1 ] }
+"Fixed" "Sol/World" { Radius 0.1 FixedPosition [ 0 0 9 ] }
+Modify "Legacy" "Sol/World" { TerrainMesh true }
+Modify "Site" "Sol/World" { TerrainMesh true LongLat [ 0 90 1 ] }
+Modify "Site" "Sol/World" { TerrainMesh false }
+Modify "Fixed" "Sol/World" { TerrainMesh true }
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string() << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto& sim = *core.getSimulation();
+    auto world = sim.findObjectFromPath("Sol/World");
+    auto legacy = sim.findObjectFromPath("Sol/World/Legacy");
+    auto site = sim.findObjectFromPath("Sol/World/Site");
+    auto fixed = sim.findObjectFromPath("Sol/World/Fixed");
+    REQUIRE(world.body() != nullptr);
+    REQUIRE(legacy.body() != nullptr);
+    REQUIRE(site.body() != nullptr);
+    REQUIRE(fixed.body() != nullptr);
+    CHECK_FALSE(legacy.body()->isTerrainMesh());
+    CHECK(site.body()->isTerrainMesh());
+    CHECK(fixed.body()->isTerrainMesh());
+    const auto center = world.getPosition(2451545.0);
+    CHECK(legacy.getPosition(2451545.0).offsetFromKm(center).norm() == doctest::Approx(11.0));
+    CHECK(site.getPosition(2451545.0).offsetFromKm(center).norm() == doctest::Approx(9.0));
+}
+
 TEST_CASE("SSC atmosphere refraction overrides preserve existing atmosphere data")
 {
     TemporaryDirectory directory;

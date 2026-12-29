@@ -38,6 +38,7 @@ struct PipelineDescriptor
     StencilMode stencil{};
     std::optional<ColorBlend> colorBlend{}; // Explicit RGB factors, preserving destination alpha.
     bool overwriteDepth{}; // Copy depth without testing against the previous frame.
+    float depthOnlySlopeBias{};
 };
 
 // Only the shader must outlive the pipeline. Buffer identities and target
@@ -48,7 +49,7 @@ public:
     explicit RenderPipeline(const PipelineDescriptor& desc) :
         program(desc.program), target(desc.target), state(desc.state), colorBlend(desc.colorBlend),
         transparentBackground(desc.transparentBackground), cullBackFaces(desc.cullBackFaces), clockwise(desc.clockwise),
-        m_primitive(desc.vertices.primitive), m_indexType(desc.vertices.indexType),
+        depthOnlySlopeBias(desc.depthOnlySlopeBias), m_primitive(desc.vertices.primitive), m_indexType(desc.vertices.indexType),
         m_attributes(desc.vertices.attributes.begin(), desc.vertices.attributes.end())
     {
     }
@@ -73,6 +74,7 @@ public:
     const bool transparentBackground;
     const bool cullBackFaces;
     const bool clockwise;
+    const float depthOnlySlopeBias;
 
 private:
     const VertexObject::Primitive m_primitive;

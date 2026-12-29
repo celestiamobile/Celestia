@@ -60,6 +60,7 @@ namespace celestia::render { class PsfStarVertexBuffer; class StarPipelineOwner;
 namespace celestia::engine { class ResourceSystem; }
 namespace celestia::engine { class ScatteringCache; }
 namespace celestia::engine { class TerrainRenderer; }
+namespace celestia::engine { class TerrainMeshShadows; }
 namespace celestia::engine { class SurfacePsf; }
 namespace celestia::engine { struct MarkerBatch; }
 namespace celestia::engine { struct MeshResources; }
@@ -207,9 +208,12 @@ class Renderer
     bool getInfo(std::map<std::string, std::string>& info) const;
 
     RenderFlags getRenderFlags() const;
+    bool isVisibleBody(const Body&) const;
+    void resolveSurfaceTextures(RenderInfo&, const Surface&, bool mesh) const;
     void setRenderFlags(RenderFlags);
     AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
     void setAdditionalRenderFlags(AdditionalRenderFlags);
+    const Surface* displayedBodySurface(const Body&) const;
     RenderLabels getLabelMode() const;
     void setLabelMode(RenderLabels);
     std::shared_ptr<celestia::engine::ProjectionMode> getProjectionMode() const;
@@ -544,6 +548,7 @@ class Renderer
             Eigen::Vector3d eye;
         };
 
+        const Body* body{ nullptr };
         const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };
@@ -618,6 +623,7 @@ class Renderer
                            double now, float distance, float radius) const;
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
+    void prepareTerrainShadows(const Observer&, const celestia::math::InfiniteFrustum&);
     struct ObjectRenderResult
     {
         SurfaceDraw status;
@@ -630,7 +636,7 @@ class Renderer
                                     float farPlaneDistance,
                                     const RenderProperties& obj,
                                     const LightingState&,
-                                    const Matrices&);
+                                    const Matrices&, bool shadowsOnly = false);
 
     void renderAtmosphere(const Atmosphere* atmosphere,
                           const RenderInfo& ri,
@@ -660,8 +666,8 @@ class Renderer
                       const Matrices&);
 
     bool usesCalibratedPlanetshine() const;
-    const Surface* displayedBodySurface(const Body&) const;
     std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&);
+    enum class PlanetLighting { Surface, Point, TerrainPrepass };
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -671,7 +677,7 @@ class Renderer
                              LightingState& lights,
                              Eigen::Quaterniond& q,
                              const std::optional<Eigen::Vector3d>& modelPosition,
-                             bool drawMesh = true);
+                             PlanetLighting mode = PlanetLighting::Surface);
 
     void renderPlanetAtmosphere(Body& body,
                                 const Eigen::Vector3f& pos,
@@ -1112,6 +1118,7 @@ class Renderer
 
     std::unique_ptr<LODSphereMesh> m_lodSphere;
     std::unique_ptr<celestia::engine::TerrainRenderer> m_terrain;
+    std::unique_ptr<celestia::engine::TerrainMeshShadows> m_terrainMeshShadows;
     std::unique_ptr<celestia::engine::MeshResources> m_meshResources;
     std::unique_ptr<Texture> m_gaussianDiscTex;
     std::unique_ptr<Texture> m_gaussianGlareTex;

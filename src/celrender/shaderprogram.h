@@ -79,6 +79,7 @@ public:
         TextureSlot texture;
         unsigned int sampler;
         bool volume{ false };
+        bool vertexOnly{ false };
     };
 
     struct Sources

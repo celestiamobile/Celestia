@@ -14,6 +14,7 @@
 #include <celutil/color.h>
 
 class Texture;
+namespace celestia::gpu { class RenderTarget; }
 namespace celestia::engine { class TerrainRenderer; }
 
 struct RenderInfo
@@ -25,6 +26,10 @@ struct RenderInfo
     Texture* glossTex{ nullptr };
     Texture* overlayTex{ nullptr };
     celestia::engine::TerrainRenderer* terrain{ nullptr };
+    const celestia::gpu::RenderTarget* localShadowMap{ nullptr };
+    float localShadowDepthPerKm{ 0.0f };
+    Eigen::Vector3f localShadowNear{ Eigen::Vector3f::Zero() };
+    Eigen::Matrix4f localShadowMatrix{ Eigen::Matrix4f::Identity() };
     float planetRadius{ 1.0f };
     float terrainInnerRadius{ 1.0f };
     bool terrainScattering{ false };

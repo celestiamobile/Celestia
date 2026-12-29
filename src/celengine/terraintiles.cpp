@@ -815,11 +815,18 @@ TerrainTiles::coverageFor(const TerrainView& view) const
             view.fallback ? static_cast<int>(view.fallback->regionalPages.to_ulong()) : 0};
 }
 
+void
+TerrainTiles::selectWindow(TerrainView& terrain, const Observer* observer, const Surface* surface)
+{
+    requested.select(terrain.detail, observer, surface, terrain.displayFrame, terrain.previousFrame,
+                     terrain.orthographic);
+}
+
 TerrainTiles::Bindings
 TerrainTiles::select(TerrainView& terrain, bool deriveNormals, const Observer* observer, const Surface* surface)
 {
     auto& view = terrain.detail;
-    requested.select(view, observer, surface, terrain.displayFrame, terrain.previousFrame);
+    selectWindow(terrain, observer, surface);
     selectedLevel = view.level;
     advanceBlend();
     auto* map = updateWindow(view);

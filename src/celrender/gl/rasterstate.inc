@@ -156,6 +156,13 @@ bool scissorEnabled()
     return glIsEnabled(GL_SCISSOR_TEST);
 }
 
+std::array<int, 4> scissorBox()
+{
+    std::array<int, 4> box;
+    glGetIntegerv(GL_SCISSOR_BOX, box.data());
+    return box;
+}
+
 void setScissorEnabled(bool enabled)
 {
     setEnabled(GL_SCISSOR_TEST, enabled);

@@ -105,6 +105,8 @@ void setEclipseShadowProperties(const LightingState& ls,
     }
 }
 
+} // end unnamed namespace
+
 void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
                                         const RenderInfo& ri,
                                         util::TextureHandle texOverride,
@@ -132,7 +134,8 @@ void renderGeometryWithMaterialOverride(RenderGeometry* geometry,
     }
 }
 
-
+namespace
+{
 /*! Render a mesh object
  *  Parameters:
  *    tsec : animation clock time in seconds
@@ -301,6 +304,11 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.nLights > 0 && ls.lights[0].castsShadows)
             shadprop.setSelfShadowForLight(0, true);
     }
+    if (ri.localShadowMap && shadprop.nLights > 0)
+    {
+        shadprop.texUsage |= TexUsage::ShadowMapTexture;
+        shadprop.localShadow = true;
+    }
     if (ri.baseTex != nullptr)
     {
         shadprop.texUsage |= TexUsage::DiffuseTexture;
@@ -435,13 +443,20 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
             shadprop.texUsage &= ~TexUsage::RegionAlbedo;
     }
 
-    // Ellipsoids don't use the mesh shadow map, leaving unit 13 available.
-    if (ri.terrain && shadprop.hasSelfShadows() && !shadprop.hasShadowMap())
+    // With a local map GL shares unit 13. Only Dawn's streamed terrain
+    // amortizes the extra dispatch over the cost of tracing the height atlas.
+    if (ri.terrain && shadprop.hasSelfShadows() && (!shadprop.hasShadowMap() || shadprop.streamedTerrain))
         shadprop.storedHorizons = ri.terrain->prepareHorizons(renderer->device(), renderer->getShaderManager(),
                                                               shadprop.streamedTerrain, ls.lights[0].direction_obj);
 
     // Get a shader for the current rendering configuration
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shadprop);
+    if (!prog && shadprop.hasLocalShadowMap())
+    {
+        shadprop.texUsage &= ~TexUsage::ShadowMapTexture;
+        shadprop.localShadow = false;
+        prog = renderer->getShaderManager().getShader(shadprop);
+    }
     if (prog == nullptr)
         return SurfaceDraw::Rejected;
 
@@ -517,6 +532,20 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     LODSphereMesh::Surface surface{ pass, renderer->getTransparentBackground(), block };
     surface.scattering = scatteringTexture;
     surface.ringShadow = ringsTex;
+    engine::LocalShadowParams shadow;
+    if (shadprop.hasLocalShadowMap())
+    {
+        shadow.init(ri.localShadowMatrix, ri.localShadowNear, ri.localShadowDepthPerKm);
+        if (block)
+        {
+            surface.localShadow = ri.localShadowMap;
+            surface.shadowParams = &shadow;
+        }
+        else
+        {
+            prog->bindLocalShadow(*ri.localShadowMap, shadow);
+        }
+    }
     if (ri.terrain)
     {
         if (!block)
@@ -545,7 +574,10 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Matrices &m,
                          Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    auto *shadowBuffer = renderer->getShadowFBO(0);
+    auto* shadowBuffer = ri.localShadowMap ? nullptr : renderer->getShadowFBO(0);
+    if (shadowBuffer && texOverride == util::TextureHandle::Invalid &&
+        (!geometry->hasShadowCasters() || !geometry->hasShadowReceivers()))
+        shadowBuffer = nullptr;
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
     auto prepareShadow = [&]() -> const gpu::RenderTarget*
@@ -570,8 +602,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     if (pass)
     {
         const auto& pages = pass->resources.casterUniforms.pages;
-        if (shadowBuffer && ls.nLights > 0 && (pages.empty() || pages.front()) &&
-            (texOverride != util::TextureHandle::Invalid || geometry->hasShadowCasters()))
+        if (shadowBuffer && ls.nLights > 0 && (pages.empty() || pages.front()))
             pass->prepareShadow = prepareShadow;
     }
     else if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
@@ -603,9 +634,15 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         rc.setAtmosphere(atmosphere, ri.planetRadius, ri.hasAtmosphereShell);
     }
 
+    engine::LocalShadowParams localShadow;
     if (!pass && shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {
         rc.setShadowMap(shadowBuffer, &lightMatrix);
+    }
+    else if (ri.localShadowMap)
+    {
+        localShadow.init(ri.localShadowMatrix, ri.localShadowNear, ri.localShadowDepthPerKm);
+        rc.setLocalShadow(ri.localShadowMap, &localShadow);
     }
 
     rc.setPointScale(ri.pointScale);
@@ -624,11 +661,12 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
     renderGeometryWithMaterialOverride(geometry, ri, texOverride, tsec, rc);
     if (pass)
     {
-        if (pass->shadowUsed)
+        if (pass->shadowUsed && !pass->localShadow)
             ++pass->resources.nextShadow;
         pass->shadowUsed = false;
         pass->prepareShadow = nullptr;
         pass->shadowMap = nullptr;
+        pass->localShadow = nullptr;
     }
 }
 

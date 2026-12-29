@@ -33,6 +33,7 @@ void setColorMask(ColorMask);
 ColorMask colorMask();
 
 bool scissorEnabled();
+std::array<int, 4> scissorBox();
 void setScissorEnabled(bool enabled);
 void setDepthTest(bool enabled);
 

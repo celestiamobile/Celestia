@@ -130,7 +130,7 @@ fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -
 
 const terrainPenumbra = 0.006;
 
-fn shade(v: Vertex, front: bool, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
+fn shade(v: Vertex, shadowFactor: f32, base: vec4f, texel: vec4f, gloss: vec4f, night: vec4f,
          emissive: vec4f, overlay: vec4f, albedo: vec4f, cloudAlpha: f32, regional: vec4f) -> SceneLight {
     let N = normalize(v.normal);
     if shell {
@@ -219,10 +219,9 @@ fn shade(v: Vertex, front: bool, base: vec4f, texel: vec4f, gloss: vec4f, night:
                 if mu < 0.0 && entry > 0.0 { beam = solar(e.radii.x, -sqrt(entry) / e.radii.x); }
             }
         }
-        if i == 0u {
-            let factor = meshShadow(v, front);
-            direct *= factor;
-            if !gltf { diff *= factor; }
+        if i == 0u && !localShadow {
+            direct *= shadowFactor;
+            if !gltf { diff *= shadowFactor; }
         }
         if (multiple || bounce) && !clouds && (i == 0u || (planetshine && i == 1u)) {
             var sky = vec3f(0);
@@ -239,7 +238,10 @@ fn shade(v: Vertex, front: bool, base: vec4f, texel: vec4f, gloss: vec4f, night:
         if terrain && (shadowBits & (8u << (8u * i))) != 0u {
             let weight = saturate(v.clearance.z / max(v.clearance.w, 1e-6));
             let horizon = smoothstep(vec2f(-terrainPenumbra), vec2f(terrainPenumbra), v.clearance.xy);
-            direct *= mix(horizon.x, horizon.y, weight);
+            let visibility = mix(horizon.x, horizon.y, weight);
+            direct *= select(visibility, min(visibility, shadowFactor), localShadow && i == 0u);
+        } else if localShadow && i == 0u {
+            direct *= shadowFactor;
         }
         let illum = direct * shadow * beam;
         diff += illum * p.diffuse[i].rgb * gltfBRDF(n, eye, L, base.rgb, gloss.xy);

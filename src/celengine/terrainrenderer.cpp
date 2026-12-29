@@ -12,6 +12,7 @@
 #include <celutil/logger.h>
 #include "body.h"
 #include "lodspheremesh.h"
+#include "render.h"
 #include "renderinfo.h"
 #include "resourcesystem.h"
 #include "shadermanager.h"
@@ -36,6 +37,14 @@ struct HorizonParams
     Eigen::Vector4i pages;
 };
 static_assert(sizeof(HorizonParams) == 112);
+
+struct TerrainDepth
+{
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> model;
+    Eigen::Vector4f axes, eye, range, tile, parent, survey;
+    Eigen::Vector4i pages;
+};
+static_assert(sizeof(TerrainDepth) == 176);
 
 int tileLevel(const Texture& texture, int lod)
 {
@@ -96,7 +105,7 @@ TerrainRenderer*
 TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureManager& manager,
                          const ResourceSystem& system, const Observer& observer,
                          const Surface& surface, const RenderInfo& ri, const Eigen::Vector3f& scale, float pixel,
-                         const Eigen::Vector3f& position, int viewportSpan)
+                         const Eigen::Vector3f& position, int viewportSpan, bool orthographic)
 {
     if (scale.minCoeff() <= 0.0f || surface.heightMinElevation <= -scale.minCoeff() || pixel <= 0.0f)
         return nullptr;
@@ -104,11 +113,13 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     float low = surface.heightMinElevation / radius;
     float high = surface.heightMaxElevation / radius;
     float projected = std::max(std::abs(low), std::abs(high)) * ri.pixWidth;
-    if (!surface.regionalMaterials && projected < 0.125f)
+    // At grazing angles even sub-texel relief can cast a long shadow.
+    if (!orthographic && !surface.regionalMaterials && projected < 0.125f)
         return nullptr;
 
     auto* map = dynamic_cast<TerrainTexture*>(manager.find(surface.heightTexture));
-    if (!map || (projected < 0.25f && (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
+    if (!map || (!orthographic && projected < 0.25f &&
+                 (!surface.regionalMaterials || (!map->materials[0] && !map->materials[1]))))
         return nullptr;
 
     // Reserve space for all base tiles before adaptive refinement. A virtual
@@ -136,7 +147,9 @@ TerrainRenderer::prepare(std::unique_ptr<TerrainRenderer>& renderer, TextureMana
     renderer->heightMap = map;
     renderer->eye = position;
     renderer->axes = scale / radius;
-    renderer->pixelSize = pixel;
+    // Shadow geometry resolves map texels; shared height residency follows the camera.
+    renderer->pixelSize = orthographic ? 1.0f / ri.pixWidth : pixel;
+    renderer->orthographic = orthographic;
     renderer->viewportSpan = viewportSpan;
     // The eye can be inside the bounding sphere but well above an oblate
     // surface. Bound the gap to the highest terrain in ellipsoid space.
@@ -164,7 +177,41 @@ TerrainRenderer::initIndices(gpu::Device& device)
                 *it++ = static_cast<std::uint16_t>(i);
         }
     }
-    indices = device.createBuffer(gpu::Buffer::Type::Index, std::as_bytes(std::span{elements}));
+    indices = device.createCheckedBuffer(gpu::Buffer::Type::Index, sizeof(elements), gpu::Buffer::Usage::Static);
+    if (indices)
+        indices->setSubData(0, std::as_bytes(std::span{elements}));
+}
+
+TerrainRenderer::Stream&
+TerrainRenderer::instanceStream(gpu::Device& device, std::size_t index, bool preallocate)
+{
+    if (index == streams.size())
+    {
+        if (streams.empty())
+            initIndices(device);
+        auto& [vao, buffer] = streams.emplace_back();
+        if (indices)
+            buffer = preallocate ? device.createCheckedBuffer(gpu::Buffer::Type::Vertex, TerrainLOD::MaxLeaves * sizeof(Instance),
+                                                              gpu::Buffer::Usage::Stream)
+                                 : device.createBuffer(gpu::Buffer::Type::Vertex);
+        if (buffer)
+        {
+            vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
+            vao.setCount(IndexCount);
+            vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
+            vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
+        }
+    }
+    return streams[index];
+}
+
+TerrainRenderer::Instance
+TerrainRenderer::patchInstance(const TerrainPatch& patch)
+{
+    float size = 1.0f / static_cast<float>(1 << patch.level);
+    // Four stitch bits plus five three-bit weights fit exactly in a float.
+    return {patch.x * size * 0.5f, patch.y * size, size / Grid,
+            static_cast<float>(patch.stitch | (patch.morph << 4))};
 }
 
 TerrainMaterialUsage
@@ -230,6 +277,91 @@ TerrainRenderer::prepareHorizons(gpu::Device& device, ShaderManager& manager, bo
     return output.patches && output.params && output.texture;
 }
 
+TerrainView
+TerrainRenderer::terrainView(const math::Frustum& frustum, int minLevel, int maxLevel, bool shadows) const
+{
+    TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
+                     minLevel, axes.minCoeff(), {}, maxLevel, shadows};
+    view.displayFrame = displayFrame;
+    view.previousFrame = previousFrame;
+    view.orthographic = orthographic;
+    if (heightMap->tiles)
+        view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
+    return view;
+}
+
+void
+TerrainRenderer::requestDetail(const math::Frustum& frustum)
+{
+    if (!heightMap->tiles)
+        return;
+    // Reserve the camera's window before the light requests shared height pages.
+    auto view = terrainView(frustum, 0, 0, !util::is_set(historySurface->appearanceFlags, Surface::Flags::Emissive));
+    if (view.detail.level > 0)
+        heightMap->tiles->selectWindow(view, historyObserver, historySurface);
+}
+
+bool
+TerrainRenderer::renderDepth(gpu::RenderPassEncoder& pass, Renderer& renderer, const math::Frustum& frustum,
+                             const Eigen::Matrix4f& model)
+{
+    auto& device = renderer.device();
+    auto* program = renderer.getShaderManager().getShader(StaticShader::TerrainDepth);
+    if (!program)
+        return false;
+
+    // Each light crop has its own renderer and is submitted before the next map.
+    auto& [vao, buffer] = instanceStream(device, 0, true);
+    if (!buffer)
+        return false;
+    const bool transparent = renderer.getTransparentBackground();
+    auto& pipeline = depthPipelines[transparent];
+    if (!depthAttempted[transparent])
+    {
+        depthAttempted[transparent] = true;
+        pipeline = device.createRenderPipeline({program->shaderProgram(), vao.layout(), pass.targetLayout(),
+                                                {.depthTest = true, .depthMask = true}, transparent});
+        if (pipeline && !depthParams)
+            depthParams = device.createCheckedBuffer(gpu::Buffer::Type::Uniform, sizeof(TerrainDepth), gpu::Buffer::Usage::Stream);
+        if (pipeline && !heightSampler)
+            heightSampler = device.createSampler({ .mipFilter = gpu::Sampler::MipFilter::None });
+    }
+    if (!pipeline || !depthParams || !heightSampler || !heightSampler->isValid())
+        return false;
+
+    auto view = terrainView(frustum, 0, 0, false);
+    TerrainTiles::Bindings atlas;
+    if (view.detail.level > 0)
+        atlas = heightMap->tiles->select(view, false, historyObserver, historySurface);
+    const auto& patches = lod.select(view, historyObserver, historySurface);
+    if (patches.empty())
+        return true;
+    instances.clear();
+    for (const auto& patch : patches)
+        instances.push_back(patchInstance(patch));
+    buffer->setSubData(0, std::as_bytes(std::span{instances}));
+
+    TerrainDepth params;
+    params.model = model;
+    params.axes << axes, -1.0f;
+    params.eye << eye, 0.0f;
+    params.range << low, high - low, heightMap->levels, float(heightMap->wide);
+    params.tile = atlas.tile;
+    params.parent = atlas.parentTile;
+    params.survey << atlas.survey.offset, atlas.survey.scale, atlas.fade, float(atlas.wide);
+    params.pages << atlas.pages, atlas.parentPages, 0, 0;
+    depthParams->setSubData(0, std::as_bytes(std::span{&params, 1}));
+    const auto* base = heightMap->getTile(0, 0, 0).texture;
+    auto bind = [&](unsigned int unit, const gpu::DataTexture* map)
+    {
+        const auto slot = (device.requiresExplicitPasses() ? SurfaceParams::HeightSlot : 1u) + unit * 2;
+        return map ? pass.setDataTexture(slot, *map) : pass.setTexture(slot, *base, *heightSampler);
+    };
+    return base && program->bindPipeline(pass, *pipeline) && pass.setUniformBuffer(0, *depthParams) &&
+           bind(0, nullptr) && bind(1, atlas.detail) && bind(2, atlas.parent) &&
+           pass.draw(vao, static_cast<int>(instances.size()));
+}
+
 void
 TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::span<Texture* const> textures,
                         CelestiaGLProgram& program, std::size_t groundIndex, LODSphereMesh& sphere,
@@ -276,12 +408,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
         maxHeight + 2.0f * (1.0f + maxHeight) * TerrainNearFraction + 4.0e-6f)
         minLevel = std::max(minLevel, TerrainBounds::ClearanceLevel - 3);
 
-    TerrainView view{heightMap->bounds, frustum, eye, pixelSize, low, high,
-                     minLevel, axes.minCoeff(), {}, maxLevel, program.hasSelfShadows()};
-    view.displayFrame = displayFrame;
-    view.previousFrame = previousFrame;
-    if (heightMap->tiles)
-        view.detail = heightMap->tiles->window(pixWidth, view, viewportSpan);
+    auto view = terrainView(frustum, minLevel, maxLevel, program.hasSelfShadows());
     TerrainTiles::Bindings atlas;
     const bool streaming = view.detail.level > 0;
     if (streaming)
@@ -324,10 +451,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     draws.clear();
     for (const auto& patch : patches)
     {
-        float size = 1.0f / static_cast<float>(1 << patch.level);
-        // Four stitch bits plus five three-bit weights fit exactly in a float.
-        Instance instance{patch.x * size * 0.5f, patch.y * size, size / Grid,
-                          static_cast<float>(patch.stitch | (patch.morph << 4))};
+        Instance instance = patchInstance(patch);
         if (!tiled)
         {
             instances.push_back(instance);
@@ -348,24 +472,7 @@ TerrainRenderer::render(gpu::Device& device, const math::Frustum& frustum, std::
     if (instances.empty())
         target.result = SurfaceDraw::Culled;
     const auto stream = params && !instances.empty() ? nextStream++ : 0;
-    if (!instances.empty() && stream == streams.size())
-    {
-        if (streams.empty())
-            initIndices(device);
-        auto& [vao, buffer] = streams.emplace_back();
-        if (indices)
-            buffer = params ? device.createBuffer(gpu::Buffer::Type::Vertex, TerrainLOD::MaxLeaves * sizeof(Instance),
-                                                   gpu::Buffer::Usage::Stream)
-                            : device.createBuffer(gpu::Buffer::Type::Vertex);
-        if (buffer)
-        {
-            vao = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-            vao.setCount(IndexCount);
-            vao.setIndexBuffer(indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
-            vao.addInstanceBuffer(buffer, 0, 4, gpu::VertexObject::DataType::Float, false, sizeof(Instance));
-        }
-    }
-    if (!instances.empty() && streams[stream].buffer)
+    if (!instances.empty() && instanceStream(device, stream, params != nullptr).buffer)
     {
         auto& [vao, buffer] = streams[stream];
         const auto data = std::as_bytes(std::span{instances});
