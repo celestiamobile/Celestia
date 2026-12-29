@@ -41,23 +41,23 @@ struct ComputePipelineDescriptor
 
     bool valid() const
     {
-        std::vector<unsigned int> slots;
+        std::vector<unsigned int> bindingSlots;
         for (const auto& binding : buffers)
         {
             if (!binding.minSize || binding.minSize % 4)
                 return false;
-            slots.push_back(binding.slot);
+            bindingSlots.push_back(binding.slot);
         }
         for (const auto& input : textures)
         {
-            slots.push_back(input.texture);
-            slots.push_back(input.sampler);
+            bindingSlots.push_back(input.texture);
+            bindingSlots.push_back(input.sampler);
         }
         if (output.specified())
-            slots.push_back(output.index());
-        std::sort(slots.begin(), slots.end());
-        return !source.empty() && !slots.empty() && slots.back() != ~0u &&
-               std::adjacent_find(slots.begin(), slots.end()) == slots.end();
+            bindingSlots.push_back(output.index());
+        std::sort(bindingSlots.begin(), bindingSlots.end());
+        return !source.empty() && !bindingSlots.empty() && bindingSlots.back() != ~0u &&
+               std::adjacent_find(bindingSlots.begin(), bindingSlots.end()) == bindingSlots.end();
     }
 };
 
