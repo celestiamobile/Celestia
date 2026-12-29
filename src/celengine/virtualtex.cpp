@@ -365,7 +365,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     auto queue = m_queue;
     const auto cs = normalMap ? LinearColorspace : colorspace;
     m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side, estimate,
-                      device, dds,
+                      device, dds, mask = landMaskInAlpha,
                       srgb = celestia::gpu::sRGBRendering()]()
     {
         ReadyTile ready;
@@ -395,7 +395,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
             };
             if (map)
             {
-                ready.image = celestia::engine::SurfaceRegions::loadMaterial(path, *map, std::min(side, limit), srgb, reserve);
+                ready.image = celestia::engine::SurfaceRegions::loadMaterial(path, *map, std::min(side, limit), srgb, reserve, mask);
             }
             else
             {
@@ -407,7 +407,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
         }
         else
         {
-            ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
+            ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb, {}, mask)
                               : Image::load(path);
         }
         if (ready.image && (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()) ||

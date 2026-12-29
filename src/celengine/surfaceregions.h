@@ -32,6 +32,7 @@ struct SurfaceRegion
     std::string name;
     unsigned int heightTileSize{};
     float low{}, high{}, minimum{}, maximum{};
+    bool landMaskInAlpha{};
 };
 
 // How atlas samples map to the composite's normalized elevation range.
@@ -63,7 +64,7 @@ public:
     };
     MaterialSelection selectMaterial(int depth, int x, int y, int requested) const;
     static std::unique_ptr<Image> loadMaterial(const std::filesystem::path&, RegionMap, int size, bool srgb,
-                                               std::function<bool(std::size_t)> reserve = {});
+                                               std::function<bool(std::size_t)> reserve = {}, bool landMaskInAlpha = false);
     TerrainWindow fixedParent(const TerrainWindow&) const;
     // Effective source precision for gradient filtering and shadow bias.
     float levels() const;

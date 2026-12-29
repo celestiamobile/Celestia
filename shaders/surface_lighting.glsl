@@ -108,6 +108,10 @@
         diff.rgb += illum * light_diffuse[i] * transmission * gltfBRDF(N, eyeDir, L, base.rgb, mr.x, mr.y);
 #else
         diff.rgb += illum * light_diffuse[i] * transmission;
+#ifdef REGIONAL_WATER
+        if (i == 0)
+            directSun = illum * light_color[i] * transmission;
+#endif
 #ifdef SPECULAR
 #ifdef NORMAL_TEXTURE
         float NH = max(0.0, dot(n, normalize(eyeDirTan + lightDirTan)));

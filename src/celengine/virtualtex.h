@@ -133,6 +133,7 @@ private:
     Colorspace colorspace;
     std::shared_ptr<const celestia::engine::SurfaceRegions> regionalMaterial;
     std::optional<celestia::engine::RegionMap> channel;
+    bool landMaskInAlpha{};
 
     celestia::engine::ResourceSystem* m_system{ nullptr };
     std::shared_ptr<SharedQueue>      m_queue{ std::make_shared<SharedQueue>() };

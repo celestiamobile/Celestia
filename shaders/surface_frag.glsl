@@ -71,6 +71,10 @@ uniform sampler2D regionTex1;
 #ifdef REGION_ALBEDO
 uniform sampler2D regionTex2;
 #endif
+#if defined(REGION_SURFACE) && defined(DISPLACED_ATMOSPHERE) && defined(SCATTERING) && defined(MULTIPLE_SCATTERING) && NUM_LIGHTS > 0
+#define REGIONAL_WATER
+#include "regional_water.glsl"
+#endif
 
 void main()
 {
@@ -122,6 +126,10 @@ void main()
 #elif defined(VIEW_DEPENDENT) || defined(SCATTERING)
     vec3 eyeDir = normalize(eyePosition - nposition);
 #endif
+#ifdef REGIONAL_WATER
+    vec3 directSun = vec3(0.0);
+    float water = 0.0;
+#endif
 #include "surface_lighting.glsl"
 
 #ifdef DIFFUSE_TEXTURE
@@ -140,7 +148,13 @@ void main()
 #endif
 #ifdef REGION_SURFACE
     if (regionLoaded.x > 0.0)
-        color.rgb = texture(regionTex0, regionUV0).rgb;
+    {
+        vec4 regionalColor = texture(regionTex0, regionUV0);
+        color.rgb = regionalColor.rgb;
+#ifdef REGIONAL_WATER
+        water = 1.0 - regionalColor.a;
+#endif
+    }
 #endif
 #ifdef OVERLAY_TEXTURE
     vec4 overlayColor = texture(overlayTex, overlayTexCoord.st);
@@ -157,6 +171,17 @@ void main()
     fragColor = color * diff + texture(specTex, specTexCoord.st) * spec;
 #else
     fragColor = color * diff + spec;
+#endif
+#ifdef REGIONAL_WATER
+    if (regionLoaded.x > 0.0)
+    {
+        float footprint = max(length(dFdx(atmospherePosition)), length(dFdy(atmospherePosition)));
+        if (water > 0.0)
+        {
+            vec3 radiance = waterRadiance(atmospherePosition, N, eyeDir, footprint, color.rgb * diff.rgb, directSun);
+            fragColor.rgb = mix(fragColor.rgb, radiance, water);
+        }
+    }
 #endif
 #ifdef NIGHT_TEXTURE
     totalLight = clamp(1.0 - totalLight, 0.0, 1.0);

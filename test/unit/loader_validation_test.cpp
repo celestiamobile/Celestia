@@ -1173,6 +1173,26 @@ TEST_CASE("Regional photos accept the widest base grid with small coarse tiles")
     CHECK(std::to_integer<int>(page->getMipLevel(1)[0]) == doctest::Approx(137).epsilon(0.01));
 }
 
+TEST_CASE("Regional land masks filter coverage separately from sRGB color")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto path = directory.getPath("water.png");
+    Image tile(PixelFormat::RGBA, 2, 2);
+    std::fill_n(tile.getPixels(), tile.getSize(), std::byte{});
+    std::fill_n(tile.getPixelRow(1) + 4, 4, std::byte{255});
+    REQUIRE(SavePNGImage(path, tile, true));
+    auto page = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, true, {}, true);
+    REQUIRE(page);
+    REQUIRE(page->getFormat() == PixelFormat::sRGBA);
+    REQUIRE(page->getMipLevelCount() == 2);
+    CHECK(std::to_integer<int>(page->getMipLevel(1)[0]) == doctest::Approx(137).epsilon(0.01));
+    CHECK(page->getMipLevel(1)[3] == std::byte{64});
+    auto unmasked = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, true);
+    REQUIRE(unmasked);
+    CHECK(unmasked->getFormat() == PixelFormat::sRGB);
+}
+
 TEST_CASE("Regional photos without coarse levels appear from the first page level")
 {
     using namespace celestia::engine;

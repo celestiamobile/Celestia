@@ -39,7 +39,7 @@ std::unique_ptr<Image> addMipmaps(std::unique_ptr<Image> image)
 {
     const int size = image->getWidth();
     const int levels = std::bit_width(static_cast<unsigned>(size));
-    const bool srgb = image->getFormat() == PixelFormat::sRGB;
+    const bool srgb = image->getFormat() == PixelFormat::sRGB || image->getFormat() == PixelFormat::sRGBA;
     if (image->getMipLevelCount() == levels || (!srgb && image->getMipLevelCount() == 1))
         return image;
     static const auto encoded = []
@@ -71,7 +71,7 @@ std::unique_ptr<Image> addMipmaps(std::unique_ptr<Image> image)
                     const auto q = std::to_integer<unsigned>(a[k + components]);
                     const auto r = std::to_integer<unsigned>(b[k]);
                     const auto s = std::to_integer<unsigned>(b[k + components]);
-                    if (srgb)
+                    if (srgb && c < 3)
                     {
                         float sum = linear[p] + linear[q] + linear[r] + linear[s];
                         *dst++ = encoded[static_cast<unsigned>(sum * (4095.0f / 4) + 0.5f)];
@@ -155,6 +155,13 @@ addSurfaceRegion(Surface& surface, const std::string& name, const util::Associat
     if (!resolve("HeightMap", r.path) || !resolve("Texture", r.materials[0]) ||
         !resolve("NormalMap", r.materials[1]) || !resolve("GroundAlbedoMap", r.materials[2]))
         return false;
+    if (data.getValue("LandMaskInAlpha"))
+    {
+        auto mask = data.getBoolean("LandMaskInAlpha");
+        if (!mask || r.materials[0].empty())
+            return false;
+        r.landMaskInAlpha = *mask;
+    }
     bool materials = std::any_of(r.materials.begin(), r.materials.end(), [](const auto& p) { return !p.empty(); });
     if (!height && !materials)
         return false;
@@ -306,6 +313,7 @@ SurfaceRegions::index()
     for (auto& source : sources)
     {
         auto& vt = *source.texture;
+        vt.landMaskInAlpha = channel == RegionMap::Surface && source.region->landMaskInAlpha;
         if (!height)
             vt.channel = channel;
         auto visit = [&](auto& self, const VirtualTexture::TileQuadtreeNode& node, int d, int x, int y, bool parent) -> void
@@ -542,7 +550,7 @@ SurfaceRegions::separatePage(int depth, int x, int y) const
 
 std::unique_ptr<Image>
 SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, int side, bool srgb,
-                             std::function<bool(std::size_t)> reserve)
+                             std::function<bool(std::size_t)> reserve, bool landMaskInAlpha)
 {
     const auto type = DetermineFileType(path);
     auto tile = type == ContentType::DDS || type == ContentType::DXT5NormalMap
@@ -560,7 +568,7 @@ SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, i
     }
     if (map == RegionMap::Normal)
         tile = firstChannels(*tile, PixelFormat::RG8, type == ContentType::DXT5NormalMap && tile->getComponents() == 4);
-    if (map == RegionMap::Surface && (tile->hasAlpha() || tile->getFormat() == PixelFormat::BGR))
+    if (map == RegionMap::Surface && ((!landMaskInAlpha && tile->hasAlpha()) || tile->getFormat() == PixelFormat::BGR))
         tile = firstChannels(*tile, PixelFormat::RGB);
     if (map == RegionMap::Surface && srgb)
         tile->forceSRGB();

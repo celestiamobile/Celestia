@@ -222,13 +222,21 @@ first map of each kind sets the size. The loader logs and skips later maps
 of that kind with a different size. `Texture`
 supplies sRGB color, leaving the body's specular mask unchanged. A body
 without its own texture shows its `Color` around the region, not over it,
-unless `BlendTexture` is on. Alpha in `Texture` and `NormalMap` is ignored;
+unless `BlendTexture` is on. By default alpha in `Texture` and `NormalMap` is ignored;
 tile presence alone sets their coverage. `NormalMap` supplies tangent space
 normals with positive Z. `GroundAlbedoMap` uses linear, premultiplied
 reflectance as described above and, as for whole-body maps, only affects
 slopes derived from elevations, not authored normals. Material pages stream
 directly from the selected virtual texture without a separate draw pass per
 region.
+
+For experimental OpenGL water shading, set `LandMaskInAlpha true` inside
+`SurfaceRegion` and supply straight RGBA color tiles. Alpha is land coverage:
+255 for land, 0 for water, and intermediate values along shorelines. Keep the
+water's base color in RGB even at zero alpha. RGB tiles remain land. The
+mask does not change the opacity of the planet. With atmospheric multiple
+scattering enabled, water reflects the sky and sunlight, not nearby geometry.
+Ripple scale is tuned for Earth. WebGPU uses the ordinary color map.
 
 When all seven ordinary surface texture slots are needed, cloud shadows
 take priority over the body's ground albedo. If a ring shadow also uses
