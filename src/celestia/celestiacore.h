@@ -527,8 +527,16 @@ private:
     bool drawView(celestia::View*, const celestia::gpu::FrameTarget&, ViewOutput = ViewOutput::Direct);
     bool presentViews(const celestia::gpu::FrameTarget&);
     Eigen::Vector3f getPickRay(float x, float y, const celestia::View *view) const;
+    struct SurfaceDrag
+    {
+        const celestia::View* view{};
+        const Observer* observer{};
+        std::optional<bool> started;
+        std::optional<Observer::DragAnchor> held;
+        Eigen::Vector4f viewport{ Eigen::Vector4f::Zero() };
+    };
     void dragUpdate(const Eigen::Vector2f &delta, const std::optional<Eigen::Vector2f> &from,
-                    bool orbit, std::optional<bool> &startFromSurface);
+                    bool orbit, SurfaceDrag& drag);
     void updateFOV(float fov, const std::optional<Eigen::Vector2f> &focus, const celestia::View *view);
 #ifdef CELX
     bool initLuaHook(ProgressNotifier*);
@@ -648,8 +656,8 @@ private:
     std::unique_ptr<DragInertia> dragInertia;
 
     std::optional<Eigen::Vector2f> dragLocation { std::nullopt };
-    std::optional<bool> dragStartFromSurface { std::nullopt };
-    std::optional<bool> panStartFromSurface { std::nullopt };
+    SurfaceDrag mouseDrag;
+    SurfaceDrag panDrag;
     std::optional<Eigen::Vector2f> dragStart{ std::nullopt };
 
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;

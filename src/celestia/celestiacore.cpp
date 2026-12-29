@@ -168,34 +168,6 @@ bool ReadLeapSecondsFile(const std::filesystem::path& path, std::vector<astro::L
     return true;
 }
 
-// If right dragging to rotate, adjust the rotation rate based on the
-// distance from the reference object.  This makes right drag rotation
-// useful even when the camera is very near the surface of an object.
-// Disable adjustments if the reference is a deep sky object, since they
-// have no true surface (and the observer is likely to be inside one.)
-float ComputeRotationCoarseness(const Simulation& sim)
-{
-    float coarseness = 1.5f;
-
-    Selection selection = sim.getActiveObserver()->getFrame()->getRefObject();
-    if (selection.getType() == SelectionType::Star ||
-        selection.getType() == SelectionType::Body)
-    {
-        double radius = selection.radius();
-        double t = sim.getTime();
-        UniversalCoord observerPosition = sim.getActiveObserver()->getPosition();
-        UniversalCoord selectionPosition = selection.getPosition(t);
-        double distance = observerPosition.distanceFromKm(selectionPosition);
-        double altitude = distance - radius;
-        if (altitude > 0.0 && altitude < radius)
-        {
-            coarseness *= static_cast<float>(std::max(0.01, altitude / radius));
-        }
-    }
-
-    return coarseness;
-}
-
 } // anonymous namespace
 
 struct CelestiaCore::DragInertia
@@ -534,7 +506,7 @@ void CelestiaCore::mouseButtonDown(float x, float y, int button)
     Eigen::Vector2f newLocation(x, y);
 
     dragLocation = newLocation;
-    dragStartFromSurface = std::nullopt;
+    mouseDrag = {};
     dragStart = newLocation;
 
 #ifdef CELX
@@ -567,7 +539,7 @@ void CelestiaCore::mouseButtonUp(float x, float y, int button)
 void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelled)
 {
     dragLocation = std::nullopt;
-    dragStartFromSurface = std::nullopt;
+    mouseDrag = {};
     dragStart = std::nullopt;
 
     // Four pixel tolerance for picking
@@ -1045,7 +1017,7 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
         }
         else
         {
-            dragUpdate(Eigen::Vector2f(dx, dy), oldLocation, (modifiers & RightButton) != 0, dragStartFromSurface);
+            dragUpdate(Eigen::Vector2f(dx, dy), oldLocation, (modifiers & RightButton) != 0, mouseDrag);
         }
 
         mouseMotion += abs(dy) + abs(dx);
@@ -1053,10 +1025,17 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
 }
 
 void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<Eigen::Vector2f>& from,
-                             bool orbit, std::optional<bool>& startFromSurface)
+                             bool orbit, SurfaceDrag& drag)
 {
+    const auto* view = viewManager->activeView();
+    if (drag.view != view || drag.observer != sim->getActiveObserver() || !orbit)
+    {
+        drag = {};
+        drag.view = view;
+        drag.observer = sim->getActiveObserver();
+    }
     if (dragInertia && (!dragInertia->motion.isDragging() ||
-                       !dragInertia->matches(*sim, viewManager->activeView())))
+                       !dragInertia->matches(*sim, view)))
         dragInertia.reset();
     const Quaterniond before = dragInertia ? sim->getObserver().getOrientation() : Quaterniond::Identity();
     auto record = [&]()
@@ -1071,7 +1050,6 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
 
     if (is_set(interactionFlags, InteractionFlags::RayBasedDragging) && from.has_value())
     {
-        const auto* view = viewManager->activeView();
         Eigen::Vector2f to = from.value() + delta;
         auto oldRay = getPickRay(from.value().x(), from.value().y(), view);
         auto newRay = getPickRay(to.x(), to.y(), view);
@@ -1082,21 +1060,35 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
             return;
         }
 
-        bool surfaceDrag = false;
-        if (!startFromSurface.has_value() || startFromSurface.value())
+        if (drag.started.value_or(true))
         {
-            surfaceDrag = sim->orbit(oldRay, newRay);
-            if (!startFromSurface.has_value())
-                startFromSurface = surfaceDrag;
-        }
-        if (surfaceDrag)
-        {
-            record();
-            return;
+            // Picking uses fractional view bounds, not the rounded render viewport.
+            float w = static_cast<float>(metrics.width);
+            float h = static_cast<float>(metrics.height);
+            Eigen::Vector4f viewport(view->x * w, view->y * h, view->width * w, view->height * h);
+            if (drag.held && drag.viewport != viewport)
+                drag.held.reset();
+            auto result = sim->getObserver().dragSurface(sim->getSelection(), oldRay, newRay, drag.held);
+            if (result == Observer::DragResult::Blocked)
+            {
+                // Reassess ground versus sky when the held grab is released.
+                drag.started.reset();
+                drag.viewport = viewport;
+                if (dragInertia)
+                    dragInertia->motion.resetSamples();
+                return;
+            }
+            if (!drag.started)
+                drag.started = result == Observer::DragResult::Moved;
+            if (result == Observer::DragResult::Moved)
+            {
+                record();
+                return;
+            }
         }
     }
 
-    float coarseness = orbit ? ComputeRotationCoarseness(*sim)
+    float coarseness = orbit ? sim->getObserver().getOrbitCoarseness(sim->getSelection())
                             : math::radToDeg(sim->getActiveObserver()->getFOV()) / 30.0f;
     Quaternionf q = math::XRotation(delta.y() / static_cast<float>(metrics.height) * coarseness) *
                     math::YRotation(delta.x() / static_cast<float>(metrics.width) * coarseness);
@@ -1246,8 +1238,8 @@ void CelestiaCore::rotateUpdate(float focusX, float focusY, float rotation, bool
     const View* view = viewManager->activeView();
     auto focusRay = getPickRay(focusX, focusY, view);
     auto& observer = sim->getObserver();
-    if (orbit && is_set(interactionFlags, InteractionFlags::RayBasedDragging) &&
-        observer.orbitSurface(sim->getSelection(), focusRay, rotation))
+    if (orbit && observer.orbitSurface(sim->getSelection(), focusRay, rotation,
+                                      is_set(interactionFlags, InteractionFlags::RayBasedDragging)))
         return;
 
     Quaternionf q(AngleAxisf(rotation, focusRay.normalized()));
@@ -1260,10 +1252,10 @@ void CelestiaCore::rotateUpdate(float focusX, float focusY, float rotation, bool
 void CelestiaCore::panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin)
 {
     if (begin)
-        panStartFromSurface.reset();
+        panDrag = {};
     Eigen::Vector2f from(focusX - dx, focusY - dy);
     viewManager->pickView(sim.get(), metrics, from.x(), from.y());
-    dragUpdate(Eigen::Vector2f(dx, dy), from, orbit, panStartFromSurface);
+    dragUpdate(Eigen::Vector2f(dx, dy), from, orbit, panDrag);
 }
 
 void CelestiaCore::keyDown(int key, int modifiers)
@@ -2273,7 +2265,7 @@ void CelestiaCore::tick(double dt)
     inputAV = inputAV * decayFactor;
 
     float fov = sim->getActiveObserver()->getFOV() / stdFOV;
-    Selection refObject = sim->getFrame()->getRefObject();
+    Selection refObject = sim->getObserver().getOrbitCenter({});
 
     // Handle arrow keys; disable them when the log console is displayed,
     // because then they're used to scroll up and down.
@@ -2373,10 +2365,11 @@ void CelestiaCore::tick(double dt)
         sim->setTargetSpeed(sim->getTargetSpeed());
     }
 
-    if (!refObject.empty())
+    if (!refObject.empty() && (shiftKeysPressed[Key_Left] || shiftKeysPressed[Key_Right] ||
+                               shiftKeysPressed[Key_Up] || shiftKeysPressed[Key_Down]))
     {
         Quaternionf q = Quaternionf::Identity();
-        float coarseness = ComputeRotationCoarseness(*sim);
+        float coarseness = sim->getObserver().getOrbitCoarseness(sim->getSelection());
 
         if (shiftKeysPressed[Key_Left])
             q = q * math::YRotation((float) (dt * -KeyRotationAccel * coarseness));
@@ -2411,9 +2404,13 @@ void CelestiaCore::tick(double dt)
         dragInertia.reset();
 
     auto altAzActive = altAzimuthMode && !refObject.empty();
-    Quaterniond preUpdateOrientation;
-    if (altAzActive)
-        preUpdateOrientation = sim->getObserver().getOrientation();
+    std::optional<Quaterniond> beforePitch;
+    auto savePitch = [&]()
+    {
+        const auto& eye = sim->getObserver();
+        if (altAzActive && eye.getMode() == Observer::ObserverMode::Free && eye.getTrackedObject().empty())
+            beforePitch = eye.getFrame()->convertFromUniversal(eye.getOrientation(), eye.getTime());
+    };
 
     if (dragInertia && dragInertia->motion.coasting())
     {
@@ -2431,18 +2428,25 @@ void CelestiaCore::tick(double dt)
             if (q.vec().squaredNorm() > 0.0f)
             {
                 if (dragInertia->motion.isOrbit())
+                {
                     sim->orbit(q);
+                }
                 else
+                {
+                    savePitch();
                     sim->rotate(q);
+                }
             }
             if (!dragInertia->motion.coasting())
                 dragInertia.reset();
         }
     }
 
-    // Alt-azimuth mode: re-level the camera each frame to keep the horizon
-    // flat, and stop the view from entering a small cone around the
-    // zenith/nadir where the right axis (forward x up) is undefined.
+    // Orbit motion moves the eye and camera together. Only undo manual pitch,
+    // in the observer frame so a rotating reference continues to advance.
+    if (altAzActive && !beforePitch && (!av.isZero() || !inputAV.isZero()))
+        savePitch();
+    bool travelling = altAzActive && sim->getObserverMode() == Observer::ObserverMode::Travelling;
     sim->update(dt);
 
     if (altAzActive)
@@ -2454,28 +2458,49 @@ void CelestiaCore::tick(double dt)
         {
             upWorld /= upN;
             Quaterniond q = observer.getOrientation();
-            Vector3d forward = q.conjugate() * Vector3d(0.0, 0.0, -1.0);
-            Vector3d desiredUp = upWorld - forward * forward.dot(upWorld);
-            double sinAngle = desiredUp.norm(); // 0 at zenith/nadir, 1 at horizon
+            Vector3d up = q * upWorld;
 
-            // Prevent the view from crossing zenith/nadir.
+            // A journey can finish at a pole. Only allow pitch back toward
+            // the horizon, not through the pole onto the inverted side.
             constexpr double kZenithLimit = 0.05; // sin(~3 deg)
-            if (sinAngle > kZenithLimit)
+            if (beforePitch)
             {
-                // Eliminate roll: rebuild the orientation from a leveled basis.
-                desiredUp /= sinAngle;
-                Eigen::Matrix3d basis;
-                basis.col(0) = forward.cross(desiredUp);
-                basis.col(1) = desiredUp;
-                basis.col(2) = -forward;
-                observer.setOrientation(Quaterniond(basis).conjugate());
+                auto previous = observer.getFrame()->convertToUniversal(*beforePitch, observer.getTime());
+                Vector3d previousUp = previous * upWorld;
+                // Use elevation, not a particular input axis: a rolled camera
+                // can approach the pole using either joystick axis.
+                double from = previousUp.head<2>().norm();
+                double to = up.head<2>().norm();
+                bool approaching = to <= kZenithLimit && to + 1.0e-12 < from;
+                // Opposite horizontal headings catch a step across the entire cone.
+                Vector3d oldAxis = previous.conjugate() * Vector3d::UnitZ();
+                Vector3d newAxis = q.conjugate() * Vector3d::UnitZ();
+                bool crossing = from < 1.0e-12 ? up.y() < -1.0e-12
+                    : !up.isApprox(previousUp) && oldAxis.cross(upWorld).dot(newAxis.cross(upWorld)) < -1.0e-12;
+                if (approaching || crossing)
+                {
+                    observer.setOrientation(previous);
+                    observer.setAngularVelocity(Vector3d::Zero());
+                    dragInertia.reset();
+                    up = previousUp;
+                    q = previous;
+                }
             }
-            else
+            if (up.head<2>().norm() > kZenithLimit)
             {
-                // Inside the zenith/nadir cone: reject this frame's rotation.
-                observer.setOrientation(preUpdateOrientation);
-                observer.setAngularVelocity(Vector3d::Zero());
-                dragInertia.reset();
+                double roll = std::atan2(up.x(), up.y());
+                // Journeys replace the orientation each tick. Fade out their
+                // leveling as the horizon disappears instead of cutting it off.
+                if (travelling)
+                {
+                    roll *= std::min(1.0, (up.head<2>().norm() - kZenithLimit) / 0.15);
+                }
+                else
+                {
+                    double maxRoll = 2.0 * std::max(0.0, dt);
+                    roll = std::clamp(roll, -maxRoll, maxRoll);
+                }
+                observer.setOrientation(Eigen::AngleAxisd(roll, Vector3d::UnitZ()) * q);
             }
         }
     }

@@ -30,6 +30,7 @@
 #include <celengine/galaxy.h>
 #include <celengine/galaxyform.h>
 #include <celengine/glsupport.h>
+#include <celengine/location.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/selection.h>
 #include <celengine/simulation.h>
@@ -2573,6 +2574,642 @@ Modify "Fixed" "Sol/World" { TerrainMesh true }
     const auto center = world.getPosition(2451545.0);
     CHECK(legacy.getPosition(2451545.0).offsetFromKm(center).norm() == doctest::Approx(11.0));
     CHECK(site.getPosition(2451545.0).offsetFromKm(center).norm() == doctest::Approx(9.0));
+}
+
+TEST_CASE("Ray dragging inside a galaxy uses its forward intersection")
+{
+    Galaxy galaxy;
+    galaxy.setPosition(Eigen::Vector3d::Zero());
+    galaxy.setRadius(50000.0f);
+    Selection target(&galaxy);
+    Observer eye(std::make_shared<celestia::engine::ObserverSettings>());
+    eye.setPosition(UniversalCoord::Zero().offsetKm(Eigen::Vector3d::UnitZ() * (target.radius() * 0.5)));
+    eye.setOrientation(Eigen::Quaterniond::Identity());
+    REQUIRE(eye.orbit(target, Eigen::Vector3f(0, 0, -1), Eigen::Vector3f(0.05f, 0, -1).normalized()));
+    CHECK(eye.getOrientation().y() < 0.0);
+}
+
+TEST_CASE("Surface navigation uses the parent datum below the equatorial radius")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"(
+"World" "Sol" { Radius 10 Oblateness 0.2 FixedPosition [ 1 0 0 ] FixedRotation {} }
+"Site" "Sol/World" { Radius 0.1 TerrainMesh true LongLat [ 0 90 0 ] }
+"Spinner" "Sol" { Radius 10 FixedPosition [ 2 0 0 ] UniformRotation { Period 1 } }
+"Port" "Sol/Spinner" { Radius 0.1 TerrainMesh true LongLat [ 0 0 0 ] }
+"RemoteSite" "Sol" {
+    Radius 0.1 TerrainMesh true LongLat [ 0 90 0 ]
+    OrbitFrame { BodyFixed { Center "Sol/World" } }
+}
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string() << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto& sim = *core.getSimulation();
+    sim.setTime(2451545.0);
+    auto world = sim.findObjectFromPath("Sol/World");
+    auto site = sim.findObjectFromPath("Sol/World/Site");
+    REQUIRE(world.body() != nullptr);
+    REQUIRE(site.body() != nullptr);
+    Location city;
+    city.setFeatureType(Location::City);
+    city.setParentBody(world.body());
+    city.setPosition(Eigen::Vector3f(0, 8, 0));
+    city.setSize(0.02f);
+    auto& eye = sim.getObserver();
+    const auto center = world.getPosition(sim.getTime());
+    const auto pole = site.getPosition(sim.getTime());
+    const Eigen::Vector3d up = pole.offsetFromKm(center).normalized();
+    const Eigen::Vector3f from(0, 0, -1);
+    const Eigen::Vector3f to = Eigen::Vector3f(0.05f, 0, -1).normalized();
+    auto remote = sim.findObjectFromPath("Sol/RemoteSite");
+    REQUIRE(remote.body() != nullptr);
+    sim.setTimeScale(0.0);
+    REQUIRE(remote.nameParent() != world);
+    for (Selection landmark : { site, remote, Selection(&city) })
+    {
+        sim.setSelection(landmark);
+        sim.follow();
+        eye.setPosition(pole.offsetKm(up * 3.0 + up.unitOrthogonal() * 0.2));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+        for (int visit = 0; visit < 2; ++visit)
+        {
+            sim.gotoSelection(5.0, Eigen::Vector3f::UnitY(), ObserverFrame::CoordinateSystem::ObserverLocal);
+            eye.update(5.0, 0.0);
+            REQUIRE(sim.orbit(from, to));
+            CHECK(sim.getSelection() == landmark);
+            CHECK(sim.getFrame()->getRefObject() == landmark);
+            CHECK(eye.getOrbitCenter({}) == world);
+            CHECK(eye.getPosition().distanceFromKm(center) > 8.0);
+        }
+        const auto beforeCenter = eye.getPosition();
+        sim.centerSelectionCO();
+        core.setAltAzimuthMode(true);
+        core.tick(0.5);
+        core.setAltAzimuthMode(false);
+        Eigen::Vector3d target = landmark.getPosition(sim.getTime()).offsetFromKm(eye.getPosition());
+        CHECK((eye.getOrientation() * target.normalized() - from.cast<double>()).norm() < 1.0e-6);
+        CHECK(eye.getPosition().distanceFromKm(beforeCenter) < 1.0e-8);
+        CHECK(sim.getFrame()->getRefObject() == landmark);
+        CHECK(sim.getSelection() == landmark);
+    }
+
+    sim.setFrame(ObserverFrame::CoordinateSystem::Ecliptical, world);
+    eye.setPosition(pole.offsetKm(up));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    sim.setSelection(sim.findObjectFromPath("Sol"));
+    sim.centerSelectionCO();
+    eye.update(0.5, 0.0);
+    Eigen::Vector3d worldRay = eye.getOrientation() * center.offsetFromKm(eye.getPosition()).normalized();
+    CHECK((worldRay - from.cast<double>()).norm() < 1.0e-6);
+
+    // A direct flight (including Ctrl+G) must not reuse Shift+C's circular path.
+    eye.gotoLocation(UniversalCoord::Zero().offsetKm(up * 8.25), Eigen::Quaterniond::Identity(), 0.5);
+    eye.update(0.5, 0.0);
+    CHECK(eye.getPosition().distanceFromKm(pole.offsetKm(up * 0.25)) < 1.0e-6);
+
+    sim.setFrame(ObserverFrame::CoordinateSystem::Ecliptical, site);
+    sim.setSelection(site);
+    eye.setPosition(pole.offsetKm(up));
+    core.setAltAzimuthMode(true);
+    for (double sign : { -1.0, 1.0 })
+    {
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, sign * Eigen::Vector3d::UnitY()));
+        sim.centerSelectionCO();
+        core.tick(0.5);
+        CHECK(eye.getOrientation().norm() == doctest::Approx(1.0));
+        CHECK((eye.getOrientation() * up - Eigen::Vector3d::UnitZ()).norm() < 1.0e-6);
+    }
+    for (double sign : { -1.0, 1.0 })
+    {
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, sign * Eigen::Vector3d::UnitZ()));
+        const auto vertical = eye.getOrientation();
+        for (int step = 0; step < 8; ++step)
+        {
+            eye.setAngularVelocity(sign * Eigen::Vector3d::UnitX());
+            core.tick(0.01);
+            CHECK(eye.getOrientation().angularDistance(vertical) < 1.0e-7);
+        }
+        for (int step = 0; step < 8; ++step)
+        {
+            const auto before = eye.getOrientation();
+            eye.setAngularVelocity(-sign * Eigen::Vector3d::UnitX());
+            core.tick(0.01);
+            CHECK(eye.getOrientation().angularDistance(before) < 0.011);
+            if (step == 0)
+            {
+                const auto leaving = eye.getOrientation();
+                eye.setAngularVelocity(0.5 * sign * Eigen::Vector3d::UnitX());
+                core.tick(0.01);
+                CHECK(eye.getOrientation().angularDistance(leaving) < 1.0e-7);
+            }
+        }
+        CHECK((eye.getOrientation() * up).y() > 0.07);
+
+        const Eigen::Vector3d nearPole(0, std::sin(0.07), sign * std::cos(0.07));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, nearPole));
+        const auto beforeCrossing = eye.getOrientation();
+        eye.setAngularVelocity(1.7 * sign * Eigen::Vector3d::UnitX());
+        core.tick(0.1);
+        CHECK(eye.getOrientation().angularDistance(beforeCrossing) < 1.0e-7);
+
+        Eigen::Vector3d inverted(0, -0.04, sign * std::sqrt(1.0 - 0.04 * 0.04));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, inverted));
+        eye.setAngularVelocity(-sign * Eigen::Vector3d::UnitX());
+        core.tick(0.01);
+        CHECK((eye.getOrientation() * up).y() == doctest::Approx(-0.04));
+        eye.setAngularVelocity(sign * Eigen::Vector3d::UnitX());
+        core.tick(0.01);
+        CHECK((eye.getOrientation() * up).y() < -0.049);
+    }
+    for (double side : { -1.0, 1.0 })
+    {
+        Eigen::Vector3d tilted(side * 0.0495, 0, std::sqrt(1.0 - 0.0495 * 0.0495));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, tilted));
+        const auto beforeRoll = eye.getOrientation();
+        eye.setAngularVelocity(-side * Eigen::Vector3d::UnitY());
+        core.tick(0.01);
+        CHECK(eye.getOrientation().angularDistance(beforeRoll) < 1.0e-7);
+        eye.setAngularVelocity(-side * Eigen::Vector3d::UnitZ());
+        core.tick(0.01);
+        CHECK(eye.getOrientation().angularDistance(beforeRoll) > 0.009);
+        eye.setOrientation(beforeRoll);
+        eye.setAngularVelocity(-side * tilted);
+        core.tick(0.01);
+        CHECK(eye.getOrientation().angularDistance(beforeRoll) > 0.009);
+        eye.setOrientation(beforeRoll);
+        for (int step = 0; step < 80; ++step)
+        {
+            const auto before = eye.getOrientation();
+            eye.setAngularVelocity(Eigen::Vector3d(step == 0 ? -1.0 : 0.0, 0, 0));
+            core.tick(0.01);
+            CHECK(eye.getOrientation().angularDistance(before) < 0.031);
+        }
+        CHECK(std::abs((eye.getOrientation() * up).x()) < 1.0e-6);
+    }
+
+    auto spinner = sim.findObjectFromPath("Sol/Spinner");
+    REQUIRE(spinner.body() != nullptr);
+    Location rotatingCity;
+    rotatingCity.setParentBody(spinner.body());
+    rotatingCity.setFeatureType(Location::City);
+    rotatingCity.setPosition(10.0f * Eigen::Vector3f(1, 1, 1).normalized());
+    rotatingCity.setSize(0.02f);
+    const auto spinCenter = spinner.getPosition(sim.getTime());
+    Eigen::Vector3d radial = Selection(&rotatingCity).getPosition(sim.getTime()).offsetFromKm(spinCenter).normalized();
+    auto port = sim.findObjectFromPath("Sol/Spinner/Port");
+    REQUIRE(port.body() != nullptr);
+    for (Selection landmark : { port, Selection(&rotatingCity) })
+    {
+        sim.setTime(2451545.0);
+        sim.setSelection(landmark);
+        sim.follow();
+        eye.setPosition(spinCenter.offsetKm(radial * 100.0));
+        for (int visit = 0; visit < 2; ++visit)
+        {
+            sim.gotoSelection(5.0, Eigen::Vector3f::UnitY(), ObserverFrame::CoordinateSystem::ObserverLocal);
+            eye.update(2.5, 60.0);
+            CHECK(eye.getPosition().distanceFromKm(spinCenter) < 101.0);
+            CHECK(eye.getPosition().distanceFromKm(spinCenter) > 9.0);
+            eye.update(2.5, 60.0);
+        }
+        sim.orbit(Eigen::Quaternionf(Eigen::AngleAxisf(0.5f, Eigen::Vector3f::UnitY())));
+        CHECK(sim.getFrame()->getCoordinateSystem() == ObserverFrame::CoordinateSystem::Ecliptical);
+        const auto direction = eye.getOrientation();
+        eye.update(1.0, 60.0);
+        CHECK(eye.getOrientation().angularDistance(direction) < 1.0e-6);
+        CHECK(sim.getFrame()->getRefObject() == landmark);
+        const auto before = eye.getPosition();
+        sim.setSelection(world);
+        sim.centerSelectionCO(0.5);
+        eye.update(0.5, 0.0);
+        CHECK(eye.getPosition().distanceFromKm(before) < 1.0e-8);
+        Eigen::Vector3d target = world.getPosition(sim.getTime()).offsetFromKm(eye.getPosition()).normalized();
+        CHECK((eye.getOrientation() * target - from.cast<double>()).norm() < 1.0e-6);
+    }
+    sim.setFrame(ObserverFrame::CoordinateSystem::BodyFixed, Selection(&rotatingCity));
+    sim.setTimeScale(60.0);
+    for (double roll : { -1.57, 1.57 })
+    {
+        sim.setTime(2451545.0);
+        eye.setPosition(spinCenter.offsetKm(11.0 * radial));
+        eye.setOrientation(Eigen::AngleAxisd(roll, Eigen::Vector3d::UnitZ()) *
+                           Eigen::Quaterniond::FromTwoVectors(radial, Eigen::Vector3d::UnitZ()));
+        for (int step = 0; step < 10; ++step)
+        {
+            core.tick(0.1);
+            Eigen::Vector3d localUp = eye.getPosition().offsetFromKm(spinner.getPosition(sim.getTime())).normalized();
+            CHECK((eye.getOrientation() * localUp - Eigen::Vector3d::UnitZ()).norm() < 1.0e-6);
+        }
+    }
+    sim.setTimeScale(0.0);
+    sim.setTime(2451545.0);
+    core.setAltAzimuthMode(false);
+
+    for (Selection reference : { world, site, Selection(&city) })
+    {
+        sim.setFrame(ObserverFrame::CoordinateSystem::Ecliptical, reference);
+        eye.setPosition(pole.offsetKm(up * 0.01));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+        REQUIRE(sim.orbit(from, to));
+        Eigen::Vector3d ray = eye.getOrientation() * pole.offsetFromKm(eye.getPosition()).normalized();
+        CHECK((ray - to.cast<double>()).norm() < 1.0e-5);
+        CHECK(sim.getFrame()->getRefObject() == reference);
+        const auto beforeTwist = eye.getPosition();
+        for (bool useRay : { false, true })
+        {
+            sim.setFrame(ObserverFrame::CoordinateSystem::Universal, {});
+            eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, from.cast<double>()));
+            const Eigen::Quaterniond expected = Eigen::AngleAxisd(0.01, from.cast<double>()) * eye.getOrientation();
+            REQUIRE(eye.orbitSurface(reference, from, 0.01f, useRay));
+            CHECK(sim.getFrame()->getRefObject() == reference);
+            CHECK(eye.getOrientation().angularDistance(expected) < 1.0e-7);
+        }
+        CHECK(eye.getPosition().distanceFromKm(beforeTwist) < 1.0e-8);
+        eye.setPosition(pole.offsetKm(up * 0.01));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+        sim.orbit(Eigen::Quaternionf(Eigen::AngleAxisf(0.2f, Eigen::Vector3f::UnitX())));
+        Eigen::Vector3d local = world.body()->getOrientation(sim.getTime()) * eye.getPosition().offsetFromKm(center);
+        double radius = local.norm() / local.cwiseQuotient(Eigen::Vector3d(10, 8, 10)).norm();
+        CHECK(local.norm() - radius == doctest::Approx(0.01));
+    }
+
+    sim.setFrame(ObserverFrame::CoordinateSystem::Ecliptical, world);
+    eye.setPosition(center.offsetKm(up * 40.0));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    REQUIRE(sim.orbit(from, to));
+    Eigen::Vector3d globe = eye.getOrientation() * center.offsetFromKm(eye.getPosition());
+    CHECK((globe - 40.0 * from.cast<double>()).norm() < 1.0e-6);
+    Eigen::Vector3d midLatitude = (up + up.unitOrthogonal()).normalized();
+    eye.setPosition(center.offsetKm(40.0 * midLatitude));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(midLatitude, Eigen::Vector3d::UnitZ()));
+    const auto beforeTwist = eye.getPosition();
+    REQUIRE(eye.orbitSurface({}, from, 1.57f));
+    CHECK(eye.getPosition().distanceFromKm(beforeTwist) < 1.0e-6);
+    const Eigen::Vector3f across = Eigen::Vector3f(0.2f, 0, -1).normalized();
+    eye.setPosition(center.offsetKm(up * 19.99));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    const auto transitionStart = eye.getPosition();
+    REQUIRE(sim.orbit(from, across));
+    REQUIRE(sim.orbit(across, from));
+    CHECK(eye.getPosition().distanceFromKm(transitionStart) < 1.0e-6);
+    eye.setPosition(center.offsetKm(up * 15.999));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    const auto beforeOrbit = eye.getPosition();
+    REQUIRE(eye.orbitSurface({}, Eigen::Vector3f::UnitX(), 0.01f, false));
+    CHECK(eye.getPosition().distanceFromKm(beforeOrbit) == doctest::Approx(0.16).epsilon(0.001));
+
+    // A sky twist and its inverse must cancel throughout the altitude blend.
+    for (bool tracked : { false, true })
+    {
+        if (tracked)
+        {
+            world.body()->setSemiAxes({ 10, 10, 10 });
+            eye.setTrackedObject(world);
+        }
+        eye.setPosition(center.offsetKm(up * (tracked ? 15.05 : 12.0)));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+        const auto twistPosition = eye.getPosition();
+        const auto twistOrientation = eye.getOrientation();
+        REQUIRE(eye.orbitSurface({}, Eigen::Vector3f::UnitX(), 1.57f));
+        eye.update(0.01, 0.0);
+        CHECK(eye.getPosition().distanceFromKm(twistPosition) > 1.0);
+        REQUIRE(eye.orbitSurface({}, Eigen::Vector3f::UnitX(), -1.57f));
+        eye.update(0.01, 0.0);
+        CHECK(eye.getPosition().distanceFromKm(twistPosition) < 1.0e-5);
+        CHECK(eye.getOrientation().angularDistance(twistOrientation) < 1.0e-6);
+    }
+    eye.setTrackedObject({});
+    // A distant sphere's two computed hits can have slightly different radii.
+    world.body()->setSemiAxes({ 1, 1, 1 });
+    constexpr float farDistance = 4194304.0f;
+    eye.setPosition(center.offsetKm(Eigen::Vector3d(0, 0, farDistance)));
+    eye.setOrientation(Eigen::Quaterniond::Identity());
+    REQUIRE(sim.orbit(from, Eigen::Vector3f(0.55f / farDistance, 0, -1).normalized()));
+    CHECK(std::abs(eye.getPosition().distanceFromKm(center) - farDistance) < 1.0e-6);
+    world.body()->setSemiAxes({ 10, 8, 10 });
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    eye.setPosition(pole.offsetKm(-up * 0.01));
+    CHECK_FALSE(sim.orbit(from, to));
+    eye.setPosition(pole.offsetKm(up * 0.01));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    for (bool focused : { false, true })
+    {
+        auto focus = focused ? std::make_optional(from) : std::nullopt;
+        eye.setPosition(pole);
+        eye.scaleOrbitDistance({}, 2.0f, focus);
+        CHECK(eye.getPosition().distanceFromKm(pole) < 1.0e-8);
+        eye.scaleOrbitDistance({}, 0.5f, focus);
+        CHECK(eye.getPosition().distanceFromKm(center) > 8.000001);
+        eye.setPosition(pole.offsetKm(up * 0.01));
+        eye.scaleOrbitDistance({}, 2.0f, focus);
+        CHECK(eye.getPosition().distanceFromKm(center) == doctest::Approx(8.005));
+        eye.scaleOrbitDistance({}, std::sqrt(0.5f), focus);
+        eye.scaleOrbitDistance({}, std::sqrt(0.5f), focus);
+        CHECK(eye.getPosition().distanceFromKm(center) == doctest::Approx(8.01));
+    }
+
+    // At mid-latitudes a radially horizontal ray can still hit the ellipsoid.
+    const Eigen::Vector3d ground(6, 6.4, 0);
+    const auto rotation = world.body()->getOrientation(sim.getTime());
+    eye.setPosition(center.offsetKm(rotation.conjugate() * (ground + ground.normalized() * 0.01)));
+    eye.setOrientation(rotation);
+    const Eigen::Vector3f horizontal = Eigen::Vector3f(6.4f, -6, 0).normalized();
+    const auto start = eye.getPosition();
+    eye.scaleOrbitDistance({}, 4.0f, horizontal);
+    Eigen::Vector3d local = rotation * eye.getPosition().offsetFromKm(center);
+    CHECK(local.cwiseQuotient(Eigen::Vector3d(10, 8, 10)).norm() > 1.0);
+    CHECK(local.x() > ground.x() + 0.02);
+    const auto grabbed = start.offsetKm(eye.getPosition().offsetFromKm(start) / 0.75);
+    eye.setPosition(start);
+    const Eigen::Vector3f down = (horizontal - 0.05f * ground.normalized().cast<float>()).normalized();
+    REQUIRE(sim.orbit(horizontal, down));
+    Eigen::Vector3d ray = eye.getOrientation() * grabbed.offsetFromKm(eye.getPosition()).normalized();
+    CHECK((ray - down.cast<double>()).norm() < 1.0e-5);
+    REQUIRE(eye.orbitSurface({}, down, 1.57f));
+    local = rotation * eye.getPosition().offsetFromKm(center);
+    CHECK(local.cwiseQuotient(Eigen::Vector3d(10, 8, 10)).norm() > 1.0);
+
+    const Eigen::Vector3d equator = rotation.conjugate() * Eigen::Vector3d::UnitX();
+    eye.setPosition(center.offsetKm(equator * 20.0));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitZ()) * rotation);
+    const auto initialPosition = eye.getPosition();
+    const auto initialOrientation = eye.getOrientation();
+    const Eigen::Vector3f outward = Eigen::Vector3f(0, 0.4f, -1).normalized();
+    REQUIRE(sim.orbit(from, outward));
+    REQUIRE(sim.orbit(outward, from));
+    CHECK(eye.getPosition().distanceFromKm(initialPosition) < 1.0e-6);
+    CHECK(eye.getOrientation().angularDistance(initialOrientation) < 1.0e-7);
+
+    eye.setPosition(center.offsetKm(equator * 40.0));
+    eye.setOrientation(initialOrientation);
+    REQUIRE(sim.orbit(from, Eigen::Vector3f(0.25f, 0, -1).normalized()));
+    CHECK(eye.getPosition().distanceFromKm(center) == doctest::Approx(40.0));
+    CHECK((eye.getOrientation() * center.offsetFromKm(eye.getPosition()).normalized() - from.cast<double>()).norm() < 1.0e-7);
+
+    eye.setTrackedObject(world);
+    // A sky twist at the fisheye rim must survive recentering by tracking.
+    eye.setPosition(pole.offsetKm(up * 0.01));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    const auto beforeRimTwist = eye.getOrientation();
+    REQUIRE(eye.orbitSurface({}, Eigen::Vector3f::UnitX(), 0.2f));
+    eye.update(0.01, 0.0);
+    CHECK(eye.getOrientation().angularDistance(beforeRimTwist) == doctest::Approx(0.2));
+    CHECK(eye.getPosition().distanceFromKm(pole) == doctest::Approx(0.01));
+
+    for (float slope : { 0.15f, 0.22f }) // Inside and beyond the original polar limb.
+    {
+        eye.setPosition(center.offsetKm(equator * 40.0));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitZ()) * rotation);
+        const Eigen::Vector3f towardPole = Eigen::Vector3f(0, slope, -1).normalized();
+        REQUIRE(sim.orbit(from, towardPole));
+        eye.update(0.01, 0.0);
+        const auto anchor = center.offsetKm(equator * 10.0);
+        ray = eye.getOrientation() * anchor.offsetFromKm(eye.getPosition()).normalized();
+        CHECK((ray - towardPole.cast<double>()).norm() < 1.0e-5);
+    }
+
+    auto pickRay = [&](const Eigen::Vector3d& point) -> Eigen::Vector3f
+    {
+        auto target = center.offsetKm(rotation.conjugate() * point);
+        return (eye.getOrientation() * target.offsetFromKm(eye.getPosition())).normalized().cast<float>();
+    };
+    eye.setPosition(center.offsetKm(equator * 40.0));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d::UnitX(), Eigen::Vector3d::UnitZ()) * rotation);
+    auto focus = pickRay(ground);
+    REQUIRE(eye.orbitSurface({}, focus, 1.57f));
+    eye.update(0.01, 0.0);
+    CHECK((pickRay(ground) - focus).norm() < 1.0e-5f);
+
+    // The tracked solution must not put the anchor behind the horizon.
+    eye.setPosition(center.offsetKm(up * 32.0));
+    eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+    focus = pickRay({ 10.0 * std::sqrt(1.0 - 0.26 * 0.26), 2.08, 0 });
+    REQUIRE(eye.orbitSurface({}, focus, 0.44f));
+    const auto lastVisible = eye.getPosition();
+    REQUIRE(eye.orbitSurface({}, focus, 0.08f));
+    CHECK(eye.getPosition().distanceFromKm(lastVisible) < 1.0e-8);
+    REQUIRE(eye.orbitSurface({}, focus, -0.08f));
+    CHECK(eye.getPosition().distanceFromKm(lastVisible) > 0.1);
+
+    eye.setPosition(center.offsetKm(equator * 20.0));
+    const Eigen::Vector3d limb(5.2, 8.0 * std::sqrt(1.0 - 0.52 * 0.52), 0.0);
+    const Eigen::Vector3d other(4.0, 0.0, std::sqrt(57.7344));
+    CHECK_FALSE(sim.orbit(pickRay(limb), pickRay(other)));
+
+    for (double delta : { -0.0001, 0.0, 0.0001 })
+    {
+        eye.setPosition(center.offsetKm(up * 16.0));
+        eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
+        auto before = eye.getOrientation();
+        REQUIRE(sim.orbit(pickRay({ 8, 4.8, 0 }), pickRay({ 8 + delta, 4.8, 0 })));
+        CHECK(eye.getOrientation().angularDistance(before) < 0.001);
+    }
+
+    // Keep a constrained pan anchored across an unreachable pointer position.
+    const Eigen::Quaterniond polar =
+        Eigen::Quaterniond::FromTwoVectors(Eigen::Vector3d::UnitY(), Eigen::Vector3d::UnitZ()) * rotation;
+    eye.setPosition(center.offsetKm(up * 32.0));
+    eye.setOrientation(polar);
+    eye.setFOV(2.0f * std::atan(0.5f));
+    core.setZoomFromFOV();
+    core.setInteractionFlags(CelestiaCore::InteractionFlags::RayBasedDragging);
+    auto dimensions = core.getWindowDimension();
+    float w = static_cast<float>(std::get<0>(dimensions));
+    float h = static_cast<float>(std::get<1>(dimensions));
+    auto pan = [&](float startSlope, float endSlope, bool begin)
+    {
+        core.panUpdate(w * 0.5f + endSlope * h, h * 0.5f, (endSlope - startSlope) * h, 0.0f, true, begin);
+    };
+    const auto beforePan = eye.getPosition();
+    eye.setTrackedObject({});
+    pan(0.0f, 0.29f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    pan(0.29f, 0.0f, false);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-6);
+    eye.setTrackedObject(world);
+    // A previous ground hit must not override a new sky start after zooming out.
+    pan(0.0f, 0.01f, true);
+    const auto movedOnGround = eye.getPosition();
+    REQUIRE(movedOnGround.distanceFromKm(beforePan) > 0.01);
+    pan(0.01f, 0.31f, false);
+    CHECK(eye.getPosition().distanceFromKm(movedOnGround) < 1.0e-8);
+    core.pinchUpdate(w * 0.5f, h * 0.5f, 0.5f, false);
+    const auto skyPosition = eye.getPosition();
+    const auto skyOrientation = eye.getOrientation();
+    auto crossSky = [&](bool begin)
+    {
+        pan(0.31f, 0.0f, begin);
+        pan(0.0f, 0.01f, false);
+    };
+    crossSky(false);
+    const auto resumed = eye.getOrientation();
+    eye.setPosition(skyPosition);
+    eye.setOrientation(skyOrientation);
+    crossSky(true);
+    CHECK(eye.getOrientation().angularDistance(resumed) < 1.0e-7);
+
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    pan(8.0f / 27.2f, 0.31f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    pan(0.31f, 0.29f, false);
+    eye.update(0.01, 0.0);
+    CHECK((pickRay({ 8, 4.8, 0 }) - Eigen::Vector3f(0.29f, 0, -1).normalized()).norm() < 1.0e-5f);
+
+    // A stale grab must neither move a stationary camera nor affect the next drag.
+    auto checkRestart = [&](float x)
+    {
+        auto& camera = sim.getObserver();
+        const auto position = camera.getPosition();
+        const auto orientation = camera.getOrientation();
+        core.panUpdate(x, h * 0.5f, 0, 0, true, false);
+        CHECK(camera.getPosition().distanceFromKm(position) < 1.0e-8);
+        CHECK(camera.getOrientation().angularDistance(orientation) < 1.0e-8);
+        auto move = [&](bool begin)
+        {
+            core.panUpdate(x - 0.01f * h, h * 0.5f, -0.01f * h, 0, true, begin);
+        };
+        move(false);
+        const auto moved = camera.getPosition();
+        const auto turned = camera.getOrientation();
+        camera.setPosition(position);
+        camera.setOrientation(orientation);
+        move(true);
+        CHECK(camera.getPosition().distanceFromKm(position) > 1.0e-5);
+        CHECK(camera.getPosition().distanceFromKm(moved) < 1.0e-6);
+        CHECK(camera.getOrientation().angularDistance(turned) < 1.0e-7);
+    };
+    for (bool zoom : { false, true })
+    {
+        eye.setPosition(beforePan);
+        eye.setOrientation(polar);
+        pan(8.0f / 27.2f, 0.31f, true);
+        if (zoom)
+            core.pinchUpdate(w * 0.5f, h * 0.5f, 2.0f, false);
+        else
+            eye.setTrackedObject({});
+        checkRestart(w * 0.5f + 0.31f * h);
+        eye.setTrackedObject(world);
+    }
+
+    // A centered pinch changes distance without changing the pole or its normal.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    pan(0.0f, 0.31f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    core.pinchUpdate(w * 0.5f, h * 0.5f, 2.0f, false);
+    checkRestart(w * 0.5f + 0.31f * h);
+
+    // A wider viewport can remap the same stationary pointer to a reachable ray.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    auto* viewport = core.getViewByObserver(&eye);
+    REQUIRE(viewport != nullptr);
+    viewport->width = 1.0f - 0.04f * h / w;
+    pan(8.0f / 27.2f - 0.02f, 0.29f, true);
+    viewport->width = 1.0f;
+    checkRestart(w * 0.5f + 0.29f * h);
+
+    // Narrowing the view leaves the old grab blocked but allows a fresh drag.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    pan(8.0f / 27.2f, 0.31f, true);
+    viewport->width = 1.0f - 0.01f * h / w;
+    checkRestart(w * 0.5f + 0.31f * h);
+    viewport->width = 1.0f;
+
+    // Roll moves the blocked polar drag onto the wider equator.
+    eye.setPosition(center.offsetKm(equator * 40.0));
+    const auto beforeRoll = eye.getPosition();
+    eye.setOrientation(Eigen::AngleAxisd(1.57, Eigen::Vector3d::UnitZ()) * initialOrientation);
+    pan(0.20f, 0.22f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforeRoll) < 1.0e-8);
+    eye.setOrientation(initialOrientation);
+    checkRestart(w * 0.5f + 0.22f * h);
+
+    // A centered twist changes camera roll even with a circular silhouette.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    pan(8.0f / 27.2f, 0.31f, true);
+    core.rotateUpdate(w * 0.5f, h * 0.5f, 1.57f, true);
+    REQUIRE(eye.getOrientation().angularDistance(polar) > 1.5);
+    checkRestart(w * 0.5f + 0.31f * h);
+
+    // The body can turn while the camera and pointer remain still.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    world.body()->setSemiAxes({ 8, 10, 10 });
+    pan(6.4f / 26.0f, 0.31f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    world.body()->setGeometryOrientation(Eigen::Quaternionf(Eigen::AngleAxisf(1.57f, Eigen::Vector3f::UnitY())));
+    checkRestart(w * 0.5f + 0.31f * h);
+    world.body()->setGeometryOrientation(Eigen::Quaternionf::Identity());
+
+    // A polar roll changes the silhouette even when the grabbed normal is unchanged.
+    world.body()->setSemiAxes({ 9, 8, 10 });
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    pan(0.0f, 0.31f, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    eye.setOrientation(Eigen::AngleAxisd(1.57, Eigen::Vector3d::UnitZ()) * polar);
+    checkRestart(w * 0.5f + 0.31f * h);
+    world.body()->setSemiAxes({ 10, 8, 10 });
+
+    // At high magnification a sub-microradian remapping spans many pixels.
+    eye.setPosition(center.offsetKm(up * 1250000.0));
+    eye.setOrientation(polar);
+    const auto distant = eye.getPosition();
+    eye.setFOV(2.0f * std::atan(0.00001f));
+    core.setZoomFromFOV();
+    viewport->width = 1.0f - 0.06f * h / w;
+    pan(0.29f, 0.36f, true);
+    CHECK(eye.getPosition().distanceFromKm(distant) < 1.0e-6);
+    viewport->width = 1.0f;
+    checkRestart(w * 0.5f + 0.36f * h);
+
+    // Centered magnification and symmetric resizing leave the center ray unchanged.
+    for (bool resize : { false, true })
+    {
+        eye.setPosition(center.offsetKm(up * 16.0));
+        eye.setOrientation(polar);
+        eye.setFOV(2.0f * std::atan(1.0f));
+        core.setZoomFromFOV();
+        const auto beforeChange = eye.getPosition();
+        pan(4.0f / 11.2f, 0.0f, true);
+        CHECK(eye.getPosition().distanceFromKm(beforeChange) < 1.0e-8);
+        if (resize)
+        {
+            viewport->x = 0.125f;
+            viewport->width = 0.75f;
+        }
+        else
+        {
+            core.pinchUpdate(w * 0.5f, h * 0.5f, 2.0f, true);
+        }
+        checkRestart(w * 0.5f);
+        viewport->x = 0.0f;
+        viewport->width = 1.0f;
+    }
+
+    // A second view must not inherit the blocked ray from the first.
+    eye.setPosition(beforePan);
+    eye.setOrientation(polar);
+    eye.setFOV(2.0f * std::atan(1.0f));
+    core.setZoomFromFOV();
+    core.splitView(celestia::View::VerticalSplit);
+    auto observers = core.getObservers();
+    REQUIRE(observers.size() == 2);
+    core.panUpdate(w * 0.25f + 0.155f * h, h * 0.5f, (0.31f - 8.0f / 27.2f) * h * 0.5f, 0.0f, true, true);
+    CHECK(eye.getPosition().distanceFromKm(beforePan) < 1.0e-8);
+    core.setActiveView(core.getViewByObserver(observers[1]));
+    checkRestart(w * 0.75f + 0.155f * h);
+    CHECK(sim.getActiveObserver() == observers[1]);
 }
 
 TEST_CASE("SSC atmosphere refraction overrides preserve existing atmosphere data")
