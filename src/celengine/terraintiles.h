@@ -113,6 +113,7 @@ private:
     std::vector<std::pair<float, const TileCoverage*>> surveys;
     std::array<int, 4> parentKey{};
     const Atlas* outgoing{};
+    bool outgoingUsesParent{};
     std::uint64_t normalFrame{};
     std::uint64_t blendFrame{};
     int blendRemaining{};

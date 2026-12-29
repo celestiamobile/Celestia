@@ -79,12 +79,15 @@ fn terrainPoint(uv: vec2f, grid: vec2i, row: i32) -> TerrainPoint {
         if hasTerrainParent() {
             delta = min(delta, max(0.03125, outsideWindow(uv)) / (vec2f(2, 1) * p.heightTile.z));
         }
-        let weight = select(0.0, p.heightParent.w, streamed);
+        let weight = select(0.0, abs(p.heightParent.w), streamed);
         var gradient = vec2f(0);
         if weight < 1.0 { gradient = terrainGradient(uv, texel, delta, radius, c, false); }
         if weight > 0.0 {
             let oldRadius = 1.0 + elevation(uv, texel, vec2f(0), false, true) / axisLength;
-            let stepUV = vec2f(0.5, 1) / (p.heightParent.z * p.heightTile.w);
+            var stepUV = vec2f(0.5, 1) / (p.heightParent.z * p.heightTile.w);
+            if p.heightParent.w < 0.0 {
+                stepUV = mix(delta, stepUV, windowWeight(uv, vec2f(0), p.heightParent.xyz, p.heightPages.y, 0.0, false));
+            }
             gradient = mix(gradient, terrainGradient(uv, texel, stepUV, oldRadius, c, true), weight);
         }
         normal = normalize(normal - tangent * (gradient.x / (4.0 * terrainPi * c))

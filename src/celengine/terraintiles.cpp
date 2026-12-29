@@ -661,6 +661,9 @@ TerrainTiles::startBlend(const Atlas& source, bool reverse)
     blendFrame = system->firstViewFrame();
     blendRemaining = reverse ? BlendFrames - blendRemaining : BlendFrames;
     outgoing = blendRemaining > 0 ? &source : nullptr;
+    // Keep the single-entry parent cache on the destination throughout the fade.
+    outgoingUsesParent = outgoing == &active && showingParent && regions &&
+                         regions->fixedParent(source.window).address() == fallback.window.address();
     if (!outgoing && &source == &replacement)
         discardAtlas(replacement);
 }
@@ -867,6 +870,10 @@ TerrainTiles::select(TerrainView& terrain, bool deriveNormals, const Observer* o
     {
         secondary = outgoing;
         weight = static_cast<float>(blendRemaining) / BlendFrames;
+        // A negative weight tells the shader that the outgoing detail used
+        // the now-primary survey to fill gaps, unlike an atlas replacement.
+        if (outgoingUsesParent)
+            weight = -weight;
     }
     if (secondary)
     {

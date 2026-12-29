@@ -171,20 +171,20 @@ float elevation(vec2 uv, vec2 texel, vec2 offsetUV, bool shadowRay, bool outgoin
     if (heightTile.z == 0.0)
         return heightRange.x + heightRange.y * baseHeight(uv + offsetUV, texel, shadowRay);
 
-    // The outgoing survey occupies the parent sampler. Sample it alone
-    // by leaving the entire polar-weighted footprint to the parent.
+    // During a downgrade the samplers swap roles. Preserve the outgoing
+    // detail's coarse coverage before falling back to the global map.
     float width = sin(terrainPi * clamp(uv.y + offsetUV.y, 0.0, 1.0)) * heightTile.w;
     float polar = smoothstep(1.0, 16.0, width);
-    float fine = outgoing ? 0.0 : polar * windowWeight(uv, offsetUV, heightTile.xyz, heightPages, heightWindowFade);
+    float old = outgoing ? windowWeight(uv, offsetUV, heightParent.xyz, heightParentPages, 0.0) : 0.0;
+    float available = outgoing && heightParent.w >= 0.0 ? 0.0 : polar * (1.0 - old);
+    float fine = available > 0.0 ? available * windowWeight(uv, offsetUV, heightTile.xyz, heightPages, heightWindowFade) : 0.0;
     float value = fine > 0.0 ? fine * atlasHeight(heightDetail, heightTile.z, uv, offsetUV, shadowRay) : 0.0;
-    float remaining = 1.0 - fine;
-    if (fine < polar && (outgoing || hasTerrainParent()))
-    {
-        float parent = (polar - fine) * windowWeight(uv, offsetUV, heightParent.xyz, heightParentPages, 0.0);
-        if (parent > 0.0)
-            value += parent * atlasHeight(heightFallback, heightParent.z, uv, offsetUV, shadowRay);
-        remaining -= parent;
-    }
+    float parent = polar * old;
+    if (fine < polar && hasTerrainParent())
+        parent = (polar - fine) * windowWeight(uv, offsetUV, heightParent.xyz, heightParentPages, 0.0);
+    if (parent > 0.0)
+        value += parent * atlasHeight(heightFallback, heightParent.z, uv, offsetUV, shadowRay);
+    float remaining = 1.0 - fine - parent;
     if (remaining > 0.0)
         value += remaining * baseHeight(uv + offsetUV, texel, shadowRay);
     return heightRange.x + heightRange.y * value;
@@ -195,7 +195,7 @@ float elevation(vec2 uv, vec2 texel, vec2 offsetUV, bool shadowRay)
     return elevation(uv, texel, offsetUV, shadowRay, false);
 }
 
-// A footprint inside four resident pages needs no per-sample coverage checks.
+// A footprint inside resident pages needs no per-sample coverage checks.
 bool insideWindow(vec2 uv, vec2 delta, vec3 window, int mask, float fade)
 {
     if (window.z == 0.0)
@@ -213,10 +213,15 @@ bool insideWindow(vec2 uv, vec2 delta, vec3 window, int mask, float fade)
     }
     ivec2 i = ivec2(clamp(floor((p + q) * 0.5 - 0.5), 0.0, 2.0));
     int pages = mask >> ((i.y + 1) * 6 + i.x + 1);
-    vec2 edge = max(abs(p - vec2(i) - 1.0), abs(q - vec2(i) - 1.0));
+    // Only require columns and rows touched by the footprint plus its
+    // 1/8-page blend margin, even for an isolated survey tile.
+    vec2 lo = min(p, q) - vec2(i);
+    vec2 hi = max(p, q) - vec2(i);
+    int needed = (lo.x > 1.125 ? 0x82 : hi.x < 0.875 ? 0x41 : 0xc3)
+               & (lo.y > 1.125 ? 0xc0 : hi.y < 0.875 ? 0x03 : 0xc3);
     float pole = min(uv.y, 1.0 - uv.y) - abs(delta.y);
-    // Leave the 1/8-page blend margin and the polar fade to elevation().
-    return (pages & 0xc3) == 0xc3 && max(edge.x, edge.y) < 0.875 && pole * heightTile.w > 8.0;
+    return (pages & needed) == needed && all(greaterThan(lo, vec2(0.125))) &&
+           all(lessThan(hi, vec2(1.875))) && pole * heightTile.w > 8.0;
 }
 
 bool insideDetail(vec2 uv, vec2 delta)
@@ -331,7 +336,7 @@ TerrainPoint terrainPoint(vec2 uv, ivec2 grid)
             vec2 scale = vec2(2.0, 1.0) * heightTile.z;
             delta = min(delta, max(0.03125, outsideWindow(uv)) / scale);
         }
-        float outgoingWeight = heightTile.z > 0.0 ? heightParent.w : 0.0;
+        float outgoingWeight = heightTile.z > 0.0 ? abs(heightParent.w) : 0.0;
         vec2 gradient = vec2(0.0);
         if (outgoingWeight < 1.0)
             gradient = terrainGradient(uv, texel, delta, radius, c, false);
@@ -341,6 +346,8 @@ TerrainPoint terrainPoint(vec2 uv, ivec2 grid)
             // during a fade can introduce slopes absent from either endpoint.
             float oldRadius = 1.0 + elevation(uv, texel, vec2(0.0), false, true) / axisLength;
             vec2 stepUV = vec2(0.5, 1.0) / (heightParent.z * heightTile.w);
+            if (heightParent.w < 0.0)
+                stepUV = mix(delta, stepUV, windowWeight(uv, vec2(0.0), heightParent.xyz, heightParentPages, 0.0));
             gradient = mix(gradient, terrainGradient(uv, texel, stepUV, oldRadius, c, true), outgoingWeight);
         }
         vec3 north = cross(in_Normal, in_Tangent);

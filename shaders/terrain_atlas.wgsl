@@ -71,22 +71,27 @@ fn elevation(uv: vec2f, texel: vec2f, offsetUV: vec2f, manualFilter: bool, outgo
         return p.heightRange.x + p.heightRange.y * baseHeight(uv + offsetUV, texel, manualFilter);
     }
     let polar = smoothstep(1.0, 16.0, sin(terrainPi * saturate(uv.y + offsetUV.y)) * p.heightTile.w);
+    var old = 0.0;
+    if outgoing {
+        old = windowWeight(uv, offsetUV, p.heightParent.xyz, p.heightPages.y, 0.0, false);
+    }
+    let available = select(polar * (1.0 - old), 0.0, outgoing && p.heightParent.w >= 0.0);
     var fine = 0.0;
-    if !outgoing {
-        fine = polar * windowWeight(uv, offsetUV, p.heightTile.xyz, p.heightPages.x, p.heightSurvey.z, false);
+    if available > 0.0 {
+        fine = available * windowWeight(uv, offsetUV, p.heightTile.xyz, p.heightPages.x, p.heightSurvey.z, false);
     }
     var value = 0.0;
     if fine > 0.0 {
         value = fine * atlasHeight(heightDetail, detailSampler, p.heightTile.z, uv, offsetUV, manualFilter);
     }
-    var remaining = 1.0 - fine;
-    if fine < polar && (outgoing || hasTerrainParent()) {
-        let parent = (polar - fine) * windowWeight(uv, offsetUV, p.heightParent.xyz, p.heightPages.y, 0.0, false);
-        if parent > 0.0 {
-            value += parent * atlasHeight(heightFallback, fallbackSampler, p.heightParent.z, uv, offsetUV, manualFilter);
-        }
-        remaining -= parent;
+    var parent = polar * old;
+    if fine < polar && hasTerrainParent() {
+        parent = (polar - fine) * windowWeight(uv, offsetUV, p.heightParent.xyz, p.heightPages.y, 0.0, false);
     }
+    if parent > 0.0 {
+        value += parent * atlasHeight(heightFallback, fallbackSampler, p.heightParent.z, uv, offsetUV, manualFilter);
+    }
+    let remaining = 1.0 - fine - parent;
     if remaining > 0.0 { value += remaining * baseHeight(uv + offsetUV, texel, manualFilter); }
     return p.heightRange.x + p.heightRange.y * value;
 }
@@ -101,9 +106,13 @@ fn insideWindow(uv: vec2f, delta: vec2f, tile: vec3f, mask: i32, fade: f32) -> b
     }
     let i = vec2i(clamp(floor((a + b) * 0.5 - 0.5), vec2f(0), vec2f(2)));
     let pages = u32(mask) >> u32((i.y + 1) * 6 + i.x + 1);
-    let edge = max(abs(a - vec2f(i) - 1.0), abs(b - vec2f(i) - 1.0));
+    let lo = min(a, b) - vec2f(i);
+    let hi = max(a, b) - vec2f(i);
+    let needed = select(select(0xc3u, 0x41u, hi.x < 0.875), 0x82u, lo.x > 1.125)
+               & select(select(0xc3u, 0x03u, hi.y < 0.875), 0xc0u, lo.y > 1.125);
     let pole = min(uv.y, 1.0 - uv.y) - abs(delta.y);
-    return (pages & 0xc3u) == 0xc3u && all(edge < vec2f(0.875)) && pole * p.heightTile.w > 8.0;
+    return (pages & needed) == needed && all(lo > vec2f(0.125)) &&
+           all(hi < vec2f(1.875)) && pole * p.heightTile.w > 8.0;
 }
 
 fn terrainGradient(uv: vec2f, texel: vec2f, stepUV: vec2f, radius: f32, c: f32, outgoing: bool) -> vec2f {
