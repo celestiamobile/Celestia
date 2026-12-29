@@ -298,9 +298,11 @@ public:
         Selection centerObject;
 
         TrajectoryType traj{ TrajectoryType::Linear };
+        std::optional<Eigen::Vector3d> landmarkOffset;
     };
 
     void gotoJourney(const JourneyParams&);
+    void setLandmarkView();
 
 private:
     void computeGotoParameters(const Selection &sel,

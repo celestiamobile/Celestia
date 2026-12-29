@@ -1819,6 +1819,8 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         if (sim->getFrame()->getCoordinateSystem() == ObserverFrame::CoordinateSystem::Universal)
             sim->follow();
         sim->gotoSelection(5.0, Vector3f::UnitY(), ObserverFrame::CoordinateSystem::ObserverLocal);
+        if (!sim->getSelection().empty())
+            sim->getObserver().setLandmarkView();
         break;
 
     case 'H':

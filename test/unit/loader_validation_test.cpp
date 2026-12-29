@@ -2791,6 +2791,37 @@ TEST_CASE("Surface navigation uses the parent datum below the equatorial radius"
         CHECK(eye.getPosition().distanceFromKm(before) < 1.0e-8);
         Eigen::Vector3d target = world.getPosition(sim.getTime()).offsetFromKm(eye.getPosition()).normalized();
         CHECK((eye.getOrientation() * target - from.cast<double>()).norm() < 1.0e-6);
+
+        // G looks north from overhead and stays upright as the landmark rotates.
+        sim.setSelection(landmark);
+        sim.follow();
+        const auto start = landmark.getPosition(sim.getTime());
+        const auto departure = start.offsetKm(start.offsetFromKm(spinCenter));
+        eye.setPosition(departure);
+        eye.setVelocity(Eigen::Vector3d(1000, 0, 0));
+        core.charEntered('g');
+        eye.update(0.016, 0.0);
+        CHECK(eye.getPosition().distanceFromKm(departure) < 0.05);
+        eye.update(2.483, 0.0);
+        const auto midpoint = eye.getPosition();
+        eye.update(0.002, 0.0);
+        CHECK(eye.getPosition().distanceFromKm(midpoint) < 0.05);
+        if (landmark.body())
+        {
+            const Eigen::Vector3d sight = start.offsetFromKm(eye.getPosition()).normalized();
+            CHECK((eye.getOrientation() * sight).isApprox(-Eigen::Vector3d::UnitZ(), 1.0e-6));
+        }
+        Observer copy(eye);
+        eye.update(2.5, 60.0);
+        copy.update(2.5, 60.0);
+        CHECK(copy.getPosition().distanceFromKm(eye.getPosition()) < 1.0e-6);
+        const auto sitePosition = landmark.getPosition(sim.getTime());
+        const Eigen::Vector3d normal = sitePosition.offsetFromKm(spinCenter).normalized();
+        const Eigen::Vector3d offset = eye.getPosition().offsetFromKm(sitePosition).normalized();
+        const Eigen::Vector3d north = spinner.body()->getOrientation(sim.getTime()).conjugate() * Eigen::Vector3d::UnitY();
+        CHECK((eye.getOrientation() * offset).isApprox(Eigen::Vector3d::UnitZ(), 1.0e-6));
+        CHECK((eye.getOrientation() * normal).isApprox(Eigen::Vector3d(0, 1, 1).normalized(), 1.0e-6));
+        CHECK(offset.dot(north - normal * normal.dot(north)) < 0.0);
     }
     sim.setFrame(ObserverFrame::CoordinateSystem::BodyFixed, Selection(&rotatingCity));
     sim.setTimeScale(60.0);

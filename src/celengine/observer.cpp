@@ -362,6 +362,10 @@ interpolatePosition(const Observer::JourneyParams& journey,
         ? std::expm1(journey.expFactor * u) // expm1 == exp - 1
         : (std::exp(journey.expFactor * journey.accelTime) * (journey.expFactor * (u - journey.accelTime) + 1.0) - 1.0);
 
+    // Keep the same eased fraction when the landmark endpoint moves.
+    if (journey.landmarkOffset)
+        x *= computeJourneyVector(journey).norm() / (2.0 * TravelExpFunc(0, journey.accelTime)(journey.expFactor));
+
     switch (journey.traj)
     {
     case Observer::TrajectoryType::Linear:
@@ -736,7 +740,16 @@ Observer::update(double dt, double timeScale)
         if (journey.duration > 0)
             t = std::clamp((realTime - journey.startTime) / journey.duration, 0.0, 1.0);
 
+        if (journey.landmarkOffset)
+            setLandmarkView();
         position = interpolatePosition(journey, frame.get(), simTime, t);
+        if (journey.landmarkOffset && t < 1.0)
+        {
+            // Keep the approach plane's right axis while aiming from the current position.
+            Eigen::Vector3d right = journey.finalOrientation.conjugate() * Eigen::Vector3d::UnitX();
+            Eigen::Vector3d back = position.offsetFromKm(UniversalCoord::Zero()).normalized();
+            journey.finalOrientation = lookAtTarget(journey.finalOrientation, -back, back.cross(right));
+        }
 
         // Spherically interpolate the orientation over the first half
         // of the journey.
@@ -1507,8 +1520,48 @@ Observer::gotoJourney(const JourneyParams& params)
 void
 Observer::startTraveling()
 {
+    journey.landmarkOffset.reset();
     journey.orientationTransformInverse = devicePoseQuaternion.inverse() * eulerDrivenOrientation.inverse();
     observerMode = ObserverMode::Travelling;
+}
+
+void
+Observer::setLandmarkView()
+{
+    const Selection site = frame->getRefObject();
+    if (!isSurfaceLandmark(site))
+        return;
+    const Selection parent = site.frameParent(simTime);
+    if (!parent.body())
+        return;
+
+    const auto rotation = frame->getOrientation(simTime);
+    const Eigen::Vector3d radial = site.getPosition(simTime).offsetFromKm(parent.getPosition(simTime));
+    const Eigen::Vector3d up = rotation * radial.normalized();
+    if (up.isZero())
+        return;
+
+    const auto body = rotation * parent.body()->getOrientation(simTime).conjugate();
+    Eigen::Vector3d north = body * Eigen::Vector3d::UnitY();
+    if (up.cross(north).squaredNorm() < 1.0e-12)
+        north = body * Eigen::Vector3d::UnitX();
+    const auto local = math::LookAt<double>(Eigen::Vector3d::Zero(), -up, north);
+    if (!journey.landmarkOffset)
+    {
+        setTargetSpeed(0.0f);
+        setVelocity(Eigen::Vector3d::Zero());
+        // Preserve the approach side, looking north from overhead, with a 45-degree view.
+        Eigen::Vector3d side = local * journey.from.offsetFromKm(UniversalCoord::Zero()).normalized();
+        side.z() = 0.0;
+        if (side.isZero(1.0e-6))
+            side = -Eigen::Vector3d::UnitY();
+        side.z() = side.norm();
+        journey.landmarkOffset = side.normalized() * journey.to.distanceFromKm(UniversalCoord::Zero());
+    }
+
+    const Eigen::Vector3d offset = local.conjugate() * *journey.landmarkOffset;
+    journey.to = UniversalCoord::Zero().offsetKm(offset);
+    journey.finalOrientation = lookAtTarget(journey.initialOrientation, -offset, up);
 }
 
 void
