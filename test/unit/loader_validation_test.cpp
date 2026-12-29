@@ -2428,9 +2428,11 @@ TEST_CASE("Cel URLs store additional render flags independently of upstream flag
     CHECK(renderer->getAdditionalRenderFlags() == local);
     apply(url + "&arf=0");
     CHECK(renderer->getAdditionalRenderFlags() == AdditionalRenderFlags::ShowNothing);
+    CHECK(celestia::CelestiaState::capture(core).createURL().ends_with("&arf=0"));
     apply(url + "&arf=5");
     CHECK(renderer->getAdditionalRenderFlags() == (AdditionalRenderFlags::ShowTerrain | AdditionalRenderFlags::ShowVolumetricGalaxies));
-    for (auto flag : { AdditionalRenderFlags::ShowBodyPsf, AdditionalRenderFlags::ShowPlanetshineScattering })
+    for (auto flag : { AdditionalRenderFlags::ShowBodyPsf, AdditionalRenderFlags::ShowPlanetshineScattering,
+                       AdditionalRenderFlags::ShowTerrainMesh })
     {
         renderer->setAdditionalRenderFlags(local | flag);
         const auto link = celestia::CelestiaState::capture(core).createURL();
@@ -2452,7 +2454,7 @@ TEST_CASE("Galaxy light gain shortcuts only affect Legacy exposure")
     CHECK_FALSE(renderer->usesVolumetricGalaxies());
     renderer->setVolumetricGalaxies(true);
     CHECK(renderer->getRenderFlags() == flags);
-    CHECK(renderer->getAdditionalRenderFlags() == AdditionalRenderFlags::ShowVolumetricGalaxies);
+    CHECK(renderer->getAdditionalRenderFlags() == (AdditionalRenderFlags::Default | AdditionalRenderFlags::ShowVolumetricGalaxies));
     renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowNothing);
     CHECK_FALSE(renderer->usesVolumetricGalaxies());
     renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowVolumetricGalaxies);
@@ -2491,6 +2493,48 @@ TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
     REQUIRE(ReadCelestiaConfig(path, config, textures));
     CHECK(config.renderDetails.getSceneAASamples() == 2);
     CHECK(config.renderDetails.output.presentAaSamples == 1);
+}
+
+TEST_CASE("Terrain mesh visibility controls rendering and picking independently of terrain")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"(
+"World" "Sol" { Class "planet" Radius 10 FixedPosition [ 1 0 0 ] }
+"Site" "Sol/World" { Class "surfacefeature" Radius 1 FixedPosition [ 0 0 15 ] TerrainMesh true }
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string() << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto& sim = *core.getSimulation();
+    auto world = sim.findObjectFromPath("Sol/World");
+    auto site = sim.findObjectFromPath("Sol/World/Site");
+    REQUIRE(world.body() != nullptr);
+    REQUIRE(site.body() != nullptr);
+    sim.setTime(2451545.0);
+    const auto center = world.getPosition(2451545.0);
+    Eigen::Vector3d offset = site.getPosition(2451545.0).offsetFromKm(center);
+    sim.setObserverPosition(center.offsetKm(2.0 * offset));
+    sim.setObserverOrientation(Eigen::Quaternionf::Identity());
+    auto* renderer = core.getRenderer();
+    renderer->setRenderFlags(RenderFlags::ShowPlanets);
+    auto pick = [&]()
+    {
+        return sim.pickObject(-offset.normalized().cast<float>(), renderer->getRenderFlags(), 0.0f,
+                              renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
+    };
+    CHECK(renderer->isVisibleBody(*site.body()));
+    CHECK(pick() == site);
+    renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowTerrain | AdditionalRenderFlags::ShowTerrainShadows);
+    CHECK_FALSE(renderer->isVisibleBody(*site.body()));
+    CHECK(renderer->isVisibleBody(*world.body()));
+    CHECK(pick() == world);
+    renderer->setAdditionalRenderFlags(AdditionalRenderFlags::ShowTerrainMesh);
+    CHECK(pick() == site);
 }
 
 TEST_CASE("SSC changes to the terrain datum require replacement LongLat coordinates")

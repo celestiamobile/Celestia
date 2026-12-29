@@ -49,7 +49,7 @@ public:
     void renderScene(Renderer&, Observer&, celestia::gpu::RenderPassEncoder* = nullptr);
 
     Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f,
-                         bool volumeGalaxies = false);
+                         bool volumeGalaxies = false, bool showTerrainMesh = true);
 
     Universe* getUniverse() const;
 

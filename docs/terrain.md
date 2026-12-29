@@ -38,10 +38,11 @@ occluders, sparse detail and polar regions may not cast accurate shadows.
 Shadows baked into aerial imagery are not removed.
 
 `cel://` URLs store these settings separately from `rf` and `nrf` in the
-optional `arf` bitmask: Terrain (1), Terrain Shadows (2), Volumetric Galaxies
-(4). For example, `arf=3` enables terrain and its shadows. Celestia omits
-`arf` when all three settings are off. Opening a URL without `arf` preserves
-the current settings; an explicit `arf=0` turns all three off.
+optional `arf` bitmask. Terrain (1), Terrain Shadows (2), and Terrain Mesh
+(32) are independent. For example, `arf=3` enables terrain and its shadows
+without terrain meshes, while `arf=35` enables all three. Celestia omits
+`arf` for the default settings. Opening a URL without `arf` preserves
+the current settings; an explicit `arf=0` turns all additional flags off.
 
 `GroundAlbedoMap "ground.ctx"` optionally estimates light reflected onto
 slopes by nearby terrain. Use a low-resolution equirectangular image or
@@ -252,6 +253,11 @@ switch with the geometry instead of crossfading. A compact parent smaller
 than the rolling atlas may need reloading when it becomes the detail level.
 
 ## Meshes on terrain
+
+**Terrain Mesh** is on by default, even when **Terrain** is off. Use
+`celestia:setrenderflags({ terrainmesh = false })` to hide models marked
+`TerrainMesh true` without hiding ordinary models or the height field.
+Hidden terrain meshes cannot be picked and do not cast shadows.
 
 Opt a mesh into local terrain/mesh shadows with `TerrainMesh true`. Keep it
 as a direct child of the terrain body, for example:

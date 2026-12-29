@@ -62,7 +62,8 @@ public:
                    RenderFlags renderFlags,
                    float faintestMag,
                    float tolerance = 0.0f,
-                   bool volumeGalaxies = false);
+                   bool volumeGalaxies = false,
+                   bool showTerrainMesh = true);
 
 
     Selection findPath(std::string_view s,
@@ -117,7 +118,8 @@ private:
                          const Eigen::Vector3f& direction,
                          double when,
                          float faintestMag,
-                         float tolerance) const;
+                         float tolerance,
+                         bool showTerrainMesh) const;
 
     Selection pickStar(const UniversalCoord& origin,
                        const Eigen::Vector3f& direction,

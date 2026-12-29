@@ -1624,7 +1624,7 @@ void Renderer::renderScene(const Observer& observer,
         if (gl::IsEmbedded && m_shadowFBO)
             prepareMeshShadows(observer, xfrustum);
 
-        if (m_shadowFBO && lightSourceList.size() == 1 &&
+        if (m_shadowFBO && showTerrainMesh() && lightSourceList.size() == 1 &&
             util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows))
             prepareTerrainShadows(observer, xfrustum);
@@ -3048,7 +3048,7 @@ Renderer::renderObject(const Vector3f& pos,
     auto viewFrustum = projectionMode->getFrustum(nearPlaneDistance / radius, frustumFarPlane / radius, observer.getZoom());
     viewFrustum.transform(invMV);
 
-    if (m_shadowFBO && obj.body && (obj.body->isTerrainMesh() ||
+    if (m_shadowFBO && showTerrainMesh() && obj.body && (obj.body->isTerrainMesh() ||
         (obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid &&
          obj.body->getSatellites() && obj.body->getSatellites()->mayHaveTerrainMeshes())))
     {
@@ -3476,8 +3476,6 @@ void Renderer::renderPlanetAtmosphere(Body& body,
 }
 
 
-static bool isBodyVisible(const Body*, BodyClassification);
-
 static bool showRingShadows(RenderFlags flags)
 {
     return util::is_set(flags, RenderFlags::ShowPlanetRings) && util::is_set(flags, RenderFlags::ShowRingShadows);
@@ -3489,10 +3487,10 @@ static bool needsModelCasters(RenderFlags flags)
            showRingShadows(flags);
 }
 
-static bool isEclipseCaster(const Body& body, BodyClassification mask)
+static bool isEclipseCaster(const Body& body, const Renderer& renderer)
 {
-    return body.isEllipsoid() && body.hasVisibleGeometry() &&
-           body.getClassification() != BodyClassification::Diffuse && isBodyVisible(&body, mask);
+    return body.isEllipsoid() && body.getClassification() != BodyClassification::Diffuse &&
+           renderer.isVisibleBody(body);
 }
 
 void Renderer::testEclipse(const Vector3d& posReceiver,
@@ -3772,7 +3770,7 @@ void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius
                 for (unsigned int i = 0; i < tree->childCount(); ++i)
                 {
                     const auto* phase = tree->getChild(i);
-                    if (phase->includes(now) && isEclipseCaster(*phase->body(), bodyVisibilityMask))
+                    if (phase->includes(now) && isEclipseCaster(*phase->body(), *this))
                         it->second.push_back({ phase->body(), position(*phase->body()) });
                 }
             }
@@ -3782,7 +3780,7 @@ void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius
         }
         previous = current;
         current = current->getTimeline()->findPhase(now).getFrameTree()->getOwner().body();
-        if (current && current->extant(now) && isEclipseCaster(*current, bodyVisibilityMask))
+        if (current && current->extant(now) && isEclipseCaster(*current, *this))
             testCaster(*current, position(*current));
     }
 }
@@ -4590,10 +4588,16 @@ static bool isBodyVisible(const Body* body, BodyClassification bodyVisibilityMas
     }
 }
 
+static bool hiddenTerrainMesh(const Body& body, const Renderer& renderer)
+{
+    return body.isTerrainMesh() && !renderer.showTerrainMesh();
+}
+
 bool
 Renderer::isVisibleBody(const Body &body) const
 {
-    return body.hasVisibleGeometry() && isBodyVisible(&body, bodyVisibilityMask);
+    return body.hasVisibleGeometry() && !hiddenTerrainMesh(body, *this) &&
+           isBodyVisible(&body, bodyVisibilityMask);
 }
 
 void
@@ -4777,7 +4781,7 @@ void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
         surface->color, star.color, gpu::sRGBRendering(), illum.color);
     const Body* parent = tree.getOwner().body();
     if (parent && util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
-        isEclipseCaster(*parent, bodyVisibilityMask))
+        isEclipseCaster(*parent, *this))
         illum.illuminationScale *= engine::detail::planetshineVisibility(
             fromParent, position - star.position, illum.radius, parent->getRadius(), star.radius);
 }
@@ -4838,8 +4842,8 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
         // The result of the planetshine test can be reused for the view cone
         // test, but only when the object's light influence sphere is larger
         // than the geometry. This is not
-        bool viewConeTestFailed = false;
-        if (body->isSecondaryIlluminator())
+        bool viewConeTestFailed = hiddenTerrainMesh(*body, *this);
+        if (!viewConeTestFailed && body->isSecondaryIlluminator())
         {
             float range = PLANETSHINE_DISTANCE_LIMIT_FACTOR;
             if (calibratedPlanetshine)
@@ -5077,7 +5081,7 @@ void Renderer::buildOrbitLists(const Vector3d& astrocentricObserverPos,
         // Only show orbits for major bodies or selected objects.
         Body::VisibilityPolicy orbitVis = body->getOrbitVisibility();
 
-        if (body->isVisible() &&
+        if (body->isVisible() && !hiddenTerrainMesh(*body, *this) &&
             (body == highlightObject.body() ||
              orbitVis == Body::AlwaysVisible ||
              (orbitVis == Body::UseClassVisibility && util::is_set(body->getOrbitClassification(), orbitMask))))
@@ -5220,7 +5224,7 @@ void Renderer::buildLabelLists(const math::InfiniteFrustum& viewFrustum,
         // This only handles the problem of partial label occlusion
         // for low orbiting and surface positioned objects, but that
         // case is *much* more common than other possibilities.
-        if (primary != nullptr && primary->isEllipsoid())
+        if (primary != nullptr && primary->isEllipsoid() && !hiddenTerrainMesh(*primary, *this))
         {
             // In the typical case, we're rendering labels for many
             // objects that orbit the same primary. Avoid repeatedly
@@ -7540,7 +7544,7 @@ Renderer::collectModelCasters(const Observer& observer)
 
     auto collectCasters = [&](auto&& self, const Body* body, const Vector3d* position) -> void
     {
-        if (isEclipseCaster(*body, bodyVisibilityMask))
+        if (isEclipseCaster(*body, *this))
         {
             const auto* atmosphere = showAtmospheres ? bodyFeaturesManager->getAtmosphere(body) : nullptr;
             const bool rings = showRingShadows(renderFlags) && bodyFeaturesManager->getRings(body);

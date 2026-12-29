@@ -212,6 +212,7 @@ class Renderer
     void resolveSurfaceTextures(RenderInfo&, const Surface&, bool mesh) const;
     void setRenderFlags(RenderFlags);
     AdditionalRenderFlags getAdditionalRenderFlags() const { return additionalRenderFlags; }
+    bool showTerrainMesh() const { return celestia::util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainMesh); }
     void setAdditionalRenderFlags(AdditionalRenderFlags);
     const Surface* displayedBodySurface(const Body&) const;
     RenderLabels getLabelMode() const;
@@ -898,7 +899,7 @@ class Renderer
     bool rtl{ false };
     bool showSelectionPointer{ true };
     RenderFlags renderFlags{ RenderFlags::DefaultRenderFlags };
-    AdditionalRenderFlags additionalRenderFlags{ AdditionalRenderFlags::ShowNothing };
+    AdditionalRenderFlags additionalRenderFlags{ AdditionalRenderFlags::Default };
     BodyClassification bodyVisibilityMask{ ~BodyClassification::EmptyMask };
     BodyClassification orbitMask{ BodyClassification::Planet | BodyClassification::Moon | BodyClassification::Stellar };
     float ambientLightLevel{ 0.0f };

@@ -611,7 +611,7 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
 
             Selection oldSel = sim->getSelection();
             Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
-                                               renderer->usesVolumetricGalaxies());
+                                               renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
             sim->setSelection(newSel);
             if (!oldSel.empty() && oldSel == newSel)
                 sim->centerSelection();
@@ -621,7 +621,7 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
             Eigen::Vector3f pickRay = getPickRay(x, y, viewManager->activeView());
 
             Selection sel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
-                                            renderer->usesVolumetricGalaxies());
+                                            renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
             if (!sel.empty())
             {
                 if (contextMenuHandler != nullptr)

@@ -118,13 +118,20 @@ struct PlanetPickInfo
     Eigen::ParametrizedLine<double, 3> pickRay;
     double jd;
     float atanTolerance;
+    bool showTerrainMesh;
+
+    bool canPick(const Body& body) const
+    {
+        return body.isVisible() && body.extant(jd) && body.isClickable() &&
+               (showTerrainMesh || !body.isTerrainMesh());
+    }
 };
 
 bool
 ApproxPlanetPickTraversal(Body* body, PlanetPickInfo& pickInfo)
 {
     // Reject invisible bodies and bodies that don't exist at the current time
-    if (!body->isVisible() || !body->extant(pickInfo.jd) || !body->isClickable())
+    if (!pickInfo.canPick(*body))
         return true;
 
     Eigen::Vector3d bpos = body->getAstrocentricPosition(pickInfo.jd);
@@ -173,7 +180,7 @@ ExactPlanetPickTraversal::operator()(Body* body,
     double distance = -1.0;
 
     // Test for intersection with the bounding sphere
-    if (!body->isVisible() || !body->extant(pickInfo.jd) || !body->isClickable())
+    if (!pickInfo.canPick(*body))
         return true;
 
     float animationRadius = body->getAnimationRadius();
@@ -760,7 +767,8 @@ Universe::pickPlanet(const SolarSystem& solarSystem,
                      const Eigen::Vector3f& direction,
                      double when,
                      float /*faintestMag*/,
-                     float tolerance) const
+                     float tolerance,
+                     bool showTerrainMesh) const
 {
     double sinTol2 = std::max(std::sin(tolerance / 2.0), ANGULAR_RES);
     PlanetPickInfo pickInfo;
@@ -777,6 +785,7 @@ Universe::pickPlanet(const SolarSystem& solarSystem,
     pickInfo.closestApproxDistance = 1.0e50;
     pickInfo.closestBody = nullptr;
     pickInfo.jd = when;
+    pickInfo.showTerrainMesh = showTerrainMesh;
     pickInfo.atanTolerance = (float) atan(tolerance);
 
     // First see if there's a planet|moon that the pick ray intersects.
@@ -891,7 +900,8 @@ Universe::pick(const UniversalCoord& origin,
                RenderFlags renderFlags,
                float  faintestMag,
                float  tolerance,
-               bool   volumeGalaxies)
+               bool   volumeGalaxies,
+               bool   showTerrainMesh)
 {
     Selection sel;
 
@@ -908,7 +918,7 @@ Universe::pick(const UniversalCoord& origin,
                                 origin, direction,
                                 when,
                                 faintestMag,
-                                tolerance);
+                                tolerance, showTerrainMesh);
                 if (!sel.empty())
                     break;
             }

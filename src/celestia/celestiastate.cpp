@@ -815,7 +815,7 @@ CelestiaState::createURL(UrlTimeSource timeSource) const
                    static_cast<int>(timeSource),
                    UrlVersion);
 
-    if (m_additionalRenderFlags && *m_additionalRenderFlags != AdditionalRenderFlags::ShowNothing)
+    if (m_additionalRenderFlags && *m_additionalRenderFlags != AdditionalRenderFlags::Default)
         fmt::format_to(std::back_inserter(urlStr), "&arf={}", static_cast<std::uint32_t>(*m_additionalRenderFlags));
 
     return urlStr;

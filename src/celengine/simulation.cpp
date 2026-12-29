@@ -141,14 +141,15 @@ void Simulation::setTrackedObject(const Selection& sel)
 Selection Simulation::pickObject(const Eigen::Vector3f& pickRay,
                                  RenderFlags renderFlags,
                                  float tolerance,
-                                 bool volumeGalaxies)
+                                 bool volumeGalaxies,
+                                 bool showTerrainMesh)
 {
     return universe->pick(activeObserver->getPosition(),
                           activeObserver->getOrientationf().conjugate() * pickRay,
                           activeObserver->getTime(),
                           renderFlags,
                           faintestVisible,
-                          tolerance, volumeGalaxies);
+                          tolerance, volumeGalaxies, showTerrainMesh);
 }
 
 void Simulation::reverseObserverOrientation()
