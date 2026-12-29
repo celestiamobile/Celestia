@@ -31,11 +31,14 @@ class RenderContext;
 struct RenderInfo;
 class Texture;
 
-namespace celestia::gpu { class RenderPassEncoder; }
+namespace celestia::gpu { class RenderPassEncoder; class RenderTarget; }
 namespace celestia::engine { struct MeshPass; }
 
 void renderGeometryWithMaterialOverride(RenderGeometry*, const RenderInfo&, celestia::util::TextureHandle,
                                         double tsec, RenderContext&);
+
+bool prepareMeshShadow_GLSL(RenderGeometry*, const RenderInfo&, celestia::gpu::RenderTarget*,
+                            const LightingState&, double, Renderer*, Eigen::Matrix4f&);
 
 namespace celestia::math
 {

@@ -23,12 +23,14 @@ visible terraces as the light moves.
 `HeightMap ""` removes displacement. An existing normal map still supplies
 lighting normals; without one, the renderer estimates slopes from the heights.
 
-**Terrain Shadows** is a separate global setting, off by default. It only
-takes effect when Terrain is enabled. Turn it on with
+**Terrain Shadows** is a separate global setting, off by default. Height-field
+and shared terrain/mesh shadows require **Terrain**. The setting also controls
+self-shadows on [meshes marked `TerrainMesh true`](#meshes-on-terrain)
+even when **Terrain** is off. Turn it on with
 `celestia:setrenderflags({ terrainshadows = true })` in CELX. The renderer
 ignores `HeightMapShadows` in SSC files.
 
-These experimental local shadows use the first light and sample nearby
+Height-field shadows use the first light and sample nearby
 heights at vertices, not on every fragment. Each shadow ray takes up to 64 height samples plus 6
 refinement samples. Each filtered height uses one texture gather or four
 texel fetches per map; transition regions can sample both maps. Distant
@@ -285,7 +287,11 @@ When switching the datum with `Modify`, repeat `LongLat` (or replace the
 timeline) so that the elevation is explicit in the new datum. A flag-only
 change is rejected for an existing `LongLat` orbit, but works for `FixedPosition`.
 
-Enable **Terrain**, **Terrain Shadows**, and a nonzero `ShadowMapSize`
+Meshes marked `TerrainMesh true` require **Terrain Shadows** and a nonzero
+`ShadowMapSize` even for conventional self-shadows. Ordinary models are
+independent of **Terrain Shadows**.
+
+For shared terrain/mesh shadows, enable **Terrain**, **Terrain Shadows**, and a nonzero `ShadowMapSize`
 (for example 1024 or 2048). Frontends that do not apply this configuration
 setting must call `Renderer::setShadowMapSize`. On both OpenGL and Dawn
 (WebGPU), the shared pass casts terrain

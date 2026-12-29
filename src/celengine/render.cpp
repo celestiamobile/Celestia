@@ -69,6 +69,7 @@
 #include <celmath/vecgl.h>
 #include <celrender/sampledtexture.h>
 #include <celrender/capabilities.h>
+#include <celrender/gl/profile.h>
 #include <celrender/gl/device.h>
 #include <celrender/asterismrenderer.h>
 #include <celrender/atmosphererenderer.h>
@@ -1616,9 +1617,13 @@ void Renderer::renderScene(const Observer& observer,
 
     if (m_terrainMeshShadows)
         m_terrainMeshShadows->beginFrame();
+    m_preparedMeshShadows = 0;
     if (!pass)
     {
         // Avoid spilling an in-progress multisample scene on tile GPUs.
+        if (gl::IsEmbedded && m_shadowFBO)
+            prepareMeshShadows(observer, xfrustum);
+
         if (m_shadowFBO && lightSourceList.size() == 1 &&
             util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
             util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows))
@@ -2664,6 +2669,125 @@ setupObjectLighting(const vector<LightSource>& suns,
 }
 
 
+static Vector3f normalizedAxes(const Renderer::RenderProperties& obj)
+{
+    if (obj.terrainCamera)
+        return obj.terrainCamera->axes;
+    if (obj.body && obj.body->isTerrainMesh())
+        return obj.body->getSemiAxes();
+    return obj.radius * obj.semiAxes;
+}
+
+static float meshLodScale(double distance, float depth, float scale, float radius,
+                          float pixelSize, const FramebufferObject* shadow)
+{
+    float units = cmod::meshUnitsPerPixel(static_cast<float>(distance) / scale, depth / scale, radius, pixelSize);
+    // Keep the caster and receiver identical at the finer of the two resolutions.
+    if (shadow && shadow->isValid())
+        units = std::min(units, 2.0f * radius / shadow->width());
+    return units;
+}
+
+FramebufferObject* Renderer::meshShadowMap(const Body* body) const
+{
+    if (body && body->isTerrainMesh() &&
+        !util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows))
+        return nullptr;
+    return m_shadowFBO.get();
+}
+
+void Renderer::prepareMeshShadows(const Observer& observer, const math::InfiniteFrustum& frustum)
+{
+    // Retain spare maps briefly across visibility changes, not for the lifetime of the renderer.
+    while (!m_meshShadows.empty() && frameCount - m_meshShadows.back().lastUsed > 120)
+        m_meshShadows.pop_back();
+
+    // Keep the original target available for inline draws. Bound extra depth storage to
+    // nine 1024-square maps (36 MiB at four bytes/texel), even with larger user settings.
+    const auto limit = std::min(16u, 9u * 1024 * 1024 / m_shadowMapSize / m_shadowMapSize);
+    if (limit == 0 || lightSourceList.empty() || device().targets().currentSamples() <= 1)
+        return;
+
+    const double now = observer.getTime();
+    const double time = astro::daysToSecs(now - astro::J2000);
+    const float minSize = starStyle == StarStyle::ScaledDiscStars ? MaxScaledDiscStarSize : 1.0f;
+    const bool terrain = util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain);
+    auto& targets = device().targets();
+    std::array<int, 4> viewport;
+    std::array<float, 2> depthRange;
+    bool started = false;
+    for (const auto& entry : renderList)
+    {
+        if (entry.renderableType != RenderListEntry::RenderableBody || entry.body->isEllipsoid())
+            continue;
+
+        Body& body = *entry.body;
+        const float altitude = static_cast<float>(entry.distance - body.getRadius());
+        if (!meshShadowMap(&body) || (terrain && body.isTerrainMesh()))
+            continue;
+        if (!body.hasVisibleGeometry() ||
+            entry.radius / (std::max(MinNearPlaneDistance, altitude) * pixelSize) < minSize ||
+            frustum.testSphere(entry.position, std::max(body.getRestBoundingRadius(), entry.radius)) ==
+                math::FrustumAspect::Outside)
+            continue;
+        RenderProperties rp;
+        rp.surface = displayedBodySurface(body);
+        if (rp.surface->baseTexture != util::TextureHandle::Invalid ||
+            util::is_set(rp.surface->appearanceFlags, Surface::Flags::Emissive))
+            continue;
+        auto* geometry = m_geometryManager->find(body.getGeometry());
+        if (!geometry || !geometry->canPrepassShadow())
+            continue;
+
+        LightingState lights;
+        Quaterniond q;
+        const auto receiver = catalogReceiver(body, *rp.surface, observer, PlanetLighting::ShadowPrepass);
+        setupPlanetLighting(body, entry.position, now, MinNearPlaneDistance, altitude, rp, lights, q,
+                            receiver, PlanetLighting::ShadowPrepass);
+        if (lights.nLights == 0)
+            continue;
+
+        if (m_preparedMeshShadows == m_meshShadows.size())
+        {
+            auto& slot = m_meshShadows.emplace_back();
+            slot.target = device().createRenderTarget(m_shadowMapSize, m_shadowMapSize, gpu::Attachment::Depth);
+        }
+        auto& slot = m_meshShadows[m_preparedMeshShadows];
+        slot.lastUsed = frameCount;
+        if (!slot.target || !slot.target->isValid())
+            break;
+        if (!started)
+        {
+            getViewport(viewport);
+            depthRange = targets.depthRange();
+            targets.setDepthRange(0.0f, 1.0f);
+            started = true;
+        }
+        RenderInfo ri;
+        if (m_projMatrix(3, 3) == 0.0f)
+        {
+            const Vector3f scale = geometry->isNormalized() ? normalizedAxes(rp) : Vector3f::Constant(rp.geometryScale);
+            const Affine3f transform = Translation3f(entry.position) * rp.orientation.conjugate();
+            const Matrix4f mv = m_modelMatrix * (transform * Scaling(scale)).matrix();
+            ri.meshUnitsPerPixel = meshLodScale(entry.distance, -mv(2, 3), scale.cwiseAbs().maxCoeff(),
+                                                geometry->poseRadius(time), pixelSize, m_shadowFBO.get());
+        }
+        if (!prepareMeshShadow_GLSL(geometry, ri, slot.target.get(), lights, time, this, slot.matrix))
+            break;
+        slot.body = &body;
+        slot.direction = lights.lights[0].direction_obj;
+        slot.unitsPerPixel = ri.meshUnitsPerPixel;
+        if (++m_preparedMeshShadows == limit)
+            break;
+    }
+    if (started)
+    {
+        setViewport(viewport);
+        targets.setDepthRange(depthRange[0], depthRange[1]);
+        gpu::TextureSlot::restoreDefault();
+    }
+}
+
 void Renderer::prepareTerrainShadows(const Observer& observer, const math::InfiniteFrustum& frustum)
 {
     if (device().targets().currentSamples() <= 1)
@@ -2700,7 +2824,7 @@ void Renderer::prepareTerrainShadows(const Observer& observer, const math::Infin
     Quaterniond q;
     setupPlanetLighting(*planet, entry->position, now, MinNearPlaneDistance,
                         static_cast<float>(entry->distance - planet->getRadius()),
-                        rp, lights, q, std::nullopt, PlanetLighting::TerrainPrepass);
+                        rp, lights, q, std::nullopt, PlanetLighting::ShadowPrepass);
     rp.terrainCamera.emplace(*planet, q, observer.getPosition().offsetFromKm(planet->getPosition(now)));
     renderObject(entry->position, entry->distance, observer, MinNearPlaneDistance,
                  static_cast<float>(entry->distance) + 2.0f * rp.radius, rp, lights,
@@ -2751,12 +2875,7 @@ Renderer::renderObject(const Vector3f& pos,
     Matrix4f invMV;
     if (geometry == nullptr || geometry->isNormalized())
     {
-        if (obj.terrainCamera)
-            scaleFactors = obj.terrainCamera->axes;
-        else if (obj.body && obj.body->isTerrainMesh())
-            scaleFactors = obj.body->getSemiAxes();
-        else
-            scaleFactors = obj.radius * obj.semiAxes;
+        scaleFactors = normalizedAxes(obj);
         ri.planetRadius = scaleFactors.maxCoeff();
         ri.pointScale = 2.0f * obj.radius / pixelSize;
         // Compute the inverse model/view matrix
@@ -2988,17 +3107,30 @@ Renderer::renderObject(const Vector3f& pos,
     else if (geometry != nullptr)
     {
         const double meshTime = obj.meshTime.value_or(astro::daysToSecs(now - astro::J2000));
+        if (lit && !ri.localShadowMap && ls.nLights > 0)
+            ri.meshShadowMap = meshShadowMap(obj.body);
+        if (ri.meshShadowMap && obj.body)
+        {
+            for (const auto& slot : std::span(m_meshShadows).first(m_preparedMeshShadows))
+            {
+                if (slot.body == obj.body && slot.direction == ls.lights[0].direction_obj)
+                {
+                    ri.meshShadowMap = slot.target.get();
+                    ri.preparedShadowMatrix = &slot.matrix;
+                    // Use the caster's exact LOD, including the full-detail sentinel.
+                    ri.meshUnitsPerPixel = slot.unitsPerPixel;
+                    break;
+                }
+            }
+        }
         // Fisheye warps vertices before rasterization, so even planar reductions can distort textures.
         // A shared terrain shadow map has already chosen the resolution of its casters.
-        if (!ri.localShadowMap && ri.meshUnitsPerPixel < 0.0f && (*m.projection)(3, 3) == 0.0f)
+        if (!ri.preparedShadowMatrix && !ri.localShadowMap && ri.meshUnitsPerPixel < 0.0f && (*m.projection)(3, 3) == 0.0f)
         {
             const float scale = scaleFactors.cwiseAbs().maxCoeff();
             const float radius = geometry->poseRadius(meshTime);
-            ri.meshUnitsPerPixel = cmod::meshUnitsPerPixel(static_cast<float>(distance) / scale,
-                                                           -planetMV(2, 3) / scale, radius, pixelSize);
-            // Keep the caster and receiver identical at the finer of the two resolutions.
-            if (lit && ls.nLights > 0 && m_shadowFBO && m_shadowFBO->isValid())
-                ri.meshUnitsPerPixel = std::min(ri.meshUnitsPerPixel, 2.0f * radius / m_shadowFBO->width());
+            ri.meshUnitsPerPixel = meshLodScale(distance, -planetMV(2, 3), scale, radius, pixelSize,
+                                                ri.meshShadowMap);
         }
         std::optional<engine::MeshPass> meshPass;
         if (auto* pass = m_starPipelineOwner->pass)
@@ -3671,14 +3803,17 @@ const Surface* Renderer::displayedBodySurface(const Body& body) const
     return &body.getSurface();
 }
 
-std::optional<Vector3d> Renderer::catalogReceiver(const Body& body, const Surface& surface, const Observer& observer)
+std::optional<Vector3d> Renderer::catalogReceiver(const Body& body, const Surface& surface, const Observer& observer,
+                                                  PlanetLighting mode)
 {
     if (body.isEllipsoid() ||
         util::is_set(surface.appearanceFlags, Surface::Flags::Emissive) ||
         !needsModelCasters(renderFlags))
         return std::nullopt;
 
-    collectModelCasters(observer);
+    // Index eclipse casters only after camera culling has counted the visible receivers.
+    if (mode != PlanetLighting::ShadowPrepass)
+        collectModelCasters(observer);
     return body.getPosition(observer.getTime()).offsetFromKm(observer.getPosition());
 }
 
@@ -3763,7 +3898,7 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
                             lights);
         assert(lights.nLights <= MaxLights);
 
-        if (mode == PlanetLighting::TerrainPrepass)
+        if (mode == PlanetLighting::ShadowPrepass)
             return lightingRadius;
 
         if (lights.calibrated)
@@ -6566,6 +6701,8 @@ Renderer::setShadowMapSize(unsigned size)
     if (size == m_shadowMapSize)
         return;
     m_shadowMapSize = size;
+    m_meshShadows.clear();
+    m_preparedMeshShadows = 0;
     if (m_meshResources)
         m_meshResources->shadowMaps.clear();
     m_terrainMeshShadows.reset();

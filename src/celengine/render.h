@@ -624,6 +624,8 @@ class Renderer
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
     void prepareTerrainShadows(const Observer&, const celestia::math::InfiniteFrustum&);
+    FramebufferObject* meshShadowMap(const Body*) const;
+    void prepareMeshShadows(const Observer&, const celestia::math::InfiniteFrustum&);
     struct ObjectRenderResult
     {
         SurfaceDraw status;
@@ -666,8 +668,9 @@ class Renderer
                       const Matrices&);
 
     bool usesCalibratedPlanetshine() const;
-    std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&);
-    enum class PlanetLighting { Surface, Point, TerrainPrepass };
+    enum class PlanetLighting { Surface, Point, ShadowPrepass };
+    std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&,
+                                                   PlanetLighting = PlanetLighting::Surface);
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -1097,6 +1100,17 @@ class Renderer
     // Size of a texture used in shadow mapping
     unsigned m_shadowMapSize { 0 };
     std::unique_ptr<FramebufferObject> m_shadowFBO;
+    struct MeshShadow
+    {
+        std::unique_ptr<FramebufferObject> target;
+        const Body* body{};
+        Eigen::Vector3f direction;
+        Eigen::Matrix4f matrix;
+        float unitsPerPixel{};
+        std::uint32_t lastUsed{};
+    };
+    std::vector<MeshShadow> m_meshShadows;
+    std::size_t m_preparedMeshShadows{};
 
     std::unique_ptr<celestia::gpu::VertexObject> m_markerVO;
     std::unique_ptr<celestia::gpu::RenderPipeline> m_pointerPipeline;

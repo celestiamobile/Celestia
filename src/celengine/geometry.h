@@ -35,6 +35,7 @@ public:
     virtual bool isOpaque() const { return true; }
     virtual bool hasShadowCasters() const { return true; }
     virtual bool hasShadowReceivers() const { return true; }
+    virtual bool canPrepassShadow() const { return false; }
     virtual bool isNormalized() const { return true; }
     virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
     virtual bool hasStaticBoundingRadius() const { return false; }

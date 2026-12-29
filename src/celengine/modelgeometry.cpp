@@ -158,6 +158,12 @@ public:
     bool isOpaque() const override { return m_model->isOpaque(); }
     bool hasShadowCasters() const override { return m_hasShadowCasters; }
     bool hasShadowReceivers() const override { return m_hasShadowReceivers; }
+    bool canPrepassShadow() const override
+    {
+        // An early depth draw must not reorder asynchronous coverage texture requests.
+        return !m_model->animation && !m_model->usesTextureType(cmod::TextureSemantic::DiffuseMap) &&
+               m_hasShadowCasters && m_hasShadowReceivers;
+    }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
     bool hasStaticBoundingRadius() const override { return m_hasStaticBoundingRadius; }

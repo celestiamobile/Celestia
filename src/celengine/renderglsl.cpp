@@ -226,6 +226,13 @@ bool renderGeometryShadow_GLSL(RenderGeometry* geometry,
 
 } // end unnamed namespace
 
+bool prepareMeshShadow_GLSL(RenderGeometry* geometry, const RenderInfo& ri, gpu::RenderTarget* target,
+                            const LightingState& lights, double time, Renderer* renderer, Eigen::Matrix4f& matrix)
+{
+    return renderGeometryShadow_GLSL(geometry, ri, util::TextureHandle::Invalid, target, lights, 0,
+                                     time, renderer, &matrix, nullptr);
+}
+
 // Render a planet sphere with GLSL shaders
 SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,
@@ -574,7 +581,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          const Matrices &m,
                          Renderer* renderer, celestia::engine::MeshPass* pass)
 {
-    auto* shadowBuffer = ri.localShadowMap ? nullptr : renderer->getShadowFBO(0);
+    auto* shadowBuffer = ri.meshShadowMap;
     if (shadowBuffer && texOverride == util::TextureHandle::Invalid &&
         (!geometry->hasShadowCasters() || !geometry->hasShadowReceivers()))
         shadowBuffer = nullptr;
@@ -604,6 +611,10 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
         const auto& pages = pass->resources.casterUniforms.pages;
         if (shadowBuffer && ls.nLights > 0 && (pages.empty() || pages.front()))
             pass->prepareShadow = prepareShadow;
+    }
+    else if (ri.preparedShadowMatrix != nullptr)
+    {
+        lightMatrix = *ri.preparedShadowMatrix;
     }
     else if (shadowBuffer != nullptr && shadowBuffer->isValid() && ls.nLights > 0)
     {

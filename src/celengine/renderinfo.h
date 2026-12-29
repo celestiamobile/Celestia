@@ -27,6 +27,8 @@ struct RenderInfo
     Texture* overlayTex{ nullptr };
     celestia::engine::TerrainRenderer* terrain{ nullptr };
     const celestia::gpu::RenderTarget* localShadowMap{ nullptr };
+    celestia::gpu::RenderTarget* meshShadowMap{ nullptr };
+    const Eigen::Matrix4f* preparedShadowMatrix{ nullptr };
     float localShadowDepthPerKm{ 0.0f };
     Eigen::Vector3f localShadowNear{ Eigen::Vector3f::Zero() };
     Eigen::Matrix4f localShadowMatrix{ Eigen::Matrix4f::Identity() };
