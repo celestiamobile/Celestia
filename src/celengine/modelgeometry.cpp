@@ -36,6 +36,26 @@ namespace util = celestia::util;
 namespace
 {
 
+bool outsideView(const Eigen::AlignedBox3f& box, const Eigen::Matrix4f& clip)
+{
+    // Only test the side planes: depth conventions vary between passes and backends.
+    const Eigen::Vector3f center = box.center();
+    const Eigen::Vector3f extent = box.sizes() * 0.5f;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        for (float sign : { -1.0f, 1.0f })
+        {
+            Eigen::Vector4f plane = clip.row(3) + sign * clip.row(axis);
+            const auto normal = plane.head<3>();
+            float radius = normal.cwiseAbs().dot(extent);
+            float margin = 1.0e-5f * (normal.cwiseAbs().dot(center.cwiseAbs()) + std::abs(plane.w()) + radius);
+            if (normal.dot(center) + plane.w() + radius < -margin)
+                return true;
+        }
+    }
+    return false;
+}
+
 constexpr auto FormatCount = static_cast<std::size_t>(cmod::VertexAttributeFormat::FormatMax);
 
 constexpr std::array<gpu::VertexObject::DataType, FormatCount> ComponentTypes
@@ -161,6 +181,7 @@ private:
     celestia::engine::GltfDrawOrder m_blends;
     std::vector<Eigen::Affine3d> m_pose;
     std::vector<Eigen::AlignedBox3d> m_meshBounds;
+    std::vector<Eigen::AlignedBox3f> m_staticMeshBounds;
     float m_poseRadius{};
     std::vector<int> m_winding;
     double m_poseTime{ std::numeric_limits<double>::quiet_NaN() };
@@ -186,6 +207,8 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
     // read-only later on for things like picking, but this could be a low
     // performance path.
     bool completeBounds = true;
+    if (!model->animation && model->getMeshCount() > 1)
+        m_staticMeshBounds.resize(model->getMeshCount());
     std::vector<cmod::Index32> indices;
     for (unsigned int i = 0; i < model->getMeshCount(); ++i)
     {
@@ -199,6 +222,8 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         if (bounds.isEmpty() ||
             vertexDesc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format == cmod::VertexAttributeFormat::Float1)
             completeBounds = false;
+        else if (!m_staticMeshBounds.empty())
+            m_staticMeshBounds[i] = bounds;
 
         const bool expand = device.requiresExplicitPasses();
         std::vector<cmod::VWord> records;
@@ -216,6 +241,9 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
         {
             const auto* group = mesh->getGroup(groupIndex);
+            if (!m_staticMeshBounds.empty() && group->prim != cmod::PrimitiveGroupType::TriList &&
+                group->prim != cmod::PrimitiveGroupType::TriStrip && group->prim != cmod::PrimitiveGroupType::TriFan)
+                m_staticMeshBounds[i].setEmpty();
             if (group->indices.empty())
                 continue;
             if (!m_hasShadowCasters || !m_hasShadowReceivers)
@@ -367,6 +395,13 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
     const auto* modelView = rc.getModelView();
     if (modelView)
         m_blends.sort(modelView, animation, m_pose);
+    // Shadow contexts have no camera matrices; fisheye projection is nonlinear.
+    const auto* projection = rc.getProjection();
+    const bool cull = !m_staticMeshBounds.empty() && modelView && projection &&
+                      (*projection)(3, 3) == 0.0f && rc.canCullMesh();
+    Eigen::Matrix4f clip;
+    if (cull)
+        clip = *projection * *modelView;
     for (unsigned int i = 0; i < m_model->getMeshCount(); ++i)
     {
         unsigned int meshIndex = modelView ? m_blends.index(i) : i;
@@ -378,6 +413,8 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
             return;
         }
 
+        const bool culled = cull && !m_staticMeshBounds[meshIndex].isEmpty() &&
+                            outsideView(m_staticMeshBounds[meshIndex], clip);
         const auto* lods = m_hasLods ? &m_model->lods[meshIndex] : nullptr;
         float unitsPerPixel = rc.meshUnitsPerPixel;
         Eigen::Affine3f transform;
@@ -405,6 +442,9 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
                 rc.setNodeTransform(transform, mirrored);
             if (const auto* lod = lods ? lods->select(groupIndex, unitsPerPixel) : nullptr; lod && !rc.hasAlphaTexture())
                 group = lod;
+            // Material and LOD selection request textures and affect subsequent depth state.
+            if (culled)
+                continue;
             auto* vertices = &m_vaos[meshIndex];
             if (auto it = m_expanded.find(group); it != m_expanded.end())
             {

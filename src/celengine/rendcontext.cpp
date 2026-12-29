@@ -69,6 +69,13 @@ RenderContext::getMaterial() const
 }
 
 bool
+RenderContext::canCullMesh() const
+{
+    // MeshPass submissions also prepare shadows and track surface completeness.
+    return meshPass == nullptr;
+}
+
+bool
 RenderContext::hasAlphaTexture() const
 {
     // glTF specifies coverage explicitly. Legacy meshes can also blend via a

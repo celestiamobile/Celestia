@@ -48,6 +48,8 @@ public:
     virtual void updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType, bool gltf = false);
     virtual void drawGroup(celestia::gpu::VertexObject &vao, const cmod::PrimitiveGroup& group);
     virtual const Eigen::Matrix4f* getModelView() const { return nullptr; }
+    virtual const Eigen::Matrix4f* getProjection() const { return nullptr; }
+    bool canCullMesh() const;
 
     enum class MaterialColorSpace
     {
@@ -131,6 +133,7 @@ public:
     ~GLSL_RenderContext() override;
 
     const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }
+    const Eigen::Matrix4f* getProjection() const override { return projectionMatrix; }
     void makeCurrent(const cmod::Material&) override;
     void setLunarLambert(float);
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
@@ -175,6 +178,7 @@ public:
     ~GLSLUnlit_RenderContext() override;
 
     const Eigen::Matrix4f* getModelView() const override { return modelViewMatrix; }
+    const Eigen::Matrix4f* getProjection() const override { return projectionMatrix; }
     void makeCurrent(const cmod::Material&) override;
     void setEmissiveScale(float scale, bool isCalibrated) { emissiveScale = scale; calibrated = isCalibrated; }
 
