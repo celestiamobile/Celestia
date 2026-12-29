@@ -251,14 +251,14 @@ TerrainLOD::evaluate(const TerrainView& view, int index, bool retiring)
         node.level < maxLevel)
         relief = (localRange.high - localRange.low) * scale * 0.25f;
     float error = std::max(curvature, relief) / (distance * view.pixelSize);
-    // Flat patches still need to resolve material tiles, but wait for the
-    // first height page before requesting imagery that may be occluded.
-    if (!view.detail.pending || view.detail.total.valid())
+    // While waiting for the first height page, retain existing regional
+    // splits so the resident imagery stays visible, but don't request finer tiles.
+    const bool waiting = view.detail.pending && !view.detail.total.valid();
+    if (!waiting || node.previousChildren >= 0)
     {
-        // Only walk the regional tile trees when imagery can affect the split queue.
         float materialError = span / (256.0f * distance * view.pixelSize);
         if (materialError > error && materialError > 0.75f &&
-            (node.level < view.materialLevel ||
+            ((!waiting && node.level < view.materialLevel) ||
              (node.level < std::max({view.regionalLevels[0], view.regionalLevels[1], view.regionalLevels[2]}) &&
               node.level < view.regionalLevel(node.level, node.x, node.y))))
             error = materialError;
@@ -631,7 +631,7 @@ TerrainView::horizonAngle(float eyeDistance) const
 }
 
 const std::vector<TerrainPatch>&
-TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surface* surface)
+TerrainLOD::select(TerrainView view, const Observer* observer, const Surface* surface)
 {
     nodes.clear();
     queue.clear();
@@ -659,6 +659,17 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     if (survey.frame != view.displayFrame && survey.frame != view.previousFrame)
         survey = {observer, surface, &view.bounds};
     survey.frame = view.displayFrame;
+    // A previous split may have served only a global map. Don't retain it
+    // for a sparse regional tile that first appears at the new level.
+    if (view.detail.pending && !view.detail.total.valid())
+    {
+        for (std::size_t i = 0; i < view.regionalLevels.size(); ++i)
+            view.regionalLevels[i] = std::min(view.regionalLevels[i], survey.regionalLevels[i]);
+    }
+    else
+    {
+        survey.regionalLevels = view.regionalLevels;
+    }
     // Atlas arbitration may bind another observer's window. Compare the
     // actual bound depth with this camera's fit, never the other camera's.
     const bool retained = survey.address == view.detail.address();
@@ -867,7 +878,8 @@ TerrainLOD::select(const TerrainView& view, const Observer* observer, const Surf
     survey.shadows = view.shadows;
     survey.finestGroups = 0;
     previous.clear();
-    if (gridLevel >= 0 || (survey.prioritizePrevious && view.detail.total.valid()))
+    if (gridLevel >= 0 || (survey.prioritizePrevious && view.detail.total.valid()) ||
+        view.materials[0] || view.materials[1] || view.materials[2])
     {
         static_assert(MaxNodes + 4 * MaxTransitionGroups <= std::numeric_limits<std::int16_t>::max());
         previous.reserve(nodes.size());

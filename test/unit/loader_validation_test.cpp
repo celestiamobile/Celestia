@@ -1794,6 +1794,59 @@ static celestia::math::Frustum surveyFrustum(float z, float x = 1.0f)
     return frustum;
 }
 
+TEST_CASE("Regional imagery stays selectable while the first height page loads")
+{
+    using namespace celestia::engine;
+    TemporaryDirectory directory;
+    auto region = std::make_shared<SurfaceRegion>();
+    region->materials[0] = directory.getPath("photo.ctx");
+    std::ofstream(region->materials[0]) << R"(VirtualTexture { ImageDirectory "." BaseSplit 0 TileSize 128 TileType "jpg" })";
+    bool sparse = false;
+    SUBCASE("Overlapping global and regional tiles")
+    {
+        std::filesystem::create_directory(directory.getPath("level10"));
+        std::ofstream(directory.getPath("level10/tx_1536_512.jpg"));
+    }
+    SUBCASE("The previous level only had global imagery") { sparse = true; }
+    std::filesystem::create_directory(directory.getPath("level11"));
+    std::ofstream(directory.getPath("level11/tx_3072_1024.jpg"));
+    SurfaceRegions photo(region, RegionMap::Surface);
+    REQUIRE(photo.index());
+    TerrainBounds bounds(Image(PixelFormat::Luminance, 64, 32));
+    auto frustum = surveyFrustum(1.003f, 0.0f);
+    TerrainView view{bounds, frustum, {0, 0, 1.003f}, 0.001f, 0, 0, 0};
+    view.materials[0] = &photo;
+    view.materialLevel = 10;
+    view.regionalLevels[0] = 10;
+    TerrainLOD lod;
+    int depth = 0;
+    auto photoLevel = [&]
+    {
+        int level = -1;
+        depth = 0;
+        for (const auto& patch : lod.select(view))
+        {
+            depth = std::max(depth, patch.level);
+            if (auto tile = photo.selectMaterial(patch.level, patch.x, patch.y, view.regionalLevels[0]); tile.texture)
+                level = std::max(level, tile.lod);
+        }
+        return level;
+    };
+    const int previous = sparse ? -1 : 10;
+    REQUIRE(photoLevel() == previous);
+    REQUIRE(depth == 10);
+    view.materialLevel = 11;
+    view.regionalLevels[0] = 11;
+    view.detail = {2, 4, 0, 8};
+    view.detail.pending = true;
+    CHECK(photoLevel() == previous);
+    if (sparse)
+        CHECK(depth < 10);
+    CHECK(photoLevel() == previous);
+    view.detail.pending = false;
+    CHECK(photoLevel() == 11);
+}
+
 TEST_CASE("Sparse virtual heights remain selectable above the mesh sampling limit")
 {
     using namespace celestia::engine;

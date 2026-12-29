@@ -154,7 +154,7 @@ public:
     static constexpr int MaxLeaves = 1536;
     static constexpr int MaxLevel = 17; // 512 samples per level-12 height tile
 
-    const std::vector<TerrainPatch>& select(const TerrainView&, const Observer* = nullptr, const Surface* = nullptr);
+    const std::vector<TerrainPatch>& select(TerrainView, const Observer* = nullptr, const Surface* = nullptr);
 
 private:
     static constexpr int MaxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
@@ -199,6 +199,7 @@ private:
         const Surface* surface{};
         const TerrainBounds* bounds{};
         std::array<int, 3> address{};
+        std::array<int, 3> regionalLevels{};
         int limit{ MaxLevel };
         float preferredDepth{};
         float pixelSize{};
