@@ -6977,13 +6977,24 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
 
         setCurrentProjectionMatrix(proj);
 
+        // The depth sort is complete. Reuse its scratch space to retain marks in draw order.
+        auto& deferredMarks = depthSortedEntries;
+        deferredMarks.clear();
+        auto renderOrDefer = [&](const RenderListEntry* entry)
+        {
+            if (exposureMode == ExposureMode::Auto && entry->renderableType == RenderListEntry::RenderableReferenceMark)
+                deferredMarks.push_back(entry);
+            else
+                renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
+        };
+
         // Render just the opaque objects in the first pass
         for (const auto* entry : intervalEntries[interval])
         {
             // Treat objects that are smaller than one pixel as transparent and
             // render them in the second pass.
             if (entry->isOpaque && entry->discSizeInPixels > 1.0f)
-                renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
+                renderOrDefer(entry);
         }
 
         // Render orbit paths
@@ -7035,7 +7046,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
                 }
             }
             if (!entry->isOpaque || entry->discSizeInPixels <= 1.0f)
-                renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
+                renderOrDefer(entry);
         }
 
         // Drain points and glows added by
@@ -7054,6 +7065,19 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
             pointStarVertexBuffer->finish();
             m_legacyLargeStarRenderer->finish();
             m_legacyLargeGlareRenderer->finish();
+        }
+
+        // Draw marks after scene light so their depth cannot hide it from the meter.
+        // Keep the same draw order between measurements.
+        if (!deferredMarks.empty())
+        {
+            const bool maskMeter = m_meteringScene || device().requiresExplicitPasses();
+            if (maskMeter)
+                device().targets().setMeterWrites(false);
+            for (const auto* entry : deferredMarks)
+                renderItem(*entry, observer, nearPlaneDistance, farPlaneDistance, m);
+            if (maskMeter)
+                device().targets().setMeterWrites(true);
         }
 
         endObjectAnnotations();
