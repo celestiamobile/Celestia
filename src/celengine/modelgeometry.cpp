@@ -28,6 +28,7 @@
 #include "gltfanimation.h"
 #include "gltfdraworder.h"
 #include "rendcontext.h"
+#include "texmanager.h"
 
 using celestia::util::GetLogger;
 namespace gpu = celestia::gpu;
@@ -156,6 +157,15 @@ public:
     void render(RenderContext& rc, double t = 0.0) override;
 
     bool isOpaque() const override { return m_model->isOpaque(); }
+    bool blendsDiffuse(celestia::engine::TextureManager& textures) const override
+    {
+        if (m_blendsDiffuse)
+            return true;
+        for (auto handle : m_diffuseMaps)
+            if (textures.mayHaveAlpha(handle))
+                return true;
+        return false;
+    }
     bool hasShadowCasters() const override { return m_hasShadowCasters; }
     bool hasShadowReceivers() const override { return m_hasShadowReceivers; }
     bool canPrepassShadow() const override
@@ -197,6 +207,8 @@ private:
     bool m_hasStaticBoundingRadius{ false };
     bool m_hasShadowCasters{ false };
     bool m_hasShadowReceivers{ false };
+    bool m_blendsDiffuse{ false };
+    std::vector<util::TextureHandle> m_diffuseMaps;
     float m_boundingRadius{ 1.0f };
     Eigen::AlignedBox3f m_bounds;
 };
@@ -252,9 +264,18 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
                 m_staticMeshBounds[i].setEmpty();
             if (group->indices.empty())
                 continue;
+            const auto* material = model->getMaterial(group->materialIndex);
+            if (material && !material->pbr)
+            {
+                m_blendsDiffuse |= material->opacity != 1.0f;
+                const auto map = material->getMap(cmod::TextureSemantic::DiffuseMap);
+                if (map != util::TextureHandle::Invalid &&
+                    (vertexDesc.getAttribute(cmod::VertexAttributeSemantic::Texture0).format != cmod::VertexAttributeFormat::InvalidFormat ||
+                     vertexDesc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format == cmod::VertexAttributeFormat::Float1))
+                    m_diffuseMaps.push_back(map);
+            }
             if (!m_hasShadowCasters || !m_hasShadowReceivers)
             {
-                const auto* material = model->getMaterial(group->materialIndex);
                 const auto* pbr = material && material->pbr ? &*material->pbr : nullptr;
                 m_hasShadowCasters |= !pbr || !pbr->blend;
                 m_hasShadowReceivers |= pbr ? !pbr->unlit :

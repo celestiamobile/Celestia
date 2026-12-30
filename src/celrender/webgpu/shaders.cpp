@@ -277,7 +277,7 @@ fn storedClearance(grid: vec2i, row: i32) -> f32 {
         }
         else
         {
-            code += "fn visibility(light: u32, pos: vec3f) -> vec3f { return vec3f(1); }\n";
+            code += "fn visibility(light: u32, pos: vec3f, air: bool) -> vec3f { return vec3f(1); }\n";
         }
         flag("shell", shell);
         flag("gltf", gltf);

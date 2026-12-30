@@ -35,7 +35,7 @@ fn signedColumn(r: f32, mu: f32, terrain: bool) -> Column {
 }
 
 fn viewColumn(r: f32, mu: f32) -> Column {
-    if atmospheric { return signedColumn(r, mu, terrainView); }
+    if atmospheric || terrainView { return signedColumn(r, mu, terrainView); }
     return column(r, mu, false);
 }
 
@@ -77,8 +77,14 @@ fn solar(r: f32, mu: f32) -> vec3f {
 }
 
 fn airVisibility(i: u32, pos: vec3f) -> vec3f {
-    let point = pos * select(1.0, p.uv[5].w, mesh && displaced);
-    var tr = visibility(i, point);
+    var point = pos;
+    if mesh && displaced {
+        // WGSL has no matrix inverse. The ellipsoid scale is symmetric.
+        let m = p.atmosphereScale;
+        let cofactors = mat3x3f(cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1]));
+        point = (cofactors * (pos - p.atmosphereOrigin)) * p.modelUnitsPerRadius / determinant(m);
+    }
+    var tr = visibility(i, point, true);
     if i == 0u && ringShadow(i) {
         let ring = ringProjection(point, i);
         if ring.y >= 0.0 { tr *= ringVisibility(ring.x, i); }
@@ -223,8 +229,14 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
     return Air(tr, select(1.0, 0.25, atmospheric || i != 0u) * color * light);
 }
 
-fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f {
-    let origin = p.eye.xyz;
+fn atmosphere(pos: vec3f, viewDir: vec3f, rgb: vec3f) -> vec3f {
+    var eye = viewDir;
+    var origin = p.eye.xyz;
+    if mesh && displaced {
+        origin = p.atmosphereOrigin + p.atmosphereScale * origin;
+        eye = normalize(p.atmosphereScale * eye);
+        if dot(origin, origin) > 10000.0 { origin = pos + 100.0 * eye; }
+    }
     if clouds && atmospheric && p.env.radii.x <= 1.0 && dot(origin, origin) >= 1.0 { return rgb; }
     let rq = dot(origin, eye);
     let qq = dot(origin, origin) - p.env.radii.x * p.env.radii.x;

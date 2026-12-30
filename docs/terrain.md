@@ -293,6 +293,13 @@ When switching the datum with `Modify`, repeat `LongLat` (or replace the
 timeline) so that the elevation is explicit in the new datum. A flag-only
 change is rejected for an existing `LongLat` orbit, but works for `FixedPosition`.
 
+With **Atmospheres** enabled, lit, opaque `TerrainMesh true` models without
+their own atmosphere use the parent ellipsoid's scattering atmosphere.
+This includes glTF alpha masks, but not models with blended materials or
+legacy diffuse textures with alpha. No height map or terrain shadows are required.
+These meshes use the same eclipse search area and minimum occluder size as
+the parent terrain, including shadows that cross only the atmosphere.
+
 Meshes marked `TerrainMesh true` require **Terrain Shadows** and a nonzero
 `ShadowMapSize` even for conventional self-shadows. Ordinary models are
 independent of **Terrain Shadows**.

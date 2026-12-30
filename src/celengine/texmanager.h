@@ -144,6 +144,7 @@ public:
     Texture* find(util::TextureHandle handle);
     util::TextureHandle meshHandle(util::TextureHandle handle) const { return m_paths->meshHandle(handle); }
     bool isLoading(util::TextureHandle handle) const;
+    bool mayHaveAlpha(util::TextureHandle handle);
     Texture* findShadow(util::TextureHandle handle);
     TextureResolution resolution() const noexcept { return m_resolution; }
     void resolution(TextureResolution);

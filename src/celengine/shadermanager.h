@@ -491,7 +491,9 @@ public:
     //    z = 1/radius
     Vec3ShaderParameter atmosphereRadius;
     FloatShaderParameter solidRadius;
-    FloatShaderParameter modelUnitsPerRadius;
+    Vec3ShaderParameter modelUnitsPerRadius;
+    Mat3ShaderParameter atmosphereScale;
+    Vec3ShaderParameter atmosphereOrigin;
     IntegerShaderParameter hasAtmosphereShell;
     IntegerShaderParameter atmosphereSegmentCount;
     FloatShaderParameter atmosphereExtinctionThreshold;

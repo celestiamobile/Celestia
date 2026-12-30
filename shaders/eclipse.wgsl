@@ -82,12 +82,13 @@ fn transmission(center: vec2f, geometry: vec4f, source: f32) -> vec3f {
     return mix(a.rgb, b.rgb, saturate((radius - a.a) / (b.a - a.a)));
 }
 
-fn visibility(light: u32, pos: vec3f) -> vec3f {
+fn visibility(light: u32, pos: vec3f, air: bool) -> vec3f {
     let count = (eclipseMask >> (8u * light)) & 3u;
     var result = vec3f(1);
     let point = vec4f(pos, 1);
     for (var k = 0u; k < count; k++) {
         let shadow = p.eclipses[3u * light + k];
+        if air && shadow.geometry.z < 0.0 { continue; }
         let center = vec2f(dot(point, shadow.s), dot(point, shadow.t));
         var value = transmission(center, shadow.geometry, dot(point, shadow.source));
         if p.eclipseLinear < 0.5 {

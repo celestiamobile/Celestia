@@ -1,6 +1,9 @@
 #ifdef ATMOSPHERIC_LIGHTING
 #define VIEW_COLUMN viewColumnToSpace
 #define SUN_COLUMN solarColumn
+#elif defined(MESH_SCATTERING)
+#define VIEW_COLUMN viewColumnToSpace
+#define SUN_COLUMN chapmanToSpace
 #else
 #define VIEW_COLUMN chapmanToSpace
 #define SUN_COLUMN chapmanToSpace

@@ -25,7 +25,7 @@
     float NV = dot(n, normalize(eyeDirTan));
 #endif
 #endif
-#elif defined(VIEW_DEPENDENT) || defined(SCATTERING)
+#elif !defined(PARTICLE_DIFFUSE) && (defined(VIEW_DEPENDENT) || defined(SCATTERING))
     float NV = dot(N, eyeDir);
 #endif
 
@@ -100,11 +100,16 @@
 #else
         vec3 illum = surfaceShadow(i, cosine, sky);
 #endif
-#ifdef GLTF
+#if defined(MESH_SCATTERING) && defined(TERRAIN_SCATTERING) && !defined(NORMAL_TEXTURE) && !defined(PARTICLE_DIFFUSE)
+#define TERRAIN_MESH_SHADOW
+#endif
+#if defined(GLTF) || defined(TERRAIN_MESH_SHADOW)
 #if defined(SHADOW_MAP) && !defined(LOCAL_SHADOW)
         if (i == 0)
             illum *= calculateShadow(gl_FrontFacing ? cosNormalLightDir : -cosNormalLightDir);
 #endif
+#endif
+#ifdef GLTF
         diff.rgb += illum * light_diffuse[i] * transmission * gltfBRDF(N, eyeDir, L, base.rgb, mr.x, mr.y);
 #else
         diff.rgb += illum * light_diffuse[i] * transmission;
@@ -118,7 +123,7 @@
         float highlight = shininess == 0.0 ? 1.0 : pow(NH, shininess);
         spec.rgb += illum * highlight * light_specular[i] * transmission;
 #endif
-#if defined(SHADOW_MAP) && !defined(LOCAL_SHADOW) && !defined(NORMAL_TEXTURE) && (defined(SPECULAR) || NUM_ECLIPSES || RING_MASK || CLOUD_MASK || TERRAIN_MASK)
+#if defined(SHADOW_MAP) && !defined(LOCAL_SHADOW) && !defined(NORMAL_TEXTURE) && !defined(TERRAIN_MESH_SHADOW) && (defined(SPECULAR) || NUM_ECLIPSES || RING_MASK || CLOUD_MASK || TERRAIN_MASK)
         if (i == 0 && cosNormalLightDir > 0.0)
         {
             float coeff = calculateShadow(cosNormalLightDir);

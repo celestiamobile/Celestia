@@ -1549,6 +1549,7 @@ void Renderer::renderScene(const Observer& observer,
     renderList.clear();
     orbitPathList.clear();
     planetLightingCache.clear();
+    terrainEclipses.clear();
     ringLightingCache.clear();
     lightSourceList.clear();
     secondaryIlluminators.clear();
@@ -2517,6 +2518,7 @@ setupObjectLighting(const vector<LightSource>& suns,
         ls.lights[i].observerRelativePosition = suns[i].position;
         ls.lights[i].apparentSize = static_cast<float>(suns[i].radius / distanceKm);
         ls.lights[i].castsShadows = true;
+        ls.lights[i].sourceIndex = i;
     }
 
     // Include effects of secondary illumination (i.e. planetshine)
@@ -2529,7 +2531,7 @@ setupObjectLighting(const vector<LightSource>& suns,
         for (const auto& illuminator : secondaryIlluminators)
         {
             // At high zoom the float receiver position can miss its own double-precision center.
-            if (calibratedPhase && illuminator.body == receiver)
+            if (illuminator.body == ls.atmosphereParent || (calibratedPhase && illuminator.body == receiver))
                 continue;
 
             Vector3d toIllum = illuminator.position_v - objPosition_eye;
@@ -3133,11 +3135,35 @@ Renderer::renderObject(const Vector3f& pos,
         }
         if (lit)
         {
+            const Atmosphere* atmosphere = obj.atmosphere;
+            if (const Body* parent = ls.atmosphereParent)
+            {
+                atmosphere = GetBodyFeaturesManager()->getAtmosphere(parent);
+                ri.terrainScattering = true;
+                const auto center = parent->getPosition(now);
+                const auto offset = obj.body->getPosition(now).offsetFromKm(center);
+                const auto rotation = parent->getGeometryOrientationDouble() * parent->getOrientation(now);
+                const auto axes = parent->getSemiAxes();
+                const Matrix3d toParent = (rotation * obj.orientation.cast<double>().normalized().conjugate()).toRotationMatrix();
+                const auto* terrain = util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain)
+                    ? engine::terrainSurface(*parent, observer.getDisplayedSurface()) : nullptr;
+                // Match normalizedAxes exactly: the LUT cache compares radii bit for bit.
+                const float radius = parent->getRadius();
+                ri.planetRadius = terrain ? axes.maxCoeff() : (radius * (axes * (1.0f / radius))).maxCoeff();
+                // Normalize both endpoints in the parent ellipsoid, but keep the light and material in mesh axes.
+                ri.eyePos_obj = planetRotation * -pos / ri.planetRadius;
+                ri.atmosphereOrigin = (toParent.transpose() * (rotation * offset).cwiseQuotient(axes.cast<double>())).cast<float>();
+                ri.atmosphereScale = (toParent.transpose() * (ri.planetRadius * axes.cast<double>().cwiseInverse()).asDiagonal() * toParent).cast<float>();
+                const double altitude = observer.getPosition().offsetFromKm(center).norm() - radius;
+                ri.hasAtmosphereShell = hasVisibleAtmosphereShell(*atmosphere, altitude, pixelSize);
+                if (auto it = planetLightingCache.find(parent); it != planetLightingCache.end())
+                    ri.terrainInnerRadius = it->second.terrainInnerRadius;
+            }
             renderGeometry_GLSL(geometry,
                                 ri,
                                 baseTexture,
                                 ls,
-                                obj.atmosphere,
+                                atmosphere,
                                 scaleFactors,
                                 renderFlags,
                                 obj.orientation,
@@ -3357,6 +3383,7 @@ void Renderer::renderPlanetAtmosphere(Body& body,
     LightingState& ls = *lsOpt;
 
     ri.isMesh = rp.geometry != engine::GeometryHandle::Invalid;
+    ri.planetRadius = radius;
     ri.terrainScattering = util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
                            !ri.isMesh && rp.surface->heightTexture != util::TextureHandle::Invalid;
 
@@ -3505,7 +3532,8 @@ void Renderer::testEclipse(const Vector3d& posReceiver,
 
         Vector3d dir = posCaster - posReceiver;
         const double separation = dir.norm();
-        if (separation <= receiverRadius)
+        // Parent-centered surveys can enclose the caster in their bounding sphere.
+        if (separation <= receiverRadius && lightingState.atmosphereParent != &caster)
             return;
 
         EclipseShadow eclipse;
@@ -3537,8 +3565,13 @@ void Renderer::testEclipse(const Vector3d& posReceiver,
         const auto* features = GetBodyFeaturesManager();
         const bool angular = mode != ModelLighting::Planet && appSunRadius > 0.0f;
         const double spread = (shadowSeparation + shadowRadius) * appSunRadius;
+        // The solid horizon is independent of external eclipses. Multiple
+        // scattering already accounts for it in the primary beam and skylight.
+        const bool castShadow = lightingState.atmosphereParent == &caster
+            ? lightIndex != 0 || !features->getAtmosphere(&caster)->multipleScattering
+            : util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
         // Reject tiny transits before requesting an atmospheric profile.
-        if (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
+        if (castShadow &&
             axialDistance > (angular ? -spread - shadowRadius : 0.0) &&
                  (axialDistance - shadowRadius) * appSunRadius < 16 * caster.getRadius())
         {
@@ -3732,6 +3765,11 @@ void Renderer::setupModelEclipses(const Vector3d& receiver, float radius, float 
 void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius,
                                     LightingState& lights, double now, ModelLighting mode, bool drawMesh)
 {
+    auto castsShadow = [this](const Body& caster)
+    {
+        return (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) ||
+                GetBodyFeaturesManager()->getRings(&caster) != nullptr) && isEclipseCaster(caster, *this);
+    };
     auto position = [&](const Body& object) -> const Vector3d&
     {
         auto [it, inserted] = catalogEclipsePositions.try_emplace(&object);
@@ -3762,7 +3800,7 @@ void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius
                 for (unsigned int i = 0; i < tree->childCount(); ++i)
                 {
                     const auto* phase = tree->getChild(i);
-                    if (phase->includes(now) && isEclipseCaster(*phase->body(), *this))
+                    if (phase->includes(now) && castsShadow(*phase->body()))
                         it->second.push_back({ phase->body(), position(*phase->body()) });
                 }
             }
@@ -3772,7 +3810,7 @@ void Renderer::setupCatalogEclipses(const Body& body, float shadowReceiverRadius
         }
         previous = current;
         current = current->getTimeline()->findPhase(now).getFrameTree()->getOwner().body();
-        if (current && current->extant(now) && isEclipseCaster(*current, *this))
+        if (current && current->extant(now) && castsShadow(*current))
             testCaster(*current, position(*current));
     }
 }
@@ -3805,6 +3843,29 @@ std::optional<Vector3d> Renderer::catalogReceiver(const Body& body, const Surfac
     if (mode != PlanetLighting::ShadowPrepass)
         collectModelCasters(observer);
     return body.getPosition(observer.getTime()).offsetFromKm(observer.getPosition());
+}
+
+const Body* Renderer::terrainMeshAtmosphereParent(const Body& body, const Surface& surface,
+                                                const RenderGeometry* geometry, double now) const
+{
+    if (!geometry || !geometry->isOpaque() || !util::is_set(renderFlags, RenderFlags::ShowAtmospheres) ||
+        util::is_set(surface.appearanceFlags, Surface::Flags::Emissive))
+        return nullptr;
+    const auto* features = GetBodyFeaturesManager();
+    const Body* parent = body.getSystem()->getPrimaryBody();
+    if (!parent || !parent->isEllipsoid() || !parent->extant(now) || !isVisibleBody(*parent) ||
+        parent->getSemiAxes().minCoeff() <= 0.0f || features->getAtmosphere(&body))
+        return nullptr;
+    const auto* air = features->getAtmosphere(parent);
+    if (!air || air->mieScaleHeight <= 0.0f ||
+        !engine::ScatteringCache::validShell(parent->getRadius(), getAtmosphereShellHeight(*air)))
+        return nullptr;
+    // Only depth-writing surfaces can replace the parent sky like terrain.
+    const auto map = surface.baseTexture;
+    const bool blends = map == util::TextureHandle::Invalid
+        ? geometry->blendsDiffuse(*m_textureManager)
+        : m_textureManager->mayHaveAlpha(m_textureManager->meshHandle(map));
+    return blends ? nullptr : parent;
 }
 
 // Both passes supply the displayed surface. Return the physical mesh radius
@@ -3857,23 +3918,26 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
 
         const float lightingRadius = geometry ? bodyPoseRadius(body, *geometry, now) : rp.radius;
-        float shadowReceiverRadius = lightingRadius;
-        if (rp.atmosphere != nullptr)
+        auto shadowRadius = [&](float radius, const Atmosphere* air)
         {
+            if (!air)
+                return radius;
             float shellHeight = 0.0f;
             if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))
             {
-                shellHeight = rp.atmosphere->mieScaleHeight > 0.0f
-                    ? getAtmosphereShellHeight(*rp.atmosphere)
-                    : rp.atmosphere->height;
+                shellHeight = air->mieScaleHeight > 0.0f ? getAtmosphereShellHeight(*air) : air->height;
             }
             if (util::is_set(renderFlags, RenderFlags::ShowCloudMaps) &&
-                rp.atmosphere->cloudTexture != util::TextureHandle::Invalid)
+                air->cloudTexture != util::TextureHandle::Invalid)
             {
-                shellHeight = std::max(shellHeight, rp.atmosphere->cloudHeight);
+                shellHeight = std::max(shellHeight, air->cloudHeight);
             }
-            shadowReceiverRadius += std::max(0.0f, shellHeight);
-        }
+            return radius + std::max(0.0f, shellHeight);
+        };
+
+        if (mode == PlanetLighting::Surface && body.isTerrainMesh() && !lightSourceList.empty() &&
+            scaleFactors.cwiseAbs().minCoeff() > 0.0f)
+            lights.atmosphereParent = terrainMeshAtmosphereParent(body, *rp.surface, geometry, now);
 
         setupObjectLighting(lightSourceList,
                             drawMesh ? std::span(secondaryIlluminators) : std::span<SecondaryIlluminator>{},
@@ -3917,10 +3981,67 @@ float Renderer::setupPlanetLighting(Body& body, // NOSONAR(cpp:S107,cpp:S3776)
         }
 
         // Calculate eclipse circumstances
+        const bool searchShadows = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) || showRingShadows(renderFlags);
+        if (const Body* parent = lights.atmosphereParent)
+        {
+            const Vector3d offset = body.getPosition(now).offsetFromKm(parent->getPosition(now));
+            // Reserve the solid horizon before the limited external eclipse rows.
+            for (unsigned int i = 0; i < lights.nLights; ++i)
+                if (lights.lights[i].castsShadows)
+                    testEclipse(offset, body.getRadius(), lightingRadius, *parent, Vector3d::Zero(), lights, i, now, ModelLighting::Mesh);
+
+            if (searchShadows)
+            {
+                // Mesh lights are sorted by local brightness. Cache the parent
+                // search in source order so all surveys can share it.
+                auto [it, inserted] = terrainEclipses.try_emplace(parent);
+                auto& eclipses = it->second;
+                if (inserted)
+                {
+                    LightingState planet;
+                    planet.nLights = std::min(MaxLights, static_cast<unsigned int>(lightSourceList.size()));
+                    eclipses.resize(planet.nLights);
+                    const Vector3d center = modelPosition.value_or(pos.cast<double>()) - offset;
+                    for (unsigned int i = 0; i < planet.nLights; ++i)
+                    {
+                        auto& light = planet.lights[i];
+                        light.position = lightSourceList[i].position - center;
+                        light.apparentSize = static_cast<float>(lightSourceList[i].radius / light.position.norm());
+                        light.castsShadows = true;
+                        planet.shadows[i] = &eclipses[i].shadows;
+                    }
+                    const float radius = shadowRadius(parent->getRadius(), bodyFeaturesManager->getAtmosphere(parent));
+                    setupCatalogEclipses(*parent, radius, planet, now, ModelLighting::Planet, true);
+                    for (unsigned int i = 0; i < planet.nLights; ++i)
+                        eclipses[i].ring = planet.ringShadows[i];
+                }
+                const Vector3f origin = offset.cast<float>();
+                for (unsigned int i = 0; i < lights.nLights; ++i)
+                {
+                    if (!lights.lights[i].castsShadows)
+                        continue;
+                    const auto& source = eclipses[lights.lights[i].sourceIndex];
+                    auto& rows = *lights.shadows[i];
+                    for (const auto& eclipse : source.shadows)
+                    {
+                        if (rows.size() >= MaxShaderEclipseShadows)
+                            break;
+                        auto& shadow = rows.emplace_back(eclipse);
+                        shadow.origin -= origin;
+                        shadow.sourceRadius += shadow.direction.dot(origin) * shadow.sunAngularRadius;
+                    }
+                    if (source.ring.ringSystem && !lights.ringShadows[i].ringSystem)
+                    {
+                        lights.ringShadows[i] = source.ring;
+                        lights.ringShadows[i].origin -= origin;
+                    }
+                }
+            }
+        }
         if (modelPosition)
-            applyModelLighting(*modelPosition, { body.getRadius(), lightingRadius, shadowReceiverRadius }, now, lights);
-        else if (util::is_set(renderFlags, RenderFlags::ShowEclipseShadows))
-            setupCatalogEclipses(body, shadowReceiverRadius, lights, now,
+            applyModelLighting(*modelPosition, { body.getRadius(), lightingRadius, shadowRadius(lightingRadius, rp.atmosphere) }, now, lights);
+        else if (!lights.atmosphereParent && searchShadows)
+            setupCatalogEclipses(body, shadowRadius(lightingRadius, rp.atmosphere), lights, now,
                                  body.isEllipsoid() ? ModelLighting::Planet : ModelLighting::Mesh, drawMesh);
         if (showRingShadows(renderFlags))
             setupRingShadows(lights, rp.orientation, max(nearPlaneDistance, altitude) * pixelSize);
@@ -4132,8 +4253,7 @@ void Renderer::renderPlanet(Body& body,
         {
             planetLightingCache[&body].surfaceRejected = true;
         }
-        else if (rp.atmosphere != nullptr &&
-                 (rp.atmosphere->height > 0.0f || rp.atmosphere->cloudTexture != util::TextureHandle::Invalid))
+        else if (rp.atmosphere != nullptr)
         {
             // Copy the eclipse shadows for the atmosphere; lights.shadows aliases shared scratch.
             PlanetLightingCacheEntry& cache = planetLightingCache[&body];
@@ -7150,6 +7270,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
     // Render everything that wasn't culled.
     float intervalSize = 1.0f / static_cast<float>(max(1, nIntervals));
     auto intervalEntries = engine::detail::partitionRenderList(renderList, depthPartitions, depthPartitionEntries);
+    std::vector<const RenderListEntry*> deferredTerrainMeshes;
     for (int interval = 0; interval < nIntervals; interval++)
     {
         currentIntervalIndex = interval;
@@ -7191,9 +7312,31 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         {
             // Treat objects that are smaller than one pixel as transparent and
             // render them in the second pass.
-            if (entry->isOpaque && entry->discSizeInPixels > 1.0f)
-                renderOrDefer(entry);
+            if (!entry->isOpaque || entry->discSizeInPixels <= 1.0f)
+                continue;
+            // A survey can enclose its parent. Only the parent draw knows
+            // whether below-datum terrain actually displaced the horizon.
+            if (entry->renderableType == RenderListEntry::RenderableBody && entry->body->isTerrainMesh() &&
+                util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain))
+            {
+                const auto* parent = entry->body->getSystem()->getPrimaryBody();
+                if (parent && !planetLightingCache.contains(parent))
+                {
+                    const auto* terrain = engine::terrainSurface(*parent, observer.getDisplayedSurface());
+                    if (terrain && terrain->heightMinElevation < 0.0f &&
+                        terrainMeshAtmosphereParent(*entry->body, *displayedBodySurface(*entry->body),
+                                                    m_geometryManager->find(entry->body->getGeometry()), now))
+                    {
+                        deferredTerrainMeshes.push_back(entry);
+                        continue;
+                    }
+                }
+            }
+            renderOrDefer(entry);
         }
+        for (const auto* entry : deferredTerrainMeshes)
+            renderOrDefer(entry);
+        deferredTerrainMeshes.clear();
 
         // Render orbit paths
         if (!orbitPathList.empty())
@@ -7592,6 +7735,9 @@ Renderer::CatalogCasters::AtmosphericCaster::attenuate(const Body& body, const V
         auto& light = lights.lights[i];
         if (!light.castsShadows)
             continue;
+        if (i == 0 && lights.atmosphereParent == &body &&
+            GetBodyFeaturesManager()->getAtmosphere(&body)->multipleScattering)
+            continue;
         if (relative.squaredNorm() >= outer2)
         {
             const double projection = -relative.dot(light.position);
@@ -7628,7 +7774,10 @@ Renderer::CatalogCasters::AtmosphericCaster::attenuate(const Body& body, const V
         if (!linearOutput)
             transmission = transmission.pow(1.0f / 2.2f);
         // Like eclipse visibility, transmission must not reorder shadow slots.
-        light.atmosphericTint.array() *= transmission;
+        if (i == 0 && lights.atmosphereParent == &body)
+            lights.parentTransmission = transmission.matrix();
+        else
+            light.atmosphericTint.array() *= transmission;
     }
 }
 
@@ -7636,8 +7785,8 @@ void
 Renderer::applyModelLighting(const Vector3d& receiver, ModelRadii radii,
                              double now, LightingState& lights, ModelLighting mode)
 {
-    const bool showEclipse = util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
-    if (showEclipse || (mode == ModelLighting::Mesh && showRingShadows(renderFlags)))
+    const bool showEclipse = lights.atmosphereParent || util::is_set(renderFlags, RenderFlags::ShowEclipseShadows);
+    if (!lights.atmosphereParent && (showEclipse || (mode == ModelLighting::Mesh && showRingShadows(renderFlags))))
         setupModelEclipses(receiver, radii.body, radii.shadow, lights, now, mode);
 
     const double distanceSquared = receiver.squaredNorm();
@@ -7646,6 +7795,8 @@ Renderer::applyModelLighting(const Vector3d& receiver, ModelRadii radii,
         if (distanceSquared < atmosphere.minimumDistanceSquared)
             continue;
         const auto& caster = modelCasters.bodies[atmosphere.caster];
+        if (lights.atmosphereParent && caster.body != lights.atmosphereParent)
+            continue;
         atmosphere.attenuate(*caster.body, receiver - caster.position, radii.pose, showEclipse,
                              lights, mode != ModelLighting::Mesh || gpu::sRGBRendering());
     }

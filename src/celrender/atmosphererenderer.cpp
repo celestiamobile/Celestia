@@ -415,7 +415,8 @@ AtmosphereRenderer::render(
     ShaderProperties shadprop;
     shadprop.nLights = static_cast<ushort>(std::min(ls.nLights, MaxShaderLights));
 
-    auto* scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, radius, ri.terrainScattering);
+    const float lookupRadius = ri.terrainScattering ? ri.planetRadius : radius;
+    auto* scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, lookupRadius, ri.terrainScattering);
     if (!shadprop.hasScattering())
         return;
     shadprop.lightModel = LightingModel::AtmosphereModel;

@@ -2,10 +2,17 @@
 #define ATM_SHADOWS
 #endif
 {
-    float rq = dot(eyePosition, eyeDir);
-    float qq = dot(eyePosition, eyePosition) - atmosphereRadius.y;
+    vec3 atmEye = eyePosition;
+#ifdef MESH_SCATTERING
+    atmEye = atmosphereOrigin + atmosphereScale * eyePosition;
+    // Limit cancellation in the shell intersection without changing the material view ray.
+    if (dot(atmEye, atmEye) > 10000.0)
+        atmEye = atmospherePosition + 100.0 * eyeDir;
+#endif
+    float rq = dot(atmEye, eyeDir);
+    float qq = dot(atmEye, atmEye) - atmosphereRadius.y;
     float d = sqrt(max(rq * rq - qq, 0.0));
-    vec3 atmEnter = eyePosition + min(0.0, (-rq + d)) * eyeDir;
+    vec3 atmEnter = atmEye + min(0.0, (-rq + d)) * eyeDir;
 #ifdef DISPLACED_ATMOSPHERE
     vec3 atmLeave = atmospherePosition;
 #else
@@ -14,7 +21,7 @@
 #if defined(DISPLACED_ATMOSPHERE) || (defined(ATMOSPHERIC_LIGHTING) && defined(CLOUD_LIGHTING))
         // A peak or cloud above the shell can be in front of the air or beyond its far edge.
     if (dot(atmLeave, atmLeave) > atmosphereRadius.y)
-        atmLeave = dot(atmLeave, eyeDir) >= 0.0 ? atmEnter : eyePosition - max(0.0, rq + d) * eyeDir;
+        atmLeave = dot(atmLeave, eyeDir) >= 0.0 ? atmEnter : atmEye - max(0.0, rq + d) * eyeDir;
 #endif
     float distAtm = length(atmEnter - atmLeave);
     vec3 viewDirection = -eyeDir;

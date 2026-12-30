@@ -33,6 +33,8 @@ struct RenderInfo
     Eigen::Vector3f localShadowNear{ Eigen::Vector3f::Zero() };
     Eigen::Matrix4f localShadowMatrix{ Eigen::Matrix4f::Identity() };
     float planetRadius{ 1.0f };
+    Eigen::Vector3f atmosphereOrigin{ Eigen::Vector3f::Zero() };
+    Eigen::Matrix3f atmosphereScale{ Eigen::Matrix3f::Identity() };
     float terrainInnerRadius{ 1.0f };
     bool terrainScattering{ false };
     bool hasAtmosphereShell{ false };

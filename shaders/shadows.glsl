@@ -19,11 +19,13 @@ uniform float shadowMaxDepth[NUM_ECLIPSES];
 uniform vec4 shadowGeometry[NUM_ECLIPSES];
 uniform vec4 shadowSourceRadius[NUM_ECLIPSES];
 
-void applyEclipses(int light, vec3 p, inout vec3 visibility)
+void applyEclipses(int light, vec3 p, inout vec3 visibility, bool air)
 {
     for (int k = 0; k < eclipseCounts[light]; ++k)
     {
         int j = eclipseOffsets[light] + k;
+        if (air && shadowGeometry[j].z < 0.0)
+            continue;
         visibility *= eclipseTransmission(shadowCenter(j, p), shadowGeometry[j],
                                           dot(vec4(p, 1.0), shadowSourceRadius[j]));
     }

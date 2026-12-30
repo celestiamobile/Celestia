@@ -313,6 +313,14 @@ TextureManager::isLoading(util::TextureHandle handle) const
     return m_cache->isLoading(handle);
 }
 
+bool
+TextureManager::mayHaveAlpha(util::TextureHandle handle)
+{
+    // A failed diffuse map draws untextured; a pending one may still blend.
+    const auto* texture = find(handle);
+    return texture ? texture->hasAlpha() : isLoading(handle);
+}
+
 Texture*
 TextureManager::findShadow(util::TextureHandle handle)
 {

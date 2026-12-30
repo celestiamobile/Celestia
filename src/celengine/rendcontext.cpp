@@ -27,6 +27,7 @@
 #include "radiometry.h"
 #include "rendcontext.h"
 #include "render.h"
+#include "renderinfo.h"
 #include "surface.h"
 #include "texmanager.h"
 #include "texture.h"
@@ -618,9 +619,22 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         // eventually, a render context method will enable the particle
         // model.
         if (useColors)
+        {
             shaderProps.lightModel = LightingModel::ParticleModel;
+            if (lightingState.atmosphereParent)
+            {
+                // Vertex-colored particles bypass surface lighting.
+                shaderProps.texUsage = TexUsage::None;
+                shaderProps.multipleScattering = false;
+                shaderProps.dualScaleHeights = false;
+                if (meshPass)
+                    meshPass->scattering = nullptr;
+            }
+        }
         else
+        {
             shaderProps.lightModel = LightingModel::ParticleDiffuseModel;
+        }
     }
 
     if (util::TextureHandle diffuseMap = m.getMap(cmod::TextureSemantic::DiffuseMap);
@@ -740,7 +754,8 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     else if (block)
     {
         hasShadowMap = (meshPass->prepareShadow || meshPass->shadowMap) &&
-                       (m.pbr || (useNormals && !bumpTex && (shaderProps.hasSpecular() || shaderProps.hasEclipseShadows() ||
+                       (m.pbr || (useNormals && !bumpTex && (lightingState.atmosphereParent ||
+                                                            shaderProps.hasSpecular() || shaderProps.hasEclipseShadows() ||
                                                             shaderProps.hasRingShadows() || shaderProps.hasCloudShadows())));
     }
     if (hasShadowMap)
@@ -870,15 +885,24 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
                                  renderer->getAtmosphereShellHeight(*atmosphere);
         prog->setAtmosphereParameters(*atmosphere, atmospherePlanetRadius, atmospherePlanetRadius, atmosphereRadius,
                                       renderer->getAtmosphereSegmentCount(),
-                                      extinctionThreshold, scatteringTexture, 1.0f, block);
-        if (atmosphere->multipleScattering)
+                                      extinctionThreshold, scatteringTexture, atmosphereInfo->terrainInnerRadius, block);
+        if (shaderProps.usesDisplacedAtmosphere())
         {
-            prog->modelUnitsPerRadius = atmospherePlanetRadius / objRadius;
-            prog->hasAtmosphereShell = hasAtmosphereShell;
+            prog->eyePosition = atmosphereInfo->eyePos_obj;
+            prog->atmosphereOrigin = atmosphereInfo->atmosphereOrigin;
+            const Eigen::Vector3f units = lightingState.atmosphereParent
+                ? Eigen::Vector3f(atmospherePlanetRadius * objScale.cwiseInverse())
+                : Eigen::Vector3f::Constant(atmospherePlanetRadius / objRadius);
+            prog->modelUnitsPerRadius = units;
+            prog->atmosphereScale = atmosphereInfo->atmosphereScale;
+            prog->hasAtmosphereShell = atmosphereInfo->hasAtmosphereShell;
             if (block)
             {
-                block->uv[5].w() = atmospherePlanetRadius / objRadius;
-                block->uv[4].w() = hasAtmosphereShell ? 1.0f : 0.0f;
+                block->eye.head<3>() = atmosphereInfo->eyePos_obj;
+                block->atmosphereOrigin = atmosphereInfo->atmosphereOrigin;
+                block->modelUnitsPerRadius = units;
+                block->atmosphereScale.topRows<3>() = atmosphereInfo->atmosphereScale;
+                block->uv[4].w() = atmosphereInfo->hasAtmosphereShell ? 1.0f : 0.0f;
             }
         }
         disableDepthWriteOnBlend = m.pbr && m.pbr->blend;
@@ -938,7 +962,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 }
 
 void
-GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, float planetRadius, bool hasShell)
+GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, const RenderInfo& ri)
 {
     atmosphere = _atmosphere;
     modelShaderProps.texUsage = TexUsage::None;
@@ -947,10 +971,15 @@ GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, float planetRad
     if (atmosphere != nullptr && atmosphere->mieScaleHeight > 0.0f &&
         (!atmosphere->multipleScattering || modelShaderProps.nLights > 0))
     {
-        hasAtmosphereShell = hasShell;
-        atmospherePlanetRadius = atmosphere->multipleScattering ? planetRadius : objRadius;
-        scatteringTexture = renderer->setupScattering(modelShaderProps, *atmosphere, atmospherePlanetRadius);
-        if (atmosphere->multipleScattering && modelShaderProps.hasScattering())
+        atmosphereInfo = &ri;
+        const bool displaced = atmosphere->multipleScattering || lightingState.atmosphereParent;
+        atmospherePlanetRadius = displaced ? ri.planetRadius : objRadius;
+        scatteringTexture = renderer->setupScattering(modelShaderProps, *atmosphere, atmospherePlanetRadius,
+                                                       ri.terrainScattering);
+        // Inherited meshes also integrate short grazing paths in single scattering.
+        if (ri.terrainScattering && !atmosphere->multipleScattering)
+            modelShaderProps.texUsage |= TexUsage::TerrainScattering;
+        if (displaced && modelShaderProps.hasScattering())
             modelShaderProps.texUsage |= TexUsage::MeshScattering;
     }
 }

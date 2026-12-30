@@ -68,6 +68,7 @@ namespace celestia::engine { struct AnnotationText; }
 namespace celestia::engine { struct OverlayRenderer; }
 namespace celestia::engine { struct AnnotationTextParams; }
 class Observer;
+class RenderGeometry;
 struct Surface;
 struct RenderInfo;
 class Texture;
@@ -667,6 +668,7 @@ class Renderer
     enum class PlanetLighting { Surface, Point, ShadowPrepass };
     std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&,
                                                    PlanetLighting = PlanetLighting::Surface);
+    const Body* terrainMeshAtmosphereParent(const Body&, const Surface&, const RenderGeometry*, double now) const;
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -984,6 +986,12 @@ class Renderer
         std::array<LightingState::EclipseShadowVector, MaxLights> eclipseShadows;
     };
     std::unordered_map<const Body*, PlanetLightingCacheEntry> planetLightingCache;
+    struct TerrainEclipses
+    {
+        LightingState::EclipseShadowVector shadows;
+        RingShadow ring;
+    };
+    std::unordered_map<const Body*, std::vector<TerrainEclipses>> terrainEclipses;
     std::unordered_map<const Body*, LightingState> ringLightingCache;
 
     std::vector<const Star*> nearStars;

@@ -1,6 +1,8 @@
 uniform vec3 atmosphereRadius;
 uniform float solidRadius;
-uniform float modelUnitsPerRadius;
+uniform vec3 modelUnitsPerRadius;
+uniform mat3 atmosphereScale;
+uniform vec3 atmosphereOrigin;
 uniform int hasAtmosphereShell;
 uniform int atmosphereSegmentCount;
 uniform float atmosphereExtinctionThreshold;

@@ -61,7 +61,7 @@ vec3 surfaceShadow(int light, float cosine, inout vec3 sky)
         shadow *= 1.0 - texture(cloudShadowTex, cloudShadowTexCoord).a * 0.75;
 #endif
 #if NUM_ECLIPSES > 0
-    applyEclipses(light, position, shadow);
+    applyEclipses(light, position, shadow, false);
 #endif
 #ifdef INDIRECT_LIGHT
     if (light == 0)

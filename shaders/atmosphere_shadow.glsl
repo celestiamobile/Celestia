@@ -1,9 +1,9 @@
 #ifdef MESH_SCATTERING
         // Mesh shadow transforms use model units rather than atmosphere radii.
-        atmSamplePointSun *= modelUnitsPerRadius;
+        atmSamplePointSun = (inverse(atmosphereScale) * (atmSamplePointSun - atmosphereOrigin)) * modelUnitsPerRadius;
 #endif
 #if NUM_ECLIPSES > 0
-        applyEclipses(LIGHT, atmSamplePointSun, sunVisibility);
+        applyEclipses(LIGHT, atmSamplePointSun, sunVisibility, true);
 #endif
 #if LIGHT == 0 && (RING_MASK & 1)
         vec3 ringPosition = atmSamplePointSun * ringScale;

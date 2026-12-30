@@ -43,6 +43,7 @@ struct DirectionalLight
     Eigen::Vector3d position{ Eigen::Vector3d::Zero() };  // position relative to the lit object
     float apparentSize{ 0.0f };
     bool castsShadows{ false };
+    unsigned int sourceIndex{};
     Eigen::Vector3f atmosphericTint{ Eigen::Vector3f::Ones() };
     Eigen::Vector3d observerRelativePosition{ Eigen::Vector3d::Zero() };
 };
@@ -186,6 +187,8 @@ public:
     Eigen::Vector2f meshWeights{ Eigen::Vector2f::Ones() }; // display, exposure meter
     // Geometric albedo and opposition BRDF normalization, for the surface only.
     float surfaceReflectanceScale{ 1.0f };
+    const Body* atmosphereParent{};
+    Eigen::Vector3f parentTransmission{ Eigen::Vector3f::Ones() };
     std::array<DirectionalLight, MaxLights> lights;
     std::array<EclipseShadowVector*, MaxLights> shadows;
     std::array<RingShadow, MaxLights> ringShadows;

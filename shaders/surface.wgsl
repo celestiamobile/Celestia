@@ -21,7 +21,8 @@ struct Environment {
 
 struct Surface {
     modelView: mat4x4f,
-    projection: mat4x4f,
+    atmosphereScale: mat3x3f,
+    modelUnitsPerRadius: vec3f,
     mvp: mat4x4f,
     ambient: vec4f,
     eye: vec4f,
@@ -37,6 +38,7 @@ struct Surface {
     emissionScale: f32,
     eclipseLinear: f32,
     cloudOffset: f32,
+    atmosphereOrigin: vec3f,
     cloudHorizon: f32,
     // ENVIRONMENT
     // ECLIPSE_ROWS
@@ -131,11 +133,15 @@ fn shade(v: Vertex, shadowFactor: f32, base: vec4f, texel: vec4f, gloss: vec4f, 
         return sceneLight(vec4f(rgb * p.exposure, 0));
     }
     var n = N;
-    let radial = normalize(v.position);
+    var radial = normalize(v.position);
     var position = radial;
     if displaced { position = v.position; }
-    if displaced && mesh { position /= p.uv[5].w; }
+    if displaced && mesh { position /= p.modelUnitsPerRadius; }
     let viewDir = normalize(p.eye.xyz - select(position, v.position, gltf && !displaced));
+    if displaced && mesh {
+        position = p.atmosphereOrigin + p.atmosphereScale * position;
+        radial = normalize(position);
+    }
     var eye = viewDir;
     let authored = regional.z;
     let derived = regional.w;
@@ -191,7 +197,7 @@ fn shade(v: Vertex, shadowFactor: f32, base: vec4f, texel: vec4f, gloss: vec4f, 
             let twilight = max(0.0, (dot(N, p.direction[i].xyz) + p.cloudHorizon) / (1.0 + p.cloudHorizon));
             direct = select(twilight, max(direct, twilight), bump);
         }
-        var shadow = visibility(i, v.position);
+        var shadow = visibility(i, v.position, false);
         let e = environment();
         if ringShadow(i) && (dot(v.position * e.ringScale.xyz, e.ringPlane.xyz) + e.ringPlane.w) *
                               dot(p.direction[i].xyz, e.ringPlane.xyz) <= 0.0 {
@@ -213,7 +219,7 @@ fn shade(v: Vertex, shadowFactor: f32, base: vec4f, texel: vec4f, gloss: vec4f, 
         }
         if i == 0u && !localShadow {
             direct *= shadowFactor;
-            if !gltf { diff *= shadowFactor; }
+            if !gltf && !(mesh && terrainView) { diff *= shadowFactor; }
         }
         if (multiple || bounce) && !clouds && (i == 0u || (planetshine && i == 1u)) {
             var sky = vec3f(0);

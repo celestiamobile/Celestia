@@ -46,14 +46,19 @@ struct alignas(16) SurfaceParams
     static constexpr unsigned int DetailSlot = 23;
     static constexpr unsigned int ParentSlot = 25;
     static constexpr unsigned int RegionSlot = 27;
-    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView, projection, mvp;
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> modelView;
+    Eigen::Matrix<float, 4, 3, Eigen::DontAlign> atmosphereScale;
+    Eigen::Vector3f modelUnitsPerRadius;
+    float padding{};
+    Eigen::Matrix<float, 4, 4, Eigen::DontAlign> mvp;
     Eigen::Vector4f ambient, eye;
     std::array<Eigen::Vector4f, 4> direction, diffuse, specular, halfVector;
     std::array<Eigen::Vector4f, 6> uv;
     Eigen::Vector2f meshWeights;
     float exposure, shininess, nightScale, emissionScale;
-    float eclipseLinear, cloudOffset, cloudHorizon;
-    std::array<float, 3> padding{};
+    float eclipseLinear, cloudOffset;
+    Eigen::Vector3f atmosphereOrigin;
+    float cloudHorizon;
     Eigen::Vector4f radii, mie, rayleigh, mieExtinction, extinction;
     Eigen::Vector4f ringPlane, ringCenter, ringScale, ringLOD;
     struct Eclipse
@@ -88,8 +93,9 @@ struct alignas(16) SurfaceParams
     void init(const Eigen::Matrix4f& mv, const Eigen::Matrix4f& proj, float cameraExposure)
     {
         modelView = mv;
-        projection = proj;
-        mvp = projection * modelView;
+        mvp = proj * modelView;
+        atmosphereScale.setZero();
+        modelUnitsPerRadius.setZero();
         direction.fill(Eigen::Vector4f::Zero());
         diffuse.fill(Eigen::Vector4f::Zero());
         specular.fill(Eigen::Vector4f::Zero());
@@ -100,6 +106,7 @@ struct alignas(16) SurfaceParams
         shininess = 0.0f;
         nightScale = emissionScale = 1.0f;
         eclipseLinear = cloudOffset = cloudHorizon = 0.0f;
+        atmosphereOrigin.setZero();
         radii = mie = rayleigh = mieExtinction = extinction = Eigen::Vector4f::Zero();
         ringPlane = ringCenter = ringScale = ringLOD = Eigen::Vector4f::Zero();
     }

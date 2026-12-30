@@ -442,7 +442,8 @@ ShaderProperties::usesSolarLutOnly() const
 bool
 ShaderProperties::extendsBelowDatum() const
 {
-    return needsTransmission() && (!usesSolarLutOnly() || lightModel == LightingModel::AtmosphereModel);
+    return util::is_set(texUsage, TexUsage::MeshScattering) ||
+           (needsTransmission() && (!usesSolarLutOnly() || lightModel == LightingModel::AtmosphereModel));
 }
 
 bool
@@ -941,7 +942,9 @@ CelestiaGLProgram::initAtmosphereParameters()
         rayleighScaleHeight = floatParam("rayleighH");
     atmosphereRadius = vec3Param("atmosphereRadius");
     solidRadius = floatParam("solidRadius");
-    modelUnitsPerRadius = floatParam("modelUnitsPerRadius");
+    modelUnitsPerRadius = vec3Param("modelUnitsPerRadius");
+    atmosphereScale = mat3Param("atmosphereScale");
+    atmosphereOrigin = vec3Param("atmosphereOrigin");
     hasAtmosphereShell = intParam("hasAtmosphereShell");
     atmosphereSegmentCount = intParam("atmosphereSegmentCount");
     atmosphereExtinctionThreshold = floatParam("atmosphereExtinctionThreshold");
@@ -1171,9 +1174,13 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
     {
         const DirectionalLight& light = ls.lights[i];
 
-        const Eigen::Vector3f tint = light.color.toVector3().cwiseProduct(light.atmosphericTint);
+        Eigen::Vector3f tint = light.color.toVector3().cwiseProduct(light.atmosphericTint);
+        const Eigen::Vector3f source = ls.calibrated ? Eigen::Vector3f(tint * (light.irradiance * ls.radianceScale)) : tint;
+        lights.color[i] = source;
+        // Multiple scattering evaluates the beam per fragment. Single scattering still needs direct extinction.
+        if (i == 0 && ls.atmosphereParent && !props.usesAtmosphericLighting())
+            tint = tint.cwiseProduct(ls.parentTransmission);
         Eigen::Vector3f lightColor = tint * (light.irradiance * ls.radianceScale);
-        lights.color[i] = ls.calibrated ? lightColor : tint;
         lights.direction[i] = light.direction_obj;
         const Eigen::Vector3f diffuse = lightColor.cwiseProduct(materialDiffuse) * reflectanceScale;
         lights.diffuse[i] = diffuse;
@@ -1194,7 +1201,6 @@ CelestiaGLProgram::setLightParameters(const LightingState& ls,
             static_assert(MaxShaderLights == std::tuple_size_v<decltype(surface->direction)>);
             surface->direction[i] << light.direction_obj, brightness;
             // Pack the source radiance in unused lanes to keep the ordinary page stride.
-            const auto& source = ls.calibrated ? lightColor : tint;
             surface->diffuse[i] << diffuse, source.x();
             surface->specular[i] << specular, source.y();
             surface->halfVector[i] << halfAngle_obj, source.z();
@@ -1270,6 +1276,9 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
 
                 const unsigned int row = li * MaxShaderEclipseShadows + i;
                 Eigen::Vector4f geometry(0, shadow.casterRadius, 0, static_cast<float>(row));
+                // A negative profile radius marks the solid limb already counted in air samples.
+                if (ls.atmosphereParent && shadow.caster == ls.atmosphereParent)
+                    geometry.z() = -1.0f;
                 if (shadow.angularVisibility)
                 {
                     geometry.x() = -shadow.sunAngularRadius;

@@ -642,7 +642,7 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
 
     if (util::is_set(renderFlags, RenderFlags::ShowAtmospheres))
     {
-        rc.setAtmosphere(atmosphere, ri.planetRadius, ri.hasAtmosphereShell);
+        rc.setAtmosphere(atmosphere, ri);
     }
 
     engine::LocalShadowParams localShadow;
@@ -766,7 +766,8 @@ void renderClouds_GLSL(const RenderInfo& ri,
              ? atmosphereRadius / cloudRadius > cloudPlanetRadius
              : cloudRadius < atmosphereRadius || insideCloudLayer))
     {
-        scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, radius, ri.terrainScattering);
+        const float lookupRadius = ri.terrainScattering ? ri.planetRadius : radius;
+        scatteringTexture = renderer->setupScattering(shadprop, *atmosphere, lookupRadius, ri.terrainScattering);
         if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f || cloudRadius < radius))
             shadprop.texUsage |= TexUsage::BelowDatum;
     }

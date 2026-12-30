@@ -19,6 +19,7 @@
 #include <celmodel/material.h>
 
 class RenderContext;
+namespace celestia::engine { class TextureManager; }
 
 namespace celestia::gpu
 {
@@ -33,6 +34,7 @@ public:
     virtual void render(RenderContext& rc, double t = 0.0) = 0;
 
     virtual bool isOpaque() const { return true; }
+    virtual bool blendsDiffuse(celestia::engine::TextureManager&) const { return false; }
     virtual bool hasShadowCasters() const { return true; }
     virtual bool hasShadowReceivers() const { return true; }
     virtual bool canPrepassShadow() const { return false; }

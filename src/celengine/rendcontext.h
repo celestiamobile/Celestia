@@ -19,6 +19,7 @@
 #include "shadermanager.h"
 
 struct Atmosphere;
+struct RenderInfo;
 class Color;
 class LightingState;
 class Renderer;
@@ -138,7 +139,7 @@ public:
     void setLunarLambert(float);
     void setTextureCalibrationScale(float scale) { textureCalibrationScale = scale; }
     void setEmissiveScale(float scale) { emissiveScale = scale; }
-    void setAtmosphere(const Atmosphere*, float planetRadius, bool hasShell);
+    void setAtmosphere(const Atmosphere*, const RenderInfo&);
     void setShadowMap(const celestia::gpu::RenderTarget*, const Eigen::Matrix4f*);
     void setLocalShadow(const celestia::gpu::RenderTarget*, const celestia::engine::LocalShadowParams*);
 
@@ -150,7 +151,7 @@ private:
     const celestia::gpu::DataTexture* scatteringTexture{};
     float objRadius;
     float atmospherePlanetRadius{ 1.0f };
-    bool hasAtmosphereShell{ false };
+    const RenderInfo* atmosphereInfo{};
     Eigen::Vector3f objScale;
     Eigen::Quaternionf objOrientation;
 

@@ -87,7 +87,8 @@ void main()
 #endif
 #ifdef DISPLACED_ATMOSPHERE
 #ifdef MESH_SCATTERING
-    vec3 atmospherePosition = position / modelUnitsPerRadius;
+    vec3 meshPosition = position / modelUnitsPerRadius;
+    vec3 atmospherePosition = atmosphereOrigin + atmosphereScale * meshPosition;
 #else
     vec3 atmospherePosition = position;
 #endif
@@ -115,7 +116,9 @@ void main()
     diff.rgb = base.rgb + emission;
 #endif
 #endif
-#ifdef DISPLACED_ATMOSPHERE
+#ifdef MESH_SCATTERING
+    vec3 eyeDir = normalize(eyePosition - meshPosition);
+#elif defined(DISPLACED_ATMOSPHERE)
     vec3 eyeDir = normalize(eyePosition - atmospherePosition);
 #elif defined(GLTF)
     vec3 eyeDir = normalize(eyePosition - position);
@@ -178,6 +181,9 @@ void main()
 #endif
 #endif
 #ifdef SCATTERING
+#ifdef MESH_SCATTERING
+    eyeDir = normalize(atmosphereScale * eyeDir);
+#endif
 #if defined(CLOUD_LIGHTING) && defined(ATMOSPHERIC_LIGHTING)
     if (atmosphereRadius.x > 1.0 || dot(eyePosition, eyePosition) < 1.0)
 #elif defined(DISPLACED_ATMOSPHERE)
