@@ -23,4 +23,5 @@ public:
     virtual Sources load(StaticShaderProperties, std::string_view name) = 0;
     virtual Sources error() const = 0;
     virtual std::string terrainCompute(bool /*streamed*/) { return {}; }
+    virtual std::string exposureCompute() { return {}; }
 };

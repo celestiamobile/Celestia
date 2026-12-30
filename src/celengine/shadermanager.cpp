@@ -657,6 +657,29 @@ ShaderManager::ShaderManager(const Renderer& renderer) : m_renderer(renderer)
 #endif
 }
 
+ShaderManager::~ShaderManager() = default;
+
+const gpu::ComputePipeline*
+ShaderManager::exposureCompute()
+{
+    if (m_exposureComputeAttempted)
+        return m_exposureCompute.get();
+
+    m_exposureComputeAttempted = true;
+    auto& device = m_renderer.device();
+    if (!device.supportsCompute())
+        return nullptr;
+
+    constexpr gpu::ComputeBufferBinding buffers[]{
+        { ExposureParams::Slot, gpu::ComputeBufferBinding::Access::Uniform, sizeof(ExposureParams) },
+    };
+    constexpr gpu::ComputeTextureBinding textures[]{ { 0, 3 } };
+    const auto source = sourceProvider().exposureCompute();
+    if (!source.empty())
+        m_exposureCompute = device.createComputePipeline({ source, buffers, textures, 2 });
+    return m_exposureCompute.get();
+}
+
 CelestiaGLProgram*
 ShaderManager::getShader(const ShaderProperties& props)
 {

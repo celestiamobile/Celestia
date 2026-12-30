@@ -11,8 +11,9 @@ using Access = gpu::ComputeBufferBinding::Access;
 class Compute final : public gpu::ComputePipeline
 {
 public:
-    Compute(const wgpu::Device& device, const wgpu::Limits& limits, const gpu::ComputePipelineDescriptor& desc) :
-        ComputePipeline(desc), owner(device)
+    Compute(const wgpu::Device& device, const wgpu::Limits& limits, const gpu::ComputePipelineDescriptor& desc,
+            gpu::TargetOperations& operations) :
+        ComputePipeline(desc), owner(device), targets(operations)
     {
         maxGroups.fill(limits.maxComputeWorkgroupsPerDimension);
         uniformAlignment = limits.minUniformBufferOffsetAlignment;
@@ -103,14 +104,25 @@ public:
         {
             const auto& input = work.textures[i];
             auto* data = dynamic_cast<const DataTexture*>(input.data);
-            auto* texture = dynamic_cast<const SampledTexture*>(input.texture);
             auto* sampler = dynamic_cast<const Sampler*>(data ? data->sampler.get() : input.sampler);
-            if (!sampler || !sampler->handle || sampler->owner.Get() != owner.Get() ||
-                (data ? data->owner.Get() != owner.Get() : !texture || texture->owner.Get() != owner.Get()))
+            if (!sampler || !sampler->handle || sampler->owner.Get() != owner.Get())
                 return false;
             auto& view = entries.emplace_back();
             view.binding = textures[i].texture;
-            view.textureView = data ? data->view : texture->view;
+            if (input.meter)
+            {
+                auto* scene = dynamic_cast<const Target*>(input.meter);
+                if (!scene || !scene->binding().belongsTo(targets))
+                    return false;
+                view.textureView = scene->meter;
+            }
+            else
+            {
+                auto* texture = dynamic_cast<const SampledTexture*>(input.texture);
+                if (data ? data->owner.Get() != owner.Get() : !texture || texture->owner.Get() != owner.Get())
+                    return false;
+                view.textureView = data ? data->view : texture->view;
+            }
             auto& state = entries.emplace_back();
             state.binding = textures[i].sampler;
             state.sampler = sampler->handle;
@@ -147,15 +159,17 @@ public:
     }
 
     wgpu::Device owner;
+    gpu::TargetOperations& targets;
     wgpu::BindGroupLayout bindings;
     wgpu::ComputePipeline pipeline;
 };
 } // namespace
 
 std::unique_ptr<gpu::ComputePipeline> createComputePipeline(const wgpu::Instance& instance, const wgpu::Device& device,
-                                                          const wgpu::Limits& limits, const gpu::ComputePipelineDescriptor& desc)
+                                                          const wgpu::Limits& limits, const gpu::ComputePipelineDescriptor& desc,
+                                                          gpu::TargetOperations& targets)
 {
-    auto pipeline = std::make_unique<Compute>(device, limits, desc);
+    auto pipeline = std::make_unique<Compute>(device, limits, desc, targets);
     if (!pipeline->init(instance, desc.source))
         return nullptr;
     return pipeline;

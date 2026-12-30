@@ -31,7 +31,7 @@ constexpr int    HistogramStrips  = SampleSize; // one independent histogram per
 constexpr float  WhiteLuminance   = 1000.0f; // cd/m²
 constexpr float  NormalizedScreenArea = 16384.0f;
 
-// The Gaussian in exposuresample_frag.glsl is separable and the grid is fixed.
+// The Gaussian in exposuresample.glsl is separable and the grid is fixed.
 float
 weightedScreenArea()
 {
@@ -54,11 +54,8 @@ AutoExposure::AutoExposure(float initialExposure) :
 AutoExposure::~AutoExposure() = default;
 
 bool
-AutoExposure::initialize(gpu::Device& device)
+AutoExposure::initializeFragmentMeter(gpu::Device& device)
 {
-    if (m_readback)
-        return true;
-
     m_samples = device.createRenderTarget(
         SampleSize,
         SampleSize,
@@ -71,6 +68,23 @@ AutoExposure::initialize(gpu::Device& device)
         FramebufferObject::Attachment::Color,
         1,
         true);
+    return m_samples && m_samples->isValid() && m_histogramStrips && m_histogramStrips->isValid();
+}
+
+bool
+AutoExposure::initialize(Renderer& renderer)
+{
+    if (m_readback)
+        return true;
+
+    auto& device = renderer.device();
+    m_compute = renderer.getShaderManager().exposureCompute();
+    if (m_compute)
+    {
+        m_computeStrips = device.createStorageTexture(HistogramWidth, HistogramStrips, {});
+        if (!m_computeStrips)
+            m_compute = nullptr;
+    }
     m_histogram = device.createRenderTarget(
         HistogramWidth,
         1,
@@ -78,7 +92,7 @@ AutoExposure::initialize(gpu::Device& device)
         1,
         true);
     m_target = device.createRenderTarget(1, 1, FramebufferObject::Attachment::Color);
-    if (!m_samples || !m_samples->isValid() || !m_histogramStrips || !m_histogramStrips->isValid()
+    if ((!m_compute && !initializeFragmentMeter(device))
         || !m_histogram || !m_histogram->isValid() || !m_target || !m_target->isValid())
     {
         GetLogger()->error("Unable to allocate auto camera exposure buffers.\n");
@@ -191,17 +205,7 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene, gpu::Com
         GetLogger()->error("Auto camera exposure requires a physical-light attachment.\n");
         return false;
     }
-    auto &shaders = renderer.getShaderManager();
-    auto *sample    = shaders.getShader(StaticShader::ExposureSample);
-    auto *histogram = shaders.getShader(StaticShader::ExposureHistogram);
-    auto *reduce    = shaders.getShader(StaticShader::ExposureReduce);
-    auto *target    = shaders.getShader(StaticShader::ExposureTarget);
-    if (sample == nullptr || histogram == nullptr || reduce == nullptr || target == nullptr)
-    {
-        GetLogger()->error("Unable to load auto camera exposure shaders.\n");
-        return false;
-    }
-    if (!initialize(renderer.device()))
+    if (!initialize(renderer))
         return false;
 
     const float whiteRadiance = celestia::engine::detail::luminanceToSceneRadiance(
@@ -217,13 +221,30 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene, gpu::Com
     };
     m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
 
-    const std::array programs{ sample, histogram, reduce, target };
+    if (m_compute)
+    {
+        const gpu::ComputeBuffer buffers[]{ { *m_params, 0, sizeof(params) } };
+        const gpu::ComputeTexture textures[]{ { scene, *m_sampler } };
+        if (!encoder.dispatch(*m_compute, { { HistogramStrips, 1, 1 }, buffers, textures, m_computeStrips.get() }))
+        {
+            m_compute = nullptr;
+            m_computeStrips.reset();
+            if (!initializeFragmentMeter(renderer.device()))
+                return false;
+        }
+    }
+
+    constexpr std::array programs{ StaticShader::ExposureSample, StaticShader::ExposureHistogram,
+                                   StaticShader::ExposureReduce, StaticShader::ExposureTarget };
     const std::array outputs{ m_samples.get(), m_histogramStrips.get(), m_histogram.get(), m_target.get() };
     const bool transparent = renderer.getTransparentBackground();
-    for (std::size_t i = 0; i < programs.size(); ++i)
+    for (std::size_t i = m_compute ? 2 : 0; i < programs.size(); ++i)
     {
+        auto* shader = renderer.getShaderManager().getShader(programs[i]);
+        if (!shader)
+            return false;
         auto& pipeline = m_pipelines[i];
-        const auto& program = programs[i]->shaderProgram();
+        const auto& program = shader->shaderProgram();
         if (!pipeline || &pipeline->program != &program || pipeline->transparentBackground != transparent)
             pipeline = renderer.device().createRenderPipeline(
                 { program, m_quad.layout(), outputs[i]->layout(), {}, transparent });
@@ -234,12 +255,19 @@ AutoExposure::meter(Renderer &renderer, const FramebufferObject &scene, gpu::Com
         auto* pass = encoder.beginRenderPass({ *outputs[i], load });
         if (!pass)
             return false;
-        const bool usesParams = programs[i] == histogram || programs[i] == target;
+        const bool usesParams = programs[i] == StaticShader::ExposureHistogram ||
+                                programs[i] == StaticShader::ExposureTarget;
+        auto bindInput = [&]()
+        {
+            if (programs[i] == StaticShader::ExposureSample)
+                return pass->setMeterTexture(0, scene, *m_sampler);
+            if (programs[i] == StaticShader::ExposureReduce && m_compute)
+                return pass->setDataTexture(0, *m_computeStrips);
+            return pass->setColorTexture(0, *outputs[i - 1], *m_sampler);
+        };
         const bool drawn = pass->setPipeline(*pipeline)
             && (!usesParams || pass->setUniformBuffer(ExposureParams::Slot, *m_params))
-            && (i == 0 ? pass->setMeterTexture(0, scene, *m_sampler)
-                       : pass->setColorTexture(0, *outputs[i - 1], *m_sampler))
-            && pass->draw(m_quad);
+            && bindInput() && pass->draw(m_quad);
         if (!pass->end() || !drawn)
             return false;
     }
