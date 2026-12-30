@@ -668,7 +668,9 @@ class Renderer
     enum class PlanetLighting { Surface, Point, ShadowPrepass };
     std::optional<Eigen::Vector3d> catalogReceiver(const Body&, const Surface&, const Observer&,
                                                    PlanetLighting = PlanetLighting::Surface);
-    const Body* terrainMeshAtmosphereParent(const Body&, const Surface&, const RenderGeometry*, double now) const;
+    const Body* modelAtmosphere(const Eigen::Vector3d& position, float radius) const;
+    bool opaqueForScattering(const RenderGeometry*, const Surface* = nullptr) const;
+    bool deferForTerrain(const RenderListEntry&, const Observer&);
     float setupPlanetLighting(Body& body,
                              const Eigen::Vector3f& pos,
                              double now,
@@ -772,7 +774,7 @@ class Renderer
                                       double now);
 
     void collectModelCasters(const Observer&);
-    enum class ModelLighting { Planet, Mesh, BlendedPoint, Point };
+    enum class ModelLighting { Planet, Mesh, TerrainMesh, BlendedPoint, Point };
     struct ModelRadii
     {
         float body;

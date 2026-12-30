@@ -188,6 +188,8 @@ public:
     // Geometric albedo and opposition BRDF normalization, for the surface only.
     float surfaceReflectanceScale{ 1.0f };
     const Body* atmosphereParent{};
+    const Body* secondaryIlluminator{};
+    Eigen::Vector3d atmosphereOffset{ Eigen::Vector3d::Zero() };
     Eigen::Vector3f parentTransmission{ Eigen::Vector3f::Ones() };
     std::array<DirectionalLight, MaxLights> lights;
     std::array<EclipseShadowVector*, MaxLights> shadows;

@@ -976,6 +976,9 @@ GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, const RenderInf
         atmospherePlanetRadius = displaced ? ri.planetRadius : objRadius;
         scatteringTexture = renderer->setupScattering(modelShaderProps, *atmosphere, atmospherePlanetRadius,
                                                        ri.terrainScattering);
+        // Light reflected by the ground does not enter through the top of its atmosphere.
+        if (lightingState.atmosphereParent && lightingState.secondaryIlluminator == lightingState.atmosphereParent)
+            modelShaderProps.texUsage &= ~TexUsage::PlanetshineScattering;
         // Inherited meshes also integrate short grazing paths in single scattering.
         if (ri.terrainScattering && !atmosphere->multipleScattering)
             modelShaderProps.texUsage |= TexUsage::TerrainScattering;
