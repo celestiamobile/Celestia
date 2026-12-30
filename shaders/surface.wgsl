@@ -36,7 +36,6 @@ struct Surface {
     shininess: f32,
     nightScale: f32,
     emissionScale: f32,
-    eclipseLinear: f32,
     cloudOffset: f32,
     atmosphereOrigin: vec3f,
     cloudHorizon: f32,

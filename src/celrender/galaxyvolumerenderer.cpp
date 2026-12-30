@@ -16,7 +16,6 @@
 #include <celengine/shadermanager.h>
 #include <celmath/geomutil.h>
 #include <celrender/buffer.h>
-#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celutil/logger.h>
 #include <chrono>
@@ -67,11 +66,7 @@ skyProjection(const Eigen::Matrix4f& projection)
 CelestiaGLProgram* getGalaxyProgram(Renderer& renderer, StaticShaderOptions options = StaticShaderOptions::None)
 {
     if (!renderer.usesCalibratedLighting())
-    {
         options |= StaticShaderOptions::SurfaceBrightness;
-        if (!gpu::sRGBRendering())
-            options |= StaticShaderOptions::ConvertToSRGB;
-    }
     return renderer.getShaderManager().getShader(StaticShader::GalaxyVolume, options);
 }
 

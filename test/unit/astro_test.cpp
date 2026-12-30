@@ -35,10 +35,10 @@ TEST_CASE("A faint blue reflector retains its light below one color step")
     using celestia::engine::detail::planetshineTint;
     Color tint;
     Color star(1.0f, 0.6f, 0.4f);
-    float scale = planetshineTint(Color(0.0f, 0.0f, 2.0f / 255.0f), star, false, tint);
-    CHECK(scale == doctest::Approx(star.blue() * 2.0f / 255.0f));
+    float scale = planetshineTint(Color(0.0f, 0.0f, 2.0f / 255.0f), star, tint);
+    CHECK(scale == doctest::Approx(star.blue() * 2.0f / (255.0f * 12.92f)));
     CHECK(tint == Color(0.0f, 0.0f, 1.0f));
-    CHECK(planetshineTint(Color::Black, star, true, tint) == 0.0f);
+    CHECK(planetshineTint(Color::Black, star, tint) == 0.0f);
     CHECK(tint == Color::Black);
 }
 

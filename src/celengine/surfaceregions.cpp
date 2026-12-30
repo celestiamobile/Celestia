@@ -541,13 +541,13 @@ SurfaceRegions::separatePage(int depth, int x, int y) const
 }
 
 std::unique_ptr<Image>
-SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, int side, bool srgb,
+SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, int side,
                              std::function<bool(std::size_t)> reserve)
 {
     const auto type = DetermineFileType(path);
     auto tile = type == ContentType::DDS || type == ContentType::DXT5NormalMap
         ? LoadDDSImage(path, { .requireUncompressed = true, .maxTextureSize = side,
-                               .oversize = DDSOversize::Regional, .completeMipChain = map == RegionMap::Surface && srgb,
+                               .oversize = DDSOversize::Regional, .completeMipChain = map == RegionMap::Surface,
                                .reserve = std::move(reserve) })
         : Image::load(path);
     if (!tile)
@@ -562,7 +562,7 @@ SurfaceRegions::loadMaterial(const std::filesystem::path& path, RegionMap map, i
         tile = firstChannels(*tile, PixelFormat::RG8, type == ContentType::DXT5NormalMap && tile->getComponents() == 4);
     if (map == RegionMap::Surface && (tile->hasAlpha() || tile->getFormat() == PixelFormat::BGR))
         tile = firstChannels(*tile, PixelFormat::RGB);
-    if (map == RegionMap::Surface && srgb)
+    if (map == RegionMap::Surface)
         tile->forceSRGB();
     else
         tile->forceLinear();

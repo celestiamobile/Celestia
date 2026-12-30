@@ -88,7 +88,6 @@ enum class StaticShaderOptions : std::uint32_t
     None            = 0,
     GalaxyPoints    = 0x01,
     Billboard       = 0x02,
-    ConvertToSRGB   = 0x04,
     PreserveDepth   = 0x08,
     SurfaceBrightness = 0x10,
     Bloom           = 0x20,

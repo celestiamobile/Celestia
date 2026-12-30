@@ -557,18 +557,13 @@ StarTextures
 # LayoutDirection "rtl"
 
 #------------------------------------------------------------------------
-# SRGBRendering enables a linear-light rendering pipeline with sRGB
-# output correction.  When enabled, colors and textures are linearized
-# before shading and a final linear-to-sRGB conversion is applied as a
-# post-process.  This produces physically correct blending and lighting.
-# On OpenGL ES, the GL_EXT_sRGB extension is required; if it is not
-# available the setting is ignored.
-# The default value is false.
+# Scene lighting and blending use linear light. Colors are converted to
+# sRGB before drawing labels and annotations.
 #
 # ExposureMode selects how scene brightness is controlled:
 #   Legacy - Original brightness with independent StarExposure for PSF stars.
 #   Manual - Shared CameraExposure for the scene, including PSF stars.
-#   Auto   - Adjust exposure from scene brightness (requires sRGB and HDR).
+#   Auto   - Adjust exposure from scene brightness (requires HDR).
 # Default: Legacy.
 #
 # CameraExposure multiplies scene brightness before framebuffer storage in
@@ -588,7 +583,7 @@ StarTextures
 # (1 - exp(-ToneMappingExposure * L)) applied to the linear HDR scene
 # during the sRGB output post-process.  It softly rolls off highlights
 # above 1.0 instead of hard-clipping them.  Only takes effect when
-# SRGBRendering is enabled and ToneMappingMode is 1 (Manual).
+# ToneMappingMode is Manual.
 # The default value is 1.0.
 #
 # ToneMappingMode selects the tone-mapping operator used in the sRGB
@@ -596,9 +591,8 @@ StarTextures
 #   Off     - HDR highlights hard-clip to white (no tone mapping).
 #   Manual  - Exponential tone-map using the fixed ToneMappingExposure
 #             value above.
-# Only takes effect when SRGBRendering is enabled. The default is Off.
+# The default is Off.
 #------------------------------------------------------------------------
-# SRGBRendering       true
 # ExposureMode        "Legacy"
 # CameraExposure      1.0
 # AutoExposureCompensation 0.0

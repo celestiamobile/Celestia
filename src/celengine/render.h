@@ -1018,7 +1018,7 @@ class Renderer
             Eigen::Vector3d axes;
 
             void attenuate(const Body&, const Eigen::Vector3d& relative, float boundingRadius,
-                           bool showEclipse, LightingState&, bool linearOutput) const;
+                           bool showEclipse, LightingState&) const;
         };
         struct ShadowCaster : ModelCaster
         {

@@ -106,7 +106,7 @@ PsfStarVertexBuffer::render()
         projection * model,
         1.0f / vp[2], 1.0f / vp[3], m_pointRadius, m_pointScale,
         a, denom != 0.0f ? 1.0f / denom : 0.0f,
-        gpu::sRGBRendering() ? astro::LOWEST_IRRADIATION_SRGB : astro::LOWEST_IRRADIATION,
+        astro::LOWEST_IRRADIATION_SRGB,
         shaders.physicalLightScale(), m_mode == Mode::Point ? 0.0f : 1.0f,
     };
     auto configure = [&](auto add)

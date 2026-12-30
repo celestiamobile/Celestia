@@ -315,8 +315,6 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name)
     auto options = props.options;
     std::string_view billboardDefine =
         util::is_set(options, StaticShaderOptions::Billboard) ? "#define BILLBOARD\n"sv : ""sv;
-    std::string_view convertToSRGBDefine =
-        util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
         util::is_set(options, StaticShaderOptions::PreserveDepth) ? "#define PRESERVE_DEPTH\n"sv : ""sv;
     bool multisampleDepth = util::is_set(options, StaticShaderOptions::MultisampleDepth);
@@ -357,7 +355,7 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name)
         auto mode = util::is_set(options, StaticShaderOptions::GalaxyComposite)
                         ? "#define GALAXY_COMPOSITE\n#define renderMode 3\n"sv : ""sv;
         return { fmt::format("{}{}{}{}", block, mode, projection, vs),
-                 fmt::format("{}{}{}{}{}{}{}", fragment, convertToSRGBDefine,
+                 fmt::format("{}{}{}{}{}{}", fragment,
                              surfaceBrightnessDefine, singleSampleDiskDefine, block, mode, fs) };
     }
     if (props.shader == StaticShader::Galaxy || props.shader == StaticShader::SelPointer ||
@@ -389,7 +387,7 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name)
             return {};
     }
     std::string vsSrc = fmt::format("{}{}{}{}{}\n", billboardDefine, calibratedDefine, star, projection, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, toneMapDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, preserveDepthDefine, surfaceBrightnessDefine, toneMapDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     return { std::move(vsSrc), std::move(fsSrc) };
 }

@@ -264,7 +264,6 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
     renderDetails.SolarSystemMaxDistance = std::clamp(renderDetails.SolarSystemMaxDistance, 1.0f, 10.0f);
     applyNumber(renderDetails.ShadowMapSize, hash, "ShadowMapSize"sv);
     applyStringArray(renderDetails.ignoreGLExtensions, hash, "IgnoreGLExtensions"sv);
-    applyBoolean(renderDetails.output.sRGB, hash, "SRGBRendering"sv);
     applyNumber(renderDetails.output.toneMappingExposure, hash, "ToneMappingExposure"sv);
     renderDetails.output.toneMappingExposure = std::clamp(renderDetails.output.toneMappingExposure, 1.0e-3f, 1.0e6f);
     applyToneMappingMode(renderDetails.output.toneMapping, hash, "ToneMappingMode"sv);

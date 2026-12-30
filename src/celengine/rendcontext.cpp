@@ -13,7 +13,6 @@
 #include <cassert>
 #include <cstddef>
 
-#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celrender/vertexobject.h>
 #include <celutil/color.h>
@@ -111,7 +110,7 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
 cmod::Color
 RenderContext::convertMaterialColor(const cmod::Color& color) const
 {
-    return color.linearize(gpu::sRGBRendering() && materialColorSpace == MaterialColorSpace::sRGB);
+    return color.linearize(materialColorSpace == MaterialColorSpace::sRGB);
 }
 
 void
@@ -829,23 +828,13 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         if (calibrated)
             emissive *= emissiveScale;
 
-        if (gpu::sRGBRendering())
-        {
-            prog->setLightParameters(lightingState,
-                                     diffuse.toVector3(),
-                                     specular.toVector3(),
-                                     emissive,
-                                     m.opacity,
-                                     true,
-                                     baseTex != nullptr ? textureCalibrationScale : 1.0f, block);
-        }
-        else
-        {
-            // Preserve the legacy 8-bit material path when sRGB rendering is disabled.
-            const Color color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity);
-            prog->setLightParameters(lightingState, color.toVector3(), Color(specular.toVector3()).toVector3(),
-                                     Color(emissive).toVector3(), color.alpha(), true, 1.0f, block);
-        }
+        prog->setLightParameters(lightingState,
+                                 diffuse.toVector3(),
+                                 specular.toVector3(),
+                                 emissive,
+                                 m.opacity,
+                                 true,
+                                 baseTex != nullptr ? textureCalibrationScale : 1.0f, block);
     }
 
     if (shaderProps.hasEclipseShadows() != 0)

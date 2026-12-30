@@ -37,7 +37,6 @@ CELAPI GLint maxTextureSize                   = 0; //NOSONAR
 CELAPI GLint maxDepthTextureSamples           = 0; //NOSONAR
 CELAPI GLfloat maxLineWidth                   = 0.0f; //NOSONAR
 CELAPI GLint maxTextureAnisotropy             = 0; //NOSONAR
-CELAPI bool sRGBRendering                     = false; //NOSONAR
 CELAPI bool expandRGB8ToRGBA8                 = false; //NOSONAR
 CELAPI bool expandLuminanceToRGBA8            = false; //NOSONAR
 

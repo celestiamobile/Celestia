@@ -31,11 +31,10 @@ double integrate(F f, double start, double end)
 
 // Keep the magnitude outside the 8-bit light color so dim products survive.
 float
-planetshineTint(Color surface, Color star, bool srgb, Color& tint)
+planetshineTint(Color surface, Color star, Color& tint)
 {
     Eigen::Vector3f product = surface.toVector3();
-    if (srgb)
-        product = product.unaryExpr(&Color::linearizeScalar);
+    product = product.unaryExpr(&Color::linearizeScalar);
     product = product.cwiseProduct(star.toVector3());
     float magnitude = product.maxCoeff();
     if (magnitude > 0.0f)

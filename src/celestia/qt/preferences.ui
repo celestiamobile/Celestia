@@ -1074,20 +1074,6 @@
              </layout>
             </item>
             <item>
-             <layout class="QHBoxLayout">
-              <item>
-               <widget class="QLabel" name="sRGBRenderingLabel">
-                <property name="text">
-                 <string>sRGB rendering:</string>
-                </property>
-               </widget>
-              </item>
-              <item>
-               <widget class="QComboBox" name="sRGBRenderingCombo"/>
-              </item>
-             </layout>
-            </item>
-            <item>
              <layout class="QHBoxLayout" name="horizontalLayout_toneMapping">
               <item>
                <widget class="QLabel" name="toneMappingLabel">
@@ -1099,7 +1085,7 @@
               <item>
                <widget class="QComboBox" name="toneMappingCombo">
                 <property name="toolTip">
-                 <string>Softly roll off HDR highlights instead of clipping them to white. Only affects sRGB rendering.</string>
+                 <string>Softly roll off HDR highlights instead of clipping them to white.</string>
                 </property>
                </widget>
               </item>
@@ -1117,7 +1103,7 @@
               <item>
                <widget class="QDoubleSpinBox" name="toneMappingExposureSpinBox">
                 <property name="toolTip">
-                 <string>Exposure applied before the selected HDR tone curve. Only affects sRGB rendering when tone mapping is enabled.</string>
+                 <string>Exposure applied before the selected HDR tone curve.</string>
                 </property>
                 <property name="decimals">
                  <number>3</number>
@@ -1150,7 +1136,7 @@
               <item>
                <widget class="QDoubleSpinBox" name="bloomStrengthSpinBox">
                 <property name="toolTip">
-                 <string>Blends the scene with HDR glow. Zero disables bloom; try 0.20. One shows only bloom. Requires linear rendering. Labels are unaffected.</string>
+                 <string>Blends the scene with HDR glow. Zero disables bloom; try 0.20. One shows only bloom. Requires half-float color buffers. Labels are unaffected.</string>
                 </property>
                 <property name="decimals">
                  <number>2</number>

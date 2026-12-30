@@ -34,7 +34,6 @@
 #include <celimage/pixelformat.h>
 #include <celmath/geomutil.h>
 #include <celmath/randutils.h>
-#include <celrender/capabilities.h>
 #include <celrender/buffer.h>
 #include <celrender/pipeline.h>
 #include <celrender/vertexobject.h>
@@ -225,8 +224,7 @@ initGlobularData(gpu::Device& device, gpu::VertexObject& vo, const GlobularForm&
         for (std::size_t i = 0; i < palette.size(); ++i)
         {
             Eigen::Vector3f tint = starColor(static_cast<int>(i)).toVector3();
-            if (gpu::sRGBRendering())
-                tint = tint.unaryExpr(&Color::linearizeScalar);
+            tint = tint.unaryExpr(&Color::linearizeScalar);
             palette[i] = (tint / tint.y()).cast<double>();
         }
     }

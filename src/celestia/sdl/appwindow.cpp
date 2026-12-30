@@ -192,7 +192,7 @@ AppWindow::dumpGLInfo() const
 bool
 AppWindow::run(const Settings& settings)
 {
-    if (!m_appCore->initRenderer(settings.textureResolution, std::nullopt, settings.sceneMSAASamples))
+    if (!m_appCore->initRenderer(settings.textureResolution, settings.sceneMSAASamples))
         return false;
 
     auto renderer = m_appCore->getRenderer();

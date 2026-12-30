@@ -139,7 +139,7 @@ planetshineRange(float geometricAlbedo)
 }
 
 float planetshinePhase(double radiusOverDistance, double cosPhase, float lunarLambert);
-float planetshineTint(Color surface, Color star, bool srgb, Color& tint);
+float planetshineTint(Color surface, Color star, Color& tint);
 float planetshineVisibility(const Eigen::Vector3d& fromParent, const Eigen::Vector3d& fromStar,
                             double radius, double parentRadius, double starRadius);
 

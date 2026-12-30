@@ -6,7 +6,6 @@
 #include <bit>
 #include <cstring>
 #include <celimage/image.h>
-#include <celrender/capabilities.h>
 #include <celutil/color.h>
 
 namespace celestia::webgpu
@@ -188,18 +187,18 @@ void SampledTexture::upload(const engine::Image& image, Mipmaps mode, int face)
     switch (image.getFormat())
     {
     case F::RGBA:       format = T::RGBA8Unorm; break;
-    case F::sRGBA:      format = gpu::sRGBRendering() ? T::RGBA8UnormSrgb : T::RGBA8Unorm; break;
+    case F::sRGBA:      format = T::RGBA8UnormSrgb; break;
     case F::R8:         format = T::R8Unorm; break;
     case F::RG8:        format = T::RG8Unorm; break;
     case F::BGRA:       format = T::BGRA8Unorm; break;
     case F::DXT1:       format = T::BC1RGBAUnorm; break;
-    case F::DXT1_sRGBA: format = gpu::sRGBRendering() ? T::BC1RGBAUnormSrgb : T::BC1RGBAUnorm; break;
+    case F::DXT1_sRGBA: format = T::BC1RGBAUnormSrgb; break;
     case F::DXT3:       format = T::BC2RGBAUnorm; break;
-    case F::DXT3_sRGBA: format = gpu::sRGBRendering() ? T::BC2RGBAUnormSrgb : T::BC2RGBAUnorm; break;
+    case F::DXT3_sRGBA: format = T::BC2RGBAUnormSrgb; break;
     case F::DXT5:       format = T::BC3RGBAUnorm; break;
-    case F::DXT5_sRGBA: format = gpu::sRGBRendering() ? T::BC3RGBAUnormSrgb : T::BC3RGBAUnorm; break;
+    case F::DXT5_sRGBA: format = T::BC3RGBAUnormSrgb; break;
     case F::BC7:        format = T::BC7RGBAUnorm; break;
-    case F::BC7_sRGBA:  format = gpu::sRGBRendering() ? T::BC7RGBAUnormSrgb : T::BC7RGBAUnorm; break;
+    case F::BC7_sRGBA:  format = T::BC7RGBAUnormSrgb; break;
     default: return;
     }
     const auto levels = mode == Mipmaps::Supplied ? image.getMipLevelCount() : 1;

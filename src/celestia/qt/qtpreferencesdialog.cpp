@@ -244,17 +244,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     }
 
     {
-        QSignalBlocker blocker(ui.sRGBRenderingCombo);
-        ui.sRGBRenderingCombo->addItem(_("Use config default"));
-        ui.sRGBRenderingCombo->addItem(_("Enabled"));
-        ui.sRGBRenderingCombo->addItem(_("Disabled"));
-        QSettings settings;
-        if (!settings.contains("sRGBRendering"))
-            ui.sRGBRenderingCombo->setCurrentIndex(0);
-        else
-            ui.sRGBRenderingCombo->setCurrentIndex(settings.value("sRGBRendering").toBool() ? 1 : 2);
-    }
-    {
         QSignalBlocker blocker(ui.toneMappingCombo);
         ui.toneMappingCombo->addItem(_("Off"));
         ui.toneMappingCombo->addItem(_("Exponential"));
@@ -859,16 +848,6 @@ void
 PreferencesDialog::on_cloudSegmentCountSpinBox_valueChanged(int value) const
 {
     appCore->getRenderer()->setCloudSegmentCount(static_cast<unsigned int>(value));
-}
-
-void
-PreferencesDialog::on_sRGBRenderingCombo_currentIndexChanged(int index)
-{
-    QSettings settings;
-    if (index == 0)
-        settings.remove("sRGBRendering");
-    else
-        settings.setValue("sRGBRendering", index == 1);
 }
 
 void

@@ -90,8 +90,7 @@ The atmospheric profile is evaluated at the receiver-center distance, not
 recomputed for every lunar surface altitude. It assumes rays have exited the
 atmosphere. Receivers inside the modeled shell use geometric visibility.
 
-Linear scene rendering gives the correct RGB attenuation. Legacy gamma-space
-lighting uses a compatibility gamma approximation. Keep artificial ambient
+Eclipse transmission attenuates RGB in linear light. Keep artificial ambient
 light at zero when judging eclipse brightness. Totality is thousands of times
 dimmer than an uneclipsed Moon: use an explicitly increased exposure to inspect
 its color, rather than brightening the physical illumination.
@@ -109,7 +108,7 @@ The calibrated renderer already shares a radiometric reference across point
 stars, resolved surfaces, atmospheric scattering and deep-sky light. Eclipse
 transmission attenuates that existing light budget; it does not introduce a
 separate star multiplier, normalize surface lighting or change the camera's
-exposure policy. Legacy non-sRGB rendering retains its compatibility behavior.
+exposure policy.
 
 See [Mallama, *Lunar Eclipse Phenomena: Modeled and Explained*](https://arxiv.org/abs/2112.08966)
 for the roles of refraction, absorption and focusing in lunar eclipses.

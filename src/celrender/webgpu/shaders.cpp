@@ -623,7 +623,6 @@ private:
                                                       : "shaders/galaxyvolume_frag.wgsl");
         if (code.empty() || fragment.empty())
             return {};
-        code += uses(Options::ConvertToSRGB) ? "const convertToSRGB = true;\n" : "const convertToSRGB = false;\n";
         code += uses(Options::SurfaceBrightness) ? "const surfaceBrightness = true;\n" : "const surfaceBrightness = false;\n";
         code += disk ? "const singleDisk = true;\n" : "const singleDisk = false;\n";
         // Disk-only programs omit the volume texture from their bind group.

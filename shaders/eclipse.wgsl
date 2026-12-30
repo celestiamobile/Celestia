@@ -90,11 +90,7 @@ fn visibility(light: u32, pos: vec3f, air: bool) -> vec3f {
         let shadow = p.eclipses[3u * light + k];
         if air && shadow.geometry.z < 0.0 { continue; }
         let center = vec2f(dot(point, shadow.s), dot(point, shadow.t));
-        var value = transmission(center, shadow.geometry, dot(point, shadow.source));
-        if p.eclipseLinear < 0.5 {
-            value = pow(max(value, vec3f(0)), vec3f(1.0 / 2.2));
-        }
-        result *= value;
+        result *= transmission(center, shadow.geometry, dot(point, shadow.source));
     }
     return result;
 }

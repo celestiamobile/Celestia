@@ -229,7 +229,6 @@ public:
                         bool meshLod = false,
                         std::shared_ptr<celestia::gpu::Device> device = {});
     bool initRenderer(celestia::engine::TextureResolution,
-                      std::optional<bool> sRGBRendering = std::nullopt,
                       std::optional<unsigned int> aaSamples = std::nullopt,
                       bool useMesaPackInvert = true);
     unsigned int getSceneMSAASamples() const;

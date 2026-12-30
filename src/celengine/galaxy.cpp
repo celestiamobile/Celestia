@@ -8,7 +8,6 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
-#include <celrender/capabilities.h>
 #include <algorithm>
 #include <fmt/format.h>
 
@@ -223,8 +222,7 @@ float Galaxy::getBrightnessCorrection(const Eigen::Vector3f &offset) const
     }
 
     float btot = (type == GalaxyType::Irr || type >= GalaxyType::E0) ? 2.5f : 5.0f;
-    if (celestia::gpu::sRGBRendering())
-        btot /= 7.0f; // sRGB rendering causes galaxies to appear excessively bright; scale down to match original appearance
+    btot /= 7.0f; // sRGB rendering causes galaxies to appear excessively bright; scale down to match original appearance
     return btot * brightness_corr;
 }
 

@@ -12,7 +12,6 @@
 #include <atomic>
 #include <utility>
 
-#include <celrender/capabilities.h>
 #include <celrender/device.h>
 #include <celutil/filetype.h>
 #include <celutil/flag.h>
@@ -83,7 +82,6 @@ bool TextureTraits::getInfo(Handle handle, Info& out) const
 {
     if (!m_paths->getInfo(handle, effectiveResolution(), out))
         return false;
-    out.linearRendering = gpu::sRGBRendering();
     out.device = m_system ? m_system->deviceIfBound() : nullptr;
     return true;
 }
@@ -91,10 +89,6 @@ bool TextureTraits::getInfo(Handle handle, Info& out) const
 std::optional<DecodedTexture>
 TextureTraits::decode(const Info& info) const
 {
-    std::optional<gpu::ScopedLinearRendering> rendering;
-    if (info.linearRendering)
-        rendering.emplace(*info.linearRendering);
-
     if (util::is_set(info.flags, TextureFlags::HeightMap))
     {
         DecodedTexture out;

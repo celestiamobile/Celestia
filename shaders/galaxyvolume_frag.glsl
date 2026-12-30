@@ -340,10 +340,6 @@ galaxyPixel(vec2 pixel)
 void writeGalaxyLight(vec3 radiance)
 {
     vec3 color = min(radiance * cameraExposure, vec3(65504.0));
-#ifdef CONVERT_TO_SRGB
-    color = mix(12.92 * color, 1.055 * pow(max(color, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055,
-                step(vec3(0.0031308), color));
-#endif
     fragColor = vec4(color, 1.0);
     meterColor = vec4(min(radiance * (cameraExposure * physicalLightScale), vec3(65504.0)), 1.0);
 }

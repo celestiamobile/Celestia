@@ -1,6 +1,5 @@
 const float eclipseProfileSize = float(ECLIPSE_PROFILE_SIZE);
 uniform highp sampler2D eclipseProfileTex;
-uniform float eclipseLinearOutput;
 
 float eclipseSegment(float angle)
 {
@@ -93,6 +92,5 @@ vec3 eclipseTransmission(vec2 center, vec4 geometry, float sourceRadius)
     }
     else
         transmission = vec3(eclipseDiscVisibility(sourceRadius, geometry.y, eclipseRadius(center)));
-    // Compatibility for legacy gamma-space lighting; linear rendering is preferred.
-    return eclipseLinearOutput > 0.5 ? transmission : pow(max(transmission, vec3(0.0)), vec3(1.0 / 2.2));
+    return transmission;
 }

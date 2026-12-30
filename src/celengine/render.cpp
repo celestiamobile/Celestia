@@ -517,9 +517,9 @@ bool Renderer::init(int winWidth, int winHeight,
 
     resize(winWidth, winHeight);
 
-    if (exposureMode == ExposureMode::Auto && (!gpu::sRGBRendering() || !device().colorBufferHalfFloat()))
+    if (exposureMode == ExposureMode::Auto && !device().colorBufferHalfFloat())
     {
-        GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers; using Legacy exposure.\n");
+        GetLogger()->warn("Auto exposure mode requires half-float color buffers; using Legacy exposure.\n");
         exposureMode = ExposureMode::Legacy;
         markSettingsChanged();
     }
@@ -1325,7 +1325,7 @@ setupLightSources(const vector<const Star*>& nearStars,
 
             // If star color mode is Enhanced, uses legacy tint colors
             if (starColors->type() == ColorTableType::Enhanced)
-                ls.color = legacyTintColor(temp).linearize(gpu::sRGBRendering());
+                ls.color = legacyTintColor(temp).linearize();
             else
             {
                 float fadeFactor = temp < FADE_POINT
@@ -1612,7 +1612,7 @@ void Renderer::renderScene(const Observer& observer,
     brightnessScale *= astro::LN_MAG;
     legacyLogExposure = faintestMag / astro::LN_MAG;
 
-    ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize(gpu::sRGBRendering());
+    ambientColor = Color(ambientLightLevel, ambientLightLevel, ambientLightLevel).linearize();
 
     if (m_terrainMeshShadows)
         m_terrainMeshShadows->beginFrame();
@@ -2054,10 +2054,7 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     float exposureFactor = getEffectiveStarExposure();
     float r              = std::max(starPointRadius, 1.0e-3f);
     float peakRadScale = celestia::engine::detail::psfPeakRadianceScale(r, exposureFactor, starAtmosphereBrightness);
-    float dimGate = (gpu::sRGBRendering()
-                        ? astro::LOWEST_IRRADIATION_SRGB
-                        : astro::LOWEST_IRRADIATION)
-                    * starDimClipFactor;
+    float dimGate = astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor;
 
     float minimumIrradiance = celestia::engine::detail::psfMinimumIrradiance(peakRadScale, dimGate);
     const auto peaks = celestia::engine::detail::psfPeakRadiances(
@@ -2608,46 +2605,15 @@ setupObjectLighting(const vector<LightSource>& suns,
 
     Matrix3f m = objOrientation.toRotationMatrix();
 
-    if (ls.calibrated || gpu::sRGBRendering())
+    ls.radianceScale = ls.calibrated ? engine::detail::reflectedRadianceScale(logicalPixelAngularWidth) : 1.0f;
+    ls.nLights = nLights;
+    for (i = 0; i < nLights; i++)
     {
-        ls.radianceScale = ls.calibrated ? engine::detail::reflectedRadianceScale(logicalPixelAngularWidth) : 1.0f;
-        ls.nLights = 0;
-        for (i = 0; i < nLights; i++)
-        {
-            if (!ls.calibrated)
-                ls.lights[i].irradiance /= totalIrradiance;
+        if (!ls.calibrated)
+            ls.lights[i].irradiance /= totalIrradiance;
 
-            // Compute the direction of the light in object space
-            ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
-
-            ls.nLights++;
-        }
-    }
-    else
-    {
-        // Compute a gamma factor to make dim light sources visible.  This is
-        // intended to approximate what we see with our eyes--for example,
-        // Earth-shine is visible on the night side of the Moon, even though
-        // the amount of reflected light from the Earth is 1/10000 of what
-        // the Moon receives directly from the Sun.
-        float minVisibleFraction = 1.0f / 10000.0f;
-        float minDisplayableValue = 1.0f / 255.0f;
-        float gamma = log(minDisplayableValue) / log(minVisibleFraction);
-        float minVisibleIrradiance = minVisibleFraction * totalIrradiance;
-
-        // Gamma scale and normalize the light sources; cull light sources that
-        // aren't bright enough to contribute the final pixels rendered into the
-        // frame buffer.
-        ls.nLights = 0;
-        for (i = 0; i < nLights && ls.lights[i].irradiance > minVisibleIrradiance; i++)
-        {
-            ls.lights[i].irradiance = pow(ls.lights[i].irradiance / totalIrradiance, gamma);
-
-            // Compute the direction of the light in object space
-            ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
-
-            ls.nLights++;
-        }
+        // Compute the direction of the light in object space
+        ls.lights[i].direction_obj = m * ls.lights[i].direction_eye;
     }
 
     Matrix3f invScale = objScale.cwiseInverse().asDiagonal();
@@ -2937,7 +2903,7 @@ Renderer::renderObject(const Vector3f& pos,
         // Calibrated star tints are already linear; preserve the original conversion in Legacy.
         ri.color = obj.isStar && usesCalibratedLighting()
             ? obj.surface->color
-            : obj.surface->color.linearize(gpu::sRGBRendering());
+            : obj.surface->color.linearize();
     }
 
     ri.emissiveScale = obj.emissiveScale;
@@ -2951,7 +2917,7 @@ Renderer::renderObject(const Vector3f& pos,
     }
     ri.isStar = obj.isStar;
     ri.ambientColor = ambientColor;
-    ri.specularColor = obj.surface->specularColor.linearize(gpu::sRGBRendering());
+    ri.specularColor = obj.surface->specularColor.linearize();
     ri.specularPower = obj.surface->specularPower;
     ri.lunarLambert = obj.surface->lunarLambert;
 
@@ -3457,10 +3423,10 @@ void Renderer::renderPlanetAtmosphere(Body& body,
                                                          : rp.surface->baseTexture);
         }
         if (ri.baseTex == nullptr)
-            ri.color = rp.surface->color.linearize(gpu::sRGBRendering());
+            ri.color = rp.surface->color.linearize();
     }
     ri.ambientColor = ambientColor;
-    ri.specularColor = rp.surface->specularColor.linearize(gpu::sRGBRendering());
+    ri.specularColor = rp.surface->specularColor.linearize();
     ri.specularPower = rp.surface->specularPower;
     ri.lunarLambert = rp.surface->lunarLambert;
 
@@ -4166,7 +4132,7 @@ void Renderer::renderPlanet(Body& body,
     const bool calibrated = usesCalibratedLighting();
     const Surface* pointSurface = calibrated ? meshSurface : &body.getSurface();
     const bool emissive = calibrated && util::is_set(pointSurface->appearanceFlags, Surface::Flags::Emissive);
-    auto surfaceColor = pointSurface->color.linearize(gpu::sRGBRendering());
+    auto surfaceColor = pointSurface->color.linearize();
     if (emissive && pointSurface->baseTexture != util::TextureHandle::Invalid &&
         !util::is_set(pointSurface->appearanceFlags, Surface::Flags::BlendTexture))
         surfaceColor = Color::White;
@@ -4202,11 +4168,7 @@ void Renderer::renderPlanet(Body& body,
             const float peak = tint.maxCoeff();
             pointIrradiance *= peak;
             if (peak > 0.0f)
-            {
                 point.transmission = tint / peak;
-                if (!gpu::sRGBRendering())
-                    point.transmission = point.transmission.array().pow(1.0f / 2.2f);
-            }
         }
     };
     if (drawMesh || filter != nullptr)
@@ -4440,9 +4402,9 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
         baseTex = m_textureManager->find(geomHandle == engine::GeometryHandle::Invalid
                                             ? surface->baseTexture : m_textureManager->meshHandle(surface->baseTexture));
     if (baseTex == nullptr || util::is_set(surface->appearanceFlags, Surface::Flags::BlendTexture))
-        ri.color = surface->color.linearize(gpu::sRGBRendering());
+        ri.color = surface->color.linearize();
     ri.ambientColor = ambientColor;
-    ri.specularColor = surface->specularColor.linearize(gpu::sRGBRendering());
+    ri.specularColor = surface->specularColor.linearize();
 
     // Self-shadow of the body on the rings requires at least one lit light
     // source and the user setting.
@@ -4925,13 +4887,13 @@ void Renderer::addSecondaryIlluminator(const Body& body, const FrameTree& tree,
     illum.lunarLambert = surface->lunarLambert;
     if (!calibrated)
     {
-        illum.color = surface->color.linearize(gpu::sRGBRendering());
+        illum.color = surface->color.linearize();
         return;
     }
 
     const auto& star = lightSourceList.front();
     illum.illuminationScale = engine::detail::planetshineTint(
-        surface->color, star.color, gpu::sRGBRendering(), illum.color);
+        surface->color, star.color, illum.color);
     const Body* parent = tree.getOwner().body();
     if (parent && util::is_set(renderFlags, RenderFlags::ShowEclipseShadows) &&
         isEclipseCaster(*parent, *this))
@@ -5058,7 +5020,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
             {
                 float modulation = surface->baseTexture != util::TextureHandle::Invalid &&
                     !util::is_set(surface->appearanceFlags, Surface::Flags::BlendTexture)
-                    ? 1.0f : surface->color.linearize(gpu::sRGBRendering()).toVector3().maxCoeff();
+                    ? 1.0f : surface->color.linearize().toVector3().maxCoeff();
                 irradiance = engine::detail::emittedDiscIrradiance(
                     surface->emissiveLuminance, body->getRadius(), dist_v) * modulation;
             }
@@ -5573,10 +5535,7 @@ void Renderer::renderPointStars(const StarDatabase& starDB,
         //   sizePhys > maxPointSize  <=>  glowPeak > (maxPointSize*a/(2*pointScale))^2.5
         float exposureFactor = getEffectiveStarExposure();
         float rLog           = std::max(starPointRadius, 1.0e-3f);
-        float dimGate        = (gpu::sRGBRendering()
-                                    ? astro::LOWEST_IRRADIATION_SRGB
-                                    : astro::LOWEST_IRRADIATION)
-                               * starDimClipFactor;
+        float dimGate        = astro::LOWEST_IRRADIATION_SRGB * starDimClipFactor;
         float glowA = starOptimization / rLog;
         const float pointLimit = m_starPipelineOwner->pass ? 0.0f : static_cast<float>(gpu::maxPointSize());
         float glowPeakLargeThreshold = std::pow(pointLimit * glowA / (2.0f * scale), 2.5f);
@@ -6289,9 +6248,9 @@ float Renderer::getCameraExposure() const
 
 void Renderer::setExposureMode(ExposureMode mode)
 {
-    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && (!gpu::sRGBRendering() || !device().colorBufferHalfFloat()))
+    if (mode == ExposureMode::Auto && m_lodSphere != nullptr && !device().colorBufferHalfFloat())
     {
-        GetLogger()->warn("Auto exposure mode requires sRGB rendering and half-float color buffers.\n");
+        GetLogger()->warn("Auto exposure mode requires half-float color buffers.\n");
         return;
     }
     if (mode == ExposureMode::Auto && exposureMode != ExposureMode::Auto)
@@ -6395,7 +6354,7 @@ ToneMappingMode Renderer::getToneMappingMode() const
 
 bool Renderer::supportsBloom() const
 {
-    return gpu::sRGBRendering() && (m_device ? device().colorBufferHalfFloat() : gpu::colorBufferHalfFloat());
+    return m_device ? device().colorBufferHalfFloat() : gpu::colorBufferHalfFloat();
 }
 
 
@@ -6408,7 +6367,7 @@ void Renderer::setBloomStrength(float strength)
     }
     if (strength > 0.0f && !supportsBloom())
     {
-        GetLogger()->warn("Bloom requires linear rendering and half-float color buffers.\n");
+        GetLogger()->warn("Bloom requires half-float color buffers.\n");
         return;
     }
     bloomStrength = std::clamp(strength, 0.0f, 1.0f);
@@ -7756,7 +7715,7 @@ Renderer::collectModelCasters(const Observer& observer)
 void
 Renderer::CatalogCasters::AtmosphericCaster::attenuate(const Body& body, const Vector3d& relative,
                                                        float boundingRadius, bool showEclipse,
-                                                       LightingState& lights, bool linearOutput) const
+                                                       LightingState& lights) const
 {
     // For extended receivers, approximate the fraction covered by a
     // scale height instead of dropping extinction at the size threshold.
@@ -7804,8 +7763,6 @@ Renderer::CatalogCasters::AtmosphericCaster::attenuate(const Body& body, const V
         if ((transmission == 1.0f).all())
             continue;
         transmission += (1.0f - weight) * (1.0f - transmission);
-        if (!linearOutput)
-            transmission = transmission.pow(1.0f / 2.2f);
         // Like eclipse visibility, transmission must not reorder shadow slots.
         if (i == 0 && lights.atmosphereParent == &body)
             lights.parentTransmission = transmission.matrix();
@@ -7841,8 +7798,7 @@ Renderer::applyModelLighting(const Vector3d& receiver, ModelRadii radii,
         if (mode == ModelLighting::TerrainMesh && caster.body != lights.atmosphereParent)
             continue;
         atmosphere.attenuate(*caster.body, receiver - caster.position, radii.pose,
-                             showEclipse || caster.body == lights.atmosphereParent, lights,
-                             (mode != ModelLighting::Mesh && mode != ModelLighting::TerrainMesh) || gpu::sRGBRendering());
+                             showEclipse || caster.body == lights.atmosphereParent, lights);
     }
 }
 

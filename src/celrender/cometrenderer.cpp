@@ -23,7 +23,6 @@
 #include <celengine/observer.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
-#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
 #include <celmath/mathlib.h>
@@ -297,7 +296,7 @@ CometRenderer::render(const Body &body,
     BuildIndexList(static_cast<ushort>(nTailPoints-1), static_cast<ushort>(nTailSlices), m_indices.get());
     int count = IndexListCapacity(nTailSlices, nTailPoints);
 
-    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize(gpu::sRGBRendering()).toVector3();
+    Eigen::Vector3f tailColor = GetBodyFeaturesManager()->getCometTailColor(&body).linearize().toVector3();
     if (calibrated)
     {
         if (peak <= 0.0f)

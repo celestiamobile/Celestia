@@ -17,7 +17,6 @@
 #include <map>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -62,7 +61,6 @@ struct TextureInfo
     EncodedImage encoded;
     GltfTextureOptions gltf;
     std::shared_ptr<const SurfaceRegion> regions;
-    std::optional<bool> linearRendering;
     const gpu::Device* device{ nullptr };
 };
 

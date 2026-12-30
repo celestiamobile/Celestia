@@ -61,11 +61,7 @@ fn screenPosition(pos: vec2f, rect: vec4f) -> vec4f {
 }
 
 fn displayLight(radiance: vec3f) -> SceneLight {
-    var color = min(radiance * g.cameraExposure, vec3f(65504));
-    if convertToSRGB {
-        color = select(12.92 * color, 1.055 * pow(max(color, vec3f(0)), vec3f(1.0 / 2.4)) - 0.055,
-                       color >= vec3f(0.0031308));
-    }
+    let color = min(radiance * g.cameraExposure, vec3f(65504));
     return SceneLight(vec4f(color, 1), vec4f(min(radiance * (g.cameraExposure * physicalLightScale), vec3f(65504)), 1));
 }
 

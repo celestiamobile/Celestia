@@ -163,19 +163,16 @@ TEST_CASE("Texture decode prepares upload pixels without changing material alpha
     {
         bool rgb = gl::expandRGB8ToRGBA8;
         bool luminance = gl::expandLuminanceToRGBA8;
-        bool srgb = gl::sRGBRendering;
         bool sr8 = gl::EXT_texture_sRGB_R8;
         int maxSize = gl::maxTextureSize;
         ~RestoreOptions()
         {
             gl::expandRGB8ToRGBA8 = rgb;
             gl::expandLuminanceToRGBA8 = luminance;
-            gl::sRGBRendering = srgb;
             gl::EXT_texture_sRGB_R8 = sr8;
             gl::maxTextureSize = maxSize;
         }
     } restore;
-    gl::sRGBRendering = true;
     gl::expandRGB8ToRGBA8 = true;
     gl::expandLuminanceToRGBA8 = false;
 
@@ -351,7 +348,7 @@ TEST_CASE("BGRA terrain and regional maps use logical channel order")
     CHECK(height->getPixels()[0] == std::byte{'c'});
     for (auto map : { RegionMap::Normal, RegionMap::Surface })
     {
-        auto tile = SurfaceRegions::loadMaterial(path, map, 1, false);
+        auto tile = SurfaceRegions::loadMaterial(path, map, 1);
         REQUIRE(tile != nullptr);
         CHECK(tile->getPixels()[0] == std::byte{'c'});
         CHECK(tile->getPixels()[1] == std::byte{'b'});
@@ -369,14 +366,12 @@ TEST_CASE("Regional surface conversion preserves authored mip colors")
     {
         writeDDS(path, 2, 2, 2, 0, 16, format);
         std::ofstream(path, std::ios::binary | std::ios::app).write("abcd", 4);
-        for (bool srgb : { false, true })
-        {
-            auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, srgb);
-            REQUIRE(tile != nullptr);
-            REQUIRE(tile->getMipLevelCount() == 2);
-            CHECK(tile->getMipLevel(1)[0] == std::byte{'c'});
-            CHECK(tile->getMipLevel(1)[2] == std::byte{'a'});
-        }
+        auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2);
+        REQUIRE(tile != nullptr);
+        CHECK(tile->getFormat() == PixelFormat::sRGB);
+        REQUIRE(tile->getMipLevelCount() == 2);
+        CHECK(tile->getMipLevel(1)[0] == std::byte{'c'});
+        CHECK(tile->getMipLevel(1)[2] == std::byte{'a'});
     }
 
     writeDDS(path, 4, 4, 2, 0, 0, PixelFormat::BGRA);
@@ -386,7 +381,7 @@ TEST_CASE("Regional surface conversion preserves authored mip colors")
         out.write(base.data(), base.size());
         out.write("abcdabcdabcdabcd", 16);
     }
-    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4, true);
+    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4);
     REQUIRE(tile != nullptr);
     REQUIRE(tile->getMipLevelCount() == 3);
     CHECK(tile->getMipLevel(1)[0] == std::byte{'c'});
@@ -520,7 +515,7 @@ TEST_CASE("Regional DDS normals use red and green from BGR data")
     auto path = directory.getPath("normal.dds");
     writeDDS(path, 1, 1, 1, 0, 0, PixelFormat::BGR, 3);
     std::ofstream(path, std::ios::binary | std::ios::app).write("abc", 3);
-    auto normal = SurfaceRegions::loadMaterial(path, RegionMap::Normal, 1, false);
+    auto normal = SurfaceRegions::loadMaterial(path, RegionMap::Normal, 1);
     REQUIRE(normal != nullptr);
     CHECK(normal->getPixels()[0] == std::byte{'c'});
     CHECK(normal->getPixels()[1] == std::byte{'b'});
@@ -774,7 +769,7 @@ TEST_CASE("DXT5 normal map encoding survives software decompression")
     REQUIRE(decoded->image->getFormat() == PixelFormat::RGBA);
     CHECK(decoded->image->getPixels()[3] == std::byte{160});
     CHECK(decoded->image->getPixels()[1] == std::byte{130});
-    auto normal = SurfaceRegions::loadMaterial(info.path, RegionMap::Normal, 4, false);
+    auto normal = SurfaceRegions::loadMaterial(info.path, RegionMap::Normal, 4);
     REQUIRE(normal);
     CHECK(normal->getPixels()[0] == std::byte{160});
     CHECK(normal->getPixels()[1] == std::byte{130});
@@ -816,19 +811,19 @@ TEST_CASE("Regional DXT5 validates the base before reserving and completing auth
     CHECK_FALSE(loadHeightImage(path, 2));
     CHECK_FALSE(loadHeightImage(path, 8));
     CHECK(loadHeightImage(path, 4));
-    CHECK_FALSE(SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, true, reserve));
+    CHECK_FALSE(SurfaceRegions::loadMaterial(path, RegionMap::Surface, 2, reserve));
     CHECK(bytes == 0);
-    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4, true, reserve);
+    auto tile = SurfaceRegions::loadMaterial(path, RegionMap::Surface, 4, reserve);
     REQUIRE(tile);
     CHECK(bytes >= 4 * (16 + 4 + 1));
     REQUIRE(tile->getMipLevelCount() == 3);
     CHECK(tile->getMipLevel(0)[2] == std::byte{0});
     CHECK(tile->getMipLevel(1)[2] == std::byte{255});
     CHECK(tile->getMipLevel(2)[2] == std::byte{255});
-    for (auto map : { RegionMap::Surface, RegionMap::Normal, RegionMap::Albedo })
+    for (auto map : { RegionMap::Normal, RegionMap::Albedo })
     {
         bytes = 0;
-        auto linear = SurfaceRegions::loadMaterial(path, map, 4, false, reserve);
+        auto linear = SurfaceRegions::loadMaterial(path, map, 4, reserve);
         REQUIRE(linear);
         CHECK(bytes >= 4 * (16 + 4 + 1));
         CHECK(linear->getMipLevelCount() == 3);
@@ -1089,7 +1084,7 @@ TEST_CASE("A lone regional map keeps the body smooth and leaves the other maps a
         CHECK(static_cast<bool>(terrain->materials[i]) == (i == channel));
     auto page = SurfaceRegions(info.regions, static_cast<RegionMap>(channel));
     REQUIRE(page.index());
-    auto pixels = SurfaceRegions::loadMaterial(textures / "level0/tx_0_0.png", static_cast<RegionMap>(channel), 64, true);
+    auto pixels = SurfaceRegions::loadMaterial(textures / "level0/tx_0_0.png", static_cast<RegionMap>(channel), 64);
     REQUIRE(pixels);
     REQUIRE(pixels->getComponents() == (channel == 0 ? 3 : 2));
     CHECK(pixels->getPixelRow(0)[0] == std::byte{128});
@@ -1122,7 +1117,7 @@ TEST_CASE("Regional heights track the winning source and share height steps acro
         region->materials[0] = region->materials[1] = region->path;
         SurfaceRegions colors(region, RegionMap::Surface);
         REQUIRE(colors.index());
-        auto color = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_0_0.png"), RegionMap::Surface, 256, true);
+        auto color = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_0_0.png"), RegionMap::Surface, 256);
         REQUIRE(color);
         CHECK(color->getFormat() == PixelFormat::sRGB);
         CHECK(color->getPixelRow(128)[3 * 128] == std::byte{128});
@@ -1166,7 +1161,7 @@ TEST_CASE("Regional photos accept the widest base grid with small coarse tiles")
     REQUIRE(tile.save(directory.getPath("level0/tx_3_5.png"), ContentType::PNG));
     SurfaceRegions photos(region, RegionMap::Surface);
     REQUIRE(photos.index());
-    auto page = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_3_5.png"), RegionMap::Surface, 2048, true);
+    auto page = SurfaceRegions::loadMaterial(directory.getPath("level0/tx_3_5.png"), RegionMap::Surface, 2048);
     REQUIRE(page);
     REQUIRE(page->getFormat() == PixelFormat::sRGB);
     REQUIRE(page->getWidth() == 2);
@@ -1195,14 +1190,12 @@ TEST_CASE("Regional photos without coarse levels appear from the first page leve
     SurfaceRegions ground(region, RegionMap::Albedo);
     REQUIRE(ground.index());
     auto file = directory.getPath("level0/tx_3_1.png");
-    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Albedo, 64, true)->getMipLevelCount() == 1);
-    // Nor are photos filtered in linear light when sRGB rendering is off.
+    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Albedo, 64)->getMipLevelCount() == 1);
     SurfaceRegions photo(region, RegionMap::Surface);
     REQUIRE(photo.index());
     CHECK(photo.selectMaterial(2, 3, 1, 2).meshLevel == 2);
     CHECK(photo.selectMaterial(2, 4, 1, 2).meshLevel == -1);
-    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Surface, 64, true)->getMipLevelCount() == 7);
-    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Surface, 64, false)->getMipLevelCount() == 1);
+    CHECK(SurfaceRegions::loadMaterial(file, RegionMap::Surface, 64)->getMipLevelCount() == 7);
     std::filesystem::create_directory(directory.getPath("level5"));
     REQUIRE(tile.save(directory.getPath("level5/tx_128_64.png"), ContentType::PNG));
     REQUIRE(photo.index());

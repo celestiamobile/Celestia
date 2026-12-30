@@ -3755,24 +3755,19 @@ void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 }
 
 bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
-                                std::optional<bool> sRGBRendering,
                                 std::optional<unsigned int> aaSamples,
                                 bool useMesaPackInvert)
 {
     maxSceneSamples = renderer->device().maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
-    const bool useSRGB = sRGBRendering.value_or(config->renderDetails.output.sRGB);
-    gpu::setSRGBRendering(useSRGB);
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);
 
-    bool useFloatScene = useSRGB && renderer->device().colorBufferHalfFloat();
-    if (useSRGB && !useFloatScene)
+    const bool useFloatScene = renderer->device().colorBufferHalfFloat();
+    if (!useFloatScene)
         GetLogger()->warn("Half-float color buffers are unavailable; using RGBA8 scene rendering "
                          "with reduced precision and clipped HDR highlights.\n");
 
-    // Even an identity pass keeps annotations out of the scene framebuffer.
-    auto sceneEffect = std::make_unique<ViewportEffect>(
-        useFloatScene, useSRGB, true);
+    auto sceneEffect = std::make_unique<ViewportEffect>(useFloatScene, true, true);
     sceneDisplayEffect = sceneEffect.get();
     viewportEffects.push_back(std::move(sceneEffect));
     renderer->setRenderFlags(RenderFlags::ShowStars |
@@ -3808,7 +3803,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
 
     presentationEffect = std::make_unique<ViewportEffect>();
 
-    renderer->colors = renderer->colors.linearizeSceneColors(useSRGB);
+    renderer->colors = renderer->colors.linearizeSceneColors();
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
     renderer->setCameraExposure(config->renderDetails.output.cameraExposure);

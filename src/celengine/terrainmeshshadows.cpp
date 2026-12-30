@@ -32,7 +32,6 @@
 #include <celmath/frustum.h>
 #include <celmath/geomutil.h>
 #include <celmodel/meshlod.h>
-#include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
 #include <cmath>
 #include <optional>
@@ -837,8 +836,8 @@ TerrainMeshShadows::prepare(
                 const auto *material = renderer.displayedBodySurface(*caster.body);
                 RenderInfo materialInfo;
                 materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
-                materialInfo.color         = material->color.linearize(gpu::sRGBRendering());
-                materialInfo.specularColor = material->specularColor.linearize(gpu::sRGBRendering());
+                materialInfo.color         = material->color.linearize();
+                materialInfo.specularColor = material->specularColor.linearize();
                 materialInfo.specularPower = material->specularPower;
                 renderGeometryWithMaterialOverride(
                     caster.geometry,

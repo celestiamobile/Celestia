@@ -9,7 +9,6 @@
 
 #include <celengine/glsupport.h>
 #include <celimage/image.h>
-#include <celrender/capabilities.h>
 #include <celrender/gl/texturebinding.h>
 #include <celrender/sampledtexture.h>
 #include <celutil/color.h>
@@ -202,33 +201,9 @@ private:
         return GL_LINEAR;
     }
 
-    // When sRGB rendering is disabled, strip sRGB pixel formats to their
-    // non-sRGB equivalents so the GPU does not linearize on sample.
-    static PixelFormat effectiveFormat(PixelFormat format)
-    {
-        if (gpu::sRGBRendering())
-            return format;
-
-        switch (format)
-        {
-        case PixelFormat::sRGB:       return PixelFormat::RGB;
-        case PixelFormat::sRGB8:      return PixelFormat::RGB8;
-        case PixelFormat::sRGBA:      return PixelFormat::RGBA;
-        case PixelFormat::sRGBA8:     return PixelFormat::RGBA8;
-        case PixelFormat::sLuminance: return PixelFormat::Luminance;
-        case PixelFormat::sLumAlpha:  return PixelFormat::LumAlpha;
-        case PixelFormat::DXT1_sRGBA: return PixelFormat::DXT1;
-        case PixelFormat::DXT3_sRGBA: return PixelFormat::DXT3;
-        case PixelFormat::DXT5_sRGBA: return PixelFormat::DXT5;
-        case PixelFormat::BC7_sRGBA:  return PixelFormat::BC7;
-        default:                      return format;
-        }
-    }
-
 public:
     static bool needsRGBAExpansion(PixelFormat format, [[maybe_unused]] bool needsMipmap)
     {
-        format = effectiveFormat(format);
         switch (format)
         {
 #ifdef GL_ES
@@ -265,7 +240,6 @@ public:
 private:
     static GLenum getInternalFormat(PixelFormat format, [[maybe_unused]] bool needsMipmap = false)
     {
-        format = effectiveFormat(format);
         if (format == PixelFormat::R8)
             return GL_R8;
 #ifdef GL_ES
@@ -334,7 +308,6 @@ private:
 
     static GLenum getExternalFormat(PixelFormat format)
     {
-        format = effectiveFormat(format);
         if (format == PixelFormat::R8)
             return GL_RED;
         if (format == PixelFormat::RG8)
@@ -431,7 +404,6 @@ private:
     // also used for the GL_SR8 sLuminance fast path (single-channel sRGB).
     void applyLegacyFormatSwizzle(PixelFormat format)
     {
-        format = effectiveFormat(format);
         constexpr std::array<GLint, 4> identity{ GL_RED, GL_GREEN, GL_BLUE, GL_ALPHA };
         auto swizzle = identity;
 #ifndef GL_ES
@@ -469,7 +441,7 @@ private:
 
     static bool supportsFormat(PixelFormat format)
     {
-        switch (effectiveFormat(format))
+        switch (format)
         {
         case PixelFormat::BC7:
         case PixelFormat::BC7_sRGBA:

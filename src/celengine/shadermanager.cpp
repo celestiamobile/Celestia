@@ -27,7 +27,6 @@
 
 #include <fmt/format.h>
 
-#include <celrender/capabilities.h>
 #include <celrender/cometrenderer.h>
 #include <celrender/device.h>
 #include <celrender/galaxyrenderer.h>
@@ -1244,13 +1243,8 @@ CelestiaGLProgram::setEclipseShadowParameters(const LightingState& ls,
     Eigen::Affine3f rotation(orientation.conjugate());
     Eigen::Matrix4f modelToWorld = (rotation * Eigen::Scaling(scaleFactors)).matrix();
 
-    const float linearOutput = gpu::sRGBRendering() ? 1.f : 0.f;
-    floatParam("eclipseLinearOutput") = linearOutput;
     if (surface)
-    {
-        surface->eclipseLinear = linearOutput;
         surface->clearEclipses();
-    }
     std::array<celestia::engine::EclipseTexture::Row, MaxShaderLights * MaxShaderEclipseShadows> rows;
     const auto lightCount = std::min(ls.nLights, MaxShaderLights);
     for (unsigned int li = 0; li < lightCount; ++li)

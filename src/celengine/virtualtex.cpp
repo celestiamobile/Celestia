@@ -22,7 +22,6 @@
 
 #include <fmt/format.h>
 
-#include <celrender/capabilities.h>
 #include <celrender/device.h>
 #include <celrender/texturebinding.h>
 #include <celutil/filetype.h>
@@ -365,14 +364,12 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
     auto queue = m_queue;
     const auto cs = normalMap ? LinearColorspace : colorspace;
     m_system->submit([queue, path = std::move(path), lod, u, v, cs, map = channel, side, estimate,
-                      device, dds,
-                      srgb = celestia::gpu::sRGBRendering()]()
+                      device, dds]()
     {
         ReadyTile ready;
         ready.lod = lod;
         ready.u = u;
         ready.v = v;
-        const celestia::gpu::ScopedLinearRendering rendering(srgb);
         const auto limit = device ? device->maxTextureSize() : celestia::gpu::SampledTexture::maxSize();
         std::size_t reserved = dds ? 0 : estimate;
         std::size_t pending = dds ? estimate : 0;
@@ -395,7 +392,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
             };
             if (map)
             {
-                ready.image = celestia::engine::SurfaceRegions::loadMaterial(path, *map, std::min(side, limit), srgb, reserve);
+                ready.image = celestia::engine::SurfaceRegions::loadMaterial(path, *map, std::min(side, limit), reserve);
             }
             else
             {
@@ -407,7 +404,7 @@ VirtualTexture::requestTile(Tile* tile, unsigned int lod, unsigned int u, unsign
         }
         else
         {
-            ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side, srgb)
+            ready.image = map ? celestia::engine::SurfaceRegions::loadMaterial(path, *map, side)
                               : Image::load(path);
         }
         if (ready.image && (!isPow2(ready.image->getWidth()) || !isPow2(ready.image->getHeight()) ||
