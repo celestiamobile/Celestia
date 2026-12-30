@@ -34,14 +34,17 @@ public:
     static constexpr std::int32_t MAX_DIMENSION = INT32_C(16384);
 
     Image(PixelFormat format, std::int32_t w, std::int32_t h, std::int32_t mip = 1);
+    static int dataSize(PixelFormat, std::int32_t w, std::int32_t h, std::int32_t mipLevels);
 
     bool isValid() const noexcept;
     std::int32_t getWidth() const;
     std::int32_t getHeight() const;
     std::int32_t getPitch() const;
     std::int32_t getMipLevelCount() const;
+    void discardMipmaps();
     PixelFormat getFormat() const;
     std::int32_t getComponents() const;
+    int redOffset() const { return format == PixelFormat::BGR || format == PixelFormat::BGRA ? 2 : 0; }
     std::byte* getPixels();
     const std::byte* getPixels() const;
     std::byte* getPixelRow(std::int32_t row);
@@ -53,17 +56,25 @@ public:
 
     bool isCompressed() const;
     bool hasAlpha() const;
+    bool hasSourceAlpha() const { return !ignoreMaterialAlpha && hasAlpha(); }
+    void setSourceAlpha(bool alpha) { ignoreMaterialAlpha = !alpha; }
 
     std::unique_ptr<Image> computeNormalMap(float scale, bool wrap) const;
+    Image expandedRGBA(int levels) const;
+    Image expandedTileRGBA(int x, int y, int w, int h) const;
 
     void forceLinear();
+    void forceSRGB();
 
     static bool canSave(ContentType type);
     bool save(const std::filesystem::path &path, ContentType type) const;
 
     static std::unique_ptr<Image> load(const std::filesystem::path& filename);
+    static std::unique_ptr<Image> loadPixels(const std::filesystem::path& filename, int expectedSide = 0);
 
 private:
+    Image(PixelFormat, int w, int h, int mip, bool clear);
+    Image expandRegion(int x, int y, int w, int h, int levels) const;
     std::int32_t width;
     std::int32_t height;
     std::int32_t pitch;
@@ -71,13 +82,10 @@ private:
     std::int32_t components;
     PixelFormat format;
     std::int32_t size;
+    bool ignoreMaterialAlpha{ false };
     std::unique_ptr<std::byte[]> pixels;
 };
 
-std::unique_ptr<std::byte[]>
-expandLuminanceToRGBA(const std::byte* src, std::int32_t width, std::int32_t height);
-
-std::unique_ptr<std::byte[]>
-expandLuminanceAlphaToRGBA(const std::byte* src, std::int32_t width, std::int32_t height);
+void unpremultiplyRGBA(Image& image);
 
 } // namespace celestia::engine

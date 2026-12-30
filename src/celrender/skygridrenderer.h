@@ -12,7 +12,7 @@
 #pragma once
 
 #include <Eigen/Core>
-#include "linerenderer.h"
+#include "skylinerenderer.h"
 
 class Color;
 class Renderer;
@@ -34,7 +34,7 @@ public:
     explicit SkyGridRenderer(Renderer&);
     ~SkyGridRenderer();
 
-    void render(const engine::SkyGrid& grid, float zoom);
+    void render(const engine::SkyGrid& grid, float zoom, gpu::RenderPassEncoder&);
 
 private:
     struct RenderInfo;
@@ -42,8 +42,8 @@ private:
     int drawParallels(const RenderInfo&, const Eigen::Matrix3f&, const Color&, int);
     int drawMeridians(const RenderInfo&, const Eigen::Matrix3f&, const engine::SkyGrid&, int);
 
-    LineRenderer m_gridRenderer;
-    LineRenderer m_crossRenderer;
+    SkyLineRenderer m_gridRenderer;
+    SkyLineRenderer m_crossRenderer;
     Renderer& m_renderer;
 };
 

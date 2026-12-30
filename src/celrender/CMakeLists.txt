@@ -5,41 +5,68 @@ set(CELRENDER_SOURCES
   atmosphererenderer.h
   boundariesrenderer.cpp
   boundariesrenderer.h
+  buffer.h
+  commandencoder.h
+  compute.h
   cometrenderer.cpp
   cometrenderer.h
+  device.h
   eclipticlinerenderer.cpp
   eclipticlinerenderer.h
   galaxyrenderer.cpp
   galaxyrenderer.h
+  galaxyvolumerenderer.cpp
+  galaxyvolumerenderer.h
   globularrenderer.cpp
   globularrenderer.h
-  largestarrenderer.cpp
-  largestarrenderer.h
-  legacylargestarrenderer.cpp
-  legacylargestarrenderer.h
-  psfglowlargerenderer.cpp
-  psfglowlargerenderer.h
-  psfpointlargerenderer.cpp
-  psfpointlargerenderer.h
   linerenderer.cpp
   linerenderer.h
+  skylinerenderer.cpp
+  skylinerenderer.h
   nebularenderer.cpp
   nebularenderer.h
   openclusterrenderer.cpp
   openclusterrenderer.h
+  pipeline.h
+  pipelinestate.h
+  rasterstate.h
   referencemarkrenderer.cpp
   referencemarkrenderer.h
+  rendertarget.h
   ringrenderer.cpp
   ringrenderer.h
   ringslice.h
+  sampledtexture.h
+  shaderprogram.h
+  texturebinding.h
   skygridrenderer.cpp
   skygridrenderer.h
+  vertexobject.cpp
+  vertexobject.h
   gl/binder.cpp
   gl/binder.h
   gl/buffer.cpp
   gl/buffer.h
-  gl/vertexobject.cpp
-  gl/vertexobject.h
+  gl/commandencoder.cpp
+  gl/compute.inc
+  gl/device.h
+  gl/glshader.cpp
+  gl/glshader.h
+  gl/glshadersource.cpp
+  gl/pipelinestate.inc
+  gl/profile.h
+  gl/rasterstate.inc
+  gl/rendertarget.h
+  gl/sampledtexture.h
+  gl/sampler.h
+  gl/scriptdraw.h
+  gl/texturebinding.h
+  gl/vertexarray.cpp
+  gl/vertexarray.h
 )
 
 add_library(celrender OBJECT ${CELRENDER_SOURCES})
+
+if (ENABLE_DAWN)
+  add_subdirectory(webgpu)
+endif()

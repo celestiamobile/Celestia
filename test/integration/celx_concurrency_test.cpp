@@ -7,9 +7,13 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <celastro/date.h>
 #include <celestia/celestiacore.h>
 #include <celestia/configfile.h>
+#include <celengine/geometrytraits.h>
+#include <celengine/meshmanager.h>
 #include <celengine/texmanager.h>
+#include <celmodel/model.h>
 #include <celephem/scriptobject.h>
 #include <celscript/common/httpdownload.h>
 #include <celutil/flag.h>
@@ -1215,6 +1219,144 @@ TEST_CASE("A failed script or failed concurrent load leaves other scripts runnin
     CHECK(fixture.errors.size() == 2);
 }
 
+struct FakeTextRequest : celestia::scripts::TextRequest
+{
+    std::optional<celestia::scripts::TextResponse> response;
+
+    std::optional<celestia::scripts::TextResponse> takeResponse() override
+    {
+        return std::exchange(response, std::nullopt);
+    }
+};
+
+TEST_CASE("CELX text requests defer delivery and allow chaining without system access")
+{
+    using namespace celestia::scripts;
+    ScriptFixture fixture;
+    int count = 0;
+    fixture.core.setTextRequestHandler([&](const TextRequestOptions& options)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        if (++count == 1)
+        {
+            CHECK(options.scriptPath.ends_with("input.celx"));
+            CHECK(options.title == "Name");
+            CHECK(options.message == "Enter a name");
+            CHECK(options.placeholder == "Object");
+            CHECK(options.initial == "Bételgeuse");
+            request->response = std::string("");
+        }
+        else
+        {
+            request->response = TextRequestError::Cancelled;
+        }
+        return request;
+    });
+    fixture.core.runScript(fixture.write("input.celx", R"(
+        local done = false
+        local options = { title="Name", message="Enter a name", placeholder="Object", initial="Bételgeuse" }
+        assert(celestia:requesttext(options, function(text, reason)
+            assert(text == "" and reason == nil)
+            assert(celestia:requesttext({}, function(value, err)
+                assert(value == nil and err == "cancelled")
+                done = true
+            end))
+            celestia:settimescale(2)
+        end))
+        local ok, why = celestia:requesttext({}, function() error("unexpected callback") end)
+        assert(not ok and why == "busy")
+        while not done do wait(0) end
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 1);
+    fixture.tick();
+    CHECK(fixture.value() == 2);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(count == 2);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("CELX text requests validate options and distinguish unavailable frontends")
+{
+    ScriptFixture fixture;
+    fixture.core.runScript(fixture.write("input.celx", R"(
+        local callback = function() error("unexpected callback") end
+        for _, options in ipairs({{unknown=""}, {title=1}, {initial="\255"}, {message="a\0b"}}) do
+            assert(not pcall(celestia.requesttext, celestia, options, callback))
+        end
+        local ok, why = celestia:requesttext({}, callback)
+        assert(ok == false and why == "unsupported")
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("CELX text requests are refused only during synchronous hook initialization")
+{
+    ScriptFixture fixture;
+    int prompts = 0;
+    fixture.core.setTextRequestHandler([&](const celestia::scripts::TextRequestOptions&)
+    {
+        ++prompts;
+        return std::make_unique<FakeTextRequest>();
+    });
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    REQUIRE(state.loadScript(R"(
+        wait(0)
+        local ok, reason = celestia:requesttext({}, function() end)
+        assert(ok == false and reason == "failed")
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE(state.runHookInitialization());
+    CHECK(prompts == 0);
+    REQUIRE(luaL_dostring(state.getState(), "assert(celestia:requesttext({}, function() end))") == 0);
+    CHECK(prompts == 1);
+}
+
+TEST_CASE("CELX text requests share a slot across scripts and dismiss on replacement")
+{
+    using namespace celestia::scripts;
+    ScriptFixture fixture;
+    int count = 0;
+    fixture.core.setTextRequestHandler([&](const TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        if (++count == 2)
+            request->response = TextRequestError::Failed;
+        return request;
+    });
+    fixture.core.runScript(fixture.write("owner.celx", R"(
+        assert(celestia:requesttext({}, function() celestia:settimescale(99) end))
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.core.runScript(fixture.write("busy.celx", R"(
+        local ok, reason = celestia:requesttext({}, function() end)
+        assert(not ok and reason == "busy")
+        celestia:settimescale(2)
+    )"), CelestiaCore::ScriptRunMode::Concurrent);
+    fixture.tick();
+    CHECK(fixture.value() == 2);
+    CHECK(count == 1);
+    fixture.core.runScript(fixture.write("replacement.celx", R"(
+        assert(celestia:requesttext({}, function(value, reason)
+            assert(value == nil and reason == "failed")
+            celestia:settimescale(42)
+        end))
+        wait(1000)
+    )"), CelestiaCore::ScriptRunMode::Replace);
+    fixture.tick();
+    fixture.tick();
+    CHECK(count == 2);
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
 TEST_CASE("HTTP requires system access and a host-provided transport")
 {
     FakeHttpBackend backend;
@@ -1417,7 +1559,7 @@ TEST_CASE("HTTP rejects malformed requests before invoking the transport")
             {url="https://example.com/",boddy="bad"},
             {url="https://example.com/",["method\0ignored"]="POST"},
             {url="https://example.com/",timeout=0/0},
-            {url="https://example.com/",timeout=16},
+            {url="https://example.com/",timeout=601},
             {url="https://example.com/",timeout="1"},
             {url="https://example.com/",headers={["Bad\r\nHeader"]="value"}},
             {url="https://example.com/",headers={["Good"]="value\r\nInjected: true"}},
@@ -1612,11 +1754,11 @@ TEST_CASE("A finalizer can reuse the callback slot of a refused HTTP request")
         state.resume();
         REQUIRE_SIZE(backend.requests, 8);
         backend.requests[0]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
-        state.processHttpResponses();
+        state.processAsyncCallbacks();
         CHECK(fixture.value() == 42);
         REQUIRE_SIZE(backend.requests, 9);
         backend.requests[8]->response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
-        state.processHttpResponses();
+        state.processAsyncCallbacks();
         CHECK(fixture.value() == 99);
         state.markCanceled();
         fixture.core.setHttpRequestHandler({});
@@ -1650,6 +1792,73 @@ TEST_CASE("HTTP callbacks may cancel queued responses and defer new requests to 
     fixture.tick();
     CHECK(fixture.value() == 42);
     CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("HTTP requests started by a CELX text callback wait until the next tick")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture("Configuration { ScriptSystemAccessPolicy \"allow\" }");
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.setTextRequestHandler([](const celestia::scripts::TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        request->response = std::string("ready");
+        return request;
+    });
+    fixture.core.runScript(fixture.write("prompt.celx", R"(
+        celestia:requestsystemaccess()
+        assert(celestia:requesttext({}, function()
+            celestia:httprequest({url="https://example.com/"}, function()
+                celestia:settimescale(42)
+            end)
+        end))
+        wait(1000)
+    )"));
+    fixture.tick();
+    fixture.tick();
+    REQUIRE_SIZE(backend.requests, 1);
+    CHECK(backend.requests[0]->polls == 0);
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("A slow CELX text callback defers ready HTTP responses to the next tick")
+{
+    FakeHttpBackend backend;
+    backend.response = celestia::scripts::HttpResponse{ 200, {}, "", "" };
+    ScriptFixture fixture;
+    fixture.core.setHttpRequestHandler(backend.handler());
+    fixture.core.setTextRequestHandler([](const celestia::scripts::TextRequestOptions&)
+    {
+        auto request = std::make_unique<FakeTextRequest>();
+        request->response = std::string("ready");
+        return request;
+    });
+    LuaState state;
+    REQUIRE(state.init(&fixture.core));
+    state.allowSystemAccess();
+    lua_pushcfunction(state.getState(), [](lua_State*)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        return 0;
+    });
+    lua_setglobal(state.getState(), "slowCallback");
+    REQUIRE(state.loadScript(R"(
+        assert(celestia:requesttext({}, slowCallback))
+        celestia:httprequest({url="https://example.com/"}, function()
+            celestia:settimescale(42)
+        end)
+        wait(1000)
+    )") == 0);
+    REQUIRE(state.createThread());
+    REQUIRE_FALSE(state.tick(0.1));
+    REQUIRE_SIZE(backend.requests, 1);
+    state.processAsyncCallbacks();
+    CHECK(backend.requests[0]->polls == 0);
+    state.processAsyncCallbacks();
+    CHECK(fixture.value() == 42);
 }
 
 TEST_CASE("HTTP callback errors and timeouts do not prevent other responses")
@@ -1828,7 +2037,7 @@ TEST_CASE("HTTP response size and request deadlines yield explicit errors")
     {
         expected = "HTTP request timed out";
     }
-    const std::string timeout = backend.response ? "15" : "0.001";
+    const std::string timeout = backend.response ? "600" : "0.001";
     fixture.core.runScript(fixture.write(
         "bounds.celx",
         "local expected='" + expected + "'\nlocal timeout=" + timeout + R"(
@@ -2165,7 +2374,7 @@ TEST_CASE("HTTP response allocation failures deliver a terminal error and do not
     lua_getglobal(state.getState(), "largeCallbackRan");
     CHECK(lua_toboolean(state.getState(), -1));
     lua_pop(state.getState(), 1);
-    state.processHttpResponses();
+    state.processAsyncCallbacks();
     CHECK(fixture.value() == 42);
     CHECK(backend.requests[0]->destroyed);
     CHECK(backend.requests[1]->destroyed);
@@ -2198,8 +2407,8 @@ TEST_CASE("HTTP response construction survives a throwing Lua 5.3 finalizer")
     )") == 0);
     REQUIRE(state.createThread());
     REQUIRE(state.runHookInitialization());
-    state.processHttpResponses();
-    state.processHttpResponses();
+    state.processAsyncCallbacks();
+    state.processAsyncCallbacks();
     lua_getglobal(state.getState(), "completions");
     CHECK(lua_tointeger(state.getState(), -1) == 1);
     lua_pop(state.getState(), 1);
@@ -2383,6 +2592,470 @@ TEST_CASE("HTTP numeric callback errors cannot panic during allocation failure")
     CHECK(backend.requests[1]->destroyed);
     CHECK(fixture.value() == 42);
     CHECK(fixture.errors.empty());
+}
+
+TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX")
+{
+    ScriptFixture fixture;
+    const auto modelsDir = fixture.directory / "models";
+    REQUIRE(std::filesystem::create_directories(modelsDir));
+    const auto cmodPath = modelsDir / "ship.cmod";
+    {
+        std::ofstream out(cmodPath);
+        REQUIRE(out.good());
+        out << "#celmodel__ascii\n"
+               "material\n"
+               "diffuse 1 1 1\n"
+               "end_material\n"
+               "mesh\n"
+               "vertexdesc\n"
+               "position f3\n"
+               "end_vertexdesc\n"
+               "vertices 3\n"
+               "0 0 0\n"
+               "1 0 0\n"
+               "0 1 0\n"
+               "trilist 0 3\n"
+               "0 1 2\n"
+               "end_mesh\n";
+    }
+
+    const auto dirU8 = fixture.directory.generic_u8string();
+    const std::string dir(reinterpret_cast<const char*>(dirU8.data()), dirU8.size());
+    fixture.core.runScript(fixture.write("model.celx", "local dir=[[" + dir + "]]\n" + R"(
+        assert(celestia:loadmodel("missing.cmod", dir) == nil)
+        assert(celestia:loadmodel("missing.cmod", { radius = 2.0 }, nil) == nil)
+        assert(celestia:loadmodel("../ship.cmod", dir) == nil)
+        assert(not pcall(celestia.loadmodel, celestia, ""))
+        assert(not pcall(celestia.loadmodel, celestia, "ship.cmod", dir, { radius = -1 }))
+        assert(not pcall(celestia.loadmodel, celestia, "ship.cmod", dir, { visible = "yes" }))
+
+        local m = celestia:loadmodel("ship.cmod", dir, { radius = 2.5, visible = false })
+        assert(m ~= nil)
+        assert(m:getradius() == 2.5)
+        assert(m:visible() == false)
+
+        local obs = celestia:getobserver()
+        local pos = obs:getposition() + celestia:newvector(0.01, -0.02, 0.03)
+        local rot = celestia:newrotation(celestia:newvector(0, 1, 0), math.pi / 2)
+        m:setposition(pos)
+        m:setorientation(rot)
+        m:setradius(4.0)
+        m:setvisible(true)
+
+        assert(m:getposition():distanceto(pos) < 1e-6)
+        local gotRot = m:getorientation()
+        assert(math.abs(gotRot.w - rot.w) < 1e-6 and math.abs(gotRot.y - rot.y) < 1e-6)
+        assert(m:getradius() == 4.0)
+        assert(m:visible() == true)
+
+        assert(not pcall(m.setradius, m, 0))
+        assert(not pcall(m.setposition, m, 123))
+        assert(not pcall(m.setorientation, m, 123))
+        assert(not pcall(m.setorientation, m, celestia:newrotation(0, 0, 0, 0)))
+
+        -- Verify explicit destroy is idempotent and clears accessors
+        m:destroy()
+        m:destroy()
+        assert(m:visible() == false)
+        assert(m:getposition() == nil and m:getorientation() == nil and m:getradius() == nil)
+
+        -- Second model left for __gc on script completion (resolved relative to script directory)
+        local m2 = celestia:loadmodel("ship.cmod")
+        assert(m2 ~= nil and m2:visible() == true and m2:getradius() == 1.0)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+    CHECK(fixture.core.getRenderer()->getDynamicModel(1) == nullptr);
+    CHECK(fixture.core.getRenderer()->getDynamicModel(2) == nullptr);
+
+    // Verify Lua allocation failure inside loadmodel does not leak a Renderer::DynamicModel
+    LuaState oomState;
+    REQUIRE(oomState.init(&fixture.core));
+    LuaAllocationFailure failure(oomState.getState());
+    lua_pushlightuserdata(oomState.getState(), &failure);
+    lua_pushcclosure(
+        oomState.getState(),
+        +[](lua_State* l)
+        {
+            static_cast<LuaAllocationFailure*>(lua_touserdata(l, lua_upvalueindex(1)))->enabled
+                = lua_toboolean(l, 1) != 0;
+            return 0;
+        },
+        1);
+    lua_setglobal(oomState.getState(), "failAllocations");
+    REQUIRE(oomState.loadScript("local dir=[[" + dir + "]]\n" + R"(
+        failAllocations(true)
+        local ok = pcall(celestia.loadmodel, celestia, "ship.cmod", dir)
+        failAllocations(false)
+        assert(not ok)
+    )") == 0);
+    REQUIRE(oomState.createThread());
+    REQUIRE(oomState.runHookInitialization());
+    CHECK(fixture.core.getRenderer()->getDynamicModel(3) == nullptr);
+}
+
+TEST_CASE("CELX loadmodel selects glTF playback independently of the static model")
+{
+    ScriptFixture fixture;
+    auto models = fixture.directory / "models";
+    REQUIRE(std::filesystem::create_directories(models));
+    std::filesystem::copy_file("gltf/cubesat.gltf", models / "cubesat.gltf");
+    std::filesystem::copy_file("gltf/cubesat.bin", models / "cubesat.bin");
+    const double now = celestia::astro::daysToSecs(fixture.core.getSimulation()->getTime() - celestia::astro::J2000);
+    fixture.core.runScript(fixture.write("animate.celx", R"(
+        local function load(animation)
+            return celestia:loadmodel("cubesat.gltf", { animation = animation })
+        end
+        assert(not pcall(load, true))
+        assert(not pcall(load, { rate = 0 }))
+        assert(not pcall(load, { loop = 1 }))
+        assert(not pcall(load, { clip = false }))
+        assert(not pcall(load, { clip = "deploy\0other" }))
+        assert(not pcall(load, { epoch = math.huge }))
+        local still = assert(load(nil))
+        local moving = assert(load({ clip = "deploy", epoch = 2451545.5, rate = 2, loop = true }))
+        local other = assert(load({ clip = "deploy", epoch = 2451545.5, loop = true }))
+        local replay = assert(load({ clip = "deploy", epoch = 2451545.5, loop = false }))
+        assert(not pcall(moving.setexposuremetering, moving, 0))
+        moving:setexposuremetering(false)
+        still:setexposuremetering(false)
+        still:setexposuremetering(true)
+        assert(not pcall(still.setanimationtime, still, 1))
+        assert(not pcall(moving.setanimationtime, moving, -1))
+        assert(not pcall(moving.setanimationtime, moving, math.huge))
+        moving:setanimationtime(3.5)
+        replay:setanimationtime(5)
+        replay:setanimationtime(0)
+        assert(moving:getanimationduration() == nil)
+        assert(moving:getanimationtime() == nil)
+        assert(not pcall(moving.setanimationrate, moving, 0))
+        assert(not pcall(moving.setanimationrate, moving, -math.huge))
+        assert(not pcall(moving.setanimationpaused, moving, 1))
+        assert(not pcall(moving.setanimationloop, moving, "yes"))
+        wait(0)
+        assert(moving:getanimationduration() == 10)
+        moving:setanimationtime(12)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationloop(false)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationpaused(true)
+        moving:setanimationrate(-2)
+        wait(0)
+        assert(moving:getanimationtime() == 2)
+        moving:setanimationpaused(false)
+        wait(0)
+        assert(math.abs(moving:getanimationtime() - 1.8) < 0.001)
+        moving:setanimationtime(12)
+        assert(moving:getanimationtime() == 10)
+        moving:setanimationrate(-1)
+        moving:setanimationloop(true)
+        moving:setanimationtime(0)
+        wait(0)
+        assert(math.abs(moving:getanimationtime() - 9.9) < 0.001)
+        moving:setanimationpaused(true)
+        moving:setanimationtime(4)
+        moving:setanimationpaused(true)
+        wait(0)
+        assert(moving:getanimationtime() == 4)
+        moving:destroy()
+        assert(not pcall(moving.getanimationduration, moving))
+        assert(not pcall(moving.setanimationloop, moving, true))
+        celestia:settimescale(77)
+        wait(1000)
+    )"));
+    fixture.tick();
+    REQUIRE(fixture.errors.empty());
+    auto* still = fixture.core.getRenderer()->getDynamicModel(1);
+    auto* moving = fixture.core.getRenderer()->getDynamicModel(2);
+    auto* other = fixture.core.getRenderer()->getDynamicModel(3);
+    auto* replay = fixture.core.getRenderer()->getDynamicModel(4);
+    REQUIRE(still);
+    REQUIRE(moving);
+    REQUIRE(other);
+    REQUIRE(replay);
+    CHECK(still->geometry != moving->geometry);
+    CHECK(other->geometry == moving->geometry);
+    CHECK(other->exposureMetering);
+    CHECK_FALSE(moving->exposureMetering);
+    CHECK(still->exposureMetering);
+    CHECK(replay->geometry == moving->geometry);
+    REQUIRE(moving->playback);
+    REQUIRE(other->playback);
+    REQUIRE(replay->playback);
+    celestia::engine::GeometryInfo info;
+    REQUIRE(fixture.core.getGeometryPaths()->getInfo(moving->geometry, info));
+    using namespace celestia::engine;
+    auto paths = std::make_shared<GeometryPaths>();
+    auto valid = paths->getHandle("cubesat.gltf", fixture.directory, info.center, true, info.animation);
+    auto invalid = paths->getHandle("cubesat.gltf", fixture.directory, info.center, true, MeshAnimation{ "missing" });
+    ResourceSystem resources(1);
+    GeometryManager manager(paths, std::make_shared<TexturePaths>(), resources);
+    resources.beginFrame();
+    Renderer::DynamicModel::Playback failed{ now, 1.0, false };
+    failed.change(Renderer::DynamicModel::Playback::Control::Seek, now, 1.0);
+    CHECK(failed.resolve(manager, invalid));
+    CHECK(moving->playback->resolve(manager, valid));
+    resources.shutdown();
+    resources.drainCaches();
+    CHECK_FALSE(failed.resolve(manager, invalid));
+    CHECK(failed.pending.empty());
+    REQUIRE(moving->playback->resolve(manager, valid));
+    REQUIRE(other->playback->resolve(manager, valid));
+    REQUIRE(replay->playback->resolve(manager, valid));
+    CHECK(moving->playback->time(now) == doctest::Approx(3.5));
+    CHECK(moving->playback->time(now + 1.0) == doctest::Approx(5.5));
+    CHECK(other->playback->time(43202.0) == 2.0);
+    CHECK(replay->playback->time(now) == doctest::Approx(0.0));
+    CHECK(replay->playback->time(now + 1.0) == doctest::Approx(1.0));
+    REQUIRE(info.animation);
+    CHECK(info.animation->clip == "deploy");
+    CHECK(info.animation->epoch == 0.0);
+    CHECK(info.animation->rate == 1.0);
+    CHECK_FALSE(info.animation->loop);
+    for (int i = 0; i < 5; ++i)
+        fixture.tick();
+    REQUIRE(fixture.errors.empty());
+    CHECK(fixture.value() == 77);
+    REQUIRE(fixture.core.getGeometryPaths()->getInfo(still->geometry, info));
+    CHECK_FALSE(info.animation);
+}
+
+TEST_CASE("CELX loadmodel handles reverse playback, future epochs and zero-length clips")
+{
+    using Playback = Renderer::DynamicModel::Playback;
+    using Control = Playback::Control;
+    Playback clock{ 100.0, -2.0, false };
+    clock.setDuration(10.0);
+    CHECK(clock.time(99.0) == 10.0);
+    CHECK(clock.time(101.0) == 8.0);
+    CHECK(clock.time(106.0) == 0.0);
+    clock.change(Control::Seek, 106.0, 12.0);
+    CHECK(clock.time(107.0) == 8.0);
+    clock.change(Control::Loop, 107.0, true);
+    CHECK(clock.time(112.0) == 8.0);
+    clock.duration = 0.0;
+    CHECK(clock.time(112.0) == 0.0);
+
+    Playback scheduled{ 100.0, 1.0, false };
+    scheduled.change(Control::Rate, 95.0, 2.0);
+    scheduled.change(Control::Pause, 96.0, true);
+    scheduled.setDuration(10.0);
+    scheduled.change(Control::Loop, 97.0, true);
+    scheduled.change(Control::Pause, 98.0, false);
+    CHECK(scheduled.time(99.0) == 0.0);
+    CHECK(scheduled.time(110.0) == 0.0);
+    CHECK(scheduled.time(111.0) == 2.0);
+
+    Playback held{ 100.0, 1.0, true };
+    held.setDuration(10.0);
+    held.change(Control::Pause, 95.0, true);
+    held.change(Control::Rate, 96.0, -1.0);
+    CHECK(held.time(97.0) == 0.0);
+    held.change(Control::Pause, 98.0, false);
+    CHECK(held.time(99.0) == 0.0);
+    CHECK(held.time(101.0) == 9.0);
+
+    Playback reverse{ 100.0, -1.0, false };
+    reverse.change(Control::Pause, 100.0, true);
+    reverse.setDuration(10.0);
+    CHECK(reverse.time(105.0) == 10.0);
+    reverse.change(Control::Pause, 105.0, false);
+    CHECK(reverse.time(106.0) == 9.0);
+
+    Playback backwardsLoop{ 100.0, -1.0, true };
+    backwardsLoop.setDuration(10.0);
+    CHECK(backwardsLoop.time(99.0) == 10.0);
+    CHECK(backwardsLoop.time(100.0) == 10.0);
+    backwardsLoop.change(Control::Pause, 100.0, true);
+    CHECK(backwardsLoop.time(102.0) == 10.0);
+    backwardsLoop.change(Control::Pause, 102.0, false);
+    CHECK(backwardsLoop.time(102.5) == 9.5);
+    CHECK(backwardsLoop.time(112.5) == 9.5);
+}
+
+TEST_CASE("glTF catalog animation bounds follow physical and raw mesh scale changes")
+{
+    Body body(nullptr, "Panel");
+    body.setGeometry(static_cast<celestia::engine::GeometryHandle>(0));
+    body.setSemiAxes(Eigen::Vector3f::Ones());
+    body.setAnimationRadius(5.0f, true);
+    body.setSemiAxes(Eigen::Vector3f::Constant(2.0f));
+    CHECK(body.getCullingRadius() == 10.0f);
+    body.setAnimationRadius(5.0f, false);
+    body.setGeometryScale(3.0f);
+    CHECK(body.getCullingRadius() == 15.0f);
+    CHECK(body.getRestBoundingRadius() < 4.0f);
+    body.setGeometry(celestia::engine::GeometryHandle::Invalid);
+    CHECK(body.getCullingRadius() == 2.0f);
+}
+
+TEST_CASE("glTF models hidden at rest normalize around the unscaled panel")
+{
+    ScriptFixture fixture;
+    std::ifstream source("gltf/flat.gltf");
+    std::string json(std::istreambuf_iterator<char>{source}, {});
+    const std::string roots = "[0, 1, 2, 4, 5, 6]";
+    auto scene = json.find(roots);
+    REQUIRE(scene != std::string::npos);
+    json.replace(scene, roots.size(), "[0]");
+    const std::string hidden = R"({ "mesh": 0, "scale": [0, 0, 0] })";
+    auto parent = json.find(hidden);
+    REQUIRE(parent != std::string::npos);
+    json.replace(parent, hidden.size(), R"({ "children": [4, 8], "scale": [0.01, 0.01, 0.01] })");
+    auto end = json.find("],\n  \"animations\"");
+    REQUIRE(end != std::string::npos);
+    json.insert(end, R"(, { "mesh": 0, "scale": [0, 0, 0], "translation": [10000, 0, 0] })");
+    celestia::engine::GeometryInfo info;
+    info.path = fixture.write("hidden.gltf", json);
+    info.isNormalized = true;
+    info.animation = celestia::engine::MeshAnimation{ "show" };
+    celestia::engine::GeometryTraits geometry({}, std::make_shared<celestia::engine::TexturePaths>());
+    auto decoded = geometry.decode(info);
+    REQUIRE(decoded);
+    auto cpu = geometry.upload(std::move(*decoded));
+    CHECK(cpu->isNormalized());
+    Eigen::ParametrizedLine<double, 3> ray({ 0.95, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+    double distance = 0.0;
+    CHECK_FALSE(cpu->pick(ray, distance, 0.0));
+    CHECK(cpu->pick(ray, distance, 2.0));
+}
+
+TEST_CASE("glTF animated flat panels remain pickable with escaped Unicode clip names")
+{
+    ScriptFixture fixture;
+    std::ifstream source("gltf/cubesat.gltf");
+    std::string json(std::istreambuf_iterator<char>{source}, {});
+    auto name = json.find("deploy");
+    REQUIRE(name != std::string::npos);
+    json.replace(name, 6, R"(deploy \uD83D\uDE80)");
+    auto bus = json.find("\"mesh\": 0");
+    REQUIRE(bus != std::string::npos);
+    json.insert(bus, R"("scale": [1,1,0], )");
+    std::filesystem::copy_file("gltf/cubesat.bin", fixture.directory / "cubesat.bin");
+    celestia::engine::GeometryInfo info;
+    info.path = fixture.write("flat.gltf", json);
+    info.isNormalized = false;
+    info.animation = celestia::engine::MeshAnimation{ "deploy \xf0\x9f\x9a\x80" };
+    celestia::engine::GeometryTraits geometry({}, std::make_shared<celestia::engine::TexturePaths>());
+    auto decoded = geometry.decode(info);
+    REQUIRE(decoded);
+    auto cpu = geometry.upload(std::move(*decoded));
+    Eigen::ParametrizedLine<double, 3> ray({ 1.5, 0.0, 3.0 }, -Eigen::Vector3d::UnitZ());
+    double distance = 0.0;
+    CHECK_FALSE(cpu->pick(ray, distance, 0.0));
+    REQUIRE(cpu->pick(ray, distance, 10.0));
+    CHECK(distance == doctest::Approx(3.0));
+}
+
+TEST_CASE("Lua posttick hook runs after simulation update")
+{
+    ScriptFixture fixture("Configuration {}", {{
+        "hook.lua",
+        R"(
+            local ok, message = pcall(celestia.loadmodel, celestia, "ship.gltf", { animation = {} })
+            assert(not ok and message:find("initialized simulation"))
+            local tickTime
+            local tickDt
+            celestia:setluahook({
+                tick = function(self, dt)
+                    tickTime = celestia:gettime()
+                    tickDt = dt
+                end,
+                posttick = function(self, dt)
+                    assert(tickTime ~= nil and dt == tickDt)
+                    assert(celestia:gettime() > tickTime)
+                    celestia:settimescale(42)
+                end,
+            })
+        )"
+    }});
+    fixture.core.tick(1.0);
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.value() == 42);
+}
+
+TEST_CASE("Lua joystick axis and button hooks")
+{
+    ScriptFixture fixture("Configuration {}", {{
+        "hook.lua",
+        R"(
+            local consume = true
+            local events = 0
+            celestia:setluahook({
+                joystickaxis = function(self, axis, amount)
+                    if axis == "x" and math.abs(amount - 0.1) < 1e-4 then
+                        events = events + 1
+                        return consume
+                    end
+                    if axis == "rx" and math.abs(amount - 0.8) < 1e-4 then
+                        events = events + 10
+                        return consume
+                    end
+                    if axis == "z" and math.abs(amount + 0.5) < 1e-4 then
+                        events = events + 100
+                        return true
+                    end
+                    return false
+                end,
+                joystickbuttondown = function(self, button)
+                    if button == 3 then
+                        events = events + 1000
+                        return true
+                    end
+                    if button == 9 or button == 10 then
+                        events = events + 1000000
+                        return true
+                    end
+                    if button == 7 then
+                        events = events + 10000
+                        return consume
+                    end
+                    return false
+                end,
+                joystickbuttonup = function(self, button)
+                    if button == 3 then
+                        events = events + 100000
+                        return true
+                    end
+                    if button == 7 then
+                        consume = false
+                        celestia:settimescale(events)
+                        return true
+                    end
+                    return false
+                end,
+            })
+        )"
+    }});
+
+    const auto initialOrientation = fixture.core.getSimulation()->getObserver().getOrientation();
+
+    // Raw sub-deadzone value (0.1) and Z axis reach Lua; consumed RX/Button7 do not rotate observer.
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::X, 0.1f);
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::RX, 0.8f);
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::Z, -0.5f);
+    fixture.core.joystickButton(CelestiaCore::JoyButton3, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButton3, false);
+    fixture.core.joystickButton(CelestiaCore::JoyButton9, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButton10, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButton7, true);
+    fixture.core.joystickButton(-1, true);
+    fixture.core.joystickButton(CelestiaCore::JoyButtonCount, true);
+    fixture.core.tick(0.5);
+
+    CHECK(fixture.errors.empty());
+    CHECK(fixture.core.getSimulation()->getObserver().getOrientation().coeffs() == initialOrientation.coeffs());
+
+    // Releasing Button7 sets timescale=events and disables consume so subsequent input rotates observer.
+    fixture.core.joystickButton(CelestiaCore::JoyButton7, false);
+    CHECK(fixture.value() == 2111111);
+
+    fixture.core.joystickAxis(CelestiaCore::JoyAxis::RX, 0.8f);
+    fixture.core.tick(0.5);
+    CHECK(fixture.core.getSimulation()->getObserver().getOrientation().coeffs() != initialOrientation.coeffs());
 }
 
 TEST_SUITE_END();

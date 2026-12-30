@@ -10,12 +10,16 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include <Eigen/Core>
 
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "commandencoder.h"
+#include "pipeline.h"
+#include "vertexobject.h"
 
 class Body;
 class Observer;
@@ -25,6 +29,18 @@ struct Matrices;
 
 namespace celestia::render
 {
+
+struct alignas(16) CometParams
+{
+    static constexpr unsigned int Slot = 1;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix modelView;
+    Matrix projection;
+    Matrix mvp;
+    Eigen::Vector4f colorFade;
+};
+
+static_assert(sizeof(CometParams) == 208);
 
 class CometRenderer
 {
@@ -36,33 +52,43 @@ public:
     CometRenderer& operator=(const CometRenderer&) = delete;
     CometRenderer& operator=(CometRenderer&&) = delete;
 
+    void beginFrame() { m_nextStream = 0; }
     void render(const Body &body,
                 const Observer &observer,
                 const Eigen::Vector3f &pos,
                 float dustTailLength,
                 float discSizeInPixels,
-                const Matrices &m);
-
-    bool initGL();
+                const Matrices &m,
+                gpu::RenderPassEncoder* pass);
 
 private:
 
     struct CometTailVertex
     {
         Eigen::Vector3f point;
-        Eigen::Vector3f normal;
         float brightness;
     };
 
+    struct Stream
+    {
+        gpu::Buffer::SharedPtr vertices, indices, uniform;
+        gpu::VertexObject object;
+    };
+    struct Pipeline
+    {
+        gpu::RenderTarget::Layout target;
+        bool transparent;
+        std::unique_ptr<gpu::RenderPipeline> pipeline;
+    };
+    Stream createStream(int brightnessLoc);
+
     Renderer                          &m_renderer;
     CelestiaGLProgram                 *m_prog{ nullptr };
-    int                                m_brightnessLoc{ -1 };
-    bool                               m_initialized{ false };
     std::unique_ptr<CometTailVertex[]> m_vertices;
-    std::unique_ptr<GLushort[]>        m_indices;
-    gl::Buffer::SharedPtr              m_bo;
-    gl::Buffer::SharedPtr              m_ibo;
-    gl::VertexObject                   m_vo;
+    std::unique_ptr<std::uint16_t[]>   m_indices;
+    std::vector<Stream> m_streams;
+    std::vector<Pipeline> m_pipelines;
+    std::size_t m_nextStream{};
 };
 
 } // namespace celestia::render

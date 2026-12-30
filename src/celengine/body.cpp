@@ -27,6 +27,7 @@
 #include "geometry.h"
 #include "location.h"
 #include "meshmanager.h"
+#include "radiometry.h"
 #include "referencemark.h"
 #include "selection.h"
 #include "star.h"
@@ -92,6 +93,8 @@ Body::setDefaultProperties()
     internalHeatFlux = 0.0f;
     geometryOrientation = Eigen::Quaternionf::Identity();
     geometry = engine::GeometryHandle::Invalid;
+    terrainMesh = false;
+    animationRadius = 0.0f;
     surface = Surface(Color::White);
     auto manager = GetBodyFeaturesManager();
     manager->setAtmosphere(this, nullptr);
@@ -290,6 +293,12 @@ Body::getRotationModel(double tdb) const
 float
 Body::getBoundingRadius() const
 {
+    return std::max(getRestBoundingRadius(), getAnimationRadius());
+}
+
+float
+Body::getRestBoundingRadius() const
+{
     if (geometry == engine::GeometryHandle::Invalid)
         return radius;
 
@@ -467,6 +476,8 @@ Body::setSemiAxes(const Eigen::Vector3f& _semiAxes)
     // Radius will always be the largest of the three semi axes
     radius = semiAxes.maxCoeff();
     recomputeCullingRadius();
+    if (animationRadius > 0.0f)
+        markChanged();
 }
 
 /*! Retrieve the body's semiaxes
@@ -527,12 +538,32 @@ void
 Body::setSurface(const Surface& surf)
 {
     surface = surf;
+    recomputeCullingRadius();
+    markChanged();
 }
 
 void
 Body::setGeometry(engine::GeometryHandle _geometry)
 {
     geometry = _geometry;
+    setAnimationRadius(0.0f, false);
+}
+
+float
+Body::getAnimationRadius() const
+{
+    return animationRadius * (animationNormalized ? radius : std::abs(geometryScale));
+}
+
+void
+Body::setAnimationRadius(float r, bool normalized)
+{
+    if (animationRadius == r && animationNormalized == normalized)
+        return;
+    animationRadius = r;
+    animationNormalized = normalized;
+    recomputeCullingRadius();
+    markChanged();
 }
 
 /*! Set the scale factor for geometry; this is only used with unnormalized meshes.
@@ -542,6 +573,11 @@ void
 Body::setGeometryScale(float scale)
 {
     geometryScale = scale;
+    if (animationRadius > 0.0f && !animationNormalized)
+    {
+        recomputeCullingRadius();
+        markChanged();
+    }
 }
 
 PlanetarySystem*
@@ -895,16 +931,26 @@ Body::getApparentMagnitude(float sunLuminosity,
                            const Eigen::Vector3d& sunPosition,
                            const Eigen::Vector3d& viewerPosition) const
 {
-    return astro::irradianceToMag(getApparentIrradiance(sunLuminosity, sunPosition, viewerPosition));
+    return astro::irradianceToMag(getApparentIrradiance(sunLuminosity, sunPosition, viewerPosition, false, surface.lunarLambert));
 }
 
 float
 Body::getApparentIrradiance(float sunLuminosity,
                             const Eigen::Vector3d& sunPosition,
-                            const Eigen::Vector3d& viewerPosition) const
+                            const Eigen::Vector3d& viewerPosition,
+                            bool calibrated,
+                            float lunarLambert) const
 {
     double distanceToViewer = viewerPosition.norm();
     double distanceToSun = sunPosition.norm();
+    if (calibrated)
+    {
+        float phase = engine::detail::reflectedPhase(
+            (viewerPosition / distanceToViewer).dot(sunPosition / distanceToSun), lunarLambert);
+        float luminosity = engine::detail::reflectedLuminosity(sunLuminosity, static_cast<float>(distanceToSun), radius, getGeomAlbedo()) * phase;
+        return astro::lumToIrradiance(luminosity, static_cast<float>(distanceToViewer));
+    }
+
     auto illuminatedFraction = static_cast<float>(1.0 + (viewerPosition / distanceToViewer).dot(sunPosition / distanceToSun))
                              * 0.5f;
 
@@ -996,6 +1042,8 @@ Body::recomputeCullingRadius()
     const BodyFeaturesManager* manager = GetBodyFeaturesManager();
     if (auto atmosphere = manager->getAtmosphere(this); atmosphere != nullptr)
         r += std::max(atmosphere->height, atmosphere->cloudHeight);
+
+    r = std::max(r, getBoundingRadius() + manager->getMaxElevation(this));
 
     if (auto rings = manager->getRings(this); rings != nullptr)
         r = std::max(r, rings->outerRadius);
@@ -1292,6 +1340,31 @@ BodyFeaturesManager::addAlternateSurface(Body* body, std::string_view name, std:
         (*alternateSurfacesIt->second)[std::string(name)] = std::move(altSurface);
         body->features |= BodyFeatures::AlternateSurfaces;
     }
+
+    body->recomputeCullingRadius();
+    body->markChanged();
+}
+
+float
+BodyFeaturesManager::getMaxEmissiveLuminance(const Body* body) const
+{
+    float maxLuminance = 0.0f;
+    if (const Surface& surface = body->getSurface();
+        celestia::util::is_set(surface.appearanceFlags, Surface::Flags::Emissive))
+    {
+        maxLuminance = surface.emissiveLuminance;
+    }
+    if (celestia::util::is_set(body->features, BodyFeatures::AlternateSurfaces))
+    {
+        auto it = alternateSurfaces.find(body);
+        assert(it != alternateSurfaces.end());
+        for (const auto& [name, altSurface] : *it->second)
+        {
+            if (celestia::util::is_set(altSurface->appearanceFlags, Surface::Flags::Emissive))
+                maxLuminance = std::max(maxLuminance, altSurface->emissiveLuminance);
+        }
+    }
+    return maxLuminance;
 }
 
 /*! Add a new reference mark.

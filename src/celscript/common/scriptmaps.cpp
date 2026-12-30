@@ -213,6 +213,12 @@ void initLineColorMap(ScriptMap<Color*>& LineColorMap, engine::RendererColors& c
 ScriptMaps::ScriptMaps()
 {
     initRenderFlagMap(RenderFlagMap);
+    AdditionalRenderFlagMap["terrain"sv] = AdditionalRenderFlags::ShowTerrain;
+    AdditionalRenderFlagMap["terrainmesh"sv] = AdditionalRenderFlags::ShowTerrainMesh;
+    AdditionalRenderFlagMap["terrainshadows"sv] = AdditionalRenderFlags::ShowTerrainShadows;
+    AdditionalRenderFlagMap["volumetricgalaxies"sv] = AdditionalRenderFlags::ShowVolumetricGalaxies;
+    AdditionalRenderFlagMap["bodypsf"sv] = AdditionalRenderFlags::ShowBodyPsf;
+    AdditionalRenderFlagMap["planetshinescattering"sv] = AdditionalRenderFlags::ShowPlanetshineScattering;
     initLabelFlagMap(LabelFlagMap);
     initBodyTypeMap(BodyTypeMap);
     initLocationFlagMap(LocationFlagMap);

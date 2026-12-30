@@ -29,6 +29,7 @@
 #include <celengine/observer.h>
 
 class Renderer;
+namespace celestia::gpu { class RenderPassEncoder; }
 
 class Simulation
 {
@@ -45,9 +46,10 @@ public:
 
     void update(double dt);
     void renderScene(Renderer&);
-    void renderScene(Renderer&, Observer&);
+    void renderScene(Renderer&, Observer&, celestia::gpu::RenderPassEncoder* = nullptr);
 
-    Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f);
+    Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f,
+                         bool volumeGalaxies = false, bool showTerrainMesh = true);
 
     Universe* getUniverse() const;
 

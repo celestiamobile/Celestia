@@ -11,11 +11,13 @@
 // of the License, or (at your option) any later version.
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <istream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,8 +26,10 @@
 #include <Eigen/Geometry>
 #include <fmt/printf.h>
 
+#include <celastro/date.h>
 #include <celephem/orbit.h>
 #include <celephem/rotation.h>
+#include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celutil/associativearray.h>
 #include <celutil/color.h>
@@ -38,6 +42,7 @@
 #include <celutil/tokenizer.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "eclipse.h"
 #include "category.h"
 #include "frame.h"
 #include "frametree.h"
@@ -47,6 +52,9 @@
 #include "selection.h"
 #include "solarsys.h"
 #include "surface.h"
+#include "surfaceregions.h"
+#include "terrain.h"
+#include "terrainmeshshadows.h"
 #include "texmanager.h"
 #include "timeline.h"
 #include "timelinephase.h"
@@ -636,8 +644,40 @@ GetParentObject(const PlanetarySystem* system)
     return system->getStar();
 }
 
+class LongLatOrbit : public ephem::FixedOrbit
+{
+public:
+    using FixedOrbit::FixedOrbit;
+};
+
+// A later catalog can modify the parent's ellipsoid or geometry orientation.
+class TerrainOrbit final : public LongLatOrbit
+{
+public:
+    TerrainOrbit(const Body& body, const Eigen::Vector3d& coordinates, double period) :
+        LongLatOrbit(Eigen::Vector3d::Zero(), period), parent(body),
+        direction(body.planetocentricToCartesian(180.0 + coordinates.x(), coordinates.y(), 0.0).normalized()),
+        elevation(coordinates.z()) {}
+
+    Eigen::Vector3d positionAtTime(double) const override
+    {
+        const auto pos = engine::terrainMeshPosition(direction, parent.getSemiAxes().cast<double>(), elevation);
+        // BodyFixed adds a half-turn; compensate geometry rotation in that convention.
+        return math::YRot180<double> * (parent.getGeometryOrientationDouble().conjugate()
+                                       * (math::YRot180<double> * pos));
+    }
+
+    double getBoundingRadius() const override { return positionAtTime(0.0).norm() * 1.1; }
+
+private:
+    const Body& parent;
+    Eigen::Vector3d direction;
+    double elevation;
+};
+
 std::shared_ptr<const ephem::Orbit>
-CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& frame, FrameCache& frameCache)
+CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& frame, FrameCache& frameCache,
+              bool terrainMesh)
 {
     if (!centralBody)
         return nullptr;
@@ -657,7 +697,16 @@ CreateLongLat(const AssociativeArray& planetData, Body* centralBody, FrameId& fr
 
     frame = frameCache.getFrameId(BodyFixedFrameKey(centralBody));
     double period = centralBody->getRotationModel(0.0)->getPeriod(); // backwards compatibility use t=0
-    return std::make_shared<ephem::FixedOrbit>(pos, period);
+    if (terrainMesh)
+    {
+        if (centralBody->getSemiAxes().minCoeff() <= 0.0f)
+        {
+            GetLogger()->error("TerrainMesh LongLat requires an ellipsoidal parent.\n");
+            return nullptr;
+        }
+        return std::make_shared<TerrainOrbit>(*centralBody, *longlat, period);
+    }
+    return std::make_shared<LongLatOrbit>(pos, period);
 }
 
 void
@@ -682,7 +731,32 @@ ReadMesh(const AssociativeArray& planetData,
         if (auto meshScale = planetData.getLength<float>("MeshScale"sv); meshScale.has_value())
             geometryScale = meshScale.value();
 
-        geometryHandle = geometryPaths.getHandle(*geometry, path, geometryCenter, isNormalized);
+        std::optional<engine::MeshAnimation> animation;
+        if (const auto* value = planetData.getValue("MeshAnimation"))
+        {
+            const auto* settings = value->getHash();
+            double epoch = celestia::astro::J2000;
+            if (!settings || (settings->getValue("Epoch") && !ParseDate(*settings, "Epoch", epoch)) ||
+                (settings->getValue("Clip") && !settings->getString("Clip")) ||
+                (settings->getValue("Loop") && !settings->getBoolean("Loop")) ||
+                (settings->getValue("Rate") && !settings->getNumber<double>("Rate")))
+            {
+                GetLogger()->error("Invalid MeshAnimation settings for {}\n", *mesh);
+                return;
+            }
+            auto& playback = animation.emplace();
+            if (const auto* clip = settings->getString("Clip"))
+                playback.clip = *clip;
+            playback.epoch = celestia::astro::daysToSecs(epoch - celestia::astro::J2000);
+            playback.rate = settings->getNumber<double>("Rate").value_or(1.0);
+            playback.loop = settings->getBoolean("Loop").value_or(false);
+            if (!std::isfinite(playback.epoch) || !std::isfinite(playback.rate) || playback.rate <= 0.0)
+            {
+                GetLogger()->error("MeshAnimation requires a finite Epoch and positive Rate for {}\n", *mesh);
+                return;
+            }
+        }
+        geometryHandle = geometryPaths.getHandle(*geometry, path, geometryCenter, isNormalized, animation);
     }
     else
     {
@@ -760,8 +834,25 @@ void ReadAtmosphere(Body* body,
     if (auto color = atmosData.getColor("Sunset"); color.has_value())
         atmosphere->sunsetColor = *color;
 
-    if (auto mieCoeff = atmosData.getNumber<float>("Mie"); mieCoeff.has_value())
-        atmosphere->mieCoeff = *mieCoeff;
+    for (const auto& [name, destination] : {
+             std::pair{ "Mie"sv, &atmosphere->mieCoeff },
+             std::pair{ "MieAbsorption"sv, &atmosphere->mieAbsorption },
+         })
+    {
+        if (atmosData.getValue(name) == nullptr)
+            continue;
+        auto rgb = atmosData.getVector3<float>(name);
+        if (auto scalar = atmosData.getNumber<float>(name))
+            rgb = Eigen::Vector3f::Constant(*scalar);
+        if (rgb && rgb->allFinite() && rgb->minCoeff() >= 0.0f)
+            *destination = *rgb;
+        else
+            GetLogger()->error("{} must be a finite non-negative number or RGB vector.\n", name);
+    }
+    if (auto enabled = atmosData.getBoolean("MultipleScattering"))
+        atmosphere->multipleScattering = *enabled;
+    else if (atmosData.getValue("MultipleScattering") != nullptr)
+        GetLogger()->error("MultipleScattering must be a boolean.\n");
     if (auto mieScaleHeight = atmosData.getLength<float>("MieScaleHeight"))
         atmosphere->mieScaleHeight = *mieScaleHeight;
     if (auto miePhaseAsymmetry = atmosData.getNumber<float>("MieHGAnisotropy"); miePhaseAsymmetry.has_value())
@@ -780,6 +871,14 @@ void ReadAtmosphere(Body* body,
     if (auto absorptionCoeff = atmosData.getVector3<float>("Absorption"); absorptionCoeff.has_value())
         atmosphere->absorptionCoeff = *absorptionCoeff;
 
+    if (atmosphere->multipleScattering && !atmosphere->hasValidScatteringParameters())
+    {
+        GetLogger()->error("Invalid scale height, anisotropy or optical coefficients for multiple scattering on {}.\n",
+                           body->getName());
+        atmosphere->multipleScattering = false;
+    }
+
+    engine::ReadEclipseRefraction(atmosData, *atmosphere, body->getRadius());
     ReadClouds(*atmosphere, atmosData, path, texturePaths);
 
     if (newAtmosphere != nullptr)
@@ -1019,6 +1118,15 @@ SolarSystemsBuilder::parseSsc(std::istream& in, //NOSONAR
                 }
             }
         }
+        else if (itemType == "SurfaceRegion")
+        {
+            auto* body = parent.body();
+            if (!body || disposition != DataDisposition::Add ||
+                !engine::addSurfaceRegion(body->getSurface(), primaryName, *objectData, *m_texturePaths, directory))
+                sscError(tokenizer, fmt::sprintf("Invalid SurfaceRegion '%s' for '%s'\n", primaryName, parentName));
+            else
+                body->recomputeCullingRadius();
+        }
         else if (itemType == "AltSurface")
         {
             if (Body* body = parent.body(); body)
@@ -1088,8 +1196,13 @@ SolarSystemsBuilder::createBody(const std::string& name, //NOSONAR
         }
     }
 
+    const bool previousTerrainMesh = body->isTerrainMesh();
+    if (auto enabled = planetData.getBoolean("TerrainMesh"); enabled.has_value())
+        body->setTerrainMesh(*enabled);
+
     if (!createTimeline(body, system, planetData, path, disposition, bodyType))
     {
+        body->setTerrainMesh(previousTerrainMesh);
         // No valid timeline given; give up.
         if (body != existingBody)
             system->removeBody(body);
@@ -1379,8 +1492,30 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
     if (auto blendTexture = surfaceData.getBoolean("BlendTexture"); blendTexture.has_value())
         util::set_or_unset(surface.appearanceFlags, Surface::Flags::BlendTexture, *blendTexture);
 
+    if (surfaceData.getValue("TextureCalibrationScale") != nullptr)
+    {
+        auto scale = surfaceData.getNumber<float>("TextureCalibrationScale");
+        if (scale.has_value() && std::isfinite(*scale) && *scale >= 0.0f)
+            surface.textureCalibrationScale = *scale;
+        else
+            GetLogger()->error("TextureCalibrationScale must be a finite non-negative number.\n");
+    }
+
     if (auto emissive = surfaceData.getBoolean("Emissive"); emissive.has_value())
         util::set_or_unset(surface.appearanceFlags, Surface::Flags::Emissive, *emissive);
+
+    for (const auto& [name, destination] : {
+             std::pair{ "NightLuminance"sv, &surface.nightLuminance },
+             std::pair{ "EmissiveLuminance"sv, &surface.emissiveLuminance } })
+    {
+        if (surfaceData.getValue(name) == nullptr)
+            continue;
+        auto value = surfaceData.getNumber<float>(name);
+        if (value.has_value() && std::isfinite(*value) && *value >= 0.0f)
+            *destination = *value;
+        else
+            GetLogger()->error("Invalid {}: expected a finite nonnegative luminance in cd/m^2\n", name);
+    }
 
     constexpr auto baseFlags = engine::TextureFlags::WrapTexture;
     constexpr auto bumpFlags = engine::TextureFlags::WrapTexture | engine::TextureFlags::LinearColorspace;
@@ -1402,6 +1537,13 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
         surface.nightTexture = nightTexture->empty()
             ? util::TextureHandle::Invalid
             : m_texturePaths->getHandle(*nightTexture, path, nightFlags);
+    }
+    if (auto emissiveTexture = GetFilename(surfaceData, "EmissiveTexture"sv, "Invalid filename in EmissiveTexture\n");
+        emissiveTexture.has_value())
+    {
+        surface.emissiveTexture = emissiveTexture->empty()
+            ? util::TextureHandle::Invalid
+            : m_texturePaths->getHandle(*emissiveTexture, path, baseFlags);
     }
     if (auto specularTexture = GetFilename(surfaceData, "SpecularTexture"sv, "Invalid filename in SpecularTexture\n");
         specularTexture.has_value())
@@ -1444,6 +1586,10 @@ SolarSystemsBuilder::fillInSurface(const AssociativeArray& surfaceData,
             ? util::TextureHandle::Invalid
             : m_texturePaths->getHandle(*overlayTexture, path, baseFlags);
     }
+
+    engine::readTerrain(surface, surfaceData, *m_texturePaths, path,
+                        GetFilename(surfaceData, "HeightMap"sv, "Invalid filename in HeightMap\n"),
+                        GetFilename(surfaceData, "GroundAlbedoMap"sv, "Invalid filename in GroundAlbedoMap\n"));
 }
 
 bool
@@ -1636,9 +1782,25 @@ SolarSystemsBuilder::createLegacyTimeline(Body* body, //NOSONAR
     if (!newOrbit)
     {
         FrameId longLatFrame;
-        newOrbit = CreateLongLat(planetData, parentObject.body(), longLatFrame, m_frameCache);
+        newOrbit = CreateLongLat(planetData, parentObject.body(), longLatFrame, m_frameCache,
+                                 body->isTerrainMesh());
         if (newOrbit)
             orbitFrame = longLatFrame;
+    }
+
+    if (!newOrbit && disposition == DataDisposition::Modify && planetData.getValue("TerrainMesh"))
+    {
+        const auto* timeline = body->getTimeline();
+        for (unsigned int i = 0; i < timeline->phaseCount(); ++i)
+        {
+            const auto* fixed = dynamic_cast<const LongLatOrbit*>(timeline->getPhase(i).orbit().get());
+            if (fixed && (dynamic_cast<const TerrainOrbit*>(fixed) != nullptr) != body->isTerrainMesh())
+            {
+                GetLogger()->error("Changing TerrainMesh on '{}' requires new LongLat coordinates.\n",
+                                   body->getName());
+                return false;
+            }
+        }
     }
 
     if (!newOrbit && !orbit)
@@ -1818,7 +1980,7 @@ SolarSystemsBuilder::createTimelinePhase(Body* body, //NOSONAR
     // Get the orbit
     auto orbit = CreateOrbit(parent, phaseData, path, usePlanetUnits);
     if (!orbit)
-        orbit = CreateLongLat(phaseData, parent.body(), orbitFrame, m_frameCache);
+        orbit = CreateLongLat(phaseData, parent.body(), orbitFrame, m_frameCache, body->isTerrainMesh());
 
     if (!orbit)
     {

@@ -66,6 +66,8 @@ public:
     Body* getPrimaryBody() const { return primary; };
     int getSystemSize() const { return satellites.size(); };
     Body* getBody(int i) const { return satellites[i].get(); };
+    bool mayHaveTerrainMeshes() const { return terrainMeshes; }
+    void markTerrainMeshes() { terrainMeshes = true; }
 
     void addAlias(Body* body, const std::string& alias);
     Body* addBody(const std::string& name);
@@ -88,6 +90,7 @@ private:
 
     Star* star;
     Body* primary{nullptr};
+    bool terrainMeshes{false};
     std::vector<std::unique_ptr<Body>> satellites;
     ObjectIndex objectIndex;  // index of bodies by name
 };
@@ -258,13 +261,24 @@ public:
     PlanetarySystem* getOrCreateSatellites();
 
     float getBoundingRadius() const;
+    float getRestBoundingRadius() const;
     float getCullingRadius() const;
 
     celestia::engine::GeometryHandle getGeometry() const { return geometry; }
     void setGeometry(celestia::engine::GeometryHandle);
     Eigen::Quaternionf getGeometryOrientation() const;
+    Eigen::Quaterniond getGeometryOrientationDouble() const { return geometryOrientation.cast<double>().normalized(); }
     void setGeometryOrientation(const Eigen::Quaternionf& orientation);
     float getGeometryScale() const { return geometryScale; }
+    bool isTerrainMesh() const { return terrainMesh; }
+    void setTerrainMesh(bool enabled)
+    {
+        terrainMesh = enabled;
+        if (enabled && system)
+            system->markTerrainMeshes();
+    }
+    float getAnimationRadius() const;
+    void setAnimationRadius(float, bool normalized);
     void setGeometryScale(float scale);
 
     void setSurface(const Surface&);
@@ -291,7 +305,9 @@ public:
     // Vega-normalized visual irradiance, including phase; positions are in km.
     float getApparentIrradiance(float sunLuminosity,
                                 const Eigen::Vector3d& sunPosition,
-                                const Eigen::Vector3d& viewerPosition) const;
+                                const Eigen::Vector3d& viewerPosition,
+                                bool calibrated,
+                                float lunarLambert) const;
 
     UniversalCoord getPosition(double tdb) const;
     Eigen::Quaterniond getOrientation(double tdb) const;
@@ -380,6 +396,9 @@ private:
 
     celestia::engine::GeometryHandle geometry{ celestia::engine::GeometryHandle::Invalid };
     float geometryScale{ 1.0f };
+    bool terrainMesh{ false };
+    float animationRadius{ 0.0f };
+    bool animationNormalized{ false };
     Surface surface{ Color(1.0f, 1.0f, 1.0f) };
 
     BodyClassification classification{ BodyClassification::Unknown };
@@ -423,6 +442,8 @@ public:
 
     Surface* getAlternateSurface(const Body*, std::string_view) const;
     void addAlternateSurface(Body*, std::string_view, std::unique_ptr<Surface>&&);
+    float getMaxEmissiveLuminance(const Body*) const;
+    float getMaxElevation(const Body*) const;
 
     auto getAlternateSurfaceNames(const Body* body) const
     {

@@ -5,6 +5,10 @@ set(CELENGINE_SOURCES
   asyncresourcecache.h
   atmosphere.cpp
   atmosphere.h
+  autoexposure.cpp
+  autoexposure.h
+  bloom.cpp
+  bloom.h
   axisarrow.cpp
   axisarrow.h
   body.cpp
@@ -35,8 +39,10 @@ set(CELENGINE_SOURCES
   dsooctree.h
   dsorenderer.cpp
   dsorenderer.h
-  fisheyeprojectionmode.cpp
-  fisheyeprojectionmode.h
+  eclipse.cpp
+  eclipse.h
+  eclipsetexture.cpp
+  eclipsetexture.h
   frame.cpp
   frame.h
   framebuffer.cpp
@@ -47,14 +53,19 @@ set(CELENGINE_SOURCES
   galaxy.h
   galaxyform.cpp
   galaxyform.h
+  galaxyirregular.cpp
+  galaxylight.cpp
+  galaxylight.h
+  galaxymodel.cpp
+  galaxymodel.h
+  galaxyphotometry.cpp
+  galaxyphotometry.h
   geometry.cpp
   geometry.h
   geometrytraits.h
   glmarker.cpp
   globular.cpp
   globular.h
-  glshader.cpp
-  glshader.h
   glsupport.cpp
   glsupport.h
   lightenv.h
@@ -68,6 +79,8 @@ set(CELENGINE_SOURCES
   meshmanager.h
   modelgeometry.cpp
   modelgeometry.h
+  multiscattering.cpp
+  multiscattering.h
   name.cpp
   name.h
   nebula.cpp
@@ -96,9 +109,12 @@ set(CELENGINE_SOURCES
   pointstarvertexbuffer.h
   psfstarvertexbuffer.cpp
   psfstarvertexbuffer.h
+  starbatch.h
   starpipelineowner.h
   projectionmode.cpp
   projectionmode.h
+  radiometry.cpp
+  radiometry.h
   rectangle.h
   referencemark.h
   rendcontext.cpp
@@ -116,10 +132,14 @@ set(CELENGINE_SOURCES
   resourcesystem.h
   rotationmanager.cpp
   rotationmanager.h
+  scatteringcache.cpp
+  scatteringcache.h
   selection.cpp
   selection.h
+  selectionpointer.h
   shadermanager.cpp
   shadermanager.h
+  shadersource.h
   shared.h
   simulation.cpp
   simulation.h
@@ -145,6 +165,20 @@ set(CELENGINE_SOURCES
   stellarclass.cpp
   stellarclass.h
   surface.h
+  surfaceregions.cpp
+  surfaceregions.h
+  surfacepsf.cpp
+  surfacepsf.h
+  terrain.cpp
+  terrain.h
+  terrainlod.cpp
+  terrainlod.h
+  terrainmeshshadows.cpp
+  terrainmeshshadows.h
+  terrainrenderer.cpp
+  terrainrenderer.h
+  terraintiles.cpp
+  terraintiles.h
   texmanager.cpp
   texmanager.h
   textlayout.cpp
@@ -170,8 +204,6 @@ set(CELENGINE_SOURCES
   virtualtex.h
   visibleregion.cpp
   visibleregion.h
-  warpmesh.cpp
-  warpmesh.h
 )
 
 if(ENABLE_FFMPEG)
@@ -182,6 +214,8 @@ if(ENABLE_FFMPEG)
 endif()
 
 add_library(celengine OBJECT ${CELENGINE_SOURCES})
+include(gltf.cmake)
+celestia_add_gltf(celengine)
 
 gperf_add_table(celengine location.gperf location.cpp 4)
 gperf_add_table(celengine solarsys.gperf solarsys.cpp 4)

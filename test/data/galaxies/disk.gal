@@ -1,0 +1,8 @@
+GalaxyModel
+{
+    Version 1
+    BoundaryMagnitude true
+    DiskScaleLength <pc> 4400
+    BulgeEffectiveRadius <pc> 1100
+    BulgeFraction 0.25
+}

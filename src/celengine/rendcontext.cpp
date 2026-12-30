@@ -13,40 +13,46 @@
 #include <cassert>
 #include <cstddef>
 
-#include <celrender/gl/vertexobject.h>
+#include <celrender/rasterstate.h>
+#include <celrender/vertexobject.h>
 #include <celutil/color.h>
 #include <celutil/flag.h>
 #include <celutil/texhandle.h>
 #include "atmosphere.h"
 #include "body.h"
+#include "gltfmaterial.h"
 #include "lightenv.h"
+#include "meshpass.h"
+#include "radiometry.h"
 #include "rendcontext.h"
 #include "render.h"
+#include "renderinfo.h"
+#include "surface.h"
 #include "texmanager.h"
 #include "texture.h"
 
 namespace engine = celestia::engine;
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
 namespace
 {
 
-constexpr gl::VertexObject::Primitive GLPrimitiveModes[static_cast<std::size_t>(cmod::PrimitiveGroupType::PrimitiveTypeMax)] =
+constexpr gpu::VertexObject::Primitive PrimitiveModes[static_cast<std::size_t>(cmod::PrimitiveGroupType::PrimitiveTypeMax)] =
 {
-    gl::VertexObject::Primitive::Triangles,
-    gl::VertexObject::Primitive::TriangleStrip,
-    gl::VertexObject::Primitive::TriangleFan,
-    gl::VertexObject::Primitive::Lines,
-    gl::VertexObject::Primitive::LineStrip,
-    gl::VertexObject::Primitive::Points,
-    gl::VertexObject::Primitive::Points
+    gpu::VertexObject::Primitive::Triangles,
+    gpu::VertexObject::Primitive::TriangleStrip,
+    gpu::VertexObject::Primitive::TriangleFan,
+    gpu::VertexObject::Primitive::Lines,
+    gpu::VertexObject::Primitive::LineStrip,
+    gpu::VertexObject::Primitive::Points,
+    gpu::VertexObject::Primitive::Points
 };
 
-constexpr gl::VertexObject::Primitive
+constexpr gpu::VertexObject::Primitive
 convert(cmod::PrimitiveGroupType prim)
 {
-    return GLPrimitiveModes[static_cast<std::size_t>(prim)];
+    return PrimitiveModes[static_cast<std::size_t>(prim)];
 }
 
 } // end unnamed namespace
@@ -62,6 +68,25 @@ RenderContext::getMaterial() const
     return material;
 }
 
+bool
+RenderContext::canCullMesh() const
+{
+    // MeshPass submissions also prepare shadows and track surface completeness.
+    return meshPass == nullptr;
+}
+
+bool
+RenderContext::hasAlphaTexture() const
+{
+    // glTF specifies coverage explicitly. Legacy meshes can also blend via a
+    // diffuse texture, including one supplied by an SSC material override.
+    const auto handle = material->getMap(cmod::TextureSemantic::DiffuseMap);
+    if (material->pbr || handle == util::TextureHandle::Invalid)
+        return false;
+    const auto* texture = renderer->getTextureManager()->find(handle);
+    return texture == nullptr || texture->hasAlpha();
+}
+
 void
 RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace colorSpace)
 {
@@ -74,32 +99,18 @@ RenderContext::setMaterial(const cmod::Material* newMaterial, MaterialColorSpace
         colorSpace = MaterialColorSpace::sRGB;
     }
 
-    if (renderPass == PrimaryPass)
+    if (newMaterial != material || colorSpace != materialColorSpace || (!meshProgram && !skipDraw))
     {
-        if (newMaterial != material || colorSpace != materialColorSpace)
-        {
-            material = newMaterial;
-            materialColorSpace = colorSpace;
-            makeCurrent(*material);
-        }
-    }
-    else if (renderPass == EmissivePass)
-    {
-        if (material->getMap(cmod::TextureSemantic::EmissiveMap) !=
-            newMaterial->getMap(cmod::TextureSemantic::EmissiveMap) ||
-            colorSpace != materialColorSpace)
-        {
-            material = newMaterial;
-            materialColorSpace = colorSpace;
-            makeCurrent(*material);
-        }
+        material = newMaterial;
+        materialColorSpace = colorSpace;
+        makeCurrent(*material);
     }
 }
 
 cmod::Color
 RenderContext::convertMaterialColor(const cmod::Color& color) const
 {
-    return color.linearize(gl::sRGBRendering && materialColorSpace == MaterialColorSpace::sRGB);
+    return color.linearize(materialColorSpace == MaterialColorSpace::sRGB);
 }
 
 void
@@ -115,75 +126,252 @@ RenderContext::getPointScale() const
 }
 
 void
-RenderContext::setCameraOrientation(const Eigen::Quaternionf& q)
+RenderContext::setAnimatedMesh(bool enabled)
 {
-    cameraOrientation = q;
-}
-
-Eigen::Quaternionf
-RenderContext::getCameraOrientation() const
-{
-    return cameraOrientation;
+    if (animatedMesh == enabled)
+        return;
+    if (!enabled)
+        setNodeTransform(Eigen::Affine3f::Identity());
+    animatedMesh = enabled;
+    if (material != &defaultMaterial || locked)
+        makeCurrent(*material);
 }
 
 void
-RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& group)
+RenderContext::setMirrored(bool mirrored)
 {
-    // Skip rendering if this is the emissive pass but there's no
-    // emissive texture.
-    if (util::TextureHandle emissiveMap = material->getMap(cmod::TextureSemantic::EmissiveMap);
-        renderPass == EmissivePass && emissiveMap == util::TextureHandle::Invalid)
+    if (renderer->device().requiresExplicitPasses())
+        clockwise = mirrored;
+    else
+        gpu::setFrontFace(mirrored ? gpu::Winding::Clockwise : gpu::Winding::CounterClockwise);
+}
+
+void
+RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool mirrored)
+{
+    if (!skipDraw && meshProgram)
     {
+        // The cofactor matrix also transforms surface normals for rank-two poses.
+        Eigen::Matrix3d linear = pose.linear().cast<double>();
+        Eigen::Matrix3d normal;
+        for (int i = 0; i < 3; ++i)
+            normal.col(i) = linear.col((i + 1) % 3).cross(linear.col((i + 2) % 3));
+        if (mirrored)
+            normal = -normal;
+        if (double scale = normal.cwiseAbs().maxCoeff(); scale > 0.0)
+            normal /= scale;
+        if (meshPass && renderer->device().requiresExplicitPasses())
+        {
+            auto& node = meshPass->node;
+            if (!meshPass->dirty && node.transform == pose.matrix() && node.normal.topRows<3>() == normal.cast<float>())
+                return;
+            node.transform = pose.matrix();
+            node.normal.topRows<3>() = normal.cast<float>();
+            node.normal.row(3).setZero();
+            meshPass->dirty = true;
+        }
+        else
+        {
+            meshProgram->nodeTransform = pose.matrix();
+            meshProgram->nodeNormalMatrix = normal.cast<float>().eval();
+        }
+    }
+}
+
+void
+RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& projection,
+                             const Eigen::Matrix4f& modelView, float scale)
+{
+    ShaderProperties props;
+    props.animatedMesh = animatedMesh;
+    props.lightModel = LightingModel::GltfModel;
+    props.effects = LightingEffects::CalibratedEmission;
+    auto* pass = renderer->device().requiresExplicitPasses() ? meshPass : nullptr;
+    if (pass)
+    {
+        pass->surface.init(modelView, projection, renderer->getEffectiveCameraExposure());
+        pass->surface.ambient.setZero();
+        pass->surface.eye.setZero();
+        pass->surface.emissionScale = scale;
+        pass->scattering = nullptr;
+        pass->ringShadow = nullptr;
+        if (!engine::prepareGltfMaps(props, *pass, renderer->device(), m, false, *renderer->getTextureManager()))
+        {
+            skipDraw = true;
+            return;
+        }
+    }
+    auto* prog = renderer->getShaderManager().getShader(props);
+    meshProgram = prog;
+    if (!prog)
+    {
+        skipDraw = true;
+        return;
+    }
+    prog->use();
+    prog->setMVPMatrices(projection, modelView);
+    engine::bindGltfMaterial(*prog, m, nullptr, *renderer->getTextureManager(), 1.0f, pass);
+    prog->emissiveScale = scale;
+    Renderer::PipelineState ps;
+    ps.depthTest = true;
+    ps.depthMask = !m.pbr->blend;
+    if (m.pbr->blend)
+        ps.blend = Renderer::Blend::Alpha;
+    if (pass)
+        pass->state = ps;
+    else
+        renderer->setPipelineState(ps);
+    blendMode = m.pbr->blend ? cmod::BlendMode::NormalBlend : cmod::BlendMode::InvalidBlend;
+}
+
+void
+RenderContext::drawGroup(gpu::VertexObject &vao, const cmod::PrimitiveGroup& group)
+{
+    // The base texture supplies coverage in both the color and shadow passes.
+    if (material->pbr)
+    {
+        auto base = material->getMap(cmod::TextureSemantic::DiffuseMap);
+        if (base != util::TextureHandle::Invalid && renderer->getTextureManager()->isLoading(base))
+            return;
+    }
+
+    if (skipDraw || !vao.created())
+    {
+        if (meshPass)
+            meshPass->incomplete = true;
         return;
     }
 
-#ifndef GL_ES
-    bool drawPoints = false;
-#endif
-    if (group.prim == cmod::PrimitiveGroupType::SpriteList || group.prim == cmod::PrimitiveGroupType::PointList)
+    const bool drawPoints = group.prim == cmod::PrimitiveGroupType::SpriteList ||
+                            group.prim == cmod::PrimitiveGroupType::PointList;
+    const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
+    if (drawPoints && !explicitPass)
     {
         if (group.prim == cmod::PrimitiveGroupType::PointList)
-            glVertexAttrib1f(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
-#ifndef GL_ES
-        drawPoints = true;
-        glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
-        glActiveTexture(GL_TEXTURE0);
+            renderer->device().setVertexConstant(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
+        if (!meshPass)
+            gpu::setProgramPointSize(true);
+        gpu::TextureSlot::restoreDefault();
     }
 
-    vao.draw(convert(group.prim), group.indicesCount, group.indicesOffset);
-
-#ifndef GL_ES
-    if (drawPoints)
+    const bool twoSided = material && material->pbr && material->pbr->doubleSided;
+    const bool disableCulling = twoSided && !explicitPass && gpu::cullingEnabled();
+    if (disableCulling)
+        gpu::setCulling(false);
+    if (meshPass)
     {
-        glDisable(GL_PROGRAM_POINT_SIZE);
+        auto& pass = meshPass->encoder;
+        const bool billboard = drawPoints && explicitPass;
+        const bool cull = explicitPass && !billboard && !twoSided;
+        // Closed meshes cast with their back faces, single-sided glTF with their front faces.
+        const bool frontCW = clockwise != (meshPass->caster && !meshPass->localCaster && !material->pbr && cull);
+        auto layout = vao.layout();
+        layout.primitive = billboard ? gpu::VertexObject::Primitive::TriangleStrip : convert(group.prim);
+        const auto state = explicitPass ? meshPass->state : renderer->getPipelineState();
+        const bool transparent = renderer->getTransparentBackground();
+        const float slopeBias = meshPass->caster && !meshPass->localCaster ? 0.001f : 0.0f;
+        auto draw = [&](CelestiaGLProgram& shader, bool shadowed)
+        {
+            const auto& program = shader.shaderProgram();
+            auto matches = [&](const auto& pipeline)
+            {
+                return &pipeline->program == &program && pipeline->state == state
+                    && pipeline->transparentBackground == transparent && pipeline->target == pass.targetLayout()
+                    && pipeline->cullBackFaces == cull && pipeline->clockwise == frontCW
+                    && pipeline->depthOnlySlopeBias == slopeBias && pipeline->accepts(layout);
+            };
+            auto& [pipelines, rejected] = meshPass->resources.pipelines[&program];
+            auto it = std::find_if(pipelines.begin(), pipelines.end(), matches);
+            if (it == pipelines.end())
+            {
+                if (std::any_of(rejected.begin(), rejected.end(), matches))
+                    return false;
+                gpu::PipelineDescriptor desc{ program, layout, pass.targetLayout(), state, transparent, cull, frontCW };
+                desc.depthOnlySlopeBias = slopeBias;
+                auto pipeline = renderer->device().createRenderPipeline(desc);
+                if (!pipeline)
+                {
+                    if (explicitPass)
+                        rejected.push_back(std::make_unique<gpu::RenderPipeline>(desc));
+                    return false;
+                }
+                it = pipelines.insert(it, std::move(pipeline));
+            }
+            const bool reuse = explicitPass && !meshPass->dirty && meshPass->boundPipeline == it->get();
+            if (!reuse)
+            {
+                meshPass->boundPipeline = nullptr;
+                const auto& profiles = meshPass->resources.eclipseProfiles;
+                if (!shader.bindPipeline(pass, **it, profiles ? &*profiles : nullptr) ||
+                    (explicitPass && !meshPass->bind(renderer->device(), shader.surfaceLayout(), animatedMesh && !meshPass->caster, shadowed)))
+                    return false;
+                meshPass->boundPipeline = it->get();
+            }
+            // Binding the first receiver may have drawn other groups with this same VAO.
+            vao.setPrimitive(layout.primitive);
+            vao.setCount(billboard ? 4 : group.indicesCount);
+            return pass.draw(vao, billboard ? group.indicesCount : 1, billboard ? 0 : group.indicesOffset);
+        };
+        const bool shadowed = explicitPass && meshProgram->properties().hasShadowMap();
+        bool submitted = (!shadowed || meshPass->canReceiveShadow(meshProgram->surfaceLayout(), animatedMesh)) &&
+                         draw(*meshProgram, shadowed);
+        meshPass->shadowUsed |= submitted && shadowed;
+        if (!submitted && shadowed)
+        {
+            auto props = meshProgram->properties();
+            props.texUsage &= ~TexUsage::ShadowMapTexture;
+            props.localShadow = false;
+            if (auto* fallback = renderer->getShaderManager().getShader(props))
+                submitted = draw(*fallback, false);
+        }
+        meshPass->drawn |= submitted;
+        meshPass->incomplete |= !submitted;
     }
-#endif
+    else
+    {
+        gpu::ImmediatePass(renderer->device()).draw(vao, { convert(group.prim), group.indicesCount, group.indicesOffset });
+    }
+    if (disableCulling)
+        gpu::setCulling(true);
+
+    if (drawPoints && !meshPass)
+        gpu::setProgramPointSize(false);
 }
 
 void
-RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType)
+RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::PrimitiveGroupType primType, bool gltf)
 {
     // Normally, the shader that will be used depends only on the material.
     // But the presence of point size and normals can also affect the
     // shader, so force an update of the material if those attributes appear
     // or disappear in the new set of vertex arrays.
-    bool usePointSizeNow = (desc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format
-                            == cmod::VertexAttributeFormat::Float1);
+    const auto sizeFormat = desc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format;
+    bool usePointSizeNow = sizeFormat == cmod::VertexAttributeFormat::Float1;
     bool useNormalsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Normal).format
                           == cmod::VertexAttributeFormat::Float3);
-    bool useColorsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Color0).format
+    bool useColorsNow = !(gltf && isLocked()) && (desc.getAttribute(cmod::VertexAttributeSemantic::Color0).format
                          != cmod::VertexAttributeFormat::InvalidFormat);
     bool useTexCoordsNow = (desc.getAttribute(cmod::VertexAttributeSemantic::Texture0).format
                             != cmod::VertexAttributeFormat::InvalidFormat);
     bool useStaticPointSizeNow = primType == cmod::PrimitiveGroupType::PointList;
+    const bool billboard = meshPass && renderer->device().requiresExplicitPasses() &&
+                           (useStaticPointSizeNow || primType == cmod::PrimitiveGroupType::SpriteList);
 
-    if (usePointSizeNow         != usePointSize       ||
+    // A bound array overrides GL's constant 1 even for static point sizes.
+    const bool staticSizeAttribute = billboard && useStaticPointSizeNow && !usePointSizeNow &&
+                                     sizeFormat != cmod::VertexAttributeFormat::InvalidFormat;
+    if ((meshPass && (meshPass->billboard != billboard || meshPass->staticSizeAttribute != staticSizeAttribute)) ||
+        usePointSizeNow         != usePointSize       ||
         useStaticPointSizeNow   != useStaticPointSize ||
         useNormalsNow           != useNormals         ||
         useColorsNow            != useColors          ||
         useTexCoordsNow         != useTexCoords)
     {
+        if (meshPass)
+        {
+            meshPass->billboard = billboard;
+            meshPass->staticSizeAttribute = staticSizeAttribute;
+        }
         usePointSize = usePointSizeNow;
         useStaticPointSize = useStaticPointSizeNow;
         useNormals = useNormalsNow;
@@ -195,6 +383,112 @@ RenderContext::updateShader(const cmod::VertexDescription& desc, cmod::Primitive
 }
 
 /***** GLSL render context ******/
+
+Shadow_RenderContext::Shadow_RenderContext(Renderer* r, CelestiaGLProgram& prog, const Eigen::Matrix4f& light,
+                                           MeshPass* pass, bool local) :
+    RenderContext(r), program(prog), lightMatrix(light), localShadow(local)
+{
+    meshProgram = &program;
+    meshPass = pass;
+    if (pass)
+    {
+        pass->caster->mvp = light;
+        pass->caster->mask.setZero();
+        pass->localCaster = local;
+        pass->caster->mask.w() = 1.0f / pass->encoder.target()->height();
+        return;
+    }
+    // The preceding color pass may have left the current depth attachment on unit zero.
+    gpu::TextureSlot(0).clear2D();
+    program.vec3Param("maskParams") = Eigen::Vector3f::Zero();
+}
+
+void
+Shadow_RenderContext::setNodeTransform(const Eigen::Affine3f& pose, bool)
+{
+    if (meshPass)
+    {
+        Eigen::Matrix4f mvp = lightMatrix * pose.matrix();
+        if (!meshPass->dirty && meshPass->caster->mvp == mvp)
+            return;
+        meshPass->caster->mvp = mvp;
+        meshPass->dirty = true;
+    }
+    else
+    {
+        program.MVPMatrix = lightMatrix * pose.matrix();
+    }
+}
+
+void
+Shadow_RenderContext::makeCurrent(const cmod::Material& m)
+{
+    Eigen::Vector3f mask = Eigen::Vector3f::Zero();
+    Texture* texture = nullptr;
+    if (m.pbr && !m.pbr->blend)
+    {
+        auto handle = m.getMap(cmod::TextureSemantic::DiffuseMap);
+        texture = handle == util::TextureHandle::Invalid ? nullptr : renderer->getTextureManager()->find(handle);
+        if (m.pbr->alphaCutoff > 0.0f)
+        {
+            mask.x() = m.pbr->alphaCutoff;
+            mask.y() = m.opacity;
+            if (texture)
+            {
+                if (!meshPass)
+                    texture->bind(0);
+                mask.z() = 1.0f;
+            }
+        }
+    }
+    if (meshPass)
+    {
+        using Options = StaticShaderOptions;
+        auto options = meshPass->billboard ? Options::Billboard : Options::None;
+        meshPass->dirty |= meshPass->caster->mask.head<3>() != mask;
+        meshPass->textureCount = 0;
+        meshPass->caster->mask.head<3>() = mask;
+        skipDraw = false;
+        if (mask.x() > 0.0f)
+        {
+            options |= Options::AlphaMask;
+            if (texture)
+            {
+                options |= Options::BaseMap;
+                if (m.pbr->secondaryUV & 1)
+                    options |= Options::SecondaryUV;
+                const auto* previousTexture = meshPass->textures[0];
+                const auto* previousSampler = meshPass->samplers[0];
+                skipDraw = !engine::prepareGltfTexture(*meshPass, renderer->device(), *texture);
+                if (meshPass->textures[0] != previousTexture || meshPass->samplers[0] != previousSampler)
+                    meshPass->boundPipeline = nullptr;
+            }
+        }
+        meshProgram = options == Options::None ? &program : renderer->getShaderManager().getShader(StaticShader::Depth, options);
+        skipDraw |= meshProgram == nullptr;
+        return;
+    }
+    program.vec3Param("maskParams") = mask;
+    program.intParam("secondaryUV") = m.pbr ? (m.pbr->secondaryUV & 1) : 0;
+}
+
+void
+Shadow_RenderContext::drawGroup(gpu::VertexObject& vao, const cmod::PrimitiveGroup& group)
+{
+    if (meshPass && meshPass->incomplete)
+        return;
+    const auto& pbr = getMaterial()->pbr;
+    if (pbr && pbr->blend)
+        return;
+
+    // Single-sided glTF sheets may have no back faces to cast a shadow.
+    bool frontCaster = !meshPass && !localShadow && pbr && !pbr->doubleSided;
+    if (frontCaster)
+        gpu::setCullFace(gpu::CullFace::Back);
+    RenderContext::drawGroup(vao, group);
+    if (frontCaster)
+        gpu::setCullFace(gpu::CullFace::Front);
+}
 
 GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
                                        const LightingState& ls,
@@ -218,7 +512,7 @@ GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
                                        const Eigen::Vector3f& _objScale,
                                        const Eigen::Quaternionf& orientation,
                                        const Eigen::Matrix4f* _modelViewMatrix,
-                                       const Eigen::Matrix4f* _projectionMatrix) :
+                                       const Eigen::Matrix4f* _projectionMatrix, MeshPass* pass) :
     RenderContext(renderer),
     lightingState(ls),
     objRadius(_objScale.maxCoeff()),
@@ -227,27 +521,36 @@ GLSL_RenderContext::GLSL_RenderContext(Renderer* renderer,
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
+    meshPass = pass;
     initLightingEnvironment();
 }
 
-GLSL_RenderContext::~GLSL_RenderContext() = default;
+GLSL_RenderContext::~GLSL_RenderContext()
+{
+    // The visible ring can share the shadow texture. Don't leave a transparent fringe on it.
+    if (borderTexture)
+    {
+        borderTexture->bind(0);
+        gpu::TextureSlot(0).clampToEdgeS();
+    }
+}
 
 void
 GLSL_RenderContext::initLightingEnvironment()
 {
     // Set the light and shadow environment, which is constant for the entire model.
     // The material properties will be set per mesh.
-    shaderProps.nLights = std::min(lightingState.nLights, MaxShaderLights);
+    modelShaderProps.nLights = std::min(lightingState.nLights, MaxShaderLights);
 
     // Set the shadow information. Only the first MaxShaderLights lights are
     // passed to the shader, so ignore shadows from any additional lights.
-    for (unsigned int li = 0; li < shaderProps.nLights; li++)
+    for (unsigned int li = 0; li < modelShaderProps.nLights; li++)
     {
         if (lightingState.shadows[li] && !lightingState.shadows[li]->empty())
         {
             unsigned int nShadows = static_cast<unsigned int>(std::min(static_cast<std::size_t>(MaxShaderEclipseShadows),
                                                                        lightingState.shadows[li]->size()));
-            shaderProps.setEclipseShadowCountForLight(li, nShadows);
+            modelShaderProps.setEclipseShadowCountForLight(li, nShadows);
         }
     }
 }
@@ -255,6 +558,30 @@ GLSL_RenderContext::initLightingEnvironment()
 void
 GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 {
+    skipDraw = false;
+    auto* block = meshPass ? &meshPass->surface : nullptr;
+    if (block)
+    {
+        meshPass->dirty = true;
+        meshPass->ringShadow = nullptr;
+        meshPass->scattering = scatteringTexture;
+        block->init(*modelViewMatrix, *projectionMatrix, renderer->getEffectiveCameraExposure());
+        block->eye << lightingState.eyePos_obj, 0.0f;
+        block->shininess = m.specularPower;
+        block->emissionScale = emissiveScale;
+        block->uv.fill(Eigen::Vector4f(0, 0, 1, 1));
+        // Mesh UVs are authored, leaving the last two transform slots for point and material data.
+        block->uv[4] << Eigen::Vector2f(renderer->getPointWidth(), renderer->getPointHeight()) /
+                        (2 * renderer->getScaleFactor()),
+                        usePointSize ? getPointScale() : useStaticPointSize ? renderer->getScreenDpi() / 96.0f : 1.0f,
+                        0.0f;
+    }
+    if (m.pbr && m.pbr->unlit)
+    {
+        bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, renderer->usesCalibratedLighting() ? emissiveScale : 1.0f);
+        return;
+    }
+
     std::array<Texture*, 5> textures{};
     unsigned int nTextures = 0;
 
@@ -264,10 +591,19 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* specTex = nullptr;
     Texture* emissiveTex = nullptr;
 
-    shaderProps.texUsage = TexUsage::None;
-    shaderProps.separateRayleighMieScaleHeights = false;
+    ShaderProperties shaderProps = modelShaderProps;
+    shaderProps.animatedMesh = animatedMesh;
 
-    if (useNormals)
+    if (m.pbr)
+    {
+        shaderProps.lightModel = LightingModel::GltfModel;
+        if (block && !engine::prepareGltfMaps(shaderProps, *meshPass, renderer->device(), m, true, *renderer->getTextureManager()))
+        {
+            skipDraw = true;
+            return;
+        }
+    }
+    else if (useNormals)
     {
         if (lunarLambert == 0.0f)
             shaderProps.lightModel = LightingModel::DiffuseModel;
@@ -282,13 +618,26 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         // eventually, a render context method will enable the particle
         // model.
         if (useColors)
+        {
             shaderProps.lightModel = LightingModel::ParticleModel;
+            if (lightingState.atmosphereParent)
+            {
+                // Vertex-colored particles bypass surface lighting.
+                shaderProps.texUsage = TexUsage::None;
+                shaderProps.multipleScattering = false;
+                shaderProps.dualScaleHeights = false;
+                if (meshPass)
+                    meshPass->scattering = nullptr;
+            }
+        }
         else
+        {
             shaderProps.lightModel = LightingModel::ParticleDiffuseModel;
+        }
     }
 
     if (util::TextureHandle diffuseMap = m.getMap(cmod::TextureSemantic::DiffuseMap);
-        diffuseMap != util::TextureHandle::Invalid && (useTexCoords || usePointSize))
+        !m.pbr && diffuseMap != util::TextureHandle::Invalid && (useTexCoords || usePointSize))
     {
         baseTex = renderer->getTextureManager()->find(diffuseMap);
         if (baseTex != nullptr)
@@ -299,7 +648,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (util::TextureHandle normalMap = m.getMap(cmod::TextureSemantic::NormalMap);
-        normalMap != util::TextureHandle::Invalid)
+        !m.pbr && normalMap != util::TextureHandle::Invalid)
     {
         bumpTex = renderer->getTextureManager()->find(normalMap);
         if (bumpTex != nullptr)
@@ -331,7 +680,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     }
 
     if (util::TextureHandle emissiveMap = m.getMap(cmod::TextureSemantic::EmissiveMap);
-        emissiveMap != util::TextureHandle::Invalid)
+        !m.pbr && emissiveMap != util::TextureHandle::Invalid)
     {
         emissiveTex = renderer->getTextureManager()->find(emissiveMap);
         if (emissiveTex != nullptr)
@@ -341,34 +690,30 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         }
     }
 
+    bool calibrated = renderer->usesCalibratedLighting();
+    if (!m.pbr && calibrated && (emissiveTex != nullptr || m.emissive != cmod::Color(0.0f, 0.0f, 0.0f)))
+        shaderProps.effects = LightingEffects::SurfaceEmission;
+
     if (lightingState.shadowingRingSystem)
     {
         Texture* ringsTex = renderer->getTextureManager()->findShadow(lightingState.shadowingRingSystem->texture);
-        if (ringsTex != nullptr)
+        if (ringsTex != nullptr && ringsTex->isSingleTile2D())
         {
-            glActiveTexture(GL_TEXTURE0 + nTextures);
-            ringsTex->bind();
-            textures[nTextures++] = ringsTex;
-
-#ifdef GL_ES
-            if (celestia::gl::OES_texture_border_clamp)
+            if (block)
             {
-#endif
-                // Tweak the texture--set clamp to border and a border color with
-                // a zero alpha.
-                float bc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-#ifndef GL_ES
-                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, bc);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-#else
-                glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR_OES, bc);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER_OES);
-#endif
-
-#ifdef GL_ES
+                meshPass->ringShadow = ringsTex->getTile(0, 0, 0).texture;
             }
-#endif
-            glActiveTexture(GL_TEXTURE0);
+            else
+            {
+                ringsTex->bind(nTextures);
+                if (borderTexture != ringsTex)
+                {
+                    gpu::TextureSlot(nTextures).clampToTransparentBorderS();
+                    borderTexture = ringsTex;
+                }
+                textures[nTextures++] = ringsTex;
+                gpu::TextureSlot::restoreDefault();
+            }
 
             shaderProps.texUsage |= TexUsage::RingShadowTexture;
             for (unsigned int lightIndex = 0; lightIndex < shaderProps.nLights; lightIndex++)
@@ -393,77 +738,125 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
 
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
+    if (block && meshPass->billboard)
+        shaderProps.texUsage |= TexUsage::Billboard;
+    if (block && meshPass->staticSizeAttribute)
+        shaderProps.texUsage |= TexUsage::StaticSizeAttribute;
+    if (block && !useTexCoords && (bumpTex || specTex || emissiveTex))
+        shaderProps.defaultMeshUV = true;
 
-    if (atmosphere != nullptr)
+    bool hasShadowMap = shadowMap != nullptr && shadowMap->width() != 0 && lightMatrix != nullptr;
+    if (localShadow)
     {
-        // Only use new atmosphere code in OpenGL 2.0 path when new style parameters are defined.
-        if (atmosphere->mieScaleHeight > 0.0f)
-        {
-            shaderProps.texUsage |= TexUsage::Scattering;
-            shaderProps.separateRayleighMieScaleHeights = renderer->getSeparateRayleighMieScaleHeights(*atmosphere);
-        }
+        hasShadowMap = shaderProps.nLights > 0 && shaderProps.lightModel != LightingModel::ParticleModel;
     }
-
-    bool hasShadowMap = shadowMap != 0 && shadowMapWidth != 0 && lightMatrix != nullptr;
+    else if (block)
+    {
+        hasShadowMap = (meshPass->prepareShadow || meshPass->shadowMap) &&
+                       (m.pbr || (useNormals && !bumpTex && (lightingState.atmosphereParent ||
+                                                            shaderProps.hasSpecular() || shaderProps.hasEclipseShadows() ||
+                                                            shaderProps.hasRingShadows() || shaderProps.hasCloudShadows())));
+    }
     if (hasShadowMap)
         shaderProps.texUsage |= TexUsage::ShadowMapTexture;
+    shaderProps.localShadow = hasShadowMap && localShadow;
 
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
+    if (!prog && (block || localShadow) && hasShadowMap)
+    {
+        shaderProps.texUsage &= ~TexUsage::ShadowMapTexture;
+        shaderProps.localShadow = false;
+        prog = renderer->getShaderManager().getShader(shaderProps);
+    }
+    meshProgram = prog;
     if (prog == nullptr)
+    {
+        skipDraw = true;
         return;
+    }
 
     prog->use();
     prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
 
-    for (unsigned int i = 0; i < nTextures; i++)
+    if (block)
     {
-        glActiveTexture(GL_TEXTURE0 + i);
-        textures[i]->bind();
+        if (!m.pbr)
+        {
+            meshPass->textureCount = nTextures;
+            for (unsigned int i = 0; i < nTextures; ++i)
+                meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
+        }
+        if (meshPass->ringShadow)
+            meshPass->ringSampler = meshPass->resources.sampler(renderer->device(), {
+                .wrapS = Texture::EdgeClamp, .wrapT = Texture::EdgeClamp, .anisotropy = engine::GetTextureAnisotropy() });
+        if (nTextures)
+            meshPass->samplers.fill(meshPass->resources.sampler(renderer->device(), { .anisotropy = engine::GetTextureAnisotropy() }));
+    }
+    else
+    {
+        for (unsigned int i = 0; i < nTextures; i++)
+            textures[i]->bind(i);
     }
 
-    if (hasShadowMap)
+    if (!block && shaderProps.hasLocalShadowMap())
     {
-        glActiveTexture(GL_TEXTURE0 + nTextures);
-        glBindTexture(GL_TEXTURE_2D, shadowMap);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+        prog->bindLocalShadow(*shadowMap, *localShadow);
+    }
+    else if (!block && shaderProps.hasShadowMap())
+    {
+        shadowMap->bindShadowMap(nTextures);
         Eigen::Matrix4f shadowBias(Eigen::Matrix4f::Zero());
         shadowBias.diagonal() = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         shadowBias.col(3) = Eigen::Vector4f(0.5f, 0.5f, 0.5f, 1.0f);
         prog->ShadowMatrix0 = shadowBias * (*lightMatrix);
-        prog->floatParam("shadowMapSize") = static_cast<float>(shadowMapWidth);
+        prog->floatParam("shadowMapSize") = static_cast<float>(shadowMap->width());
     }
 
-    const auto diffuse = convertMaterialColor(m.diffuse);
-    const auto specular = convertMaterialColor(m.specular);
-    const auto emissive = convertMaterialColor(m.emissive);
+    prog->materialEmissiveScale = emissiveScale;
 
-    if (gl::sRGBRendering)
+    if (m.pbr)
     {
-        prog->setLightParameters(lightingState,
-                                 diffuse.toVector3(),
-                                 specular.toVector3(),
-                                 emissive.toVector3(),
-                                 m.opacity);
+        engine::bindGltfMaterial(*prog, m, &lightingState, *renderer->getTextureManager(), calibrated ? emissiveScale : 1.0f, meshPass);
     }
     else
     {
-        // Preserve the legacy 8-bit material path when sRGB rendering is disabled.
+        const auto diffuse = convertMaterialColor(m.diffuse);
+        const auto specular = convertMaterialColor(m.specular);
+        auto emissive = convertMaterialColor(m.emissive).toVector3();
+        if (calibrated)
+            emissive *= emissiveScale;
+
         prog->setLightParameters(lightingState,
-                                 Color(diffuse.red(), diffuse.green(), diffuse.blue(), m.opacity),
-                                 Color(specular.toVector3()),
-                                 Color(emissive.toVector3()));
+                                 diffuse.toVector3(),
+                                 specular.toVector3(),
+                                 emissive,
+                                 m.opacity,
+                                 true,
+                                 baseTex != nullptr ? textureCalibrationScale : 1.0f, block);
     }
 
     if (shaderProps.hasEclipseShadows() != 0)
-        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation);
+    {
+        // All material variants of this mesh use the same ordered eclipse rows.
+        engine::EclipseTexture* profiles = nullptr;
+        if (meshPass)
+        {
+            auto& cache = meshPass->resources.eclipseProfiles;
+            if (!cache)
+                cache.emplace(renderer->device());
+            profiles = &*cache;
+        }
+        prog->setEclipseShadowParameters(lightingState, objScale, objOrientation, block, profiles);
+    }
 
-    // TODO: handle emissive color
     prog->shininess = m.specularPower;
     if (shaderProps.lightModel == LightingModel::LunarLambertModel)
     {
         prog->lunarLambert = lunarLambert;
+        if (block)
+            block->eye.w() = lunarLambert;
     }
 
     // Generally, we want to disable depth writes for blend because it
@@ -477,12 +870,31 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (atmosphere != nullptr && shaderProps.hasScattering())
     {
         float extinctionThreshold = renderer->getAtmosphereExtinctionThreshold();
-        float atmosphereRadius = objRadius +
+        float atmosphereRadius = atmospherePlanetRadius +
                                  renderer->getAtmosphereShellHeight(*atmosphere);
-        prog->setAtmosphereParameters(*atmosphere, objRadius, objRadius, atmosphereRadius,
+        prog->setAtmosphereParameters(*atmosphere, atmospherePlanetRadius, atmospherePlanetRadius, atmosphereRadius,
                                       renderer->getAtmosphereSegmentCount(),
-                                      extinctionThreshold);
-        disableDepthWriteOnBlend = false;
+                                      extinctionThreshold, scatteringTexture, atmosphereInfo->terrainInnerRadius, block);
+        if (shaderProps.usesDisplacedAtmosphere())
+        {
+            prog->eyePosition = atmosphereInfo->eyePos_obj;
+            prog->atmosphereOrigin = atmosphereInfo->atmosphereOrigin;
+            const Eigen::Vector3f units = lightingState.atmosphereParent
+                ? Eigen::Vector3f(atmospherePlanetRadius * objScale.cwiseInverse())
+                : Eigen::Vector3f::Constant(atmospherePlanetRadius / objRadius);
+            prog->modelUnitsPerRadius = units;
+            prog->atmosphereScale = atmosphereInfo->atmosphereScale;
+            prog->hasAtmosphereShell = atmosphereInfo->hasAtmosphereShell;
+            if (block)
+            {
+                block->eye.head<3>() = atmosphereInfo->eyePos_obj;
+                block->atmosphereOrigin = atmosphereInfo->atmosphereOrigin;
+                block->modelUnitsPerRadius = units;
+                block->atmosphereScale.topRows<3>() = atmosphereInfo->atmosphereScale;
+                block->uv[4].w() = atmosphereInfo->hasAtmosphereShell ? 1.0f : 0.0f;
+            }
+        }
+        disableDepthWriteOnBlend = m.pbr && m.pbr->blend;
     }
 
     if (usePointSize)
@@ -498,12 +910,12 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
     if (util::is_set(shaderProps.texUsage, TexUsage::RingShadowTexture))
         prog->setRingShadowParameters(
             lightingState,
-            Eigen::Vector3f::Constant(objRadius));
+            objScale, block);
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
-    if (m.opacity != 1.0f ||
-        m.blend == cmod::BlendMode::AdditiveBlend ||
-        (baseTex != nullptr && baseTex->hasAlpha()))
+    if (m.pbr ? m.pbr->blend :
+        (m.opacity != 1.0f || m.blend == cmod::BlendMode::AdditiveBlend ||
+         (baseTex != nullptr && baseTex->hasAlpha())))
     {
         newBlendMode = m.blend;
     }
@@ -516,32 +928,52 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         switch (blendMode)
         {
         case cmod::BlendMode::NormalBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::Alpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         case cmod::BlendMode::AdditiveBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+            ps.blend = Renderer::Blend::AdditiveAlpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         case cmod::BlendMode::PremultipliedAlphaBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::PremultipliedAlpha;
             ps.depthMask = !disableDepthWriteOnBlend;
             break;
         default:
             ps.depthMask = true;
             break;
         }
-        renderer->setPipelineState(ps);
+        if (block)
+            meshPass->state = ps;
+        else
+            renderer->setPipelineState(ps);
     }
 }
 
 void
-GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere)
+GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, const RenderInfo& ri)
 {
     atmosphere = _atmosphere;
+    modelShaderProps.texUsage = TexUsage::None;
+    modelShaderProps.dualScaleHeights = false;
+    modelShaderProps.multipleScattering = false;
+    if (atmosphere != nullptr && atmosphere->mieScaleHeight > 0.0f &&
+        (!atmosphere->multipleScattering || modelShaderProps.nLights > 0))
+    {
+        atmosphereInfo = &ri;
+        const bool displaced = atmosphere->multipleScattering || lightingState.atmosphereParent;
+        atmospherePlanetRadius = displaced ? ri.planetRadius : objRadius;
+        scatteringTexture = renderer->setupScattering(modelShaderProps, *atmosphere, atmospherePlanetRadius,
+                                                       ri.terrainScattering);
+        // Light reflected by the ground does not enter through the top of its atmosphere.
+        if (lightingState.atmosphereParent && lightingState.secondaryIlluminator == lightingState.atmosphereParent)
+            modelShaderProps.texUsage &= ~TexUsage::PlanetshineScattering;
+        // Inherited meshes also integrate short grazing paths in single scattering.
+        if (ri.terrainScattering && !atmosphere->multipleScattering)
+            modelShaderProps.texUsage |= TexUsage::TerrainScattering;
+        if (displaced && modelShaderProps.hasScattering())
+            modelShaderProps.texUsage |= TexUsage::MeshScattering;
+    }
 }
 
 // Extended material properties -- currently just lunarLambert term
@@ -552,34 +984,45 @@ GLSL_RenderContext::setLunarLambert(float l)
 }
 
 void
-GLSL_RenderContext::setShadowMap(GLuint _shadowMap, GLuint _width, const Eigen::Matrix4f *_lightMatrix)
+GLSL_RenderContext::setShadowMap(const celestia::gpu::RenderTarget* _shadowMap, const Eigen::Matrix4f *_lightMatrix)
 {
-    shadowMap      = _shadowMap;
-    shadowMapWidth = _width;
-    lightMatrix    = _lightMatrix;
+    shadowMap = _shadowMap;
+    lightMatrix = _lightMatrix;
+}
+
+void
+GLSL_RenderContext::setLocalShadow(const gpu::RenderTarget* target, const engine::LocalShadowParams* params)
+{
+    shadowMap = target;
+    localShadow = params;
+    if (meshPass)
+    {
+        meshPass->shadowMap = target;
+        meshPass->localShadow = params;
+    }
 }
 
 /***** GLSL-Unlit render context ******/
 
 GLSLUnlit_RenderContext::GLSLUnlit_RenderContext(Renderer* renderer,
                                                  const Eigen::Matrix4f* _modelViewMatrix,
-                                                 const Eigen::Matrix4f* _projectionMatrix) :
+                                                 const Eigen::Matrix4f* _projectionMatrix,
+                                                 MeshPass* pass) :
     RenderContext(renderer),
-    blendMode(cmod::BlendMode::InvalidBlend),
     modelViewMatrix(_modelViewMatrix),
     projectionMatrix(_projectionMatrix)
 {
+    meshPass = pass;
+    if (renderer->usesCalibratedLighting())
+    {
+        calibrated = true;
+        emissiveScale = engine::detail::luminanceToSceneRadiance(
+            Surface::DefaultEmissiveLuminance, renderer->getLogicalPixelAngularWidth());
+    }
     initLightingEnvironment();
 }
 
 GLSLUnlit_RenderContext::~GLSLUnlit_RenderContext() = default;
-
-void
-GLSLUnlit_RenderContext::drawGroup(gl::VertexObject &vao, const cmod::PrimitiveGroup& group)
-{
-    if (!diffuseTextureLoading)
-        RenderContext::drawGroup(vao, group);
-}
 
 void
 GLSLUnlit_RenderContext::initLightingEnvironment()
@@ -592,7 +1035,13 @@ GLSLUnlit_RenderContext::initLightingEnvironment()
 void
 GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
 {
-    diffuseTextureLoading = false;
+    skipDraw = false;
+    const bool explicitPass = meshPass && renderer->device().requiresExplicitPasses();
+    if (m.pbr)
+    {
+        bindUnlitGltf(m, *projectionMatrix, *modelViewMatrix, calibrated ? emissiveScale : 1.0f);
+        return;
+    }
     Texture* textures[4] = { nullptr, nullptr, nullptr, nullptr };
     unsigned int nTextures = 0;
 
@@ -600,6 +1049,8 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     Texture* baseTex = nullptr;
 
     shaderProps.lightModel = LightingModel::EmissiveModel;
+    shaderProps.animatedMesh = animatedMesh;
+    shaderProps.effects = calibrated ? LightingEffects::CalibratedEmission : LightingEffects::None;
     shaderProps.texUsage = TexUsage::None;
 
     if (util::TextureHandle diffuseMap = m.getMap(cmod::TextureSemantic::DiffuseMap);
@@ -609,7 +1060,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         if (baseTex == nullptr && renderer->getTextureManager()->isLoading(diffuseMap))
         {
             // Avoid flashing the flat material color while the texture loads.
-            diffuseTextureLoading = true;
+            skipDraw = true;
             return;
         }
         if (baseTex != nullptr)
@@ -619,10 +1070,28 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         }
     }
 
+    if (calibrated && (useTexCoords || usePointSize))
+    {
+        if (auto emissiveMap = m.getMap(cmod::TextureSemantic::EmissiveMap);
+            emissiveMap != util::TextureHandle::Invalid)
+        {
+            if (auto* texture = renderer->getTextureManager()->find(emissiveMap);
+                texture != nullptr)
+            {
+                shaderProps.texUsage |= TexUsage::EmissiveTexture;
+                textures[nTextures++] = texture;
+            }
+        }
+    }
+
     if (usePointSize)
         shaderProps.texUsage |= TexUsage::PointSprite;
     else if (useStaticPointSize)
         shaderProps.texUsage |= TexUsage::StaticPointSize;
+    if (meshPass && meshPass->billboard)
+        shaderProps.texUsage |= TexUsage::Billboard;
+    if (meshPass && meshPass->staticSizeAttribute)
+        shaderProps.texUsage |= TexUsage::StaticSizeAttribute;
 
     if (useColors)
         shaderProps.texUsage |= TexUsage::VertexColors;
@@ -630,28 +1099,47 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
     // Get a shader for the current rendering configuration
     assert(renderer != nullptr);
     CelestiaGLProgram* prog = renderer->getShaderManager().getShader(shaderProps);
+    meshProgram = prog;
     if (prog == nullptr)
+    {
+        skipDraw = true;
         return;
-
-    prog->use();
-    prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
-
-    for (unsigned int i = 0; i < nTextures; i++)
-    {
-        glActiveTexture(GL_TEXTURE0 + i);
-        textures[i]->bind();
     }
 
-    prog->lights.diffuse[0] = convertMaterialColor(m.diffuse).toVector3();
-    prog->opacity = m.opacity;
-
-    if (usePointSize)
+    const auto diffuse = convertMaterialColor(m.diffuse).toVector3();
+    const auto emission = convertMaterialColor(m.emissive).toVector3();
+    const float scale = usePointSize ? getPointScale() : renderer->getScreenDpi() / 96.0f;
+    if (explicitPass)
     {
-        prog->pointScale = getPointScale();
+        meshPass->emissive = true;
+        meshPass->dirty = true;
+        auto& params = meshPass->params;
+        params.modelView = *modelViewMatrix;
+        params.projection = *projectionMatrix;
+        params.mvp = *projectionMatrix * *modelViewMatrix;
+        params.diffuse << diffuse, m.opacity;
+        params.emission << emission, calibrated ? emissiveScale : 1.0f;
+        params.pixel = Eigen::Vector2f(renderer->getPointWidth(), renderer->getPointHeight()) / (2 * renderer->getScaleFactor());
+        params.pointScale = usePointSize || useStaticPointSize ? scale : 1.0f;
+        params.exposure = renderer->getEffectiveCameraExposure();
+        meshPass->textureCount = nTextures;
+        for (unsigned int i = 0; i < nTextures; ++i)
+            meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;
+        if (nTextures)
+            meshPass->samplers.fill(meshPass->resources.sampler(renderer->device(), { .anisotropy = engine::GetTextureAnisotropy() }));
     }
-    else if (useStaticPointSize)
+    else
     {
-        prog->pointScale = renderer->getScreenDpi() / 96.0f;
+        prog->use();
+        prog->setMVPMatrices(*projectionMatrix, *modelViewMatrix);
+        for (unsigned int i = 0; i < nTextures; i++)
+            textures[i]->bind(i);
+        prog->lights.diffuse[0] = diffuse;
+        prog->emissiveScale = emissiveScale;
+        prog->materialEmission = emission;
+        prog->opacity = m.opacity;
+        if (usePointSize || useStaticPointSize)
+            prog->pointScale = scale;
     }
 
     cmod::BlendMode newBlendMode = cmod::BlendMode::InvalidBlend;
@@ -670,21 +1158,21 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         switch (blendMode)
         {
         case cmod::BlendMode::NormalBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::Alpha;
             break;
         case cmod::BlendMode::AdditiveBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_SRC_ALPHA, GL_ONE};
+            ps.blend = Renderer::Blend::AdditiveAlpha;
             break;
         case cmod::BlendMode::PremultipliedAlphaBlend:
-            ps.blending = true;
-            ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+            ps.blend = Renderer::Blend::PremultipliedAlpha;
             break;
         default:
             ps.depthMask = true;
             break;
         }
-        renderer->setPipelineState(ps);
+        if (explicitPass)
+            meshPass->state = ps;
+        else
+            renderer->setPipelineState(ps);
     }
 }

@@ -42,6 +42,7 @@ public:
 
     Frustum(float fov, float aspectRatio, float nearDist, float farDist);
     Frustum(float left, float right, float top, float bottom, float nearDist, float farDist);
+    explicit Frustum(const Eigen::Matrix4f &clipMatrix);
 
     inline PlaneType plane(FrustumPlane which) const
     {

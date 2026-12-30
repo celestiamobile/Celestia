@@ -32,7 +32,8 @@
 #include <celestia/celestiastate.h>
 #include <celestia/view.h>
 #include <celscript/common/scriptmaps.h>
-#include <celttf/truetypefont.h>
+#include <celttf/fontcache.h>
+#include <celttf/texturefont.h>
 #include <celutil/color.h>
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
@@ -42,6 +43,7 @@
 #include "celx_celestia.h"
 #include "celx_frame.h"
 #include "celx_misc.h"
+#include "celx_model.h"
 #include "celx_observer.h"
 #include "celx_object.h"
 #include "celx_position.h"
@@ -57,6 +59,7 @@ using namespace Eigen;
 using namespace celestia;
 using namespace celestia::scripts;
 using celestia::util::GetLogger;
+namespace ttf = celestia::ttf;
 
 extern const char* KbdCallback;
 extern const char* CleanupCallback;
@@ -245,6 +248,8 @@ static int celestia_show(lua_State* l)
 
     int argc = lua_gettop(l);
     RenderFlags flags = RenderFlags::ShowNothing;
+    AdditionalRenderFlags additional = AdditionalRenderFlags::ShowNothing;
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     const auto &RenderFlagMap = appCore->scriptMaps().RenderFlagMap;
     for (int i = 2; i <= argc; i++)
     {
@@ -253,10 +258,13 @@ static int celestia_show(lua_State* l)
             appCore->setLightDelayActive(true);
         else if (auto it = RenderFlagMap.find(renderFlag); it != RenderFlagMap.end())
             flags |= it->second;
+        else if (auto extra = additionalMap.find(renderFlag); extra != additionalMap.end())
+            additional |= extra->second;
     }
 
     Renderer* r = appCore->getRenderer();
     r->setRenderFlags(r->getRenderFlags() | flags);
+    r->setAdditionalRenderFlags(r->getAdditionalRenderFlags() | additional);
 
     return 0;
 }
@@ -268,6 +276,8 @@ static int celestia_hide(lua_State* l)
 
     int argc = lua_gettop(l);
     RenderFlags flags = RenderFlags::ShowNothing;
+    AdditionalRenderFlags additional = AdditionalRenderFlags::ShowNothing;
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     const auto &RenderFlagMap = appCore->scriptMaps().RenderFlagMap;
     for (int i = 2; i <= argc; i++)
     {
@@ -276,10 +286,13 @@ static int celestia_hide(lua_State* l)
             appCore->setLightDelayActive(false);
         else if (auto it = RenderFlagMap.find(renderFlag); it != RenderFlagMap.end())
             flags |= it->second;
+        else if (auto extra = additionalMap.find(renderFlag); extra != additionalMap.end())
+            additional |= extra->second;
     }
 
     Renderer* r = appCore->getRenderer();
     r->setRenderFlags(r->getRenderFlags() & ~flags);
+    r->setAdditionalRenderFlags(r->getAdditionalRenderFlags() & ~additional);
 
     return 0;
 }
@@ -295,6 +308,8 @@ static int celestia_setrenderflags(lua_State* l)
     }
 
     RenderFlags renderFlags = appCore->getRenderer()->getRenderFlags();
+    auto additional = appCore->getRenderer()->getAdditionalRenderFlags();
+    const auto& additionalMap = appCore->scriptMaps().AdditionalRenderFlagMap;
     lua_pushnil(l);
     const auto& renderFlagMap = appCore->scriptMaps().RenderFlagMap;
     while (lua_next(l, -2) != 0)
@@ -332,6 +347,10 @@ static int celestia_setrenderflags(lua_State* l)
             else
                 renderFlags &= ~(it->second);
         }
+        else if (auto extra = additionalMap.find(key); extra != additionalMap.end())
+        {
+            util::set_or_unset(additional, extra->second, value);
+        }
         else
         {
             GetLogger()->warn("Unknown key: {}\n", key);
@@ -339,6 +358,7 @@ static int celestia_setrenderflags(lua_State* l)
         lua_pop(l,1);
     }
     appCore->getRenderer()->setRenderFlags(renderFlags);
+    appCore->getRenderer()->setAdditionalRenderFlags(additional);
 
     return 0;
 }
@@ -354,6 +374,13 @@ static int celestia_getrenderflags(lua_State* l)
         lua_pushlstring(l, rfm.first.data(), rfm.first.size());
         lua_pushboolean(l, util::is_set(renderFlags, rfm.second));
         lua_settable(l,-3);
+    }
+    const auto additional = appCore->getRenderer()->getAdditionalRenderFlags();
+    for (const auto& [name, flag] : appCore->scriptMaps().AdditionalRenderFlagMap)
+    {
+        lua_pushlstring(l, name.data(), name.size());
+        lua_pushboolean(l, util::is_set(additional, flag));
+        lua_settable(l, -3);
     }
     lua_pushstring(l, "lightdelay");
     lua_pushboolean(l, appCore->getLightDelayActive());
@@ -2572,7 +2599,7 @@ static int celestia_addvideooverlay(lua_State* l)
     bool loop = Celx_SafeGetBoolean(l, 7, WrongType,
         "Sixth argument to celestia:addvideooverlay must be a boolean (loop)", false);
 
-    auto video = std::make_unique<VideoOverlay>(std::filesystem::path(filename), appCore->getRenderer());
+    auto video = std::make_unique<VideoOverlay>(std::filesystem::path(filename), *appCore->getRenderer());
     if (!video->isValid())
     {
         lua_pushnil(l);
@@ -3038,6 +3065,7 @@ void CreateCelestiaMetaTable(lua_State* l)
     // New CELX command for Star Color
     Celx_RegisterMethod(l, "getstarcolor", celestia_getstarcolor);
     Celx_RegisterMethod(l, "setstarcolor", celestia_setstarcolor);
+    Celx_RegisterMethod(l, "loadmodel", celestia_loadmodel);
 
     Celx_RegisterMethod(l, "gettextureresolution", celestia_gettextureresolution);
     Celx_RegisterMethod(l, "settextureresolution", celestia_settextureresolution);
@@ -3172,7 +3200,8 @@ static int celestia_loadtexture(lua_State* l)
     }
     std::filesystem::path base_dir = GetScriptPath(l);
     // celx textures are drawn in the HUD pass, which writes without sRGB encoding.
-    auto t = LoadTextureFromFile(base_dir / s, addressMode, mipMapMode, Texture::LinearColorspace);
+    auto t = LoadTextureFromFile(getAppCore(l, AllErrors)->getRenderer()->device(),
+                                 base_dir / s, addressMode, mipMapMode, Texture::LinearColorspace);
     if (t == nullptr) return 0;
     return celx.pushClass(t.release());
 }
@@ -3184,12 +3213,13 @@ static int celestia_loadfont(lua_State* l)
     celx.checkArgs(2, 2, "Need one argument for celestia:loadfont()");
     std::string_view s = celx.safeGetString(2, AllErrors, "Argument to celestia:loadfont() must be a string");
     CelestiaCore* appCore = getAppCore(l, AllErrors);
-    auto font = LoadTextureFont(appCore->getRenderer(), s);
-    if (font == nullptr) return 0;
+    auto font = appCore->getRenderer()->getFontCache()->loadFont(s);
+    if (!font)
+        return 0;
     return celx.pushClass(font);
 }
 
-std::shared_ptr<TextureFont> getFont(CelestiaCore* appCore)
+std::shared_ptr<ttf::TextureFont> getFont(const CelestiaCore* appCore)
 {
     return appCore->hud->font();
 }
@@ -3200,14 +3230,14 @@ static int celestia_getfont(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected to function celestia:getfont");
 
-    CelestiaCore* appCore = getAppCore(l, AllErrors);
+    const CelestiaCore* appCore = getAppCore(l, AllErrors);
     auto font = getFont(appCore);
     if (font == nullptr)
         return 0;
     return celx.pushClass(font);
 }
 
-std::shared_ptr<TextureFont> getTitleFont(CelestiaCore* appCore)
+std::shared_ptr<ttf::TextureFont> getTitleFont(const CelestiaCore* appCore)
 {
     return appCore->hud->titleFont();
 }
@@ -3218,7 +3248,7 @@ static int celestia_gettitlefont(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected to function celestia:gettitlefont");
 
-    CelestiaCore* appCore = getAppCore(l, AllErrors);
+    const CelestiaCore* appCore = getAppCore(l, AllErrors);
     auto font = getTitleFont(appCore);
     if (font == nullptr)
         return 0;
@@ -3742,6 +3772,7 @@ void ExtendCelestiaMetaTable(lua_State* l)
     celx.registerMethod("setluahook", celestia_setluahook);
     celx.registerMethod("settouchregions", celestia_settouchregions);
     RegisterCelestiaHttpMethods(l);
+    LuaState::registerTextRequest(l);
     RegisterCelestiaHudMethods(l);
     celx.registerMethod("getparamstring", celestia_getparamstring);
     celx.registerMethod("getfont", celestia_getfont);

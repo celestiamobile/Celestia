@@ -8,161 +8,64 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
-#include <celrender/gl/vertexobject.h>
-#include <celutil/color.h>
-#include "glsupport.h"
-#include "objectrenderer.h"
-#include "shadermanager.h"
-#include "render.h"
-#include "texture.h"
 #include "pointstarvertexbuffer.h"
-#include "starpipelineowner.h"
 
-namespace gl = celestia::gl;
-namespace util = celestia::util;
+#include <utility>
 
-PointStarVertexBuffer::PointStarVertexBuffer(const Renderer &renderer,
-                                             capacity_t capacity) :
+#include "texture.h"
+
+namespace gpu = celestia::gpu;
+
+PointStarVertexBuffer::PointStarVertexBuffer(Renderer &renderer, capacity_t capacity) :
     m_renderer(renderer),
     m_capacity(capacity),
     m_vertices(std::make_unique<StarVertex[]>(capacity))
 {
 }
 
-void PointStarVertexBuffer::startSprites()
+void PointStarVertexBuffer::setTexture(Texture& texture, const gpu::SamplerState* sampler)
 {
-    m_prog = m_renderer.getShaderManager().getShader(StaticShader::Star);
-    m_pointSizeFromVertex = true;
+    m_texture = texture.getTile(0, 0, 0).texture;
+    m_sampler = sampler;
 }
 
-void PointStarVertexBuffer::startBasicPoints()
+void PointStarVertexBuffer::start(bool billboard, float pointScale)
 {
-    ShaderProperties shadprop;
-    shadprop.texUsage = TexUsage::VertexColors | TexUsage::StaticPointSize;
-    shadprop.lightModel = LightingModel::UnlitModel;
-    m_prog = m_renderer.getShaderManager().getShader(shadprop);
-    m_pointSizeFromVertex = false;
+    m_batch.start(billboard);
+    m_pointScale = pointScale;
+    auto options = billboard ? StaticShaderOptions::Billboard : StaticShaderOptions::None;
+    m_prog = m_renderer.getShaderManager().getShader(StaticShader::Star, options);
 }
 
 void PointStarVertexBuffer::render()
 {
-    if (m_nStars == 0 || m_prog == nullptr)
+    const int count = std::exchange(m_nStars, 0u);
+    if (count == 0 || !m_prog || !m_texture)
         return;
 
-    makeCurrent();
-
-    if (m_texture != nullptr)
-        m_texture->bind();
-
-    m_bo->invalidateData().setSubData(0, std::as_bytes(std::span(m_vertices.get(), m_nStars)));
-
-#ifndef GL_ES
-    glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
-    if (m_pointSizeFromVertex)
-        m_vo1->draw(m_nStars);
-    else
-        m_vo2->draw(m_nStars);
-#ifndef GL_ES
-    glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
-    m_nStars = 0;
-}
-
-void PointStarVertexBuffer::makeCurrent()
-{
-    auto &owner = m_renderer.starPipelineOwner();
-    if (m_prog == nullptr)
-        return;
-
-    owner.setActive(this);  // flushes whoever held the pipeline before
-
-    setupVertexArrayObject();
-
-    m_prog->use();
-    m_prog->setMVPMatrices(m_renderer.getCurrentProjectionMatrix(), m_renderer.getCurrentModelViewMatrix());
-    if (m_pointSizeFromVertex)
+    m_renderer.starPipelineOwner().setActive(this);
+    std::array<int, 4> vp;
+    m_renderer.getViewport(vp);
+    const auto& model = m_renderer.getModelViewMatrix();
+    const auto& projection = m_renderer.getCurrentProjectionMatrix();
+    const auto& shaders = m_renderer.getShaderManager();
+    const StarParams params{
+        projection * model,
+        1.0f / vp[2], 1.0f / vp[3], m_pointScale,
+        m_renderer.getEffectiveCameraExposure(), shaders.physicalLightScale(),
+    };
+    auto configure = [&](auto add)
     {
-        m_prog->samplerParam("starTex") = 0;
-    }
-    else
-    {
-        m_prog->pointScale = m_pointScale;
-        glVertexAttrib1f(CelestiaGLProgram::PointSizeAttributeIndex, 1.0f);
-    }
-}
-
-void PointStarVertexBuffer::setupVertexArrayObject()
-{
-    if (m_initialized)
-        return;
-
-    m_initialized = true;
-
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(StarVertex) * m_capacity),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_vo1 = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
-    m_vo2 = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
-
-    m_vo1->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        3,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, position));
-
-    m_vo1->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::ColorAttributeIndex,
-        4,
-        gl::VertexObject::DataType::UnsignedByte,
-        true,
-        sizeof(StarVertex),
-        offsetof(StarVertex, color));
-
-    m_vo1->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::PointSizeAttributeIndex,
-        1,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, size));
-
-    m_vo2->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        3,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, position));
-
-    m_vo2->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::ColorAttributeIndex,
-        4,
-        gl::VertexObject::DataType::UnsignedByte,
-        true,
-        sizeof(StarVertex),
-        offsetof(StarVertex, color));
+        using P = CelestiaGLProgram;
+        add(m_batch.billboard() ? P::CenterAttributeIndex : P::VertexCoordAttributeIndex, 3, offsetof(StarVertex, position));
+        add(P::PointSizeAttributeIndex, 1, offsetof(StarVertex, size));
+        add(P::ColorAttributeIndex, 4, offsetof(StarVertex, color), true);
+    };
+    m_batch.submit(m_renderer, *m_prog, params, m_vertices.get(), count, m_capacity, configure, m_texture, m_sampler);
 }
 
 void PointStarVertexBuffer::finish()
 {
     render();
     m_renderer.starPipelineOwner().clearIfActive(this);
-}
-
-void PointStarVertexBuffer::setTexture(Texture *texture)
-{
-    m_texture = texture;
-}
-
-void PointStarVertexBuffer::setPointScale(float pointSize)
-{
-    m_pointScale = pointSize;
 }

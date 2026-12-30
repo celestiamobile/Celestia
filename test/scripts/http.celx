@@ -17,7 +17,7 @@
 --     method = "POST",
 --     headers = {["Content-Type"] = "application/json"},
 --     body = '{"message":"Hello"}',
---     timeout = 10, -- seconds, from 0.001 to 15; defaults to 15
+--     timeout = 10, -- seconds, from 0.001 to 600; defaults to 15
 -- }, function(response) ... end)
 -- For a file, pass saveTo = "/absolute/path/clouds.png" (parent directory must exist).
 -- The host streams up to 64 MiB to a temporary file beside the destination.

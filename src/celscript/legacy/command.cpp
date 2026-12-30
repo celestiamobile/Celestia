@@ -446,8 +446,9 @@ void CommandLookBack::processInstantaneous(ExecutionEnvironment& env)
 //////////////////
 // Set render flags command
 
-CommandRenderFlags::CommandRenderFlags(RenderFlags _setFlags, RenderFlags _clearFlags) :
-    setFlags(_setFlags), clearFlags(_clearFlags)
+CommandRenderFlags::CommandRenderFlags(RenderFlags _setFlags, RenderFlags _clearFlags,
+                                       AdditionalRenderFlags _setAdditional, AdditionalRenderFlags _clearAdditional) :
+    setFlags(_setFlags), clearFlags(_clearFlags), setAdditional(_setAdditional), clearAdditional(_clearAdditional)
 {
 }
 
@@ -458,6 +459,7 @@ void CommandRenderFlags::processInstantaneous(ExecutionEnvironment& env)
     {
         r->setRenderFlags(r->getRenderFlags() | setFlags);
         r->setRenderFlags(r->getRenderFlags() & ~clearFlags);
+        r->setAdditionalRenderFlags((r->getAdditionalRenderFlags() | setAdditional) & ~clearAdditional);
     }
 }
 

@@ -33,6 +33,13 @@ enum class RenderLabels : std::uint32_t
 
 ENUM_CLASS_BITWISE_OPS(RenderLabels);
 
+enum class ExposureMode : std::uint8_t
+{
+    Legacy = 0,
+    Manual = 1,
+    Auto   = 2,
+};
+
 // Tone curve applied to HDR scene light before sRGB output conversion.
 enum class ToneMappingMode : std::uint8_t
 {
@@ -111,6 +118,21 @@ enum class RenderFlags : std::uint64_t
 };
 
 ENUM_CLASS_BITWISE_OPS(RenderFlags);
+
+// Stored separately so upstream render flags retain their cel:// bit assignments.
+enum class AdditionalRenderFlags : std::uint32_t
+{
+    ShowNothing            = 0,
+    ShowTerrain            = 0x01,
+    ShowTerrainShadows     = 0x02,
+    ShowVolumetricGalaxies = 0x04,
+    ShowBodyPsf            = 0x08,
+    ShowPlanetshineScattering = 0x10,
+    ShowTerrainMesh        = 0x20,
+    Default                = ShowTerrainMesh,
+};
+
+ENUM_CLASS_BITWISE_OPS(AdditionalRenderFlags);
 
 enum class StarStyle : int
 {

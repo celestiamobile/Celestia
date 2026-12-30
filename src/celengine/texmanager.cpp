@@ -20,6 +20,7 @@
 
 #include <boost/container_hash/hash.hpp>
 
+#include <celrender/device.h>
 #include <celutil/logger.h>
 #include "asyncresourcecache.h"
 #include "resourcesystem.h"
@@ -98,7 +99,26 @@ TexturePaths::getHandle(const std::filesystem::path& filename,
     if (pathSetIndex == PathSetIndex::Invalid)
         return util::TextureHandle::Invalid;
 
-    Info info(pathSetIndex, flags, bumpHeight);
+    return registerTexture(Info(pathSetIndex, flags, bumpHeight));
+}
+
+util::TextureHandle
+TexturePaths::meshHandle(util::TextureHandle handle) const
+{
+    if (handle == util::TextureHandle::Invalid)
+        return handle;
+    std::scoped_lock lock(m_mutex);
+    auto index = static_cast<std::size_t>(handle);
+    if (index >= m_info.size())
+        return util::TextureHandle::Invalid;
+    auto info = m_info[index];
+    info.flags |= TextureFlags::Mesh;
+    return registerTexture(info);
+}
+
+util::TextureHandle
+TexturePaths::registerTexture(const Info& info) const
+{
     auto [it, inserted] = m_handles.try_emplace(info, static_cast<util::TextureHandle>(m_info.size()));
     if (inserted)
         m_info.push_back(info);
@@ -193,6 +213,18 @@ TexturePaths::checkPath(const std::filesystem::path& filename,
     return true;
 }
 
+util::TextureHandle
+TexturePaths::registerRegions(std::shared_ptr<const SurfaceRegion> regions, util::TextureHandle base)
+{
+    std::scoped_lock lock(m_mutex);
+    auto pathSet = base == util::TextureHandle::Invalid ? PathSetIndex::Invalid
+                                                        : m_info[static_cast<std::size_t>(base)].pathSet;
+    auto handle = static_cast<util::TextureHandle>(m_info.size());
+    m_info.emplace_back(pathSet, TextureFlags::HeightMap, 0.0f);
+    m_regions.emplace(handle, std::move(regions));
+    return handle;
+}
+
 bool
 TexturePaths::getInfo(util::TextureHandle handle,
                       TextureResolution resolution,
@@ -205,8 +237,14 @@ TexturePaths::getInfo(util::TextureHandle handle,
         return false;
 
     const auto& item = m_info[handleIdx];
+    auto regions = m_regions.find(handle);
+    info.regions = regions == m_regions.end() ? nullptr : regions->second;
     if (item.pathSet == PathSetIndex::Invalid)
-        return false;
+    {
+        info.path.clear();
+        info.flags = item.flags;
+        return info.regions != nullptr;
+    }
 
     const auto& pathSet = m_pathSets[static_cast<std::size_t>(item.pathSet)];
     PathIndex pathIndex = pathSet[static_cast<std::size_t>(resolution)];
@@ -216,6 +254,12 @@ TexturePaths::getInfo(util::TextureHandle handle,
     info.path = m_paths[static_cast<std::size_t>(pathIndex)];
     info.flags = item.flags;
     info.bumpHeight = item.bumpHeight;
+    auto encoded = util::is_set(item.flags, TextureFlags::Mesh) ? m_encoded.find(info.path) : m_encoded.end();
+    info.encoded = encoded == m_encoded.end() ? nullptr : encoded->second.lock();
+    if (encoded != m_encoded.end() && !info.encoded)
+        return false;
+    auto options = m_gltfOptions.find(item.pathSet);
+    info.gltf = options == m_gltfOptions.end() ? GltfTextureOptions{} : options->second;
     return true;
 }
 
@@ -247,6 +291,7 @@ TextureManager::TextureManager(std::shared_ptr<const TexturePaths> paths,
                                ResourceSystem& system) :
     m_paths(paths),
     m_resolution(resolution),
+    m_system(system),
     m_cache(std::make_unique<AsyncResourceCache<TextureTraits>>(
         system, TextureTraits(paths, &m_resolution, resolution, &system))),
     m_shadowCache(std::make_unique<AsyncResourceCache<TextureTraits>>(
@@ -259,7 +304,7 @@ TextureManager::~TextureManager() = default;
 Texture*
 TextureManager::find(util::TextureHandle handle)
 {
-    return m_cache->find(handle);
+    return m_system.deviceIfBound() ? m_cache->find(handle) : nullptr;
 }
 
 bool
@@ -268,19 +313,31 @@ TextureManager::isLoading(util::TextureHandle handle) const
     return m_cache->isLoading(handle);
 }
 
+bool
+TextureManager::mayHaveAlpha(util::TextureHandle handle)
+{
+    // A failed diffuse map draws untextured; a pending one may still blend.
+    const auto* texture = find(handle);
+    return texture ? texture->hasAlpha() : isLoading(handle);
+}
+
 Texture*
 TextureManager::findShadow(util::TextureHandle handle)
 {
+    const auto* device = m_system.deviceIfBound();
+    if (!device)
+        return nullptr;
+
     // If the shadow resolution matches the active one (already at lores/medres,
     // or the handle resolves to the same file at both), route through the main
     // cache to avoid loading the same texture into GPU memory twice.
-    if (m_resolution <= ShadowResolution ||
-        m_paths->samePath(handle, m_resolution, ShadowResolution))
-    {
-        return m_cache->find(handle);
-    }
-
-    return m_shadowCache->find(handle);
+    const bool shared = m_resolution <= ShadowResolution ||
+                        m_paths->samePath(handle, m_resolution, ShadowResolution);
+    auto* texture = (shared ? m_cache : m_shadowCache)->find(handle);
+    // Dawn samples projected ring coordinates from one continuous radial map.
+    if (texture && device->requiresExplicitPasses() && !texture->isSingleTile2D())
+        return nullptr;
+    return texture;
 }
 
 void

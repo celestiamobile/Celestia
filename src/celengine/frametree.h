@@ -12,7 +12,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "body.h"
@@ -44,9 +46,7 @@ public:
 
     void markChanged();
     void markUpdated();
-    void recomputeBoundingSphere();
-
-    bool updateRequired() const noexcept { return m_changed; }
+    void recomputeBoundingSphere(celestia::engine::GeometryManager&);
 
     /*! Get the radius of a sphere large enough to contain all
      *  objects in the tree.
@@ -56,6 +56,10 @@ public:
     /*! Get the radius of the largest body in the tree.
      */
     double maxChildRadius() const noexcept { return m_maxChildRadius; }
+
+    /*! Get the maximum emissive luminance (cd/m^2) among emissive bodies in the tree.
+     */
+    float maxEmissiveLuminance() const noexcept { return m_maxEmissiveLuminance; }
 
     /*! Return whether any of the children of this frame
      *  are secondary illuminators.
@@ -76,8 +80,10 @@ private:
 
     double m_boundingSphereRadius{ 0.0 };
     double m_maxChildRadius{ 0.0 };
+    float m_maxEmissiveLuminance{ 0.0f };
     bool m_containsSecondaryIlluminators{ false };
     bool m_changed{ true };
+    std::optional<std::uint64_t> m_pendingBoundsRevision;
     BodyClassification m_childClassMask{ BodyClassification::EmptyMask };
 
     friend class TimelinePhase;

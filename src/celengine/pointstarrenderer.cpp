@@ -16,11 +16,9 @@
 #include <numbers>
 
 #include <celastro/astro.h>
-#include <celengine/glsupport.h>
 #include <celengine/starcolors.h>
 #include <celengine/star.h>
 #include <celengine/univcoord.h>
-#include <celrender/psfglowlargerenderer.h>
 #include "observer.h"
 #include "pointstarvertexbuffer.h"
 #include "psfstarvertexbuffer.h"
@@ -131,6 +129,47 @@ celestia::engine::detail::psfPointFade(float discRadiusPixels,
     return smoothStep((fadeEnd - discRadiusPixels) / (fadeEnd - 1.0f));
 }
 
+celestia::engine::detail::SurfacePsfWeights
+celestia::engine::detail::surfacePsfWeights(float projectedRadius, float meshRadius, float shadowOverlap)
+{
+    // A stretched limb can span many pixels before the native mesh is drawn.
+    float meshReady = smoothStep(meshRadius - 1.0f);
+    float resolved = smoothStep((projectedRadius - 0.25f) / 0.5f);
+    constexpr float end = 18.0f;
+    float remaining = smoothStep((end - projectedRadius) / 10.0f);
+    // Hand grazing shadows to the native renderer over a quarter radius.
+    float shadow = meshReady * smoothStep(4.0f * shadowOverlap);
+    float filtered = resolved * std::lerp(1.0f, remaining * remaining * remaining, meshReady) * (1.0f - shadow);
+    // Release the normalized point's excess flux linearly with disc area.
+    // Even the darkest nonblack 8-bit grey gains more mesh light than this loses.
+    float area = projectedRadius * projectedRadius;
+    float pointFlux = resolved * (1.0f - shadow) * std::clamp((end * end - area) / (end * end - 1.0f), 0.0f, 1.0f)
+                      / std::max(1.0f, area);
+    return { 1.0f - resolved, filtered, resolved - filtered, pointFlux, meshReady };
+}
+
+float
+celestia::engine::detail::psfStellarVisualFade(float pointFade, float discRadiusPixels,
+                                              float pointRadius, float pointScale,
+                                              float peakRadiance)
+{
+    constexpr float MaxHalfFloat = 65504.0f;
+    if (peakRadiance <= MaxHalfFloat)
+        return pointFade;
+
+    // Saturated samples stay bright until the cone disappears. Keep the excess
+    // until the disc covers even the far corners of the cone's edge pixels.
+    constexpr float HalfPixelDiagonal = std::numbers::sqrt2_v<float> * 0.5f;
+    float coverage = psfPointFade(discRadiusPixels, pointRadius + HalfPixelDiagonal / pointScale, pointScale);
+    return std::lerp(pointFade, coverage, 1.0f - MaxHalfFloat / peakRadiance);
+}
+
+celestia::engine::detail::PsfPeaks
+celestia::engine::detail::psfPeakRadiances(float irradiance, float minimumIrradiance, float peakScale, bool meter)
+{
+    return { peakScale * psfSoftClip(irradiance, minimumIrradiance), meter ? peakScale * irradiance : 0.0f };
+}
+
 // Convert a position in the universal coordinate system to astrocentric
 // coordinates, taking into account possible orbital motion of the star.
 static Vector3d astrocentricPosition(const UniversalCoord& pos,
@@ -166,7 +205,6 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
     // cost of a normalize per star.
     if (relPos.dot(viewNormal) > 0.0f || relPos.x() * relPos.x() < 0.1f || hasOrbit)
     {
-        Color starColor = colorTemp->lookupColor(star.getTemperature());
         float discSizeInPixels = 0.0f;
         float orbitSizeInPixels = 0.0f;
 
@@ -216,23 +254,18 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                 // precomputed in renderPointStars so the inner loop only
                 // does the per-star dimming and green normalisation.
 
-                float dimmedIrradiance = celestia::engine::detail::psfSoftClip(irradiance, psf.minimumIrradiance);
-                if (dimmedIrradiance <= 0.0f)
+                const bool meter = renderer->isMeteringScene() && irradiance >= psf.minimumMeterIrradiance;
+                const auto peaks = celestia::engine::detail::psfPeakRadiances(
+                    irradiance, psf.minimumIrradiance, psf.peakRadScale, meter);
+                if (peaks.visual <= 0.0f && peaks.meter <= 0.0f)
                     return;
-                float peakRad = psf.peakRadScale * dimmedIrradiance;
 
-                // Normalise the star colour against its green channel
-                // (with a saturation floor) so the brightest channel
-                // can't blow out the per-vertex UByte attribute.  The
-                // 1/green factor gets folded into peakRadiance so the
-                // shader's color * peak still equals the original
-                // unnormalised (color * peak).
-                float greenScale = 1.0f;
-                Color linearStarColor = psfGreenNormalization(starColor, 0.1f, greenScale);
-                float peakRadCol = peakRad * greenScale;
+                const auto& [linearStarColor, greenScale] = colorTemp->lookupPsfColor(star.getTemperature());
+                float peakRadCol = peaks.visual * greenScale;
 
                 // Point (cone) contribution
-                psf.pointBuffer->addStar(relPos, linearStarColor, peakRadCol);
+                psf.pointBuffer->addStar(relPos, linearStarColor, Eigen::Vector2f(peakRadCol, peaks.meter * greenScale),
+                                         0.0f, 1.0f);
 
                 // Glow (eye-PSF) contribution, additive on top of the point cone
                 if (peakRadCol > 1.0f && psf.optimization > 0.0f)
@@ -261,17 +294,26 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
                         psf.glowBuffer->addStar(relPos, linearStarColor, glowPeak, 0.0f, alpha);
                     }
                 }
+
+                // Meter-only stars must not gain labels that manual exposure suppresses.
+                if (peakRadCol <= 0.0f)
+                    return;
             }
             else
             {
-                float pointSize, alpha, glareSize, glareAlpha;
-                float size = BaseStarDiscSize * static_cast<float>(renderer->getScreenDpi()) / 96.0f;
-                renderer->calculatePointSize(irradiance, size, pointSize, alpha, glareSize, glareAlpha);
+                Color starColor = colorTemp->lookupColor(star.getTemperature());
+                auto appearance = celestia::engine::detail::legacyPointAppearance(
+                    irradiance,
+                    legacyBaseDiscSize,
+                    starStyle == StarStyle::ScaledDiscStars,
+                    legacyLogExposure,
+                    legacyResponseScale,
+                    legacyBrightnessBias);
 
-                if (glareSize != 0.0f)
-                    glareVertexBuffer->addStar(relPos, Color(starColor, glareAlpha), glareSize);
-                if (pointSize != 0.0f)
-                    starVertexBuffer->addStar(relPos, Color(starColor, alpha), pointSize);
+                if (appearance.glareSize != 0.0f)
+                    glareVertexBuffer->addStar(relPos, Color(starColor, appearance.glareAlpha), appearance.glareSize);
+                if (appearance.discSize != 0.0f)
+                    starVertexBuffer->addStar(relPos, Color(starColor, appearance.alpha), appearance.discSize);
             }
 
             // Place labels for stars brighter than the specified label threshold brightness

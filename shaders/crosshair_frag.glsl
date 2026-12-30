@@ -1,6 +1,14 @@
-uniform vec4 color;
+flat in highp vec4 markerColor;
+#ifdef MULTISAMPLE_DEPTH
+uniform highp sampler2DMS depthTex;
+#endif
 
 void main(void)
 {
-    fragColor = color;
+#ifdef MULTISAMPLE_DEPTH
+    if (gl_FragCoord.z > texelFetch(depthTex, ivec2(gl_FragCoord.xy - viewOrigin.xy), 0).r)
+        discard;
+#endif
+    fragColor = markerColor;
+    meterColor = vec4(0.0);
 }

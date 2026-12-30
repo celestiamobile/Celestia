@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include <celrender/linerenderer.h>
+#include <celrender/skylinerenderer.h>
 
 class Color;
 class ConstellationBoundaries;
@@ -30,13 +30,13 @@ public:
     BoundariesRenderer& operator=(const BoundariesRenderer&) = delete;
     BoundariesRenderer& operator=(BoundariesRenderer&&) = delete;
 
-    void render(const Color &color, const Matrices &mvp);
+    void render(const Color &color, const Matrices &mvp, gpu::RenderPassEncoder&);
     bool sameBoundaries(const ConstellationBoundaries*) const;
 
 private:
     bool prepare();
 
-    LineRenderer                   m_lineRenderer;
+    SkyLineRenderer                m_lineRenderer;
     const ConstellationBoundaries *m_boundaries      { nullptr };
     int                            m_lineCount       { 0 };
     bool                           m_initialized     { false };

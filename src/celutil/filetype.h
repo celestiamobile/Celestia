@@ -33,11 +33,11 @@ enum class ContentType
     CelestiaXYZTrajectory  = 18,
     CelestiaXYZVTrajectory = 19,
  // CelestiaParticleSystem = 20,
-    WarpMesh               = 21,
     CelestiaXYZVBinary     = 22,
 #ifdef USE_LIBAVIF
     AVIF                   = 23,
 #endif
+    Gltf                   = 24,
     Unknown                = -1,
 };
 

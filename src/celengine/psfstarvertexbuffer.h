@@ -10,27 +10,34 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 
 #include <Eigen/Core>
 
-#include <celrender/gl/buffer.h>
 #include <celutil/classops.h>
-#include "starpipelineowner.h"
+#include "starbatch.h"
 
 class Color;
 class Renderer;
 class CelestiaGLProgram;
 
-namespace celestia::gl
-{
-class VertexObject;
-}
-
 namespace celestia::render
 {
 
-class PsfPointLargeRenderer;
+struct alignas(16) PsfStarParams
+{
+    static constexpr unsigned int Slot = 0;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix mvp;
+    float invWidth, invHeight, pointRadius, pointScale;
+    float a, b, minVisRad, meterScale;
+    float glow, padding[3]{};
+
+    bool operator==(const PsfStarParams&) const = default;
+};
+
+static_assert(sizeof(PsfStarParams) == 112);
 
 // Vertex buffer used by StarStyle::PointSpreadFunction.
 // Vertices carry per-star peak radiance (HDR float) and a linear, green-
@@ -45,9 +52,10 @@ public:
     {
         Point = 0,
         Glow  = 1,
+        LargeGlow,
     };
 
-    PsfStarVertexBuffer(const Renderer &renderer, capacity_t capacity);
+    PsfStarVertexBuffer(Renderer &renderer, capacity_t capacity);
     ~PsfStarVertexBuffer() override;
     PsfStarVertexBuffer() = delete;
 
@@ -57,6 +65,8 @@ public:
 
     void addStar(const Eigen::Vector3f &pos, const Color &color, float peakRadiance,
                  float limbRadius = 0.0f, float alpha = 1.0f);
+    void addStar(const Eigen::Vector3f &pos, const Color &color, const Eigen::Vector2f &radiance,
+                 float limbRadius, float alpha);
 
     void setPointRadius(float r)      { m_pointRadius = r; }
     void setOptimization(float opt)   { m_optimization = opt; }
@@ -66,13 +76,13 @@ private:
     struct StarVertex
     {
         Eigen::Vector3f        position;
-        float                  peakRadiance;
+        Eigen::Vector2f        radiance;     // visual and unclipped metering peaks
         float                  limbRadius;   // resolved-body limb (px), 0 if none
         float                  alpha;        // glow fade, full float precision
-        std::array<GLubyte, 4> color;      // rgb only; alpha byte unused
+        std::array<std::uint8_t, 4> color; // rgb only; alpha byte unused
     };
 
-    const Renderer                 &m_renderer;
+    Renderer                       &m_renderer;
     capacity_t                      m_capacity;
     capacity_t                      m_nStars                { 0 };
     std::unique_ptr<StarVertex[]>   m_vertices; //NOSONAR
@@ -81,20 +91,14 @@ private:
     float                           m_optimization          { 0.1f };
     float                           m_pointScale            { 1.0f };
     CelestiaGLProgram              *m_prog                  { nullptr };
-    std::unique_ptr<PsfPointLargeRenderer> m_largePointRenderer;
-    bool m_useLargePoints{ false };
-
-    celestia::gl::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo;
-    bool m_initialized{ false };
-
-    void makeCurrent();
-    void setupVertexArrayObject();
+    StarBatch<PsfStarParams> m_batch;
 };
 
 // Normalises linear RGB using green as a V-band proxy, following CSR.py.
 // Desaturates toward `saturationLimit` and returns a max-channel-normalized tint.
 // Multiply peak radiance by `greenScale` to recover green normalization.
-Color psfGreenNormalization(const Color &c, float saturationLimit, float &greenScale);
+// Reference surface emission instead preserves authored RGB and peak-channel flux.
+Color psfGreenNormalization(const Color &c, float saturationLimit, float &greenScale,
+                            bool referenceEmission);
 
 } // namespace celestia::render

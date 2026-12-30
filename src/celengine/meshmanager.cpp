@@ -34,6 +34,7 @@
 #include <celutil/tokenizer.h>
 #include "asyncresourcecache.h"
 #include "geometrytraits.h"
+#include "gltf.h"
 #include "modelgeometry.h"
 #include "resourcesystem.h"
 #include "spheremesh.h"
@@ -331,7 +332,8 @@ Convert3DSModel(const M3DScene& scene,
 
         if (!material->getTextureMap().empty())
         {
-            util::TextureHandle tex = texturePaths.getHandle(material->getTextureMap(), texPath, TextureFlags::WrapTexture);
+            util::TextureHandle tex = texturePaths.getHandle(material->getTextureMap(), texPath,
+                                                            TextureFlags::WrapTexture | TextureFlags::Mesh);
             newMaterial.setMap(cmod::TextureSemantic::DiffuseMap, tex);
         }
 
@@ -401,7 +403,7 @@ ModelLoader::ModelLoader(TexturePaths& paths, const std::filesystem::path& direc
 celestia::util::TextureHandle
 ModelLoader::getHandle(const std::filesystem::path& filename, bool linear)
 {
-    TextureFlags flags = TextureFlags::WrapTexture;
+    TextureFlags flags = TextureFlags::WrapTexture | TextureFlags::Mesh;
     if (linear)
         flags |= TextureFlags::LinearColorspace;
     return m_paths.getHandle(filename, m_directory, flags);
@@ -473,21 +475,29 @@ GeometryPaths::KeyHash::operator()(const Key& key) const
     boost::hash_combine(seed, key.center.y());
     boost::hash_combine(seed, key.center.z());
     boost::hash_combine(seed, key.isNormalized);
+    if (key.animation)
+    {
+        boost::hash_combine(seed, key.animation->clip);
+        boost::hash_combine(seed, key.animation->epoch);
+        boost::hash_combine(seed, key.animation->rate);
+        boost::hash_combine(seed, key.animation->loop);
+    }
     return seed;
 }
 
 bool
 GeometryPaths::KeyEqual::operator()(const Key& lhs, const Key& rhs) const
 {
-    return std::tie(lhs.pathIndex, lhs.center, lhs.isNormalized) ==
-           std::tie(rhs.pathIndex, rhs.center, rhs.isNormalized);
+    return std::tie(lhs.pathIndex, lhs.center, lhs.isNormalized, lhs.animation) ==
+           std::tie(rhs.pathIndex, rhs.center, rhs.isNormalized, rhs.animation);
 }
 
 GeometryHandle
 GeometryPaths::getHandle(const std::filesystem::path& filename,
                          const std::filesystem::path& directory,
                          const Eigen::Vector3f& center,
-                         bool isNormalized)
+                         bool isNormalized,
+                         const std::optional<MeshAnimation>& animation)
 {
     if (filename.empty())
         return GeometryHandle::Empty;
@@ -497,10 +507,12 @@ GeometryPaths::getHandle(const std::filesystem::path& filename,
     if (fileIndex == PathIndex::Invalid)
         return GeometryHandle::Empty;
 
-    auto [it, inserted] = m_handles.try_emplace(Key(fileIndex, center, isNormalized),
+    Key key(fileIndex, center, isNormalized);
+    key.animation = animation;
+    auto [it, inserted] = m_handles.try_emplace(std::move(key),
                                                 static_cast<GeometryHandle>(m_info.size()));
     if (inserted)
-        m_info.emplace_back(fileIndex, directoryPathIndex, center, isNormalized);
+        m_info.emplace_back(fileIndex, directoryPathIndex, center, isNormalized).animation = animation;
 
     return it->second;
 }
@@ -571,13 +583,16 @@ GeometryPaths::getInfo(GeometryHandle handle, GeometryInfo& info) const
     info.directory = m_paths[static_cast<std::size_t>(item.directoryPathIndex)];
     info.center = item.center;
     info.isNormalized = item.isNormalized;
+    info.animation = item.animation;
     return true;
 }
 
 GeometryTraits::GeometryTraits(std::shared_ptr<const GeometryPaths> geometryPaths,
-                               std::shared_ptr<TexturePaths> texturePaths) :
+                               std::shared_ptr<TexturePaths> texturePaths,
+                               bool meshLod) :
     m_geometryPaths(std::move(geometryPaths)),
-    m_texturePaths(std::move(texturePaths))
+    m_texturePaths(std::move(texturePaths)),
+    m_meshLod(meshLod)
 {
 }
 
@@ -591,8 +606,18 @@ std::optional<GeometryTraits::CpuData>
 GeometryTraits::decode(const Info& info) const
 {
     std::unique_ptr<cmod::Model> model;
-    switch (DetermineFileType(info.path))
+    const auto type = DetermineFileType(info.path);
+    if (info.animation && type != ContentType::Gltf)
     {
+        GetLogger()->error("MeshAnimation requires a glTF or GLB model: '{}'\n", info.path);
+        return std::nullopt;
+    }
+    switch (type)
+    {
+    case ContentType::Gltf:
+        model = LoadGltf(info, *m_texturePaths);
+        break;
+
     case ContentType::_3DStudio:
         model = Load3DSModel(info, *m_texturePaths);
         break;
@@ -631,6 +656,9 @@ GeometryTraits::decode(const Info& info) const
 
     model->determineOpacity();
 
+    if (m_meshLod)
+        model->lods = cmod::generateMeshLods(*model);
+
     GetLogger()->verbose(_("   Model statistics: {} vertices, {} primitives, {} materials ({} unique)\n"),
                          model->getVertexCount(),
                          model->getPrimitiveCount(),
@@ -659,15 +687,40 @@ GeometryTraits::placeholder() const noexcept
 
 GeometryManager::GeometryManager(std::shared_ptr<const GeometryPaths> geometryPaths,
                                  std::shared_ptr<TexturePaths> texturePaths,
-                                 ResourceSystem& system) :
+                                 ResourceSystem& system,
+                                 bool meshLod) :
     m_geometryPaths(geometryPaths),
     m_texturePaths(texturePaths),
     m_cache(std::make_unique<AsyncResourceCache<GeometryTraits>>(
-        system, GeometryTraits(geometryPaths, texturePaths)))
+        system, GeometryTraits(geometryPaths, texturePaths, meshLod)))
 {
 }
 
 GeometryManager::~GeometryManager() = default;
+
+const Geometry*
+GeometryManager::findLoaded(GeometryHandle handle) const
+{
+    return m_cache->findLoaded(handle);
+}
+
+bool
+GeometryManager::isLoading(GeometryHandle handle) const
+{
+    return m_cache->isLoading(handle);
+}
+
+bool
+GeometryManager::touchIfFailed(GeometryHandle handle)
+{
+    return m_cache->touchIfFailed(handle);
+}
+
+std::uint64_t
+GeometryManager::completionRevision() const noexcept
+{
+    return m_cache->completionRevision();
+}
 
 const Geometry*
 GeometryManager::find(GeometryHandle handle)
@@ -702,6 +755,9 @@ RenderGeometryManager::find(GeometryHandle handle)
 
     if (auto it = m_geometry.find(handle); it != m_geometry.end())
     {
+        // Keep the CPU mesh available for picking while the animation is visible.
+        if (it->second.lastUsedFrame != frame && m_geometryManager->isAnimated(handle))
+            m_geometryManager->find(handle);
         it->second.lastUsedFrame = frame;
         return it->second.geometry.get();
     }
@@ -713,7 +769,7 @@ RenderGeometryManager::find(GeometryHandle handle)
         return nullptr;
 
     Entry entry;
-    entry.geometry = geometry->createRenderGeometry();
+    entry.geometry = geometry->createRenderGeometry(m_system->device());
     entry.lastUsedFrame = frame;
     auto [it, inserted] = m_geometry.try_emplace(handle, std::move(entry));
     return it->second.geometry.get();

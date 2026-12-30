@@ -12,6 +12,7 @@
 
 #include "qtappwin.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -77,6 +78,7 @@
 #include <celestia/ffmpegcapture.h>
 #endif
 #include <celestia/scriptmenu.h>
+#include <celrender/gl/profile.h>
 #include <celutil/gettext.h>
 #include <celutil/greek.h>
 #include <celutil/tzutil.h>
@@ -94,6 +96,7 @@
 #include "qtsettimedialog.h"
 #include "qtsolarsystembrowser.h"
 #include "qtstarbrowser.h"
+#include "qttextrequest.h"
 #include "qttimetoolbar.h"
 #include "qttourguide.h"
 #include "steamintegration.h"
@@ -127,6 +130,26 @@ constexpr int CELESTIA_MAIN_WINDOW_VERSION = 12;
 
 constexpr int fps_to_ms(int fps) { return fps > 0 ? 1000 / fps : 0; }
 constexpr int ms_to_fps(int ms) { return ms > 0 ? 1000 / ms : 0; }
+
+QImage
+unpremultiplyCapture(QImage image)
+{
+    image = image.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+    // sRGB output can have RGB > alpha; Qt's unpremultiplication would wrap.
+    image.reinterpretAsFormat(QImage::Format_RGBA8888);
+    for (int y = 0; y < image.height(); ++y)
+    {
+        auto* pixel = image.scanLine(y);
+        for (int x = 0; x < image.width(); ++x, pixel += 4)
+        {
+            const unsigned int alpha = pixel[3];
+            for (int channel = 0; channel < 3; ++channel)
+                pixel[channel] = alpha == 0 ? 0 :
+                    std::min(255u, (pixel[channel] * 255u + alpha / 2) / alpha);
+        }
+    }
+    return image;
+}
 
 #if defined(USE_FFMPEG)
 constexpr int videoSizes[][2] =
@@ -309,6 +332,10 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
     auto* progress = new AppProgressNotifier(this);
     alerter = new AppAlerter(this);
     m_appCore->setAlerter(alerter);
+    m_appCore->setTextRequestHandler([this](const scripts::TextRequestOptions& options)
+    {
+        return showTextRequest(this, options);
+    });
     m_appCore->setScriptSystemAccessHandler([](const std::string& scriptPath)
     {
         QMessageBox msgBox;
@@ -353,15 +380,11 @@ CelestiaAppWindow::init(const CelestiaCommandLineOptions& options)
 
     // Presentation antialiasing is fixed when the window is created.
     QSurfaceFormat glformat = QSurfaceFormat::defaultFormat();
-#ifdef GL_ES
-    glformat.setRenderableType(QSurfaceFormat::RenderableType::OpenGLES);
-    glformat.setVersion(3, 0);
-#else
-    glformat.setRenderableType(QSurfaceFormat::RenderableType::OpenGL);
-    glformat.setVersion(3, 3);
-    glformat.setProfile(QSurfaceFormat::CoreProfile);
-#endif
-    glformat.setAlphaBufferSize(0);
+    glformat.setRenderableType(gl::IsEmbedded ? QSurfaceFormat::OpenGLES : QSurfaceFormat::OpenGL);
+    glformat.setVersion(3, gl::RequiredMinorVersion);
+    if (!gl::IsEmbedded)
+        glformat.setProfile(QSurfaceFormat::CoreProfile);
+    glformat.setAlphaBufferSize(8);
     auto presentSamples = m_appCore->getConfig()->renderDetails.output.presentAaSamples;
     glformat.setSamples(presentSamples > 1 ? presentSamples : 0);
     QSurfaceFormat::setDefaultFormat(glformat);
@@ -623,13 +646,18 @@ CelestiaAppWindow::writeSettings()
     settings.setValue("StarOptimization", renderer->getStarOptimization());
     settings.setValue("StarMaxIrradiance", renderer->getStarMaxIrradiance());
     settings.setValue("StarDimClipFactor", renderer->getStarDimClipFactor());
+    settings.setValue("CameraExposure", renderer->getCameraExposure());
+    settings.setValue("AutoExposureCompensation", renderer->getAutoExposureCompensation());
+    settings.setValue("AutoExposureMeteringRate", renderer->getAutoExposureMeteringRate());
+    settings.setValue("ExposureMode", static_cast<int>(renderer->getExposureMode()));
     settings.setValue("StarExposure", renderer->getStarExposure());
-    settings.setValue("SeparateRayleighMieScaleHeights", renderer->getSeparateRayleighMieScaleHeights());
     settings.setValue("AtmosphereSegmentCount", renderer->getAtmosphereSegmentCount());
     settings.setValue("CloudSegmentCount", renderer->getCloudSegmentCount());
     settings.setValue("ToneMappingExposure", renderer->getToneMappingExposure());
     settings.setValue("ToneMappingMode",
                       static_cast<int>(renderer->getToneMappingMode()));
+    if (renderer->supportsBloom())
+        settings.setValue("BloomStrength", renderer->getBloomStrength());
     settings.setValue("TextureResolution", static_cast<unsigned int>(renderer->getResolution()));
     settings.setValue("StarsColor", static_cast<int>(renderer->getStarColorTable()));
 
@@ -718,6 +746,7 @@ CelestiaAppWindow::slotShowSelectionContextMenu(const QPoint& pos,
 void
 CelestiaAppWindow::slotGrabImage()
 {
+    const bool transparent = QGuiApplication::keyboardModifiers().testFlag(Qt::AltModifier);
     QString dir;
     QSettings settings;
     settings.beginGroup("Preferences");
@@ -729,14 +758,27 @@ CelestiaAppWindow::slotGrabImage()
     QString saveAsName = QFileDialog::getSaveFileName(this,
                                                       _("Save Image"),
                                                       dir,
-                                                      _("Images (*.png *.jpg)"),
+                                                      transparent ? _("PNG Images (*.png)") : _("Images (*.png *.jpg)"),
                                                       nullptr,
                                                       QFileDialog::DontUseNativeDialog);
 
     if (!saveAsName.isEmpty())
     {
+        Renderer* renderer = m_appCore->getRenderer();
+        const bool wasTransparent = renderer->getTransparentBackground();
+        if (transparent)
+            renderer->setTransparentBackground(true);
+
         QImage grabbedImage = glWidget->grabFramebuffer();
-        grabbedImage.save(saveAsName);
+        if (transparent)
+        {
+            renderer->setTransparentBackground(wasTransparent);
+            glWidget->update();
+            grabbedImage = unpremultiplyCapture(grabbedImage);
+        }
+
+        if (grabbedImage.isNull() || !grabbedImage.save(saveAsName))
+            QMessageBox::warning(this, _("Error Saving Image"), _("Could not save image."));
     }
     settings.endGroup();
 }
@@ -1393,6 +1435,7 @@ CelestiaAppWindow::createMenus()
     QAction* grabImageAction = new QAction(QIcon(":/icons/grab-image.png"),
                                            _("&Grab image"), this);
     grabImageAction->setShortcut(QString(_("F10")));
+    grabImageAction->setToolTip(_("Hold Alt (Option on macOS) to capture a transparent PNG."));
     connect(grabImageAction, SIGNAL(triggered()), this, SLOT(slotGrabImage()));
     fileMenu->addAction(grabImageAction);
 

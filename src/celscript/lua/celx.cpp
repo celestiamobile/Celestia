@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <ctime>
 #include <iostream>
 #include <limits>
@@ -49,6 +50,7 @@
 #include "celx_celestia.h"
 #include "celx_gl.h"
 #include "celx_category.h"
+#include "celx_model.h"
 
 using namespace Eigen;
 using namespace std;
@@ -74,6 +76,7 @@ static constexpr std::array CelxClassNames
     "class_texture"sv,
     "class_phase"sv,
     "class_category"sv,
+    "class_model"sv,
 };
 
 // Maximum timeslice a script may run without
@@ -224,7 +227,7 @@ LuaState::LuaState() :
 
 LuaState::~LuaState()
 {
-    closeHttpRequests();
+    closeAsyncRequests();
     if (m_catalogContext)
         m_catalogContext->state = nullptr;
     if (state != nullptr)
@@ -335,7 +338,7 @@ int LuaState::callWithTimeslice(int nargs, int nresults)
 }
 
 int
-LuaState::callHttpResponseWithTimeslice(int results)
+LuaState::callAsyncWithTimeslice(int nargs, int results)
 {
     Timeslice slice(*this, 1.0);
     // The main stack is not yielded. LuaJIT already shares the script hook;
@@ -345,7 +348,7 @@ LuaState::callHttpResponseWithTimeslice(int results)
     const int count = lua_gethookcount(state);
     if (hook != checkTimeslice)
         lua_sethook(state, checkTimeslice, LUA_MASKCOUNT, 1000);
-    const int status = lua_pcall(state, 1, results, 0);
+    const int status = lua_pcall(state, nargs, results, 0);
     // A timeout tightens the count interval to one for the remainder of that call.
     if (lua_gethook(state) != hook || lua_gethookmask(state) != mask || lua_gethookcount(state) != count)
         lua_sethook(state, hook, mask, count);
@@ -369,10 +372,35 @@ celestia::ephem::ScriptedObjectContext LuaState::catalogContext()
     return m_catalogContext;
 }
 
+void LuaState::closeAsyncRequests()
+{
+    m_requestsClosed = true;
+    m_textRequest.reset();
+    if (m_textCallback != LUA_NOREF)
+        luaL_unref(state, LUA_REGISTRYINDEX, std::exchange(m_textCallback, LUA_NOREF));
+    closeHttpRequests();
+}
+
+void LuaState::processAsyncCallbacks(const std::function<bool()>& running)
+{
+    if (!costate || m_canceled || m_requestsClosed || m_processingCallbacks || m_timesliceActive
+        || (!m_textRequest && m_httpRequests.empty()))
+        return;
+
+    // Each callback has its own timeslice, but all share one frame budget.
+    const auto batchDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(16);
+    const int firstNewHttpId = m_nextHttpRequestId;
+    m_processingCallbacks = true;
+    processTextResponse(running);
+    if (!m_requestsClosed)
+        processHttpResponses(running, batchDeadline, firstNewHttpId);
+    m_processingCallbacks = false;
+}
+
 // allow the script to perform cleanup
 void LuaState::cleanup()
 {
-    closeHttpRequests();
+    closeAsyncRequests();
     if (!costate)
         return;
 
@@ -521,7 +549,7 @@ void LuaState::markCanceled()
 {
     m_canceled = true;
     m_keyboardCapture.reset();
-    closeHttpRequests();
+    closeAsyncRequests();
 }
 
 // Callback for CelestiaCore::charEntered.
@@ -819,7 +847,7 @@ bool LuaState::tick(double dt)
 
     // better Solution: defer showing the error-alerter to CelestiaCore, using
     // getErrorMessage()
-    if (!isAlive() || m_canceled || m_timesliceActive || m_processingHttpResponses)
+    if (!isAlive() || m_canceled || m_timesliceActive || m_processingCallbacks)
         return false;
 
     if (dt == 0 || scriptAwakenTime > getTime())
@@ -849,7 +877,9 @@ bool LuaState::tick(double dt)
 
 bool LuaState::runHookInitialization()
 {
+    m_initializingHook = true;
     while (!m_canceled && !tick(0.1));
+    m_initializingHook = false;
     return !m_canceled && lua_status(costate) == 0;
 }
 
@@ -1196,6 +1226,7 @@ static void loadLuaLibs(lua_State* state)
     CreateImageMetaTable(state);
     CreateTextureMetaTable(state);
     CreateCategoryMetaTable(state);
+    CreateModelMetaTable(state);
     ExtendCelestiaMetaTable(state);
     ExtendObjectMetaTable(state);
 
@@ -1435,8 +1466,8 @@ bool LuaState::callLuaHook(void* obj, const char* method, float x, float y, int 
 bool LuaState::callLuaHook(void* obj, const char* method, double dt)
 {
     if (method == "tick"sv)
-        processHttpResponses();
-    if (!eventHandlerEnabled || m_canceled || m_processingHttpResponses)
+        processAsyncCallbacks();
+    if (!eventHandlerEnabled || m_canceled || m_processingCallbacks)
         return false;
 
     lua_pushlightuserdata(costate, obj);
@@ -1465,6 +1496,89 @@ bool LuaState::callLuaHook(void* obj, const char* method, double dt)
            handled = lua_toboolean(costate, -1) == 1;
         }
         lua_pop(costate, 1);             // pop the return value
+    }
+    else
+    {
+        lua_pop(costate, 2);
+    }
+
+    return handled;
+}
+
+
+bool LuaState::callLuaHook(void* obj, const char* method, int value)
+{
+    if (!eventHandlerEnabled)
+        return false;
+
+    lua_pushlightuserdata(costate, obj);
+    lua_gettable(costate, LUA_REGISTRYINDEX);
+    if (!lua_istable(costate, -1))
+    {
+        lua_pop(costate, 1);
+        return false;
+    }
+    bool handled = false;
+
+    lua_pushstring(costate, method);
+    lua_gettable(costate, -2);
+    if (lua_isfunction(costate, -1))
+    {
+        lua_pushvalue(costate, -2);
+        lua_remove(costate, -3);
+        lua_pushinteger(costate, value);
+
+        if (callWithTimeslice(2, 1) != 0)
+        {
+            logHookError(costate);
+        }
+        else
+        {
+            handled = lua_toboolean(costate, -1) == 1;
+        }
+        lua_pop(costate, 1);
+    }
+    else
+    {
+        lua_pop(costate, 2);
+    }
+
+    return handled;
+}
+
+
+bool LuaState::callLuaHook(void* obj, const char* method, const char* name, float value)
+{
+    if (!eventHandlerEnabled)
+        return false;
+
+    lua_pushlightuserdata(costate, obj);
+    lua_gettable(costate, LUA_REGISTRYINDEX);
+    if (!lua_istable(costate, -1))
+    {
+        lua_pop(costate, 1);
+        return false;
+    }
+    bool handled = false;
+
+    lua_pushstring(costate, method);
+    lua_gettable(costate, -2);
+    if (lua_isfunction(costate, -1))
+    {
+        lua_pushvalue(costate, -2);
+        lua_remove(costate, -3);
+        lua_pushstring(costate, name);
+        lua_pushnumber(costate, value);
+
+        if (callWithTimeslice(3, 1) != 0)
+        {
+            logHookError(costate);
+        }
+        else
+        {
+            handled = lua_toboolean(costate, -1) == 1;
+        }
+        lua_pop(costate, 1);
     }
     else
     {

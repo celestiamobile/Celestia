@@ -12,12 +12,19 @@
 
 #include <cstddef>
 #include <memory>
+#include <numbers>
 
 #include <Eigen/Geometry>
 
 #include <celmodel/material.h>
 
 class RenderContext;
+namespace celestia::engine { class TextureManager; }
+
+namespace celestia::gpu
+{
+class Device;
+}
 
 class RenderGeometry
 {
@@ -27,7 +34,16 @@ public:
     virtual void render(RenderContext& rc, double t = 0.0) = 0;
 
     virtual bool isOpaque() const { return true; }
+    virtual bool blendsDiffuse(celestia::engine::TextureManager&) const { return false; }
+    virtual bool hasShadowCasters() const { return true; }
+    virtual bool hasShadowReceivers() const { return true; }
+    virtual bool canPrepassShadow() const { return false; }
     virtual bool isNormalized() const { return true; }
+    virtual float boundingRadius() const { return std::numbers::sqrt3_v<float>; }
+    virtual bool hasStaticBoundingRadius() const { return false; }
+    virtual float poseRadius(double) { return boundingRadius(); }
+    virtual const Eigen::AlignedBox3f* staticBounds() const { return nullptr; }
+    virtual double animationDuration() const { return 0.0; }
 
     // Approximate GL memory held by this geometry (VBOs/index buffers).
     virtual std::size_t gpuBytes() const { return 0; }
@@ -38,20 +54,22 @@ class Geometry
 public:
     virtual ~Geometry() = default;
 
-    virtual std::unique_ptr<RenderGeometry> createRenderGeometry() const = 0;
+    virtual std::unique_ptr<RenderGeometry> createRenderGeometry(celestia::gpu::Device&) const = 0;
 
     /*! Find the closest intersection between the ray and the
      *  model.  If the ray intersects the model, return true
      *  and set distance; otherwise return false and leave
      *  distance unmodified.
      */
-    virtual bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance) const = 0;
+    virtual bool pick(const Eigen::ParametrizedLine<double, 3>& r, double& distance, double t = 0.0) const = 0;
 
+    virtual double animationDuration() const { return 0.0; }
+    virtual float animationRadius() const { return 0.0f; }
     virtual bool isNormalized() const { return true; }
 };
 
 class EmptyGeometry : public Geometry
 {
-    std::unique_ptr<RenderGeometry> createRenderGeometry() const override;
-    bool pick(const Eigen::ParametrizedLine<double, 3>&, double&) const override { return false; }
+    std::unique_ptr<RenderGeometry> createRenderGeometry(celestia::gpu::Device&) const override;
+    bool pick(const Eigen::ParametrizedLine<double, 3>&, double&, double = 0.0) const override { return false; }
 };

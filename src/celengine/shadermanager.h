@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -22,10 +23,35 @@
 
 #include <celutil/color.h>
 #include <celutil/flag.h>
-#include <celengine/glshader.h>
+#include <celrender/shaderprogram.h>
+#include <celengine/shadersource.h>
+#include <celengine/eclipsetexture.h>
+
+using FloatShaderParameter = celestia::gpu::ShaderParameter<float>;
+using IntegerShaderParameter = celestia::gpu::ShaderParameter<int>;
+using Vec2ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector2f>;
+using Vec3ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector3f>;
+using Vec4ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Vector4f>;
+using Mat3ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix3f>;
+using Mat4ShaderParameter = celestia::gpu::ShaderParameter<Eigen::Matrix4f>;
+
+extern std::ostream* g_shaderLogFile;
 
 struct Atmosphere;
 class LightingState;
+class Renderer;
+namespace celestia::engine { struct LocalShadowParams; struct SurfaceParams; }
+
+namespace celestia::gpu
+{
+class Device;
+class PipelineStateCache;
+class RenderPassEncoder;
+class RenderPipeline;
+class RenderTarget;
+class VertexObject;
+struct PipelineState;
+}
 
 enum class StaticShader
 {
@@ -34,29 +60,51 @@ enum class StaticShader
     Depth,
     Galaxy,
     Globular,
-    LargeStar,
     PsfStarGlow,
-    PsfStarGlowLarge,
     PsfStarPoint,
     sRGB,
     SelPointer,
+    SkyLine,
     Star,
     Text,
     Tidal,
-    WarpMesh,
+    ExposureSample,
+    ExposureHistogram,
+    ExposureReduce,
+    ExposureTarget,
+    BloomDownsample,
+    BloomUpsample,
+    GalaxyVolume,
+    SurfacePsf,
+    Overlay,
+    ScriptOverlay,
+    TerrainDepth,
     _Count,
 };
 
-// Compile-time options that select variants of a static shader via #define injection.
-enum class StaticShaderOptions : std::uint16_t
+// Compile-time options that select variants of a static shader.
+enum class StaticShaderOptions : std::uint32_t
 {
     None            = 0,
-    ToneMap         = 0x01,
+    GalaxyPoints    = 0x01,
     Billboard       = 0x02,
-    ConvertToSRGB   = 0x04,
     PreserveDepth   = 0x08,
-    ToneMapACES     = 0x100,
-    ToneMapReinhard = 0x200,
+    SurfaceBrightness = 0x10,
+    Bloom           = 0x20,
+    BloomPrefilter  = 0x40,
+    BloomCoarse     = 0x80,
+    GalaxyComposite = 0x100,
+    GalaxyClusters  = 0x200,
+    SingleSampleDisk = 0x400,
+    CalibratedLighting = 0x800,
+    ToneMap         = 0x1000,
+    MultisampleDepth = 0x2000,
+    LineAsTriangles = 0x4000,
+    Orbit           = 0x8000,
+    AlphaMask       = 0x10000,
+    BaseMap         = 0x20000,
+    SecondaryUV     = 0x40000,
+    BorderClamp     = 0x200000,
 };
 
 ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);
@@ -64,6 +112,10 @@ ENUM_CLASS_BITWISE_OPS(StaticShaderOptions);
 struct StaticShaderProperties
 {
     bool operator==(const StaticShaderProperties&) const noexcept = default;
+    bool isExposure() const
+    {
+        return shader >= StaticShader::ExposureSample && shader <= StaticShader::ExposureTarget;
+    }
 
     StaticShader        shader;
     StaticShaderOptions options;
@@ -93,14 +145,36 @@ enum class TexUsage : std::uint32_t
     VertexColors            =  0x1000,
     Scattering              =  0x2000,
     PointSprite             =  0x4000,
+    RegionAlbedo            =  0x8000,
     StaticPointSize         = 0x10000,
     LineAsTriangles         = 0x20000,
     TextureCoordTransform   = 0x40000,
     ClipFarPlane            = 0x80000,
     ScreenRing              = 0x100000,
+    Terrain                 = 0x200000,
+    ScatteringFallback      = 0x400000,
+    MeshScattering          = 0x800000,
+    BelowDatum              = 0x1000000,
+    GroundAlbedoTexture     = 0x2000000,
+    TerrainScattering       = 0x4000000,
+    PlanetshineScattering   = 0x8000000,
+    Billboard               = 0x10000000,
+    StaticSizeAttribute     = 0x20000000,
+    RegionSurface           = 0x40000000,
+    RegionNormal            = 0x80000000,
 };
 
 ENUM_CLASS_BITWISE_OPS(TexUsage);
+
+// Packed in the same order as the ellipsoid's texture transforms.
+inline constexpr std::array SurfaceMaps{
+    TexUsage::DiffuseTexture, TexUsage::NormalTexture, TexUsage::SpecularTexture,
+    TexUsage::NightTexture, TexUsage::EmissiveTexture, TexUsage::OverlayTexture,
+};
+
+inline constexpr std::array RegionMaps{TexUsage::RegionSurface, TexUsage::RegionNormal, TexUsage::RegionAlbedo};
+// Unit 7 is otherwise used only by a ring shadow after seven surface maps. Leave unit 13 for a shadow map.
+inline constexpr std::array RegionMapUnits{12u, 14u, 7u};
 
 enum class LightingModel : std::uint16_t
 {
@@ -115,6 +189,7 @@ enum class LightingModel : std::uint16_t
     ParticleModel         = 0x0200,
     UnlitModel            = 0x0400,
     StarModel             = 0x0800,
+    GltfModel             = 0x1000,
 };
 
 ENUM_CLASS_BITWISE_OPS(LightingModel);
@@ -128,13 +203,9 @@ enum class LightingEffects : std::uint16_t
     CloudLighting             = 0x0008,
     AtmosphereTransmission    = 0x0010,
     AtmosphereDualSource      = 0x0020,
-};
-
-enum class FisheyeOverrideMode : int
-{
-    None     = 0,
-    Enabled  = 1,
-    Disabled = 2,
+    CalibratedEmission        = 0x0040,
+    SurfaceEmission           = 0x0080,
+    SurfacePsf                = 0x0100,
 };
 
 enum class ShadowMask : std::uint32_t
@@ -156,8 +227,8 @@ ENUM_CLASS_BITSHIFT_OPS(ShadowMask)
 struct ShaderProperties
 {
     ShaderProperties() = default;
-    bool usesShadows() const;
     bool usesTangentSpaceLighting() const;
+    bool derivesTerrainNormals() const;
     bool usePointSize() const;
 
     unsigned int getEclipseShadowCountForLight(unsigned int lightIndex) const;
@@ -173,11 +244,33 @@ struct ShaderProperties
     bool hasCloudShadowForLight(unsigned int lightIndex) const;
     bool hasCloudShadows() const;
     bool hasShadowMap() const;
+    bool hasLocalShadowMap() const;
 
     bool hasShadowsForLight(unsigned int) const;
     bool hasTextureCoordTransform() const;
+    bool isLitMesh() const
+    {
+        return !hasTextureCoordTransform() && (lightModel == LightingModel::DiffuseModel ||
+            lightModel == LightingModel::LunarLambertModel || lightModel == LightingModel::PerPixelSpecularModel ||
+            lightModel == LightingModel::ParticleDiffuseModel || lightModel == LightingModel::ParticleModel ||
+            lightModel == LightingModel::GltfModel);
+    }
     bool hasSpecular() const;
     bool hasScattering() const;
+    unsigned int surfaceLayout() const
+    {
+        if (celestia::util::is_set(texUsage, TexUsage::Terrain))
+            return celestia::util::is_set(texUsage, TexUsage::RegionSurface | TexUsage::RegionNormal | TexUsage::RegionAlbedo) ? 4 : 3;
+        if (hasEclipseShadows())
+            return 2;
+        return celestia::util::is_set(texUsage, TexUsage::Scattering | TexUsage::RingShadowTexture) ? 1 : 0;
+    }
+    bool usesAtmosphericLighting() const;
+    bool usesDisplacedAtmosphere() const;
+    bool usesSolarLutOnly() const;
+    bool extendsBelowDatum() const;
+    bool usesPlanetshine() const;
+    bool needsTransmission() const;
     bool isViewDependent() const;
 
     bool operator==(const ShaderProperties&) const noexcept = default;
@@ -197,8 +290,18 @@ struct ShaderProperties
     //   Bit  4,   on for cloud shadows
     ShadowMask shadowCounts{ ShadowMask::None };
 
-    FisheyeOverrideMode fishEyeOverride { FisheyeOverrideMode::None };
-    bool separateRayleighMieScaleHeights{ false };
+    bool dualScaleHeights{ false };
+    bool multipleScattering{ false };
+    bool applyCameraExposure{ true };
+    bool animatedMesh{ false };
+    bool localShadow{ false };
+    std::uint8_t gltfMaps{};
+    bool gltfSecondaryUV{};
+    bool defaultMeshUV{ false };
+    bool streamedTerrain{ false };
+    bool storedHorizons{ false };
+    // The body and every region supply normal maps, so slopes would be hidden.
+    bool regionalSlopes{ false };
 };
 
 template<>
@@ -226,37 +329,67 @@ struct CelestiaGLProgramShadow
     Vec4ShaderParameter texGenT;
     FloatShaderParameter falloff;
     FloatShaderParameter maxDepth;
+    Vec4ShaderParameter geometry;
+    Vec4ShaderParameter sourceRadius;
 };
 
 class CelestiaGLProgram
 {
 public:
-    explicit CelestiaGLProgram(GLProgram&& _program);
-    CelestiaGLProgram(GLProgram&& _program, const ShaderProperties&);
-    ~CelestiaGLProgram() = default;
+    CelestiaGLProgram(celestia::gpu::Device&, std::unique_ptr<celestia::gpu::ShaderProgram>, StaticShader = StaticShader::_Count);
+    CelestiaGLProgram(celestia::gpu::Device&, std::unique_ptr<celestia::gpu::ShaderProgram>, const ShaderProperties&);
 
-    void use() const { program.use(); }
+    void use() const;
+    const celestia::gpu::ShaderProgram& shaderProgram() const { return *program; }
+    const ShaderProperties& properties() const { return props; }
+    [[nodiscard]] bool bindPipeline(celestia::gpu::RenderPassEncoder&, const celestia::gpu::RenderPipeline&,
+                                    const celestia::engine::EclipseTexture* profiles = nullptr) const;
+    void bindPipeline(celestia::gpu::PipelineStateCache&, const celestia::gpu::VertexObject&,
+                      const celestia::gpu::RenderTarget&, const celestia::gpu::PipelineState&,
+                      bool transparentBackground) const;
+    bool hasSelfShadows() const { return props.hasSelfShadows(); }
+    bool storedHorizons() const { return props.storedHorizons; }
+    bool hasEclipseShadows() const { return props.hasEclipseShadows(); }
+    bool hasCloudMap() const { return celestia::util::is_set(props.texUsage, TexUsage::CloudShadowTexture); }
+    unsigned int surfaceLayout() const { return props.surfaceLayout(); }
+    void bindLocalShadow(const celestia::gpu::RenderTarget&, const celestia::engine::LocalShadowParams&);
+    bool derivesTerrainNormals() const { return props.derivesTerrainNormals(); }
+    bool hasRegionMap(std::size_t i) const { return celestia::util::is_set(props.texUsage, RegionMaps[i]); }
+    bool regionalSlopes() const { return props.regionalSlopes; }
+    void setCameraExposure(float exposure);
+    void setPhysicalLightScale(float scale);
 
     void setLightParameters(const LightingState& ls,
                             Color materialDiffuse,
                             Color materialSpecular,
-                            Color materialEmissive);
+                            Color materialEmissive,
+                            bool applySurfaceReflectance,
+                            float textureCalibrationScale);
     void setLightParameters(const LightingState& ls,
                             const Eigen::Vector3f& materialDiffuse,
                             const Eigen::Vector3f& materialSpecular,
                             const Eigen::Vector3f& materialEmissive,
-                            float materialOpacity);
+                            float materialOpacity,
+                            bool applySurfaceReflectance,
+                            float textureCalibrationScale,
+                            celestia::engine::SurfaceParams* surface = nullptr);
     void setEclipseShadowParameters(const LightingState& ls,
                                     const Eigen::Vector3f& scale,
-                                    const Eigen::Quaternionf& orientation);
+                                    const Eigen::Quaternionf& orientation,
+                                    celestia::engine::SurfaceParams* surface = nullptr,
+                                    celestia::engine::EclipseTexture* profiles = nullptr);
     void setRingShadowParameters(const LightingState& ls,
-                                 const Eigen::Vector3f& scale);
+                                 const Eigen::Vector3f& scale,
+                                 celestia::engine::SurfaceParams* surface = nullptr);
     void setAtmosphereParameters(const Atmosphere& atmosphere,
                                  float atmPlanetRadius,
                                  float objRadius,
                                  float skySphereRadius,
                                  unsigned int segmentCount,
-                                 float extinctionThreshold);
+                                 float extinctionThreshold,
+                                 const celestia::gpu::DataTexture* scatteringTexture,
+                                 float terrainInnerRadius = 1.0f,
+                                 celestia::engine::SurfaceParams* surface = nullptr);
     void setMVPMatrices(const Eigen::Matrix4f& p, const Eigen::Matrix4f& m = Eigen::Matrix4f::Identity());
 
     enum
@@ -285,6 +418,10 @@ public:
     FloatShaderParameter shininess;
     Vec3ShaderParameter ambientColor;
     FloatShaderParameter opacity;
+    FloatShaderParameter emissiveScale;
+    FloatShaderParameter nightEmissiveScale;
+    FloatShaderParameter materialEmissiveScale;
+    Vec3ShaderParameter materialEmission;
 
     FloatShaderParameter ringWidth;
     FloatShaderParameter ringRadius;
@@ -310,11 +447,25 @@ public:
     FloatShaderParameter shadowTextureOffset;
     FloatShaderParameter cloudHorizon;
 
-    std::array<Vec4ShaderParameter, 6> texCoordTransforms;
+    std::array<Vec4ShaderParameter, 7> texCoordTransforms;
+    std::array<Vec4ShaderParameter, 3> regionTransforms;
+    Vec3ShaderParameter regionLoaded;
+    celestia::gpu::ShaderParameter<std::span<const int>> regionalBase;
+    Vec3ShaderParameter uncoveredColor;
+    IntegerShaderParameter wideHeights;
+    FloatShaderParameter heightLevels;
+    Vec2ShaderParameter heightRange;
+    Vec3ShaderParameter terrainAxes;
+    Vec3ShaderParameter terrainEye;
+    Vec4ShaderParameter heightTile;
+    FloatShaderParameter heightWindowFade;
+    IntegerShaderParameter heightPages;
+    IntegerShaderParameter horizonStart;
 
     // Parameters for atmospheric scattering; all distances are normalized for
     // a unit sphere.
-    FloatShaderParameter mieCoeff;
+    Vec3ShaderParameter mieCoeff;
+    Vec3ShaderParameter mieExtinction;
     FloatShaderParameter mieScaleHeight;
     // Value of k for Schlick approximation to Henyey-Greenstein phase function
     // A value of 0 is isotropic, negative values a primarily backscattering,
@@ -338,6 +489,11 @@ public:
     //    y = radius^2
     //    z = 1/radius
     Vec3ShaderParameter atmosphereRadius;
+    FloatShaderParameter solidRadius;
+    Vec3ShaderParameter modelUnitsPerRadius;
+    Mat3ShaderParameter atmosphereScale;
+    Vec3ShaderParameter atmosphereOrigin;
+    IntegerShaderParameter hasAtmosphereShell;
     IntegerShaderParameter atmosphereSegmentCount;
     FloatShaderParameter atmosphereExtinctionThreshold;
 
@@ -361,7 +517,6 @@ public:
 
     FloatShaderParameter floatParam(const char*);
     IntegerShaderParameter intParam(const char*);
-    IntegerShaderParameter samplerParam(const char*);
     Vec2ShaderParameter vec2Param(const char*);
     Vec3ShaderParameter vec3Param(const char*);
     Vec4ShaderParameter vec4Param(const char*);
@@ -371,38 +526,58 @@ public:
     Mat4ShaderParameter ModelViewMatrix;
     Mat4ShaderParameter ProjectionMatrix;
     Mat4ShaderParameter MVPMatrix;
+    Mat4ShaderParameter nodeTransform;
+    Mat3ShaderParameter nodeNormalMatrix;
 
     int attribIndex(const char*) const;
 
 private:
+    void updateParameters() const;
     void initCommonParameters();
     void initAtmosphereParameters();
     void initRingParameters();
     void initParameters();
     void initSamplers();
 
-    GLProgram program;
+    std::unique_ptr<celestia::gpu::ShaderProgram> program;
     const ShaderProperties props;
+    mutable StaticShader pendingSamplers{ StaticShader::_Count };
+    unsigned int scatterUnit{ 0 };
+    FloatShaderParameter cameraExposureParam;
+    float cameraExposure{ 1.0f };
+    mutable bool cameraExposureDirty{ true };
+    FloatShaderParameter physicalLightScaleParam;
+    float physicalLightScale{ 1.0f };
+    mutable bool physicalLightScaleDirty{ true };
+    celestia::engine::EclipseTexture eclipseTexture;
 };
 
 class ShaderManager
 {
 public:
-    ShaderManager();
+    explicit ShaderManager(const Renderer&);
     ~ShaderManager() = default;
 
     CelestiaGLProgram* getShader(const ShaderProperties&);
+    std::string terrainCompute(bool streamed) { return sourceProvider().terrainCompute(streamed); }
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
-    void setFisheyeEnabled(bool enabled);
+    float physicalLightScale() const { return m_physicalLightScale; }
+    void setCameraExposure(float exposure);
+    void setPhysicalLightScale(float scale);
 
 private:
+    ShaderSourceProvider& sourceProvider();
+    std::shared_ptr<CelestiaGLProgram> loadShader(const ShaderProperties&);
     std::shared_ptr<CelestiaGLProgram> loadShader(StaticShaderProperties);
     std::shared_ptr<CelestiaGLProgram> getErrorProgram();
 
+    const Renderer& m_renderer;
+    std::unique_ptr<ShaderSourceProvider> m_sourceProvider;
     std::unordered_map<ShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_dynamicShaders;
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;
 
     std::shared_ptr<CelestiaGLProgram> m_errorProgram;
-    bool m_fisheyeEnabled { false };
+    float m_cameraExposure{ 1.0f };
+    float m_physicalLightScale{ 1.0f };
 };

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 
@@ -21,6 +22,7 @@
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "image.h"
+#include "imageformats.h"
 #include "pixelformat.h"
 
 namespace celestia::engine
@@ -117,7 +119,7 @@ GetPixelFormat(png_structp pngPtr, png_const_infop infoPtr, int bitDepth, int co
 }
 
 Image*
-LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
+LoadPNGImage(std::FILE* in, const std::filesystem::path& filename, std::span<const unsigned char> bytes = {})
 {
     constexpr std::size_t headerSize = 8;
     png_byte header[headerSize]; //NOSONAR
@@ -130,10 +132,10 @@ LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
     PixelFormat format;
     int passes;
     std::int32_t pitch;
-    Image* img = nullptr;
+    Image* volatile img = nullptr;
 
-    if (std::fread(header, 1, headerSize, in) != headerSize ||
-        png_sig_cmp(header, 0, headerSize) != 0)
+    if (in && (std::fread(header, 1, headerSize, in) != headerSize ||
+               png_sig_cmp(header, 0, headerSize) != 0))
     {
         util::GetLogger()->error(_("Error: {} is not a PNG file.\n"), filename);
         return nullptr;
@@ -164,8 +166,22 @@ LoadPNGImage(std::FILE* in, const std::filesystem::path& filename)
         return nullptr;
     }
 
-    png_init_io(pngPtr, in);
-    png_set_sig_bytes(pngPtr, headerSize);
+    if (in)
+    {
+        png_init_io(pngPtr, in);
+        png_set_sig_bytes(pngPtr, headerSize);
+    }
+    else
+    {
+        png_set_read_fn(pngPtr, &bytes, [](png_structp png, png_bytep out, png_size_t count)
+        {
+            auto& data = *static_cast<std::span<const unsigned char>*>(png_get_io_ptr(png));
+            if (count > data.size())
+                png_error(png, "Truncated PNG");
+            std::memcpy(out, data.data(), count);
+            data = data.subspan(count);
+        });
+    }
 
     png_read_info(pngPtr, infoPtr);
     if (png_get_IHDR(pngPtr, infoPtr, &width, &height, &bitDepth, &colorType, nullptr, nullptr, nullptr) == 0)
@@ -204,7 +220,8 @@ SavePNGImage(std::FILE* out,
              std::int32_t height,
              std::int32_t rowStride,
              const std::byte* pixels,
-             bool removeAlpha)
+             bool hasAlpha,
+             bool preserveAlpha)
 {
     png_structp pngPtr = nullptr;
     png_infop infoPtr = nullptr;
@@ -240,14 +257,14 @@ SavePNGImage(std::FILE* out,
                  static_cast<png_uint_32>(width),
                  static_cast<png_uint_32>(height),
                  8,
-                 PNG_COLOR_TYPE_RGB,
+                 hasAlpha && preserveAlpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB,
                  PNG_INTERLACE_NONE,
                  PNG_COMPRESSION_TYPE_DEFAULT,
                  PNG_FILTER_TYPE_DEFAULT);
 
     png_write_info(pngPtr, infoPtr);
 
-    if (removeAlpha)
+    if (hasAlpha && !preserveAlpha)
         png_set_filler(pngPtr, 0, PNG_FILLER_AFTER);
 
     // We do not use interlacing so we can just write the rows out in order
@@ -264,6 +281,12 @@ SavePNGImage(std::FILE* out,
 }
 
 } // end unnamed namespace
+
+std::unique_ptr<Image>
+LoadPNGImage(std::span<const unsigned char> bytes, const std::filesystem::path& filename)
+{
+    return std::unique_ptr<Image>(LoadPNGImage(nullptr, filename, bytes));
+}
 
 std::unique_ptr<Image>
 LoadPNGImage(const std::filesystem::path& filename)
@@ -285,7 +308,7 @@ LoadPNGImage(const std::filesystem::path& filename)
     return img;
 }
 
-bool SavePNGImage(const std::filesystem::path& filename, const Image& image)
+bool SavePNGImage(const std::filesystem::path& filename, const Image& image, bool preserveAlpha)
 {
     if (auto format = image.getFormat();
         format != PixelFormat::RGB && format != PixelFormat::RGBA)
@@ -310,7 +333,8 @@ bool SavePNGImage(const std::filesystem::path& filename, const Image& image)
                                image.getHeight(),
                                image.getPitch(),
                                image.getPixels(),
-                               image.hasAlpha());
+                               image.hasAlpha(),
+                               preserveAlpha);
 
     std::fclose(out);
     return result;

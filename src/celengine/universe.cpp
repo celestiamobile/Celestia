@@ -18,6 +18,7 @@
 #include <numbers>
 #include <utility>
 
+#include <celastro/date.h>
 #include <celephem/orbit.h>
 #include <celmath/mathlib.h>
 #include <celmath/intersect.h>
@@ -28,6 +29,7 @@
 #include "body.h"
 #include "boundaries.h"
 #include "frametree.h"
+#include "galaxy.h"
 #include "location.h"
 #include "meshmanager.h"
 #include "render.h"
@@ -116,13 +118,20 @@ struct PlanetPickInfo
     Eigen::ParametrizedLine<double, 3> pickRay;
     double jd;
     float atanTolerance;
+    bool showTerrainMesh;
+
+    bool canPick(const Body& body) const
+    {
+        return body.isVisible() && body.extant(jd) && body.isClickable() &&
+               (showTerrainMesh || !body.isTerrainMesh());
+    }
 };
 
 bool
 ApproxPlanetPickTraversal(Body* body, PlanetPickInfo& pickInfo)
 {
     // Reject invisible bodies and bodies that don't exist at the current time
-    if (!body->isVisible() || !body->extant(pickInfo.jd) || !body->isClickable())
+    if (!pickInfo.canPick(*body))
         return true;
 
     Eigen::Vector3d bpos = body->getAstrocentricPosition(pickInfo.jd);
@@ -171,8 +180,18 @@ ExactPlanetPickTraversal::operator()(Body* body,
     double distance = -1.0;
 
     // Test for intersection with the bounding sphere
-    if (!body->isVisible() || !body->extant(pickInfo.jd) || !body->isClickable() ||
-        !math::testIntersection(pickInfo.pickRay, math::Sphered(bpos, radius), distance))
+    if (!pickInfo.canPick(*body))
+        return true;
+
+    float animationRadius = body->getAnimationRadius();
+    if (animationRadius == 0.0f && geometryManager.isAnimated(body->getGeometry()))
+    {
+        // A decode may have completed since the last render. Don't load meshes or update the tree here.
+        if (const auto* mesh = geometryManager.findLoaded(body->getGeometry()))
+            animationRadius = mesh->animationRadius() * (mesh->isNormalized() ? radius : std::abs(body->getGeometryScale()));
+    }
+    float pickRadius = std::max(radius, animationRadius);
+    if (!math::testIntersection(pickInfo.pickRay, math::Sphered(bpos, pickRadius), distance))
         return true;
 
     if (body->getGeometry() == engine::GeometryHandle::Invalid)
@@ -201,30 +220,31 @@ ExactPlanetPickTraversal::operator()(Body* body,
         r = math::transformRay(r, m);
 
         const Geometry* geometry = geometryManager.find(body->getGeometry());
-        float scaleFactor = body->getGeometryScale();
-        if (geometry != nullptr && geometry->isNormalized())
-            scaleFactor = radius;
-
-        // The mesh vertices are normalized, then multiplied by a scale
-        // factor.  Thus, the ray needs to be multiplied by the inverse of
-        // the mesh scale factor.
-        double is = 1.0 / scaleFactor;
-        r.origin() *= is;
-        r.direction() *= is;
-
-        if (geometry != nullptr && !geometry->pick(r, distance))
-            distance = -1.0;
+        if (!geometry && geometryManager.isAnimated(body->getGeometry()))
+            return true;
+        if (geometry)
+        {
+            // Undo the same object-space scale used by renderObject, preserving ray distance.
+            Eigen::Vector3d scale = geometry->isNormalized()
+                ? body->getSemiAxes().cast<double>().eval()
+                : Eigen::Vector3d::Constant(body->getGeometryScale());
+            if ((scale.array() == 0.0).any())
+                return true;
+            r.origin().array() /= scale.array();
+            r.direction().array() /= scale.array();
+            double seconds = celestia::astro::daysToSecs(pickInfo.jd - celestia::astro::J2000);
+            if (!geometry->pick(r, distance, seconds))
+                distance = -1.0;
+        }
     }
-    // Make also sure that the pickRay does not intersect the body in the
-    // opposite hemisphere! Hence, need again the "bodyMiss" angle
-
-    Eigen::Vector3d bodyDir = bpos - pickInfo.pickRay.origin();
-    bodyDir.normalize();
-    Eigen::Vector3d bodyMiss = bodyDir - pickInfo.pickRay.direction();
-
-    if (double sinAngle2 = bodyMiss.norm() / 2.0;
-        sinAngle2 < (std::numbers::sqrt2 * 0.5) && // sin(45 degrees) = sqrt(2)/2
-        distance > 0.0 && distance <= pickInfo.closestDistance)
+    // A deployed panel may be in front of the observer even if its center is behind.
+    if (animationRadius == 0.0f)
+    {
+        Eigen::Vector3d bodyDir = bpos - pickInfo.pickRay.origin();
+        if (bodyDir.dot(pickInfo.pickRay.direction()) <= 0.0)
+            return true;
+    }
+    if (distance > 0.0 && distance <= pickInfo.closestDistance)
     {
         pickInfo.closestDistance = distance;
         pickInfo.closestBody = body;
@@ -486,7 +506,7 @@ public:
                    const Eigen::Vector3d& dir,
                    RenderFlags renderFlags,
                    double maxDistance,
-                   float);
+                   bool volumeGalaxies);
     ~CloseDSOPicker() = default;
 
     void process(const std::unique_ptr<DeepSkyObject>& dso, double distance, float irradiance); //NOSONAR
@@ -496,6 +516,7 @@ public:
     Eigen::Vector3d  pickDir;
     RenderFlags renderFlags;
     double    maxDistance;
+    bool volumeGalaxies;
 
     const DeepSkyObject* closestDSO;
     double largestCosAngle;
@@ -505,11 +526,12 @@ CloseDSOPicker::CloseDSOPicker(const Eigen::Vector3d& pos,
                                const Eigen::Vector3d& dir,
                                RenderFlags renderFlags,
                                double maxDistance,
-                               float /*unused*/) :
+                               bool volumes) :
     pickOrigin     (pos),
     pickDir        (dir),
     renderFlags    (renderFlags),
     maxDistance    (maxDistance),
+    volumeGalaxies (volumes),
     closestDSO     (nullptr),
     largestCosAngle(-2.0)
 {
@@ -525,7 +547,11 @@ CloseDSOPicker::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
 
     double  distanceToPicker       = 0.0;
     double  cosAngleToBoundCenter  = 0.0;
-    if (dso->pick(Eigen::ParametrizedLine<double, 3>(pickOrigin, pickDir), distanceToPicker, cosAngleToBoundCenter))
+    Eigen::ParametrizedLine<double, 3> ray(pickOrigin, pickDir);
+    bool hit = volumeGalaxies && dso->getObjType() == DeepSkyObjectType::Galaxy
+        ? static_cast<const Galaxy&>(*dso).pick(ray, distanceToPicker, cosAngleToBoundCenter, true)
+        : dso->pick(ray, distanceToPicker, cosAngleToBoundCenter);
+    if (hit)
     {
         // Don't select the object the observer is currently in:
         if ((pickOrigin - dso->getPosition()).norm() > dso->getRadius() &&
@@ -741,7 +767,8 @@ Universe::pickPlanet(const SolarSystem& solarSystem,
                      const Eigen::Vector3f& direction,
                      double when,
                      float /*faintestMag*/,
-                     float tolerance) const
+                     float tolerance,
+                     bool showTerrainMesh) const
 {
     double sinTol2 = std::max(std::sin(tolerance / 2.0), ANGULAR_RES);
     PlanetPickInfo pickInfo;
@@ -758,6 +785,7 @@ Universe::pickPlanet(const SolarSystem& solarSystem,
     pickInfo.closestApproxDistance = 1.0e50;
     pickInfo.closestBody = nullptr;
     pickInfo.jd = when;
+    pickInfo.showTerrainMesh = showTerrainMesh;
     pickInfo.atanTolerance = (float) atan(tolerance);
 
     // First see if there's a planet|moon that the pick ray intersects.
@@ -840,12 +868,13 @@ Universe::pickDeepSkyObject(const UniversalCoord& origin,
                             const Eigen::Vector3f& direction,
                             RenderFlags renderFlags,
                             float faintestMag,
-                            float tolerance) const
+                            float tolerance,
+                            bool volumeGalaxies) const
 {
     Eigen::Vector3d orig = origin.toLy();
     Eigen::Vector3d dir = direction.cast<double>();
 
-    CloseDSOPicker closePicker(orig, dir, renderFlags, 1e9, tolerance);
+    CloseDSOPicker closePicker(orig, dir, renderFlags, 1e9, volumeGalaxies);
 
     dsoCatalog->findCloseDSOs(closePicker, orig, 1e9);
     if (closePicker.closestDSO != nullptr)
@@ -870,7 +899,9 @@ Universe::pick(const UniversalCoord& origin,
                double when,
                RenderFlags renderFlags,
                float  faintestMag,
-               float  tolerance)
+               float  tolerance,
+               bool   volumeGalaxies,
+               bool   showTerrainMesh)
 {
     Selection sel;
 
@@ -887,7 +918,7 @@ Universe::pick(const UniversalCoord& origin,
                                 origin, direction,
                                 when,
                                 faintestMag,
-                                tolerance);
+                                tolerance, showTerrainMesh);
                 if (!sel.empty())
                     break;
             }
@@ -901,7 +932,7 @@ Universe::pick(const UniversalCoord& origin,
 
     if (sel.empty())
     {
-        sel = pickDeepSkyObject(origin, direction, renderFlags, faintestMag, tolerance);
+        sel = pickDeepSkyObject(origin, direction, renderFlags, faintestMag, tolerance, volumeGalaxies);
     }
 
     return sel;

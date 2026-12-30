@@ -78,6 +78,12 @@ ViewManager::ViewManager(View* view)
     m_activeView = m_views.begin();
 }
 
+ViewManager::~ViewManager()
+{
+    for (View* view : m_views)
+        delete view;
+}
+
 const std::list<View*>&
 ViewManager::views() const
 {

@@ -1,134 +1,124 @@
-// buffer.cpp
-//
 // Copyright (C) 2023-present, Celestia Development Team.
-//
-// VBO wrapper.
-//
-// This program is free software; you can redistribute it and/or
-// modify it under the terms of the GNU General Public License
-// as published by the Free Software Foundation; either version 2
-// of the License, or (at your option) any later version.
+// SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "buffer.h"
 
 #include "binder.h"
+#include "device.h"
 
 namespace celestia::gl
 {
-
-Buffer::Buffer(GLuint id, Buffer::TargetHint targetHint) :
-    m_id(id),
-    m_targetHint(targetHint)
+namespace
 {
+GLenum usageHint(gpu::Buffer::Usage usage)
+{
+    switch (usage)
+    {
+    case gpu::Buffer::Usage::Static:  return GL_STATIC_DRAW;
+    case gpu::Buffer::Usage::Dynamic: return GL_DYNAMIC_DRAW;
+    case gpu::Buffer::Usage::Stream:  return GL_STREAM_DRAW;
+    }
+    return GL_STATIC_DRAW;
+}
+}
+
+Buffer::Buffer(Type type) : gpu::Buffer(type)
+{
+    glGenBuffers(1, &m_id);
+#ifdef __EMSCRIPTEN__
+    // WebGL 2 permanently classifies a new buffer by its first binding.
+    if (type == Type::Index)
+    {
+        GLint previous;
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &previous);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_id);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(previous));
+    }
+#endif
 }
 
 Buffer::~Buffer()
 {
-    destroy();
-}
-
-void
-Buffer::destroy() noexcept
-{
     if (m_id != 0)
     {
-        unbind(); // bind operations for wrapped buffers are performed externally
+        Binder::get().unbind(*this);
         glDeleteBuffers(1, &m_id);
     }
-    m_id = 0;
 }
 
-void
-Buffer::clear()
+GLenum
+Buffer::bindForUpload() const
 {
-    m_bufferSize = 0;
-    m_id         = 0;
-    m_targetHint = TargetHint::Array;
-    m_usage      = BufferUsage::StaticDraw;
-}
+    // Element-array bindings belong to the current VAO, not the upload.
+    if (type() == Type::Index)
+    {
+        glBindBuffer(GL_COPY_WRITE_BUFFER, m_id);
+        return GL_COPY_WRITE_BUFFER;
+    }
 
-Buffer&
-Buffer::bind()
-{
     Binder::get().bind(*this);
-    return *this;
+    return type() == Type::Uniform ? GL_UNIFORM_BUFFER : GL_ARRAY_BUFFER;
+}
+
+std::size_t
+Device::uniformBufferOffsetAlignment() const noexcept
+{
+    GLint alignment;
+    glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
+    return static_cast<std::size_t>(alignment);
 }
 
 void
-Buffer::unbind() const
+Buffer::allocate(std::size_t size, Usage usage, const void* data)
 {
-    Binder::get().unbind(*this);
+    m_size = static_cast<GLsizeiptr>(size);
+    glBufferData(bindForUpload(), m_size, data, usageHint(usage));
 }
 
 void
-Buffer::unbind(Buffer::TargetHint target)
+Buffer::setData(std::span<const std::byte> data, Usage usage)
 {
-    Binder::get().unbind(target);
-}
-
-Buffer&
-Buffer::setData(std::span<const std::byte> data, Buffer::BufferUsage usage)
-{
-    setData(data.data(), static_cast<GLsizeiptr>(data.size()), usage);
-    return *this;
+    allocate(data.size(), usage, data.data());
+    if (m_storage)
+    {
+        GLint allocated;
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_SIZE, &allocated);
+        if (allocated != m_size)
+            m_size = 0;
+    }
 }
 
 void
-Buffer::setData(const void* data, GLsizeiptr size, Buffer::BufferUsage usage) //NOSONAR
+Buffer::setSubData(std::size_t offset, std::span<const std::byte> data)
 {
-    m_bufferSize = size;
-    m_usage = usage;
-    Binder::get().bind(*this);
-    glBufferData(static_cast<GLenum>(m_targetHint),
-                 size,
-                 data,
-                 static_cast<GLenum>(m_usage));
-}
-
-Buffer&
-Buffer::setSubData(GLintptr offset, std::span<const std::byte> data)
-{
-    Binder::get().bind(*this);
-    glBufferSubData(static_cast<GLenum>(m_targetHint), offset, data.size(), data.data());
-    return *this;
-}
-
-Buffer&
-Buffer::invalidateData()
-{
-    setData(nullptr, m_bufferSize, m_usage);
-    return *this;
+    glBufferSubData(bindForUpload(), static_cast<GLintptr>(offset),
+                    static_cast<GLsizeiptr>(data.size()), data.data());
 }
 
 Buffer::SharedPtr
-Buffer::create(TargetHint targetHint)
+Device::createBuffer(Buffer::Type type)
 {
-    GLuint id;
-    glGenBuffers(1, &id);
-    return Buffer::SharedPtr(new Buffer(id, targetHint), false);
+    return Buffer::SharedPtr(new Buffer(type), false);
 }
 
 Buffer::SharedPtr
-Buffer::create(TargetHint targetHint,
-               GLsizeiptr size,
-               BufferUsage usage)
+Device::createBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
 {
-    auto buffer = create(targetHint);
-    if (buffer)
-        buffer->setData(nullptr, size, usage);
-
-    return buffer;
+    auto* buffer = new Buffer(type);
+    buffer->allocate(size, usage, nullptr);
+    return Buffer::SharedPtr(buffer, false);
 }
 
 Buffer::SharedPtr
-Buffer::create(TargetHint targetHint,
-               std::span<const std::byte> data,
-               BufferUsage usage)
+Device::createCheckedBuffer(Buffer::Type type, std::size_t size, Buffer::Usage usage)
 {
-    auto buffer = create(targetHint);
-    if (buffer)
-        buffer->setData(data, usage);
-
+    auto buffer = createBuffer(type, size, usage);
+    const auto target = type == Buffer::Type::Uniform ? GL_UNIFORM_BUFFER
+                      : type == Buffer::Type::Index ? GL_COPY_WRITE_BUFFER : GL_ARRAY_BUFFER;
+    GLint allocated = 0;
+    glGetBufferParameteriv(target, GL_BUFFER_SIZE, &allocated);
+    if (allocated < 0 || static_cast<std::size_t>(allocated) != size)
+        return {};
     return buffer;
 }
 

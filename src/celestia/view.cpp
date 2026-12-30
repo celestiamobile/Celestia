@@ -9,12 +9,15 @@
 
 #include "view.h"
 
-#include <celengine/framebuffer.h>
-#include <celengine/glsupport.h>
+#include <cmath>
+
+#include <celengine/autoexposure.h>
+#include <celengine/bloom.h>
 #include <celengine/overlay.h>
 #include <celengine/rectangle.h>
 #include <celengine/shadermanager.h>
 #include <celengine/viewporteffect.h>
+#include <celrender/device.h>
 #include <celutil/logger.h>
 
 using celestia::util::GetLogger;
@@ -230,6 +233,11 @@ View::remove(View* v)
             v->parent->parent->child2 = sibling;
     }
     v->walkTreeResize(sibling, sign);
+    // Keep the promoted subtree's outer edges exact after scaling its children.
+    sibling->x = v->parent->x;
+    sibling->y = v->parent->y;
+    sibling->width = v->parent->width;
+    sibling->height = v->parent->height;
     delete(v->parent);
     delete(v);
     return sibling;
@@ -261,23 +269,41 @@ View::drawBorder(Overlay* overlay, int gWidth, int gHeight, const Color &color, 
 }
 
 
+std::array<int, 4>
+View::pixelViewport(int outputWidth, int outputHeight) const
+{
+    if (parent == nullptr)
+    {
+        const auto left = static_cast<int>(std::lround(x * outputWidth));
+        const auto bottom = static_cast<int>(std::lround(y * outputHeight));
+        return { left, bottom,
+                 static_cast<int>(std::lround((x + width) * outputWidth)) - left,
+                 static_cast<int>(std::lround((y + height) * outputHeight)) - bottom };
+    }
+
+    // Both sides of a split must round the same divider, even for nested views.
+    auto rect = parent->pixelViewport(outputWidth, outputHeight);
+    bool vertical = parent->type == VerticalSplit;
+    int axis = vertical ? 0 : 1;
+    float divider = vertical ? parent->child2->x * outputWidth : parent->child2->y * outputHeight;
+    int firstSize = static_cast<int>(std::lround(divider)) - rect[axis];
+    if (this == parent->child1)
+    {
+        rect[axis + 2] = firstSize;
+    }
+    else
+    {
+        rect[axis] += firstSize;
+        rect[axis + 2] -= firstSize;
+    }
+    return rect;
+}
+
 bool
-View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, int gWidth, int gHeight,
-                bool needsComposition, int sceneSamples)
+View::updateFBOs(gpu::Device& device, const std::vector<std::unique_ptr<ViewportEffect>>& effects,
+                 unsigned int newWidth, unsigned int newHeight, bool needsComposition, int sceneSamples, int outputSamples)
 {
     int count = static_cast<int>(effects.size()) + (needsComposition ? 1 : 0);
-    auto newWidth = static_cast<GLuint>(width * gWidth);
-    auto newHeight = static_cast<GLuint>(height * gHeight);
-
-    // Query the output sample count for annotation composition.
-    // glGetIntegerv(GL_SAMPLES) returns 0
-    // on some drivers when multisampling is off, so clamp to at least 1.
-    GLint currentSamples = 0;
-    glGetIntegerv(GL_SAMPLES, &currentSamples);
-    if (currentSamples < 1)
-        currentSamples = 1;
-
-    int samplesToRequest = currentSamples;
 
     if (static_cast<int>(fbos.size()) != count)
         fbos.resize(count);
@@ -297,24 +323,33 @@ View::updateFBOs(const std::vector<std::unique_ptr<ViewportEffect>>& effects, in
         if (i == 0)
             samples = sceneSamples;
         else if (i == count - 1)
-            samples = samplesToRequest;
+            samples = outputSamples;
 
         auto& fbo = fbos[i];
+        bool needsMeter = i == 0 && !effects.empty()
+                          && celestia::util::is_set(effects[0]->sourceAttachments(),
+                                                    FramebufferObject::Attachment::Meter);
 
         if (fbo
             && fbo->width()            == newWidth
             && fbo->height()           == newHeight
             && fbo->requestedSamples() == samples
-            && fbo->useFloatColor()    == useFloat)
+            && fbo->useFloatColor()    == useFloat
+            && fbo->hasMeter()         == needsMeter
+            && fbo->binding().belongsTo(device.targets()))
             continue;
 
-        auto attachments = FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
+        auto attachments = FramebufferObject::Attachment::Color;
+        if (i == 0 || !device.requiresExplicitPasses())
+            attachments |= FramebufferObject::Attachment::Depth;
         if (i == 0)
             attachments |= FramebufferObject::Attachment::Stencil;
-        fbo = std::make_unique<FramebufferObject>(newWidth, newHeight,
-                                                  attachments,
-                                                  samples,
-                                                  useFloat);
+        if (needsMeter)
+            attachments |= FramebufferObject::Attachment::Meter;
+        fbo.reset();
+        fbo = device.createRenderTarget(newWidth, newHeight, attachments, samples, useFloat);
+        if (!fbo)
+            return false;
         if (!fbo->isValid())
         {
             GetLogger()->error("Error creating view FBO {}.\n", i);

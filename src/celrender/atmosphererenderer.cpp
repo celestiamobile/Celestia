@@ -12,17 +12,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <numbers>
 #include <span>
 
 #include <celengine/atmosphere.h>
-#include <celengine/glsupport.h>
 #include <celengine/lightenv.h>
 #include <celengine/lodspheremesh.h>
+#include <celengine/meshpass.h>
 #include <celengine/render.h>
+#include <celrender/capabilities.h>
+#include <celrender/rasterstate.h>
 #include <celengine/renderinfo.h>
 #include <celengine/shadermanager.h>
+#include <celengine/surfaceparams.h>
 #include <celengine/texture.h>
 #include <celmath/frustum.h>
 #include <celmath/mathlib.h>
@@ -66,31 +70,44 @@ void AtmosphereRenderer::initGL()
     m_skyIndices.reserve(MaxIndices);
     m_skyContour.reserve(MaxSkySlices + 1);
 
-    m_vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(MaxVertices * sizeof(SkyVertex)),
-                              gl::Buffer::BufferUsage::StreamDraw);
+    if (!m_renderer.device().requiresExplicitPasses())
+        createSkyBuffers();
+}
 
-    m_vo.addVertexBuffer(
-        m_bo,
+AtmosphereRenderer::SkyBuffers& AtmosphereRenderer::createSkyBuffers()
+{
+    auto& sky = m_skies.emplace_back();
+    sky.vertices = m_renderer.device().createVertexObject(gpu::VertexObject::Primitive::TriangleStrip);
+    if (m_renderer.device().requiresExplicitPasses())
+        sky.uniform = m_renderer.device().createBuffer(gpu::Buffer::Type::Uniform, sizeof(engine::EmissiveParams),
+                                                       gpu::Buffer::Usage::Stream);
+    sky.positions = m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex,
+                                                     MaxVertices * sizeof(SkyVertex),
+                                                     gpu::Buffer::Usage::Stream);
+    sky.indices = m_renderer.device().createBuffer(gpu::Buffer::Type::Index,
+                                                   MaxIndices * sizeof(std::uint16_t),
+                                                   gpu::Buffer::Usage::Stream);
+    if (!sky.positions || !sky.indices)
+        return sky;
+
+    sky.vertices.addVertexBuffer(
+        sky.positions,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         3,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(SkyVertex),
         offsetof(SkyVertex, position));
-    m_vo.addVertexBuffer(
-        m_bo,
+    sky.vertices.addVertexBuffer(
+        sky.positions,
         CelestiaGLProgram::ColorAttributeIndex,
         4,
-        gl::VertexObject::DataType::UnsignedByte,
+        gpu::VertexObject::DataType::UnsignedByte,
         true,
         sizeof(SkyVertex),
         offsetof(SkyVertex, color));
-    m_ibo = gl::Buffer::create(gl::Buffer::TargetHint::ElementArray,
-                               static_cast<GLsizeiptr>(MaxIndices * sizeof(GLushort)),
-                               gl::Buffer::BufferUsage::StreamDraw);
-    m_vo.setIndexBuffer(m_ibo, 0, gl::VertexObject::IndexType::UnsignedShort);
+    sky.vertices.setIndexBuffer(sky.indices, 0, gpu::VertexObject::IndexType::UnsignedShort);
+    return sky;
 }
 
 void
@@ -139,7 +156,8 @@ AtmosphereRenderer::computeLegacy(
         nSlices &= ~1;
     }
 
-    int nRings = std::min(1 + static_cast<int>(pixSize) / 5, MaxHorizonRings);
+    // Close to the surface, the apparent thickness can exceed the integer range.
+    int nRings = 1 + static_cast<int>(std::min(pixSize / 5.0f, static_cast<float>(MaxHorizonRings - 1)));
     int nHorizonRings = nRings;
     if (within)
         nRings += WithinAtmosphereRings;
@@ -220,13 +238,13 @@ AtmosphereRenderer::computeLegacy(
         m_skyContour.push_back(p);
     }
 
-    Eigen::Vector3f botColor = atmosphere.lowerColor.linearize(gl::sRGBRendering).toVector3();
-    Eigen::Vector3f topColor = atmosphere.upperColor.linearize(gl::sRGBRendering).toVector3();
-    Eigen::Vector3f sunsetColor = atmosphere.sunsetColor.linearize(gl::sRGBRendering).toVector3();
+    Eigen::Vector3f botColor = atmosphere.lowerColor.linearize().toVector3();
+    Eigen::Vector3f topColor = atmosphere.upperColor.linearize().toVector3();
+    Eigen::Vector3f sunsetColor = atmosphere.sunsetColor.linearize().toVector3();
 
     if (within)
     {
-        Eigen::Vector3f skyColor = atmosphere.skyColor.linearize(gl::sRGBRendering).toVector3();
+        Eigen::Vector3f skyColor = atmosphere.skyColor.linearize().toVector3();
         if (ellipDist < 0.0f)
             topColor = skyColor;
         else
@@ -304,7 +322,7 @@ AtmosphereRenderer::computeLegacy(
     m_skyContour.clear();
 
     // Create the index list
-    BuildIndexList(static_cast<GLushort>(nRings), static_cast<GLushort>(nSlices), m_skyIndices);
+    BuildIndexList(static_cast<std::uint16_t>(nRings), static_cast<std::uint16_t>(nSlices), m_skyIndices);
 }
 
 void
@@ -317,32 +335,68 @@ AtmosphereRenderer::renderLegacy(
     const Eigen::Vector3f    &sunDirection,
     float                     pixSize,
     bool                      lit,
-    const Matrices           &m)
+    const Matrices           &m,
+    gpu::RenderPassEncoder   *pass)
 {
+    m_skyIndices.clear();
+    m_skyVertices.clear();
     computeLegacy(atmosphere, ls, center, orientation, semiAxes, sunDirection, pixSize, lit);
 
     ShaderProperties shadprop;
     shadprop.texUsage = TexUsage::VertexColors;
     shadprop.lightModel = LightingModel::UnlitModel;
+    if (!pass && ls.calibrated && lit)
+        shadprop.effects = LightingEffects::CalibratedEmission;
     auto *prog = m_renderer.getShaderManager().getShader(shadprop);
-    if (prog == nullptr)
+    if (!prog || m_skyIndices.empty())
+        return;
+
+    // Each recorded sky needs its own storage until the pass is submitted.
+    const auto index = pass ? m_nextSky++ : 0;
+    auto& sky = index < m_skies.size() ? m_skies[index] : createSkyBuffers();
+    if (!sky.positions || !sky.indices || (pass && !sky.uniform))
         return;
 
     Renderer::PipelineState ps;
     ps.depthTest = true;
-    ps.blending = true;
-    ps.blendFunc = {GL_ONE, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::PremultipliedAlpha;
+
+    sky.positions->setData(std::as_bytes(std::span{m_skyVertices}), gpu::Buffer::Usage::Stream);
+    const auto indices = std::as_bytes(std::span{m_skyIndices});
+    if (pass)
+        sky.indices->setSubData(0, indices);
+    else
+        sky.indices->setData(indices, gpu::Buffer::Usage::Stream);
+
+    const float scale = ls.nLights > 0 ? ls.lights[0].irradiance * ls.radianceScale : 0.0f;
+    sky.vertices.setCount(static_cast<int>(m_skyIndices.size()));
+    if (pass)
+    {
+        const bool transparent = m_renderer.getTransparentBackground();
+        if (m_target != pass->targetLayout() || m_transparent != transparent)
+        {
+            m_target = pass->targetLayout();
+            m_transparent = transparent;
+            m_pipeline = m_renderer.device().createRenderPipeline({
+                prog->shaderProgram(), sky.vertices.layout(), *m_target, ps, transparent });
+        }
+        if (!m_pipeline || !pass->setPipeline(*m_pipeline))
+            return;
+        engine::EmissiveParams params{ *m.modelview, *m.projection, *m.projection * *m.modelview,
+                                      Eigen::Vector4f::Ones(), Eigen::Vector4f::Zero(),
+                                      Eigen::Vector2f::Zero(), 1.0f, m_renderer.getEffectiveCameraExposure() };
+        params.emission.w() = ls.calibrated && lit ? scale : 1.0f;
+        sky.uniform->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
+        if (pass->setUniformBuffer(params.Slot, *sky.uniform))
+            static_cast<void>(pass->draw(sky.vertices));
+        return;
+    }
+
     m_renderer.setPipelineState(ps);
-
-    m_bo->invalidateData().setSubData(0, std::as_bytes(std::span{m_skyVertices}));
-    m_ibo->invalidateData().setSubData(0, std::as_bytes(std::span{m_skyIndices}));
-
     prog->use();
     prog->setMVPMatrices(*m.projection, *m.modelview);
-    m_vo.draw(gl::VertexObject::Primitive::TriangleStrip, static_cast<int>(m_skyIndices.size()));
-
-    m_skyIndices.clear();
-    m_skyVertices.clear();
+    prog->emissiveScale = scale;
+    gpu::ImmediatePass(m_renderer.device()).draw(sky.vertices);
 }
 
 void
@@ -353,20 +407,29 @@ AtmosphereRenderer::render(
     const Eigen::Quaternionf &planetOrientation,
     const Eigen::Vector3f    &bodyScale,
     const math::Frustum      &frustum,
-    const Matrices           &m)
+    const Matrices           &m,
+    gpu::RenderPassEncoder   *pass)
 {
     const float radius = bodyScale.maxCoeff();
 
     ShaderProperties shadprop;
     shadprop.nLights = static_cast<ushort>(std::min(ls.nLights, MaxShaderLights));
 
-    shadprop.texUsage |= TexUsage::Scattering;
+    const float lookupRadius = ri.terrainScattering ? ri.planetRadius : radius;
+    auto* scatteringTexture = m_renderer.setupScattering(shadprop, atmosphere, lookupRadius, ri.terrainScattering);
+    if (!shadprop.hasScattering())
+        return;
     shadprop.lightModel = LightingModel::AtmosphereModel;
-    shadprop.separateRayleighMieScaleHeights = m_renderer.getSeparateRayleighMieScaleHeights(atmosphere);
 
     ShaderProperties transmissionProps = shadprop;
+    transmissionProps.multipleScattering = false;
+    if (atmosphere.multipleScattering)
+        transmissionProps.texUsage |= TexUsage::ScatteringFallback;
     transmissionProps.nLights = 0;
     transmissionProps.effects = LightingEffects::AtmosphereTransmission;
+
+    if (shadprop.multipleScattering && (ri.isMesh || ri.terrainInnerRadius < 1.0f))
+        shadprop.texUsage |= TexUsage::BelowDatum;
 
     if (shadprop.nLights > 0 && ls.shadows[0] != nullptr && !ls.shadows[0]->empty())
         shadprop.setEclipseShadowCountForLight(0, std::min(MaxShaderEclipseShadows, static_cast<unsigned int>(ls.shadows[0]->size())));
@@ -381,16 +444,10 @@ AtmosphereRenderer::render(
         shadprop.setRingShadowForLight(0, true);
     }
 
-    bool useDualSource = false;
-    GLenum scatteringBlendDestination = GL_ONE;
-    useDualSource = ls.nLights > 0 && gl::dualSourceBlending;
-    if (useDualSource)
-#ifdef GL_ES
-        scatteringBlendDestination = GL_SRC1_COLOR_EXT;
-#else
-        scatteringBlendDestination = GL_SRC1_COLOR;
-#endif
-
+    // Dual-source blending generally supports only one draw buffer. The
+    // transmission/scattering path composites both HDR attachments identically.
+    const bool useDualSource = !pass && ls.nLights > 0 && gpu::dualSourceBlending()
+                               && !m_renderer.isMeteringScene();
     if (useDualSource)
         shadprop.effects = LightingEffects::AtmosphereDualSource;
 
@@ -409,35 +466,56 @@ AtmosphereRenderer::render(
                              m_renderer.getAtmosphereShellHeight(atmosphere);
     float atmScale = atmosphereRadius / radius;
 
+    engine::SurfaceParams params;
+    auto* block = pass ? &params : nullptr;
+    const Eigen::Matrix4f modelView = (*m.modelview) * math::scale(atmScale);
+    if (block)
+    {
+        params.init(modelView, *m.projection, m_renderer.getEffectiveCameraExposure());
+        params.ambient.setZero();
+        params.eye << ls.eyePos_obj / atmScale, 0.0f;
+    }
     auto setupAtmosphereProgram = [&](CelestiaGLProgram* prog)
     {
         prog->use();
         prog->eyePosition = ls.eyePos_obj / atmScale;
         prog->setAtmosphereParameters(atmosphere, radius, atmosphereRadius, atmosphereRadius,
                                       m_renderer.getAtmosphereSegmentCount(),
-                                      extinctionThreshold);
-        prog->setMVPMatrices(*m.projection, (*m.modelview) * math::scale(atmScale));
+                                      extinctionThreshold, scatteringTexture, ri.terrainInnerRadius, block);
+        prog->setMVPMatrices(*m.projection, modelView);
     };
 
-    glFrontFace(GL_CW);
+    if (!pass)
+        gpu::setFrontFace(gpu::Winding::Clockwise);
 
     Renderer::PipelineState ps;
-    ps.blending = true;
     ps.depthTest = true;
 
     math::Frustum shellFrustum = frustum;
     shellFrustum.transform(math::scale(1.0f / atmScale));
+    auto draw = [&](CelestiaGLProgram* prog, Texture* rings, LODSphereMesh::Layer layer)
+    {
+        if (pass)
+        {
+            LODSphereMesh::Surface surface{ *pass, m_renderer.getTransparentBackground(), block, layer };
+            if (layer == LODSphereMesh::Layer::Scattering)
+                surface.scattering = scatteringTexture;
+            surface.ringShadow = rings;
+            m_renderer.m_lodSphere->render(0, shellFrustum, ri.pixWidth, {}, prog, &surface);
+            return surface.result == SurfaceDraw::Drawn;
+        }
+        m_renderer.setPipelineState(ps);
+        m_renderer.m_lodSphere->render(0, shellFrustum, ri.pixWidth,
+                                       std::span{&rings, rings ? 1U : 0U}, prog);
+        return true;
+    };
 
     if (transmissionProg != nullptr)
     {
         setupAtmosphereProgram(transmissionProg);
-        ps.blendFunc = {GL_ZERO, GL_SRC_COLOR};
-        m_renderer.setPipelineState(ps);
-        m_renderer.m_lodSphere->render(0,
-                                       shellFrustum,
-                                       ri.pixWidth,
-                                       {},
-                                       nullptr);
+        ps.blend = Renderer::Blend::Multiply;
+        if (!draw(transmissionProg, nullptr, LODSphereMesh::Layer::Transmission))
+            return;
     }
 
     if (scatteringProg != nullptr)
@@ -445,7 +523,8 @@ AtmosphereRenderer::render(
         Texture* ringShadowTex = nullptr;
 
         scatteringProg->use();
-        scatteringProg->setLightParameters(ls, ri.color, ri.specularColor, Color::Black);
+        scatteringProg->setLightParameters(ls, ri.color.toVector3(), ri.specularColor.toVector3(),
+                                            Eigen::Vector3f::Zero(), ri.color.alpha(), false, 1.0f, block);
         scatteringProg->ambientColor = Eigen::Vector3f::Zero();
         setupAtmosphereProgram(scatteringProg);
         if (shadprop.hasEclipseShadows())
@@ -453,25 +532,21 @@ AtmosphereRenderer::render(
             scatteringProg->setEclipseShadowParameters(
                 ls,
                 bodyScale * atmScale,
-                planetOrientation);
+                planetOrientation, block);
         }
         if (shadprop.hasRingShadowForLight(0))
         {
             ringShadowTex =
                 m_renderer.getTextureManager()->findShadow(ls.shadowingRingSystem->texture);
-            scatteringProg->setRingShadowParameters(ls, bodyScale * atmScale);
+            scatteringProg->setRingShadowParameters(ls, bodyScale * atmScale, block);
         }
 
-        ps.blendFunc = {GL_ONE, scatteringBlendDestination};
-        m_renderer.setPipelineState(ps);
-        m_renderer.m_lodSphere->render(0,
-                                       shellFrustum,
-                                       ri.pixWidth,
-                                       std::span{&ringShadowTex, ringShadowTex ? 1U : 0U},
-                                       scatteringProg);
+        ps.blend = useDualSource ? Renderer::Blend::DualSource : Renderer::Blend::Additive;
+        draw(scatteringProg, ringShadowTex, LODSphereMesh::Layer::Scattering);
     }
 
-    glFrontFace(GL_CCW);
+    if (!pass)
+        gpu::setFrontFace(gpu::Winding::CounterClockwise);
 }
 
 } // namespace celestia::render

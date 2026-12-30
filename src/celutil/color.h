@@ -123,9 +123,7 @@ public:
 
     static bool parse(std::string_view, Color&);
 
-    // Return a copy with RGB components converted from sRGB encoding to linear
-    // light (IEC 61966-2-1).  Use this when passing designer-specified sRGB
-    // Linearize a single scalar component from sRGB to linear light.
+    // Linearize a single sRGB component (IEC 61966-2-1).
     static float linearizeScalar(float c) noexcept
     {
         return c <= 0.04045f
@@ -133,22 +131,20 @@ public:
             : std::pow((c + 0.055f) / 1.055f, 2.4f);
     }
 
-    // colors as GL uniforms into a linear-light rendering pipeline.
-    // Alpha is passed through unchanged.
+    static float delinearizeScalar(float c) noexcept
+    {
+        return c <= 0.0031308f
+            ? c * 12.92f
+            : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+    }
+
+    // Convert authored sRGB colors to linear light, preserving alpha.
     Color linearize() const noexcept
     {
         return Color(linearizeScalar(red()),
                      linearizeScalar(green()),
                      linearizeScalar(blue()),
                      alpha());
-    }
-
-    // Conditionally linearize: when \p enabled is true, returns linearize();
-    // otherwise returns *this unchanged.  Convenience for call sites that
-    // gate linearization on a runtime sRGB-rendering flag.
-    Color linearize(bool enabled) const noexcept
-    {
-        return enabled ? linearize() : *this;
     }
 };
 

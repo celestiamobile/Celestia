@@ -13,12 +13,14 @@
 #include <array>
 #include <cstdint>
 #include <cstddef>
+#include <optional>
 #include <tuple>
 
 #include <Eigen/Core>
 
 #include <celutil/color.h>
 #include <celutil/texhandle.h>
+#include "pbr.h"
 
 namespace cmod
 {
@@ -119,6 +121,7 @@ struct Material
     float specularPower{ 1.0f };
     float opacity{ 1.0f };
     BlendMode blend{ BlendMode::NormalBlend };
+    std::optional<MetallicRoughness> pbr;
     std::array<celestia::util::TextureHandle,
                static_cast<std::size_t>(TextureSemantic::TextureSemanticMax)> maps;
 };
@@ -127,18 +130,16 @@ struct Material
 // materials.
 inline auto operator<=>(const Material& lhs, const Material& rhs) noexcept
 {
-    // Checking opacity first and doing it backwards is deliberate. It means
-    // that after sorting, translucent materials will end up with higher
-    // material indices than opaque ones. Ultimately, after sorting
-    // mesh primitive groups by material, translucent groups will end up
-    // rendered after opaque ones.
+    // Model::sortMeshes draws higher material indices first.
 
     // Reverse sense of comparison for blending--additive blending is 1, normal
     // blending is 0, and we'd prefer to render additively blended submeshes
     // last.
 
-    return std::tie(lhs.opacity, rhs.blend, lhs.diffuse, lhs.emissive, lhs.specular, lhs.specularPower, lhs.maps)
-       <=> std::tie(rhs.opacity, lhs.blend, rhs.diffuse, rhs.emissive, rhs.specular, rhs.specularPower, rhs.maps);
+    if (auto order = (rhs.pbr && rhs.pbr->blend) <=> (lhs.pbr && lhs.pbr->blend); order != 0)
+        return std::partial_ordering(order);
+    return std::tie(lhs.opacity, rhs.blend, lhs.diffuse, lhs.emissive, lhs.specular, lhs.specularPower, lhs.maps, lhs.pbr)
+       <=> std::tie(rhs.opacity, lhs.blend, rhs.diffuse, rhs.emissive, rhs.specular, rhs.specularPower, rhs.maps, rhs.pbr);
 }
 
 } // namespace cmod

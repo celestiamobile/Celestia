@@ -13,8 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <concepts>
 #include <cstddef>
+#include <span>
 #include <utility>
 
 #include <QDebug>
@@ -31,6 +31,8 @@
 #include <celmath/geomutil.h>
 #include <celmath/mathlib.h>
 #include <celmodel/model.h>
+#include <celrender/gl/device.h>
+#include <celrender/gl/rendertarget.h>
 #include <celutil/texhandle.h>
 
 #include "modelio.h"
@@ -38,6 +40,7 @@
 #define DEBUG_SHADOWS 0
 
 namespace math = celestia::math;
+namespace gpu = celestia::gpu;
 using celestia::engine::Image;
 using celestia::qt::PathToQString;
 using celestia::qt::QStringToPath;
@@ -240,60 +243,6 @@ getGLMode(cmod::PrimitiveGroupType primitive)
     }
 }
 
-bool gl2Fail = false;
-
-void
-setUniformValue(const GLProgram& program, const char* name, float value)
-{
-    GLint location = glGetUniformLocation(program.getID(), name);
-    if (location >= 0)
-        glUniform1f(location, value);
-}
-
-template<typename T>
-    requires std::same_as<typename T::Scalar, float>
-void
-setUniformValue(const GLProgram& program, const char* name, const Eigen::MatrixBase<T>& values)
-{
-    GLint location = glGetUniformLocation(program.getID(), name);
-    if (location < 0)
-        return;
-    constexpr int R = T::RowsAtCompileTime;
-    constexpr int C = T::ColsAtCompileTime;
-    if constexpr (R == 3 && C == 1)
-        glUniform3fv(location, 1, values.eval().data());
-    else if constexpr (R == 4 && C == 1)
-        glUniform4fv(location, 1, values.eval().data());
-    else if constexpr (R == 4 && C == 4)
-        glUniformMatrix4fv(location, 1, GL_FALSE, values.eval().data());
-    else
-        static_assert(R <= 0 || C <= 0, "Unhandled matrix size");
-}
-
-void
-setUniformValueArray(const GLProgram& program, const char* name, const Eigen::Vector3f* values, GLsizei count)
-{
-    GLint location = glGetUniformLocation(program.getID(), name);
-    if (location >= 0)
-        glUniform3fv(location, count, values[0].data());
-}
-
-void
-setUniformValueArray(const GLProgram& program, const char* name, const Eigen::Matrix4f* values, GLsizei count)
-{
-    GLint location = glGetUniformLocation(program.getID(), name);
-    if (location >= 0)
-        glUniformMatrix4fv(location, count, GL_FALSE, values[0].data());
-}
-
-void
-setSampler(const GLProgram& program, const char* name, GLint value)
-{
-    GLint location = glGetUniformLocation(program.getID(), name);
-    if (location >= 0)
-        glUniform1i(location, value);
-}
-
 QString
 handleToQString(TextureHandle handle)
 {
@@ -315,7 +264,7 @@ public:
 
     ~MaterialLibrary();
 
-    GLuint getTexture(const QString& resourceName);
+    TextureTile getTexture(const QString& resourceName);
 
 private:
     static ImageTexture* loadTexture(const QString& fileName);
@@ -333,7 +282,7 @@ MaterialLibrary::~MaterialLibrary()
     }
 }
 
-GLuint
+TextureTile
 MaterialLibrary::getTexture(const QString& resourceName)
 {
     ImageTexture* texture;
@@ -358,7 +307,7 @@ MaterialLibrary::getTexture(const QString& resourceName)
         texture = *it;
     }
 
-    return texture == nullptr ? 0 : texture->getName();
+    return texture == nullptr ? TextureTile{} : texture->getTile(0, 0, 0);
 }
 
 ImageTexture*
@@ -372,7 +321,8 @@ MaterialLibrary::loadTexture(const QString& fileName)
     if (image == nullptr)
         return nullptr;
 
-    return new ImageTexture(*image, Texture::EdgeClamp, Texture::DefaultMipMaps);
+    celestia::gl::Device device;
+    return new ImageTexture(device, *image, Texture::EdgeClamp, Texture::DefaultMipMaps);
 }
 
 ShaderKey
@@ -443,7 +393,14 @@ ModelViewWidget::ModelViewWidget(QWidget *parent) :
     setupDefaultLightSources();
 }
 
-ModelViewWidget::~ModelViewWidget() = default;
+ModelViewWidget::~ModelViewWidget()
+{
+    makeCurrent();
+    m_shadowBuffers.clear();
+    m_shaderCache.clear();
+    m_materialLibrary.reset();
+    doneCurrent();
+}
 
 void
 ModelViewWidget::setModel(std::unique_ptr<cmod::Model>&& model, const QString& modelDirPath)
@@ -680,7 +637,7 @@ ModelViewWidget::paintGL()
 
         for (int lightIndex = 0; lightIndex < m_lightSources.size(); ++lightIndex)
         {
-            FramebufferObject* shadowBuffer = m_shadowBuffers[lightIndex];
+            auto* shadowBuffer = m_shadowBuffers[lightIndex].get();
             if (shadowBuffer && shadowBuffer->isValid())
             {
                 renderShadow(lightIndex);
@@ -754,7 +711,7 @@ ModelViewWidget::paintGL()
     // viewport.
     if (m_shadowsEnabled && !m_shadowBuffers.empty())
     {
-        GLFrameBufferObject* shadowBuffer = m_shadowBuffers[0];
+        auto* shadowBuffer = m_shadowBuffers[0].get();
         if (shadowBuffer && shadowBuffer->isValid())
         {
             glDisable(GL_DEPTH_TEST);
@@ -763,12 +720,12 @@ ModelViewWidget::paintGL()
             glMatrixMode(GL_MODELVIEW);
             glLoadIdentity();
             glDisable(GL_LIGHTING);
-            glUseProgram(0);
+            gpu::ShaderProgram::unbind();
             glColor4f(1, 1, 1, 1);
 
             glActiveTexture(GL_TEXTURE0);
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, shadowBuffer->depthTexture());
+            shadowBuffer->bindDepth();
 
             // Disable texture compare temporarily--we just want to see the
             // stored depth values.
@@ -841,10 +798,10 @@ ModelViewWidget::setShadows(bool enable)
         if (m_shadowsEnabled && m_shadowBuffers.size() < 2)
         {
             makeCurrent();
-            auto* fb0 = new FramebufferObject(ShadowBufferSize, ShadowBufferSize, FramebufferObject::Attachment::Depth);
-            auto* fb1 = new FramebufferObject(ShadowBufferSize, ShadowBufferSize, FramebufferObject::Attachment::Depth);
-            m_shadowBuffers << fb0 << fb1;
-            if (!fb0->isValid() || !fb1->isValid())
+            for (int i = 0; i < 2; ++i)
+                m_shadowBuffers.push_back(celestia::gl::Device{}.createRenderTarget(ShadowBufferSize, ShadowBufferSize,
+                                                                   FramebufferObject::Attachment::Depth));
+            if (!m_shadowBuffers[0]->isValid() || !m_shadowBuffers[1]->isValid())
             {
                 qWarning("Error creating shadow buffers.");
             }
@@ -856,77 +813,73 @@ ModelViewWidget::setShadows(bool enable)
 }
 
 
-void
+bool
 ModelViewWidget::bindMaterial(const cmod::Material* material,
                               const LightingEnvironment* lighting,
                               const cmod::VertexDescription* vertexDesc)
 {
-    if (gl2Fail)
-        return;
-
     auto shaderKey = ShaderKey::Create(material, lighting, vertexDesc);
-    auto iter = m_shaderCache.find(shaderKey);
-    if (iter == m_shaderCache.end())
+    auto [iter, inserted] = m_shaderCache.try_emplace(shaderKey);
+    if (inserted)
+        iter->second = createProgram(shaderKey);
+    if (!iter->second)
     {
-        auto program = createProgram(shaderKey);
-        if (!program.isValid())
-        {
-            gl2Fail = true;
-            return;
-        };
-        iter = m_shaderCache.try_emplace(shaderKey, std::move(program)).first;
+        gpu::ShaderProgram::unbind();
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+        return false;
     }
 
-    const GLProgram& shader = iter->second;
+    const auto& shader = *iter->second;
 
     shader.use();
 
-    setUniformValue(shader, "modelView", cameraTransform().matrix().cast<float>());
+    shader.parameter<Eigen::Matrix4f>("modelView") = cameraTransform().matrix().cast<float>();
 
-    setUniformValue(shader, "diffuseColor", Eigen::Vector3f(material->diffuse.red(), material->diffuse.green(), material->diffuse.blue()));
-    setUniformValue(shader, "specularColor", Eigen::Vector3f(material->specular.red(), material->specular.green(), material->specular.blue()));
-    setUniformValue(shader, "opacity", material->opacity);
-    setUniformValue(shader, "specularPower", material->specularPower);
+    shader.parameter<Eigen::Vector3f>("diffuseColor") = Eigen::Vector3f(material->diffuse.red(), material->diffuse.green(), material->diffuse.blue());
+    shader.parameter<Eigen::Vector3f>("specularColor") = Eigen::Vector3f(material->specular.red(), material->specular.green(), material->specular.blue());
+    shader.parameter<float>("opacity") = material->opacity;
+    shader.parameter<float>("specularPower") = material->specularPower;
 
     if (shaderKey.hasDiffuseMap())
     {
-        GLuint diffuseMapId = m_materialLibrary->getTexture(
+        auto diffuseMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::DiffuseMap)));
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, diffuseMapId);
-        setSampler(shader, "diffuseMap", 0);
+        diffuseMap.bind();
+        shader.parameter<int>("diffuseMap") = 0;
     }
 
     if (shaderKey.hasNormalMap())
     {
-        GLuint normalMapId = m_materialLibrary->getTexture(
+        auto normalMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::NormalMap)));
         glActiveTexture(GL_TEXTURE1);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, normalMapId);
-        setSampler(shader, "normalMap", 1);
+        normalMap.bind();
+        shader.parameter<int>("normalMap") = 1;
         glActiveTexture(GL_TEXTURE0);
     }
 
     if (shaderKey.hasSpecularMap())
     {
-        GLuint specularMapId = m_materialLibrary->getTexture(
+        auto specularMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::SpecularMap)));
         glActiveTexture(GL_TEXTURE2);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, specularMapId);
-        setSampler(shader, "specularMap", 2);
+        specularMap.bind();
+        shader.parameter<int>("specularMap") = 2;
         glActiveTexture(GL_TEXTURE0);
     }
 
     if (shaderKey.hasEmissiveMap())
     {
-        GLuint emissiveMapId = m_materialLibrary->getTexture(
+        auto emissiveMap = m_materialLibrary->getTexture(
             handleToQString(material->getMap(cmod::TextureSemantic::EmissiveMap)));
         glActiveTexture(GL_TEXTURE3);
         glEnable(GL_TEXTURE_2D);
-        glBindTexture(GL_TEXTURE_2D, emissiveMapId);
-        setSampler(shader, "emissiveMap", 3);
+        emissiveMap.bind();
+        shader.parameter<int>("emissiveMap") = 3;
         glActiveTexture(GL_TEXTURE0);
     }
 
@@ -949,8 +902,8 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
 
     if (!m_lightSources.empty())
     {
-        setUniformValueArray(shader, "lightDirection", lightDirections, m_lightSources.size());
-        setUniformValueArray(shader, "lightColor", lightColors, m_lightSources.size());
+        shader.parameter<std::span<const Eigen::Vector3f>>("lightDirection") = std::span(lightDirections).first(lightIndex);
+        shader.parameter<std::span<const Eigen::Vector3f>>("lightColor") = std::span(lightColors).first(lightIndex);
     }
 
     float ambientLightLevel = 0.0f;
@@ -958,11 +911,11 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
     {
         ambientLightLevel = 0.2f;
     }
-    setUniformValue(shader, "ambientLightColor", Eigen::Vector3f::Constant(ambientLightLevel));
+    shader.parameter<Eigen::Vector3f>("ambientLightColor") = Eigen::Vector3f::Constant(ambientLightLevel);
 
     // Get the eye position in model space
     Eigen::Vector4f eyePosition = cameraTransform().inverse().cast<float>() * Eigen::Vector4f::UnitW();
-    setUniformValue(shader, "eyePosition", eyePosition.head(3));
+    shader.parameter<Eigen::Vector3f>("eyePosition") = eyePosition.head(3);
 
     // Set all shadow related values
     if (shaderKey.shadowCount() > 0)
@@ -978,9 +931,9 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
 
             glActiveTexture(GL_TEXTURE4 + i);
             glEnable(GL_TEXTURE_2D);
-            glBindTexture(GL_TEXTURE_2D, m_shadowBuffers[i]->depthTexture());
+            m_shadowBuffers[i]->bindDepth();
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_R_TO_TEXTURE);
-            setSampler(shader, samplerName, 4 + i);
+            shader.parameter<int>(samplerName) = 4 + i;
             glActiveTexture(GL_TEXTURE0);
         }
 
@@ -1000,7 +953,7 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
             //shadowMatrixes[i].col(3).w() = 1.0f;
         }
 
-        setUniformValueArray(shader, "shadowMatrix", shadowMatrixes, shaderKey.shadowCount());
+        shader.parameter<std::span<const Eigen::Matrix4f>>("shadowMatrix") = std::span(shadowMatrixes).first(shaderKey.shadowCount());
     }
 
     if (material->opacity < 1.0f)
@@ -1014,6 +967,7 @@ ModelViewWidget::bindMaterial(const cmod::Material* material,
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
     }
+    return true;
 }
 
 
@@ -1082,7 +1036,8 @@ ModelViewWidget::renderModel(cmod::Model* model)
                 // ones on the second pass.
                 if ((isOpaque && pass == Opaque) || (!isOpaque && pass == Translucent))
                 {
-                    bindMaterial(material, &lighting, &mesh->getVertexDescription());
+                    if (!bindMaterial(material, &lighting, &mesh->getVertexDescription()))
+                        continue;
 
                     GLenum primitiveMode = getGLMode(group->prim);
                     glDrawElements(primitiveMode, group->indices.size(), GL_UNSIGNED_INT, group->indices.data());
@@ -1098,6 +1053,14 @@ ModelViewWidget::renderModel(cmod::Model* model)
 void
 ModelViewWidget::renderSelection(cmod::Model* model)
 {
+    cmod::Material selectionMaterial;
+    selectionMaterial.diffuse = cmod::Color(0.0f, 1.0f, 0.0f);
+    selectionMaterial.opacity = 0.5f;
+
+    LightingEnvironment lightsOff;
+    if (!bindMaterial(&selectionMaterial, &lightsOff, nullptr))
+        return;
+
     glEnable(GL_CULL_FACE);
     glPolygonMode(GL_FRONT, GL_LINE);
     setLighting(false);
@@ -1106,13 +1069,6 @@ ModelViewWidget::renderSelection(cmod::Model* model)
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
-
-    cmod::Material selectionMaterial;
-    selectionMaterial.diffuse = cmod::Color(0.0f, 1.0f, 0.0f);
-    selectionMaterial.opacity = 0.5f;
-
-    LightingEnvironment lightsOff;
-    bindMaterial(&selectionMaterial, &lightsOff, nullptr);
 
     for (unsigned int meshIndex = 0; meshIndex < model->getMeshCount(); ++meshIndex)
     {
@@ -1171,7 +1127,7 @@ ModelViewWidget::setupDefaultLightSources()
 }
 
 
-GLProgram
+std::unique_ptr<gpu::ShaderProgram>
 ModelViewWidget::createProgram(const ShaderKey& shaderKey)
 {
     QString vertexShaderSource;
@@ -1416,33 +1372,17 @@ ModelViewWidget::createProgram(const ShaderKey& shaderKey)
         /*** End fragment shader ***/
     }
 
-    GLShaderStatus status = GLShaderStatus::OK;
-    auto vertexShader = GLVertexShader::create(vertexShaderSource.toStdString(), status);
-    auto fragmentShader = GLFragmentShader::create(fragmentShaderSource.toStdString(), status);
-    if (!vertexShader.isValid() || !fragmentShader.isValid())
-    {
-        qWarning("Failed to compile GL shaders");
-        return GLProgram{};
-    }
-
-    auto builder = GLProgramBuilder::create(status);
-    if (!builder.isValid())
-    {
-        qWarning("Failed to create GL program");
-        return GLProgram{};
-    }
-
-    builder.attach(std::move(vertexShader));
-    builder.attach(std::move(fragmentShader));
-
+    static constexpr gpu::ShaderProgram::Attribute tangent[] = { { TangentAttributeIndex, "tangentAtt" } };
+    auto vertex = vertexShaderSource.toStdString();
+    auto fragment = fragmentShaderSource.toStdString();
+    gpu::ShaderProgram::Sources sources{ vertex, fragment };
     if (shaderKey.hasNormalMap())
-        builder.bindAttribute(TangentAttributeIndex, "tangentAtt");
+        sources.attributes = tangent;
 
-    if (GLProgram program = builder.link(status); status == GLShaderStatus::OK)
-        return program;
-
-    qWarning("Failed to link shader");
-    return GLProgram{};
+    auto program = celestia::gl::Device{}.createRawShaderProgram(sources);
+    if (!program)
+        qWarning("Failed to compile or link shader program");
+    return program;
 }
 
 
@@ -1450,22 +1390,21 @@ void
 ModelViewWidget::renderShadow(unsigned int lightIndex)
 {
     if ((int) lightIndex >= m_lightSources.size() ||
-        (int) lightIndex >= m_shadowBuffers.size() ||
+        lightIndex >= m_shadowBuffers.size() ||
         !m_shadowBuffers[lightIndex])
     {
         return;
     }
 
-    FramebufferObject* shadowBuffer = m_shadowBuffers[lightIndex];
+    auto* shadowBuffer = m_shadowBuffers[lightIndex].get();
     Eigen::Vector3f lightDirection = (m_lightOrientation * m_lightSources[lightIndex].direction).cast<float>();
 
-    GLint oldFboId;
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFboId);
+    auto previousTarget = celestia::gl::targetOperations().current();
 
     shadowBuffer->bind();
     glViewport(0, 0, shadowBuffer->width(), shadowBuffer->height());
 
-    glUseProgram(0);
+    gpu::ShaderProgram::unbind();
 
     // Write only to the depth buffer
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -1486,7 +1425,7 @@ ModelViewWidget::renderShadow(unsigned int lightIndex)
 
     renderDepthOnly(m_model.get());
 
-    shadowBuffer->unbind(oldFboId);
+    previousTarget.bind();
 
     // Re-enable the color buffer and culling
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);

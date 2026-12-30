@@ -13,13 +13,14 @@
 #include <cassert>
 
 #include <celmath/geomutil.h>
-#include <celttf/truetypefont.h>
+#include <celrender/vertexobject.h>
+#include <celttf/texturefont.h>
 #include <celutil/color.h>
-#include "glsupport.h"
 #include "render.h"
 #include "shadermanager.h"
 
 namespace math = celestia::math;
+namespace ttf = celestia::ttf;
 
 namespace
 {
@@ -64,14 +65,14 @@ bool Console::setRowCount(int _nRows)
 void Console::begin()
 {
     projection = math::Ortho2D(0.0f, (float)xscale, 0.0f, (float)yscale);
+    global.reset();
+    if (renderer.device().requiresExplicitPasses())
+        return;
 
     Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
+    ps.blend = Renderer::Blend::Alpha;
     ps.depthMask = true;
     renderer.setPipelineState(ps);
-
-    global.reset();
 }
 
 
@@ -116,7 +117,7 @@ void Console::setScale(int w, int h)
 }
 
 
-void Console::setFont(const std::shared_ptr<TextureFont>& f)
+void Console::setFont(const std::shared_ptr<ttf::TextureFont>& f)
 {
     if (f != font)
     {
@@ -188,19 +189,21 @@ int Console::getHeight() const
 
 void Console::setColor(float r, float g, float b, float a) const
 {
+    if (renderer.device().requiresExplicitPasses())
+    {
+        if (font)
+            font->setColor(Color(r, g, b, a));
+        return;
+    }
     if (font != nullptr)
         font->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
+    renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, r, g, b, a);
 }
 
 
 void Console::setColor(const Color& c) const
 {
-    if (font != nullptr)
-        font->flush();
-    glVertexAttrib4f(CelestiaGLProgram::ColorAttributeIndex,
-                     c.red(), c.green(), c.blue(), c.alpha());
-
+    setColor(c.red(), c.green(), c.blue(), c.alpha());
 }
 
 

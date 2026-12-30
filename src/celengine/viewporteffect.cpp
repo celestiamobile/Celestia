@@ -10,214 +10,150 @@
 
 #include "viewporteffect.h"
 
-#include <array>
 #include <span>
 
+#include <celrender/rasterstate.h>
+
+#include "bloom.h"
 #include "framebuffer.h"
 #include "render.h"
-#include "warpmesh.h"
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace util = celestia::util;
 
-static const Renderer::PipelineState ps;
-
-bool ViewportEffect::preprocess(Renderer* renderer, FramebufferObject* fbo)
+bool ViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
 {
-    return fbo->bind();
-}
-
-bool ViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, FramebufferObject* dst)
-{
-    auto attachments = sourceAttachments();
-    // Discard unused attachments now. MSAA path skips this since resolve()
-    // invalidates the MSAA renderbuffers itself.
-    if (!fbo->isMultisample())
-    {
-        constexpr auto allAttachments =
-            FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth;
-        fbo->discard(allAttachments & ~attachments);
-    }
-
-    // For renderbuffer MSAA (desktop GL / GLES3), blit the MSAA color buffer into
-    // the resolve texture before switching to the destination framebuffer
-    if (!fbo->resolve(attachments))
-        return false;
-
-    if (!dst->bind())
-        return false;
-
     Renderer::PipelineState pipelineState;
     pipelineState.depthMask = true;
     renderer->setPipelineState(pipelineState);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    return true;
+    return dst.beginPass({ .clear = gpu::Attachment::Color | gpu::Attachment::Depth,
+                           .color = { 0.0f, 0.0f, 0.0f, renderer->getTransparentBackground() ? 0.0f : 1.0f } });
 }
 
-bool ViewportEffect::distortXY(float &x, float &y)
-{
-    return true;
-}
-
-PassthroughViewportEffect::PassthroughViewportEffect(bool needsFloatSource, bool convertToSRGB,
-                                                   bool preserveDepth) :
+ViewportEffect::ViewportEffect(bool needsFloatSource, bool convertToSRGB, bool preserveDepth) :
     m_needsFloatSource(needsFloatSource),
-    m_baseOptions((convertToSRGB ? StaticShaderOptions::ConvertToSRGB : StaticShaderOptions::None) |
-                  (preserveDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None))
+    m_convertToSRGB(convertToSRGB),
+    m_baseOptions(preserveDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None)
 {
 }
 
-void PassthroughViewportEffect::setPreserveDepth(bool enabled)
+void ViewportEffect::setPreserveDepth(bool enabled, bool multisample)
 {
-    if (enabled)
-        m_baseOptions |= StaticShaderOptions::PreserveDepth;
-    else
-        m_baseOptions &= ~StaticShaderOptions::PreserveDepth;
+    util::set_or_unset(m_baseOptions, StaticShaderOptions::PreserveDepth, enabled);
+    util::set_or_unset(m_baseOptions, StaticShaderOptions::MultisampleDepth, enabled && multisample);
 }
 
-FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() const
+FramebufferObject::Attachment ViewportEffect::sourceAttachments() const
 {
-    return util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth)
-        ? FramebufferObject::Attachment::Color | FramebufferObject::Attachment::Depth
-        : FramebufferObject::Attachment::Color;
+    auto attachments = FramebufferObject::Attachment::Color;
+    if (util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth)
+        && !util::is_set(m_baseOptions, StaticShaderOptions::MultisampleDepth))
+        attachments |= FramebufferObject::Attachment::Depth;
+    return m_metering ? attachments | FramebufferObject::Attachment::Meter : attachments;
 }
 
-bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
+bool ViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                 const FramebufferObject& source, const FramebufferObject::Layout& destination,
+                                 const CelestiaGLProgram& shader, StaticShaderOptions options, bool depthOnly)
+{
+    auto& device = renderer.device();
+    if (!vo.created() && !celestia::engine::initializeFullscreenQuad(device, vo))
+        return false;
+    if (!m_sampler)
+        m_sampler = device.createSampler({ .wrapS = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .wrapT = gpu::Sampler::AddressMode::EdgeClamp,
+                                           .mipFilter = gpu::Sampler::MipFilter::None });
+    const bool transparent = renderer.getTransparentBackground();
+    const bool depth = util::is_set(options, StaticShaderOptions::PreserveDepth);
+    auto& [pipeline, buffer, uploaded] = depthOnly ? m_restore : m_display;
+    if (!pipeline || pipeline->target != destination || pipeline->transparentBackground != transparent ||
+        &pipeline->program != &shader.shaderProgram())
+    {
+        const gpu::PipelineState state{ .depthTest = depth, .depthMask = depth };
+        gpu::PipelineDescriptor desc{ shader.shaderProgram(), vo.layout(), destination, state, transparent };
+        desc.overwriteDepth = depth;
+        pipeline = device.createRenderPipeline(desc);
+    }
+    if (m_sampler && !m_sampler->isValid() && source.hasMeter())
+        m_sampler.reset();
+    if (!m_sampler || !pipeline)
+        return false;
+
+    const DisplayParams params{
+        renderer.getToneMappingExposure(), m_convertToSRGB && m_bloomSource ? renderer.getBloomStrength() : 0.f,
+        m_convertToSRGB ? static_cast<std::uint32_t>(renderer.getToneMappingMode()) : 0u,
+        (transparent ? DisplayParams::Transparent : 0u) | (m_convertToSRGB ? 0u : DisplayParams::SkipSRGB) |
+        (depthOnly ? DisplayParams::DepthOnly : 0u),
+    };
+    if (!buffer || params != uploaded)
+    {
+        if (!buffer)
+            buffer = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(DisplayParams), gpu::Buffer::Usage::Dynamic);
+        if (!buffer)
+            return false;
+        buffer->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
+        uploaded = params;
+    }
+    return pass.setPipeline(*pipeline) && pass.setColorTexture(0, source, *m_sampler)
+        && (!depth || pass.setDepthTexture(source))
+        && (!util::is_set(options, StaticShaderOptions::Bloom)
+            || pass.setColorTexture(2, m_bloomSource ? *m_bloomSource : source, *m_sampler))
+        && pass.setUniformBuffer(DisplayParams::Slot, *buffer) && pass.draw(vo);
+}
+
+bool ViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                            const FramebufferObject& source, const FramebufferObject& destination)
+{
+    // The WGSL shader requires both color bindings even when bloom strength is zero.
+    const auto options = m_baseOptions | StaticShaderOptions::Bloom;
+    auto* shader = renderer.getShaderManager().getShader(StaticShader::sRGB, options);
+    return shader && drawDisplay(renderer, pass, source, destination.layout(), *shader, options);
+}
+
+bool ViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
+{
+    return renderGL(*renderer, *fbo, false);
+}
+
+bool ViewportEffect::renderGL(Renderer& renderer, FramebufferObject& fbo, bool depthOnly)
 {
     auto options = m_baseOptions;
-    bool toneMap = util::is_set(options, StaticShaderOptions::ConvertToSRGB) &&
-                   renderer->getToneMappingMode() != ToneMappingMode::None;
-    if (toneMap)
-    {
+    if (!depthOnly && m_convertToSRGB && renderer.getToneMappingMode() != ToneMappingMode::None)
         options |= StaticShaderOptions::ToneMap;
-        if (renderer->getToneMappingMode() == ToneMappingMode::ACES)
-            options |= StaticShaderOptions::ToneMapACES;
-        else if (renderer->getToneMappingMode() == ToneMappingMode::Reinhard)
-            options |= StaticShaderOptions::ToneMapReinhard;
+    if (!depthOnly && m_convertToSRGB && m_bloomSource)
+        options |= StaticShaderOptions::Bloom;
+    auto *prog = renderer.getShaderManager().getShader(StaticShader::sRGB, options);
+    if (prog == nullptr && util::is_set(options, StaticShaderOptions::MultisampleDepth))
+    {
+        // Older shader packs and drivers may need the resolved depth texture.
+        auto dst = renderer.device().targets().current();
+        if (!fbo.resolve(FramebufferObject::Attachment::Depth) || !dst.bind())
+            return false;
+        options &= ~StaticShaderOptions::MultisampleDepth;
+        prog = renderer.getShaderManager().getShader(StaticShader::sRGB, options);
     }
-    auto *prog = renderer->getShaderManager().getShader(StaticShader::sRGB, options);
     if (prog == nullptr)
         return false;
 
-    initialize();
-
-    prog->use();
-    if (toneMap)
-        prog->floatParam("exposure") = renderer->getToneMappingExposure();
-    bool preserveDepth = util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth);
-    Renderer::PipelineState pipelineState;
-    pipelineState.depthTest = preserveDepth;
-    pipelineState.depthMask = preserveDepth;
-    renderer->setPipelineState(pipelineState);
-    prog->samplerParam("tex") = 0;
-    prog->samplerParam("depthTex") = 1;
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, preserveDepth ? fbo->depthTexture() : 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, fbo->colorTexture());
-    vo.draw();
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    return true;
-}
-
-void PassthroughViewportEffect::initialize()
-{
-    if (initialized)
-        return;
-    initialized = true;
-
-    static constexpr std::array quadVertices = {
-        // positions   // texCoords
-        -1.0f,  1.0f,  0.0f, 1.0f,
-        -1.0f, -1.0f,  0.0f, 0.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-
-        -1.0f,  1.0f,  0.0f, 1.0f,
-         1.0f, -1.0f,  1.0f, 0.0f,
-         1.0f,  1.0f,  1.0f, 1.0f
-    };
-
-    vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                                 std::as_bytes(std::span{quadVertices}),
-                                 gl::Buffer::BufferUsage::StaticDraw);
-
-    vo.setCount(6);
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gl::VertexObject::DataType::Float,
-        false,
-        4 * sizeof(float),
-        0);
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::TextureCoord0AttributeIndex,
-        2,
-        gl::VertexObject::DataType::Float,
-        false,
-        4 * sizeof(float),
-        2 * sizeof(float));
-}
-
-WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh) :
-    mesh(std::move(_mesh))
-{
-}
-
-WarpMeshViewportEffect::~WarpMeshViewportEffect() = default;
-
-bool WarpMeshViewportEffect::prerender(Renderer* renderer, FramebufferObject* fbo, FramebufferObject* dst)
-{
-    if (mesh == nullptr)
+    auto encoder = renderer.createCommandEncoder();
+    auto* pass = encoder ? encoder->beginCurrentRenderPass() : nullptr;
+    if (!pass)
         return false;
 
-    return ViewportEffect::prerender(renderer, fbo, dst);
+    // The caller owns the bound framebuffer; GL pipelines don't need its formats.
+    const bool drawn = drawDisplay(renderer, *pass, fbo, {}, *prog, options, depthOnly);
+    return pass->end() && drawn && renderer.device().submit(encoder->finish());
 }
 
-bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
+bool ViewportEffect::restoreDepth(Renderer& renderer, FramebufferObject& source)
 {
-    auto *prog = renderer->getShaderManager().getShader(StaticShader::WarpMesh);
-    if (prog == nullptr)
-        return false;
-
-    initialize();
-
-    prog->use();
-    prog->samplerParam("tex") = 0;
-    prog->floatParam("screenRatio") = (float)height / width;
-    glBindTexture(GL_TEXTURE_2D, fbo->colorTexture());
-    renderer->setPipelineState(ps);
-    vo.draw();
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    return true;
-}
-
-void WarpMeshViewportEffect::initialize()
-{
-    if (initialized)
-        return;
-    initialized = true;
-
-    vo = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    mesh->setUpVertexObject(vo);
-}
-
-bool WarpMeshViewportEffect::distortXY(float &x, float &y)
-{
-    if (mesh == nullptr)
-        return false;
-
-    float u;
-    float v;
-    if (!mesh->mapVertex(x * 2.0f, y * 2.0f, u, v))
-        return false;
-
-    x = u / 2.0f;
-    y = v / 2.0f;
-    return true;
+    // GL annotations use the destination depth buffer to order overlapping labels.
+    setPreserveDepth(true, source.hasMultisampleDepth());
+    renderer.setPipelineState({ .depthMask = true });
+    renderer.device().targets().clearAttachments(gpu::Attachment::Depth);
+    const auto mask = gpu::colorMask();
+    gpu::setColorMask({});
+    const bool ok = renderGL(renderer, source, true);
+    gpu::setColorMask(mask);
+    return ok;
 }

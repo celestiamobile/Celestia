@@ -15,9 +15,11 @@
 #include <celmath/ray.h>
 #include <celutil/associativearray.h>
 #include <celutil/gettext.h>
+#include <celutil/logger.h>
 #include <celutil/stringutils.h>
 #include "galaxy.h"
 #include "galaxyform.h"
+#include "galaxylight.h"
 #include "render.h"
 
 using namespace std::string_view_literals;
@@ -114,25 +116,37 @@ bool Galaxy::pick(const Eigen::ParametrizedLine<double, 3>& ray,
                   double& distanceToPicker,
                   double& cosAngleToBoundCenter) const
 {
-    const auto* galacticForm = GalacticFormManager::get()->getForm(form);
-    if (galacticForm == nullptr || !isVisible())
+    return pick(ray, distanceToPicker, cosAngleToBoundCenter, false);
+}
+
+bool Galaxy::pick(const Eigen::ParametrizedLine<double, 3>& ray,
+                  double& distanceToPicker,
+                  double& cosAngleToBoundCenter,
+                  bool volume) const
+{
+    if (!isVisible())
         return false;
 
-    // The ellipsoid should be slightly larger to compensate for the fact
-    // that blobs are considered points when galaxies are built, but have size
-    // when they are drawn.
-    float yscale = (type > GalaxyType::Irr && type < GalaxyType::E0)
-        ? kMaxSpiralThickness
-        : galacticForm->scale.y() + kRadiusCorrection;
-    Eigen::Vector3d ellipsoidAxes(getRadius()*(galacticForm->scale.x() + kRadiusCorrection),
-                                  getRadius()* yscale,
-                                  getRadius()*(galacticForm->scale.z() + kRadiusCorrection));
+    Eigen::Vector3f axes;
+    if (volume && hasVolume())
+    {
+        axes = engine::galaxyLightAxes(type, getAbsoluteMagnitude());
+    }
+    else
+    {
+        const auto* galacticForm = GalacticFormManager::get()->getForm(form);
+        if (galacticForm == nullptr)
+            return false;
+        // Sprite blobs have finite size when drawn.
+        axes = galacticForm->scale.array() + kRadiusCorrection;
+    }
+    if (type > GalaxyType::Irr && type < GalaxyType::E0)
+        axes.y() = kMaxSpiralThickness;
     Eigen::Matrix3d rotation = getOrientation().cast<double>().toRotationMatrix();
-
     return math::testIntersection(
         math::transformRay(Eigen::ParametrizedLine<double, 3>(ray.origin() - getPosition(), ray.direction()),
                            rotation),
-        math::Ellipsoidd(ellipsoidAxes),
+        math::Ellipsoidd((axes * getRadius()).cast<double>()),
         distanceToPicker,
         cosAngleToBoundCenter);
 }
@@ -153,7 +167,36 @@ Galaxy::loadDetails(const util::AssociativeArray* params,
     else
         setForm({});
 
+    loadRenderer(*params, resPath, false);
     return true;
+}
+
+void Galaxy::loadRenderer(const util::AssociativeArray& params, const std::filesystem::path& resPath, bool modify)
+{
+    if (params.getValue("GalaxyRenderer"))
+    {
+        const auto* mode = params.getString("GalaxyRenderer");
+        if (mode && compareIgnoringCase(*mode, "Sprite") == 0)
+        {
+            model.reset();
+            return;
+        }
+        if (!mode || compareIgnoringCase(*mode, "Volumetric") != 0)
+        {
+            util::GetLogger()->warn("Invalid GalaxyRenderer.\n");
+            return;
+        }
+        if (modify && model && !params.getValue("GalaxyModel"))
+            return;
+    }
+    else if (!params.getValue("GalaxyModel"))
+    {
+        if (modify)
+            util::GetLogger()->warn("Modify Galaxy requires GalaxyModel or GalaxyRenderer.\n");
+        return;
+    }
+    if (auto replacement = engine::loadGalaxyModel(*this, params, resPath, modify))
+        model = std::move(replacement);
 }
 
 GalaxyType Galaxy::getGalaxyType() const
@@ -179,9 +222,8 @@ float Galaxy::getBrightnessCorrection(const Eigen::Vector3f &offset) const
     }
 
     float btot = (type == GalaxyType::Irr || type >= GalaxyType::E0) ? 2.5f : 5.0f;
-    if (celestia::gl::sRGBRendering)
-        btot /= 7.0f; // sRGB rendering causes galaxies to appear excessively bright; scale down to match original appearance
-    return (4.0f * lightGain + 1.0f) * btot * brightness_corr;
+    btot /= 7.0f; // sRGB rendering causes galaxies to appear excessively bright; scale down to match original appearance
+    return btot * brightness_corr;
 }
 
 RenderFlags Galaxy::getRenderMask() const

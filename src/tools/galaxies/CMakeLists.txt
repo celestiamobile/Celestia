@@ -1,1 +1,4 @@
 install_perl_tools(deepsky.pl)
+
+add_executable(galaxyphotometry EXCLUDE_FROM_ALL galaxyphotometry.cpp)
+target_link_libraries(galaxyphotometry PRIVATE celestia)

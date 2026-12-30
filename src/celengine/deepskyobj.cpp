@@ -73,6 +73,7 @@ void
 DeepSkyObject::setAbsoluteMagnitude(float _absMag)
 {
     absMag = _absMag;
+    luminosity = std::exp((static_cast<double>(astro::SOLAR_ABSMAG) - absMag) / astro::LN_MAG);
 }
 
 double
@@ -86,7 +87,7 @@ DeepSkyObject::getApparentIrradiance(double distanceLightYears) const
 {
     double clampedDistance = std::max(distanceLightYears, astro::LY_PER_10PARSEC);
     float distanceKm = static_cast<float>(astro::lightYearsToKilometers(clampedDistance));
-    return astro::absMagToIrradiance(absMag, distanceKm);
+    return astro::detail::lumToIrradiance(luminosity, distanceKm);
 }
 
 std::string

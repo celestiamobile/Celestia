@@ -47,12 +47,13 @@ void Simulation::renderScene(Renderer& renderer)
 }
 
 
-void Simulation::renderScene(Renderer& renderer, Observer& observer)
+void Simulation::renderScene(Renderer& renderer, Observer& observer, celestia::gpu::RenderPassEncoder* pass)
 {
     renderer.renderScene(observer,
                          *universe,
                          faintestVisible,
-                         selection);
+                         selection,
+                         pass);
 }
 
 
@@ -139,14 +140,16 @@ void Simulation::setTrackedObject(const Selection& sel)
 
 Selection Simulation::pickObject(const Eigen::Vector3f& pickRay,
                                  RenderFlags renderFlags,
-                                 float tolerance)
+                                 float tolerance,
+                                 bool volumeGalaxies,
+                                 bool showTerrainMesh)
 {
     return universe->pick(activeObserver->getPosition(),
                           activeObserver->getOrientationf().conjugate() * pickRay,
                           activeObserver->getTime(),
                           renderFlags,
                           faintestVisible,
-                          tolerance);
+                          tolerance, volumeGalaxies, showTerrainMesh);
 }
 
 void Simulation::reverseObserverOrientation()

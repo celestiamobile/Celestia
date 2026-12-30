@@ -21,7 +21,7 @@ public:
 } // end unnamed namespace
 
 std::unique_ptr<RenderGeometry>
-EmptyGeometry::createRenderGeometry() const
+EmptyGeometry::createRenderGeometry(celestia::gpu::Device&) const
 {
     return std::make_unique<EmptyRenderGeometry>();
 }

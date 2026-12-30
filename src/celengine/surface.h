@@ -41,11 +41,23 @@ struct Surface
     Color specularColor;
     float specularPower{ 0.0f };
     celestia::util::TextureHandle baseTexture{ celestia::util::TextureHandle::Invalid };    // surface colors
+    float textureCalibrationScale{ 1.0f }; // Manual diffuse-texture reference normalization
     celestia::util::TextureHandle bumpTexture{ celestia::util::TextureHandle::Invalid };    // normal map based on terrain relief
     celestia::util::TextureHandle nightTexture{ celestia::util::TextureHandle::Invalid };   // artificial lights to show on night side
+    celestia::util::TextureHandle emissiveTexture{ celestia::util::TextureHandle::Invalid }; // day and night emission on lit surfaces
     celestia::util::TextureHandle specularTexture{ celestia::util::TextureHandle::Invalid };// specular mask
     celestia::util::TextureHandle overlayTexture{ celestia::util::TextureHandle::Invalid }; // overlay texture, applied last
+    celestia::util::TextureHandle heightTexture{ celestia::util::TextureHandle::Invalid };
+    bool regionalMaterials{ false };
+    float heightMinElevation{ 0.0f }; // km at black, relative to the reference ellipsoid
+    float heightMaxElevation{ 0.0f }; // km at white
+    celestia::util::TextureHandle groundAlbedoTexture{ celestia::util::TextureHandle::Invalid };
     float lunarLambert{ 0.0f };     // mix between Lambertian and Lommel-Seeliger (lunar-like) photometric functions
+    // Reference luminances of linear white texels, in cd/m^2; not measured asset values.
+    static constexpr float DefaultNightLuminance = 1.0f;
+    static constexpr float DefaultEmissiveLuminance = 100.0f;
+    float nightLuminance{ DefaultNightLuminance };
+    float emissiveLuminance{ DefaultEmissiveLuminance };
 };
 
 ENUM_CLASS_BITWISE_OPS(Surface::Flags);

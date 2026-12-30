@@ -170,9 +170,25 @@ public:
 
     void           update(double dt, double timeScale);
 
+    Selection getOrbitCenter(const Selection&) const;
+    float getOrbitCoarseness(const Selection&) const;
     void orbit(const Selection&, const Eigen::Quaternionf &q);
     bool orbit(const Selection&, const Eigen::Vector3f &from, const Eigen::Vector3f &to);
-    bool orbitSurface(const Selection&, const Eigen::Vector3f &focus, float rotation);
+    enum class DragResult { Miss, Blocked, Moved };
+    struct DragAnchor
+    {
+        Selection center;
+        Selection tracked;
+        Eigen::Vector3f ray;
+        Eigen::Vector3f pointer;
+        float fov;
+        Eigen::Quaterniond frameOrientation;
+        Eigen::Vector3d centerOffset;
+        Eigen::Matrix3d shape;
+    };
+    DragResult dragSurface(const Selection&, const Eigen::Vector3f& from, const Eigen::Vector3f& to,
+                           std::optional<DragAnchor>& held);
+    bool orbitSurface(const Selection&, const Eigen::Vector3f &focus, float rotation, bool useRay = true);
     void rotate(const Eigen::Quaternionf &q);
     void changeOrbitDistance(const Selection&, float d);
     void scaleOrbitDistance(const Selection&, float scale, const std::optional<Eigen::Vector3f> &focus);
@@ -282,9 +298,11 @@ public:
         Selection centerObject;
 
         TrajectoryType traj{ TrajectoryType::Linear };
+        std::optional<Eigen::Vector3d> landmarkOffset;
     };
 
     void gotoJourney(const JourneyParams&);
+    void setLandmarkView();
 
 private:
     void computeGotoParameters(const Selection &sel,

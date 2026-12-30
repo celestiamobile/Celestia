@@ -19,6 +19,7 @@
 #include <celutil/texhandle.h>
 
 #include "texmanager.h"
+#include "terrain.h"
 #include "texture.h"
 #include "virtualtex.h"
 
@@ -26,16 +27,27 @@ namespace celestia::engine
 {
 
 // Decoded texture produced off-thread by TextureTraits::decode() and
-// consumed on the render thread by upload(). Exactly one of {image,
-// virtualTexture} is set.
+// consumed on the render thread by upload(). Exactly one payload is set.
 struct DecodedTexture
 {
+    struct Expansion
+    {
+        explicit Expansion(std::size_t size) : bytes(size) {}
+        std::size_t bytes;
+        ~Expansion();
+    };
+    std::unique_ptr<Expansion> expansion;
+    bool reserveExpansion(std::size_t);
+    void prepare(Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
+
+    std::unique_ptr<TerrainData> terrain;
     // Raster path: a CPU-side Image plus the params to build an
     // ImageTexture / TiledTexture from it on the render thread.
     std::unique_ptr<Image>           image;
     Texture::AddressMode             addressMode  = Texture::EdgeClamp;
     Texture::MipMapMode              mipMode      = Texture::DefaultMipMaps;
     bool                             dxt5NormalMap = false;
+    std::optional<MeshSampler>        meshSampler;
 
     // Virtual-texture path: building a VirtualTexture is just file parsing
     // and bookkeeping (tile uploads happen lazily on bind), so it's safe
@@ -67,10 +79,7 @@ public:
     {
     }
 
-    bool getInfo(Handle handle, Info& out) const
-    {
-        return m_paths->getInfo(handle, effectiveResolution(), out);
-    }
+    bool getInfo(Handle handle, Info& out) const;
 
     // Runs on a worker thread. Must not touch GL.
     std::optional<CpuData> decode(const Info& info) const;
@@ -85,6 +94,8 @@ public:
         // so a rough number is fine.
         const std::size_t pixels = static_cast<std::size_t>(tex.getWidth()) *
                                    static_cast<std::size_t>(tex.getHeight());
+        if (auto* terrain = dynamic_cast<const TerrainTexture*>(&tex))
+            return pixels * terrain->uploadComponents;
         return (pixels * 4u * 4u) / 3u;
     }
 

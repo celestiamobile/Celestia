@@ -55,6 +55,8 @@ constexpr inline float VEGAN_IRRADIANCE   = 3.640e-11f; // W / m^2
 
 // Auxiliary magnitude conversion factor
 constexpr inline float LN_MAG             = 1.0857362f; // 5/ln(100)
+// Vega-normalized visual irradiance of a 1 L_sun star at 10 parsecs: exp(-SOLAR_ABSMAG / LN_MAG)
+constexpr inline float SOLAR_IRRADIANCE_AT_TEN_PARSECS = 0.011912420f;
 
 // Lowest screen brightness of a point to render (one perceptual step)
 constexpr inline float LOWEST_IRRADIATION      = 1.0f / 255.0f;
@@ -108,6 +110,17 @@ float reflectedLuminosity(float sunLuminosity, float distanceFromSun, float objR
 // The irradiance conversion helpers take positive distances in kilometres.
 float lumToAbsMag(float lum);
 float lumToAppMag(float lum, float lyrs);
+namespace detail
+{
+inline float
+lumToIrradiance(double lum, float km)
+{
+    // Normalize at ten parsecs; retain double precision until after distance scaling.
+    double distanceRatio = 10.0 * KM_PER_PARSEC<double> / km;
+    return static_cast<float>(lum * SOLAR_IRRADIANCE_AT_TEN_PARSECS * distanceRatio * distanceRatio);
+}
+} // namespace detail
+
 float lumToIrradiance(float lum, float km);
 float absMagToLum(float mag);
 float appMagToLum(float mag, float lyrs);

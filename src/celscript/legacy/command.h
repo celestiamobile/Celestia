@@ -399,7 +399,7 @@ class CommandLookBack : public InstantaneousCommand
 class CommandRenderFlags : public InstantaneousCommand
 {
  public:
-    CommandRenderFlags(RenderFlags _setFlags, RenderFlags _clearFlags);
+    CommandRenderFlags(RenderFlags, RenderFlags, AdditionalRenderFlags, AdditionalRenderFlags);
 
  protected:
     void processInstantaneous(ExecutionEnvironment&) override;
@@ -407,6 +407,8 @@ class CommandRenderFlags : public InstantaneousCommand
  private:
     RenderFlags setFlags;
     RenderFlags clearFlags;
+    AdditionalRenderFlags setAdditional;
+    AdditionalRenderFlags clearAdditional;
 };
 
 

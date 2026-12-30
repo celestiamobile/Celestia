@@ -9,12 +9,9 @@
 
 #pragma once
 
-#include <span>
 #include <tuple>
 
 #include <Eigen/Core>
-
-class ShaderManager;
 
 namespace celestia::math
 {
@@ -53,13 +50,6 @@ public:
     virtual float getNormalizedDeviceZ(float nearZ, float farZ, float z) const = 0;
 
     virtual Eigen::Vector3f getPickRay(float x, float y, float zoom) const = 0;
-    virtual void configureShaderManager(ShaderManager *) const = 0;
-    virtual bool project(const Eigen::Vector3f& pos,
-                         const Eigen::Matrix4f& existingModelViewMatrix,
-                         const Eigen::Matrix4f& existingProjectionMatrix,
-                         const Eigen::Matrix4f& existingMVPMatrix,
-                         std::span<const int, 4> viewport,
-                         Eigen::Vector3f& result) const = 0;
 
     void setScreenDpi(int screenDpi);
     void setDistanceToScreen(int distanceToScreen);

@@ -7,7 +7,6 @@ usr/bin/charm2.pl
 usr/bin/charm2simbatch.pl
 usr/bin/cmodfix
 usr/bin/cmodsphere
-usr/bin/cmodview-qt6
 usr/bin/deepsky.pl
 usr/bin/globulars.pl
 usr/bin/makestardb

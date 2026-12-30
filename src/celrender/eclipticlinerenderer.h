@@ -10,7 +10,7 @@
 
 #pragma once
 
-#include "linerenderer.h"
+#include "skylinerenderer.h"
 
 class Renderer;
 
@@ -26,13 +26,13 @@ public:
     EclipticLineRenderer(Renderer &renderer);
     ~EclipticLineRenderer() = default;
 
-    void render();
+    void render(gpu::RenderPassEncoder&);
 
 private:
     void init();
 
     Renderer    &m_renderer;
-    LineRenderer m_lineRenderer;
+    SkyLineRenderer m_lineRenderer;
     bool         m_initialized  { false };
 };
 

@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+struct Emissive {
+    modelView: mat4x4f,
+    projection: mat4x4f,
+    mvp: mat4x4f,
+    diffuse: vec4f,
+    emission: vec4f,
+    pixel: vec2f,
+    pointScale: f32,
+    exposure: f32,
+    // NODE
+}
+
+@group(0) @binding(0) var tex0: texture_2d<f32>;
+@group(0) @binding(1) var tex1: texture_2d<f32>;
+@group(0) @binding(2) var<uniform> p: Emissive;
+@group(0) @binding(3) var sampler0: sampler;
+@group(0) @binding(4) var sampler1: sampler;
+
+struct Vertex {
+    @builtin(position) position: vec4f,
+    @location(0) color: vec4f,
+    @location(1) uv: vec2f,
+}
+
+fn vertex(pos: vec4f, id: u32, tint: vec4f, size: f32, uv: vec2f) -> Vertex {
+    var clip = p.mvp * pos;
+    clip.z = 0.5 * (clip.z + clip.w);
+    let point = meshPoint(clip, pos, id, size, vec3f(p.pixel, p.pointScale), uv);
+    return Vertex(point.clip, vec4f(tint.rgb, tint.a * point.fade), point.uv);
+}

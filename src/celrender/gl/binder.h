@@ -13,8 +13,7 @@
 
 #include <celengine/glsupport.h>
 
-#include "buffer.h"
-#include "vertexobject.h"
+#include <celrender/buffer.h>
 
 namespace celestia::gl
 {
@@ -32,45 +31,24 @@ public:
     /**
      * @brief Bind a Buffer.
      *
-     * Bind a Buffer to a target specified by targetHint.
+     * Bind a Buffer to a target specified by type.
      *
      * @param bo Buffer to bind.
      * @return self
      */
-    Binder &bind(const Buffer &bo);
+    Binder &bind(const gpu::Buffer &bo);
 
     /**
      * @brief Unbind the currently bound Buffer.
      *
-     * Unbind the currently bound Buffer specified by its targetHint.
+     * Unbind the currently bound Buffer specified by its type.
      *
      * @param bo a Buffer to unbind.
      * @return self
      */
-    Binder &unbind(const Buffer &bo);
+    Binder &unbind(const gpu::Buffer &bo);
 
-    /**
-     * @brief Bind a VertexObject.
-     *
-     * @param vo a VertexObject to bind.
-     * @return self
-     */
-    Binder &bind(const VertexObject &vo);
-
-    /**
-     * @brief Unbind the currently bound VertexObject.
-     *
-     * @param vo a VertexObject to unbind.
-     * @return self
-     */
-    Binder &unbind(const VertexObject &vo);
-
-    /**
-     * @brief Unbind the currently bound object.
-     *
-     * @return self
-     */
-    template<typename T> Binder &unbind();
+    Binder &bindVAO(GLuint id);
 
     /**
      * @brief Unbind the currently bound Buffer.
@@ -78,7 +56,7 @@ public:
      * @param target a target to unbind.
      * @return self
      */
-    Binder &unbind(Buffer::TargetHint target);
+    Binder &unbind(gpu::Buffer::Type target);
 
     //! Destructor.
     ~Binder() = default;
@@ -98,8 +76,7 @@ public:
 private:
     Binder() = default;
 
-    Binder &bindVAO(GLuint id);
-    Binder &bindVBO(Buffer::TargetHint target, GLuint id);
+    Binder &bindVBO(gpu::Buffer::Type target, GLuint id);
 
     GLuint m_boundVbo{ 0 };
     GLuint m_boundIbo{ 0 };

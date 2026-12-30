@@ -410,12 +410,6 @@ StarTextures
 #   outer edge of an atmosphere. It must be between 0 and 1. The default
 #   value is 0.000125.
 #
-#   SeparateRayleighMieScaleHeights uses valid RayleighScaleHeight and
-#   MieScaleHeight values independently. When disabled and both are valid, both
-#   scattering components use the larger scale height and the Mie coefficient
-#   is adjusted to preserve its vertical optical depth. Atmospheres that only
-#   define MieScaleHeight keep the legacy behavior. The default is false.
-#
 #   ShadowTextureSize defines the size* of shadow texture to be used.
 #   The default value is 256. Maximum useful value is 2048.
 #
@@ -436,7 +430,6 @@ StarTextures
   AtmosphereSegmentCount 3
   CloudSegmentCount  2
   AtmosphereExtinctionThreshold 0.000125
-  SeparateRayleighMieScaleHeights false
 
   ShadowTextureSize      256
   EclipseTextureSize     128
@@ -549,21 +542,6 @@ StarTextures
 # TemperatureScale "celsius"
 
 #------------------------------------------------------------------------
-# The following options are used to configure how scenes in Celestia
-# are projected and what distortion method is used.
-# Available options for ProjectionMode are `perspective` (default) and
-# `fisheye`. Available `ViewportEffect`s (distortion methods) are `none`
-# (default) and `warpmesh`.
-# For `warpmesh` viewport effect, you need to specify a warp mesh file
-# under the parameter name `WarpMeshFile`, The file should be placed
-# inside the `warp` folder.
-# File format for warp mesh: http://paulbourke.net/dataformats/meshwarp/
-#------------------------------------------------------------------------
-# ProjectionMode "fisheye"
-# ViewportEffect "warpmesh"
-# WarpMeshFile "warp.map"
-
-#------------------------------------------------------------------------
 # The following option provides location of NIST format leap-seconds.list
 # file which override default leap seconds database. Debian-based systems
 # provide it as /usr/share/zoneinfo/leap-seconds.list. For other systems it
@@ -579,19 +557,33 @@ StarTextures
 # LayoutDirection "rtl"
 
 #------------------------------------------------------------------------
-# SRGBRendering enables a linear-light rendering pipeline with sRGB
-# output correction.  When enabled, colors and textures are linearized
-# before shading and a final linear-to-sRGB conversion is applied as a
-# post-process.  This produces physically correct blending and lighting.
-# On OpenGL ES, the GL_EXT_sRGB extension is required; if it is not
-# available the setting is ignored.
-# The default value is false.
+# Scene lighting and blending use linear light. Colors are converted to
+# sRGB before drawing labels and annotations.
+#
+# ExposureMode selects how scene brightness is controlled:
+#   Legacy - Original brightness with independent StarExposure for PSF stars.
+#   Manual - Shared CameraExposure for the scene, including PSF stars.
+#   Auto   - Adjust exposure from scene brightness (requires HDR).
+# Default: Legacy.
+#
+# CameraExposure multiplies scene brightness before framebuffer storage in
+# Manual mode. It also controls PSF visibility and glow. Labels and annotations
+# are unaffected. Valid range: 1e-12 to 1e12. Default: 1.0.
+# CameraExposure and StarExposure are stored independently when switching modes.
+#
+# AutoExposureCompensation adjusts the target brightness in Auto mode.
+# Each +1 EV doubles the target brightness, and each -1 EV halves it.
+# Valid range: -6 to +6 EV. Default: 0.0.
+#
+# AutoExposureMeteringRate limits brightness measurements in Auto mode to
+# 1-30 per second (default: 15). Lower rates reduce GPU work but delay the
+# response to lighting changes. Exposure still adjusts every frame.
 #
 # ToneMappingExposure controls the exponential tone-mapping operator
 # (1 - exp(-ToneMappingExposure * L)) applied to the linear HDR scene
 # during the sRGB output post-process.  It softly rolls off highlights
 # above 1.0 instead of hard-clipping them.  Only takes effect when
-# SRGBRendering is enabled and ToneMappingMode is 1 (Manual).
+# ToneMappingMode is Manual.
 # The default value is 1.0.
 #
 # ToneMappingMode selects the tone-mapping operator used in the sRGB
@@ -599,9 +591,12 @@ StarTextures
 #   Off     - HDR highlights hard-clip to white (no tone mapping).
 #   Manual  - Exponential tone-map using the fixed ToneMappingExposure
 #             value above.
-# Only takes effect when SRGBRendering is enabled. The default is Off.
+# The default is Off.
 #------------------------------------------------------------------------
-# SRGBRendering       true
+# ExposureMode        "Legacy"
+# CameraExposure      1.0
+# AutoExposureCompensation 0.0
+# AutoExposureMeteringRate 15
 # ToneMappingExposure 1.0
 # ToneMappingMode     "Manual"
 

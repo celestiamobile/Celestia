@@ -448,8 +448,8 @@ SkyGridRenderer::RenderInfo::RenderInfo(double vfov, double viewAspectRatio,
 }
 
 SkyGridRenderer::SkyGridRenderer(Renderer& renderer) :
-    m_gridRenderer(renderer, 1.0f, LineRenderer::PrimType::LineStrip, LineRenderer::StorageType::Stream),
-    m_crossRenderer(renderer, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Stream),
+    m_gridRenderer(renderer, LineRenderer::PrimType::LineStrip, LineRenderer::StorageType::Stream),
+    m_crossRenderer(renderer, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Stream),
     m_renderer(renderer)
 {
 }
@@ -457,7 +457,7 @@ SkyGridRenderer::SkyGridRenderer(Renderer& renderer) :
 SkyGridRenderer::~SkyGridRenderer() = default;
 
 void
-SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
+SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom, gpu::RenderPassEncoder& pass)
 {
     auto vfov = static_cast<double>(m_renderer.getProjectionMode()->getFOV(zoom));
     double viewAspectRatio = static_cast<double>(m_renderer.getAspectRatio());
@@ -468,7 +468,7 @@ SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
     int decIncrement = parallelSpacing(renderInfo.idealParallelSpacing);
     Eigen::Matrix3f cameraMatrix = cameraOrientation.cast<float>().toRotationMatrix();
 
-    m_gridRenderer.startUpdate();
+    m_gridRenderer.startUpdate(pass);
 
     int count = drawParallels(renderInfo, cameraMatrix, grid.labelColor, decIncrement) +
                 drawMeridians(renderInfo, cameraMatrix, grid, decIncrement);
@@ -482,20 +482,14 @@ SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
                         math::scale(1000.0f);
     Matrices matrices = {&m_renderer.getProjectionMatrix(), &m};
 
-    Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
-    m_renderer.setPipelineState(ps);
-
-    for (int offset = 0, i = 0; i < count; ++i)
+    if (count > 0 && m_gridRenderer.begin(pass, matrices))
     {
-        m_gridRenderer.render(matrices, grid.lineColor, ARC_SUBDIVISIONS + 1, offset);
-        offset += ARC_SUBDIVISIONS + 1;
+        for (int i = 0; i < count; ++i)
+            m_gridRenderer.draw(pass, grid.lineColor, ARC_SUBDIVISIONS + 1, i * (ARC_SUBDIVISIONS + 1));
     }
 
     // Draw crosses indicating the north and south poles
-    m_crossRenderer.startUpdate();
+    m_crossRenderer.startUpdate(pass);
     m_crossRenderer.addVertex(-renderInfo.polarCrossSize,  1.0f,  0.0f);
     m_crossRenderer.addVertex( renderInfo.polarCrossSize,  1.0f,  0.0f);
     m_crossRenderer.addVertex( 0.0f,                       1.0f, -renderInfo.polarCrossSize);
@@ -504,12 +498,11 @@ SkyGridRenderer::render(const engine::SkyGrid& grid, float zoom)
     m_crossRenderer.addVertex( renderInfo.polarCrossSize, -1.0f,  0.0f);
     m_crossRenderer.addVertex( 0.0f,                      -1.0f, -renderInfo.polarCrossSize);
     m_crossRenderer.addVertex( 0.0f,                      -1.0f,  renderInfo.polarCrossSize);
-    m_crossRenderer.render(matrices, grid.lineColor, 8);
+    if (m_crossRenderer.begin(pass, matrices))
+        m_crossRenderer.draw(pass, grid.lineColor, 8);
 
     m_gridRenderer.clear();
     m_crossRenderer.clear();
-    m_gridRenderer.finish();
-    m_crossRenderer.finish();
 }
 
 int

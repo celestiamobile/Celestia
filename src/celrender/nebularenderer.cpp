@@ -9,8 +9,11 @@
 // of the License, or (at your option) any later version.
 
 #include <algorithm>
+#include <celengine/autoexposure.h>
 #include <celengine/meshmanager.h>
+#include <celengine/meshpass.h>
 #include <celengine/nebula.h>
+#include <celengine/radiometry.h>
 #include <celengine/rendcontext.h>
 #include <celengine/render.h>
 #include <celmath/geomutil.h>
@@ -38,6 +41,7 @@ struct NebulaRenderer::Object
 };
 
 NebulaRenderer::NebulaRenderer(Renderer &renderer) :
+    m_resources(std::make_unique<engine::MeshResources>()),
     m_renderer(renderer)
 {
 }
@@ -60,20 +64,21 @@ NebulaRenderer::add(const Nebula *nebula, const Eigen::Vector3f &offset, float /
 }
 
 void
-NebulaRenderer::render()
+NebulaRenderer::render(gpu::RenderPassEncoder& pass)
 {
+    m_resources->beginFrame();
     // draw more distant objects first
     std::sort(m_objects.begin(), m_objects.end(),
         [](const auto &o1, const auto &o2){ return o1.offset.squaredNorm() > o2.offset.squaredNorm(); });
 
     for (const auto &obj : m_objects)
-        renderNebula(obj);
+        renderNebula(obj, pass);
 
     m_objects.clear();
 }
 
 void
-NebulaRenderer::renderNebula(const Object &obj) const
+NebulaRenderer::renderNebula(const Object &obj, gpu::RenderPassEncoder& pass)
 {
     RenderGeometry *g = nullptr;
     if (auto geometry = obj.nebula->getGeometry(); geometry != engine::GeometryHandle::Invalid)
@@ -87,9 +92,8 @@ NebulaRenderer::renderNebula(const Object &obj) const
     else
         pr = m_renderer.getProjectionMatrix();
 
-    Renderer::PipelineState ps;
-    ps.smoothLines = true;
-    m_renderer.setPipelineState(ps);
+    if (!m_renderer.device().requiresExplicitPasses())
+        m_renderer.setPipelineState({});
 
     float radius = obj.nebula->getRadius();
 
@@ -97,7 +101,18 @@ NebulaRenderer::renderNebula(const Object &obj) const
         math::scale(math::translate(m_renderer.getModelViewMatrix(), obj.offset), radius),
         obj.nebula->getOrientation());
 
-    GLSLUnlit_RenderContext rc(&m_renderer, &mv, &pr);
+    RenderContext::MeshPass meshPass{ pass, *m_resources, {}, {} };
+    GLSLUnlit_RenderContext rc(&m_renderer, &mv, &pr, &meshPass);
+    if (m_renderer.usesCalibratedLighting())
+    {
+        // Without a physical luminance, treat mesh colors as authored for a dark sky.
+        auto luminance = obj.nebula->getEmissiveLuminance();
+        float scale = luminance.has_value()
+            ? engine::detail::luminanceToSceneRadiance(*luminance, m_renderer.getLogicalPixelAngularWidth())
+            : 1.0f / AutoExposure::MaximumExposure;
+        rc.setEmissiveScale(scale, true);
+    }
+
     rc.setPointScale(2.0f * radius / m_pixelSize);
     g->render(rc);
 }

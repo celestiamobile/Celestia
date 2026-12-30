@@ -113,6 +113,7 @@ struct StarOctreeTraits
     static Eigen::Vector3f getPosition(const ObjectType&);
     static float getRadius(const ObjectType&);
     static float getMagnitude(const ObjectType&);
+    static float getLuminosityBound(const ObjectType& obj) { return engine::starLuminosityBound(obj); }
     static float applyDecay(float);
 };
 
@@ -795,6 +796,9 @@ StarDatabaseBuilder::finish()
 {
     GetLogger()->info(_("Total star count: {}\n"), unsortedStars.size());
 
+    // Loading is complete; release the temporary indexes before building the octree.
+    std::vector<Star*>().swap(binFileCatalogNumberIndex);
+    stcFileCatalogNumberIndex.clear();
     buildOctree();
     buildIndexes();
 

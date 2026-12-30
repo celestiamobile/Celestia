@@ -5,7 +5,7 @@
 #include "render.h"
 
 ImageOverlay::ImageOverlay(const std::filesystem::path& f, Renderer *r) :
-    texture(LoadTextureFromFile(f.is_relative() ? "images" / f : f,
+    texture(LoadTextureFromFile(r->device(), f.is_relative() ? "images" / f : f,
                                 Texture::EdgeClamp,
                                 Texture::NoMipMaps,
                                 // The HUD pass writes without sRGB encoding, so skip the decode too.
@@ -66,5 +66,5 @@ void ImageOverlay::render(float curr_time, int width, int height)
         r.colors[i] = Color(colors[i], colors[i].alpha() * alpha);
     }
     r.hasColors = true;
-    renderer->drawRectangle(r, FisheyeOverrideMode::Disabled, renderer->getOrthoProjectionMatrix());
+    renderer->drawRectangle(r, renderer->getOrthoProjectionMatrix());
 }

@@ -79,10 +79,11 @@ void DecompressBlockDXT1Internal(const std::uint8_t* block,
                                  std::uint32_t* output,
                                  std::uint32_t outputStride,
                                  bool transparent0,
-                                 const std::uint8_t* alphaValues)
+                                 const std::uint8_t* alphaValues,
+                                 bool forceFourColors)
 {
-    std::uint16_t color0 = *reinterpret_cast<const std::uint16_t*>(block);
-    std::uint16_t color1 = *reinterpret_cast<const std::uint16_t*>(block + 2);
+    const auto color0 = PackRG(block[0], block[1]);
+    const auto color1 = PackRG(block[2], block[3]);
 
     std::uint32_t temp = (color0 >> 11) * 255 + 16;
     std::uint8_t r0 = static_cast<std::uint8_t>((temp / 32 + temp) / 32);
@@ -98,9 +99,9 @@ void DecompressBlockDXT1Internal(const std::uint8_t* block,
     temp = (color1 & 0x001F) * 255 + 16;
     std::uint8_t b1 = static_cast<std::uint8_t>((temp / 32 + temp) / 32);
 
-    std::uint32_t code = *reinterpret_cast<const std::uint32_t*>(block + 4);
+    const auto code = PackRGBA(block[4], block[5], block[6], block[7]);
 
-    if (color0 > color1)
+    if (forceFourColors || color0 > color1)
     {
         for (int j = 0; j < 4; ++j)
         {
@@ -125,11 +126,6 @@ void DecompressBlockDXT1Internal(const std::uint8_t* block,
                     finalColor = PackRGBA((r0 + 2 * r1) / 3, (g0 + 2 * g1) / 3,
                                           (b0 + 2 * b1) / 3, alpha);
                     break;
-                }
-                if (transparent0 && (finalColor == PackRGBA(0, 0, 0, 0xff)))
-                {
-                    alpha = 0;
-                    finalColor = 0u;
                 }
                 output[j * outputStride + i] = finalColor;
             }
@@ -158,14 +154,8 @@ void DecompressBlockDXT1Internal(const std::uint8_t* block,
                     finalColor = PackRGBA((r0 + r1) / 2, (g0 + g1) / 2, (b0 + b1) / 2, alpha);
                     break;
                 case 3:
-                    finalColor = PackRGBA(0, 0, 0, alpha);
+                    finalColor = PackRGBA(0, 0, 0, transparent0 ? 0 : alpha);
                     break;
-                }
-
-                if (transparent0 && (finalColor == PackRGBA(0, 0, 0, 0xff)))
-                {
-                    alpha = 0;
-                    finalColor = 0;
                 }
 
                 output[j * outputStride + i] = finalColor;
@@ -194,7 +184,7 @@ void DecompressBlockDXT1(std::uint32_t x,
                                 image + x + (y * width),
                                 width,
                                 transparent0,
-                                constAlpha.data());
+                                constAlpha.data(), false);
 }
 
 void DecompressBlockDXT5(std::uint32_t x,
@@ -211,8 +201,8 @@ void DecompressBlockDXT5(std::uint32_t x,
     std::uint32_t alphaCode1 = PackRGBA(bits[2], bits[3], bits[4], bits[5]);
     std::uint16_t alphaCode2 = PackRG(bits[0], bits[1]);
 
-    std::uint16_t color0 = *reinterpret_cast<const std::uint16_t*>(blockStorage + 8);
-    std::uint16_t color1 = *reinterpret_cast<const std::uint16_t*>(blockStorage + 10);
+    const auto color0 = PackRG(blockStorage[8], blockStorage[9]);
+    const auto color1 = PackRG(blockStorage[10], blockStorage[11]);
 
     std::uint32_t temp = (color0 >> 11) * 255 + 16;
     std::uint8_t r0 = (uint8_t)((temp / 32 + temp) / 32);
@@ -228,7 +218,7 @@ void DecompressBlockDXT5(std::uint32_t x,
     temp = (color1 & 0x001F) * 255 + 16;
     std::uint8_t b1 = (uint8_t)((temp / 32 + temp) / 32);
 
-    std::uint32_t code = *reinterpret_cast<const std::uint32_t*>(blockStorage + 12);
+    const auto code = PackRGBA(blockStorage[12], blockStorage[13], blockStorage[14], blockStorage[15]);
 
     for (int j = 0; j < 4; j++)
     {
@@ -319,12 +309,9 @@ void DecompressBlockDXT3(std::uint32_t x,
 
     for (int i = 0; i < 4; ++i)
     {
-        const std::uint16_t* alphaData = reinterpret_cast<const std::uint16_t*>(blockStorage);
-
-        alphaValues[i * 4 + 0] = (((*alphaData) >> 0) & 0xF) * 17;
-        alphaValues[i * 4 + 1] = (((*alphaData) >> 4) & 0xF) * 17;
-        alphaValues[i * 4 + 2] = (((*alphaData) >> 8) & 0xF) * 17;
-        alphaValues[i * 4 + 3] = (((*alphaData) >> 12) & 0xF) * 17;
+        const auto alphaData = PackRG(blockStorage[0], blockStorage[1]);
+        for (int j = 0; j < 4; ++j)
+            alphaValues[i * 4 + j] = ((alphaData >> (4 * j)) & 0xF) * 17;
 
         blockStorage += 2;
     }
@@ -333,7 +320,7 @@ void DecompressBlockDXT3(std::uint32_t x,
                                 image + x + (y * width),
                                 width,
                                 transparent0,
-                                alphaValues.data());
+                                alphaValues.data(), true);
 }
 
 } // namespace celestia::engine

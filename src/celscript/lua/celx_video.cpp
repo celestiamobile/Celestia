@@ -5,10 +5,12 @@
 
 #include <cmath>
 #include <celengine/texture.h>
+#include <celrender/device.h>
 #include <celestia/celestiacore.h>
 #include <celutil/fsutils.h>
 #include "celx.h"
 #include "celx_celestia.h"
+#include "glcompat.h"
 #include "celx_internal.h"
 
 namespace
@@ -16,6 +18,7 @@ namespace
 struct VideoHandle
 {
     std::shared_ptr<VideoOverlay> player;
+    std::shared_ptr<celestia::gpu::Sampler> sampler;
     bool retained{ false };
 };
 constexpr const char* VideoMetatable = "celestia.video";
@@ -47,7 +50,14 @@ int videoBind(lua_State* l)
             getAppCore(l, AllErrors)->retainVideoTexture(handle.player);
             handle.retained = true;
         }
-        frame->bind();
+        auto& core = *getAppCore(l, AllErrors);
+        if (!handle.sampler && core.getRenderer()->device().requiresExplicitPasses())
+        {
+            handle.sampler = std::make_shared<celestia::gpu::Sampler>();
+            handle.sampler->wrapS = handle.sampler->wrapT = Texture::EdgeClamp;
+            handle.sampler->mipFilter = celestia::gpu::Sampler::MipFilter::None;
+        }
+        fpcBindTexture(core, *frame, handle.sampler);
     }
     lua_pushboolean(l, frame != nullptr);
     return 1;
@@ -111,7 +121,8 @@ int LoadVideo(lua_State* l)
     // Unlike ordinary Lua calls, a coroutine entry point can have no caller.
     lua_Debug caller;
     const auto base_dir = lua_getstack(l, 1, &caller) ? GetScriptPath(l) : std::filesystem::path{};
-    handle->player = std::make_shared<VideoOverlay>(base_dir / celestia::util::U8Path(filename), nullptr);
+    handle->player = std::make_shared<VideoOverlay>(base_dir / celestia::util::U8Path(filename),
+                                                   *getAppCore(l, AllErrors)->getRenderer());
     if (!handle->player->isValid())
     {
         handle->player.reset();

@@ -12,15 +12,18 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
 
 #include "material.h"
 #include "mesh.h"
+#include "meshlod.h"
 
 namespace cmod
 {
+struct Animation;
 
 /*!
  * Model is the standard geometry object in Celestia.  A Model
@@ -35,6 +38,8 @@ class Model
 {
 public:
     Model();
+    std::shared_ptr<const Animation> animation;
+    std::vector<MeshLods> lods; // Empty unless mesh LOD is enabled.
 
     const Material* getMaterial(unsigned int index) const;
     bool setMaterial(unsigned int index, const Material& material);
@@ -113,6 +118,9 @@ public:
         return normalized;
     }
 
+    // For importers that normalize before narrowing vertex positions to float.
+    void markNormalized() { normalized = true; }
+
     /*! Set the opacity flag based on material usage within the model */
     void determineOpacity();
 
@@ -131,9 +139,15 @@ public:
     /*! Optimize the model by eliminating all duplicated materials */
     void uniquifyMaterials();
 
+    void retainImage(const std::shared_ptr<const std::vector<unsigned char>>& image)
+    {
+        embeddedImages.push_back(image);
+    }
+
 private:
     std::vector<Material> materials;
     std::vector<Mesh> meshes;
+    std::vector<std::shared_ptr<const std::vector<unsigned char>>> embeddedImages;
 
     std::array<bool, static_cast<std::size_t>(TextureSemantic::TextureSemanticMax)> textureUsage;
     bool opaque{ true };

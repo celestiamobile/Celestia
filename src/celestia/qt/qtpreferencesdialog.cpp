@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 
 #include <Qt>
@@ -224,7 +225,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     ui.featureSizeSpinBox->setValue(minimumFeatureSize);
 
     ui.antialiasLinesCheck->setChecked(util::is_set(renderFlags, ::RenderFlags::ShowSmoothLines));
-    ui.separateRayleighMieScaleHeightsCheck->setChecked(renderer->getSeparateRayleighMieScaleHeights());
     ui.atmosphereSegmentCountSpinBox->setValue(static_cast<int>(renderer->getAtmosphereSegmentCount()));
     ui.cloudSegmentCountSpinBox->setValue(static_cast<int>(renderer->getCloudSegmentCount()));
 
@@ -244,17 +244,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     }
 
     {
-        QSignalBlocker blocker(ui.sRGBRenderingCombo);
-        ui.sRGBRenderingCombo->addItem(_("Use config default"));
-        ui.sRGBRenderingCombo->addItem(_("Enabled"));
-        ui.sRGBRenderingCombo->addItem(_("Disabled"));
-        QSettings settings;
-        if (!settings.contains("sRGBRendering"))
-            ui.sRGBRenderingCombo->setCurrentIndex(0);
-        else
-            ui.sRGBRenderingCombo->setCurrentIndex(settings.value("sRGBRendering").toBool() ? 1 : 2);
-    }
-    {
         QSignalBlocker blocker(ui.toneMappingCombo);
         ui.toneMappingCombo->addItem(_("Off"));
         ui.toneMappingCombo->addItem(_("Exponential"));
@@ -264,6 +253,18 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
             static_cast<int>(renderer->getToneMappingMode()));
     }
     ui.toneMappingExposureSpinBox->setValue(renderer->getToneMappingExposure());
+    {
+        QSignalBlocker blocker(ui.bloomStrengthSpinBox);
+        ui.bloomStrengthSpinBox->setValue(renderer->getBloomStrength());
+        ui.bloomStrengthSpinBox->setEnabled(renderer->supportsBloom());
+    }
+    {
+        QSignalBlocker blocker(ui.exposureModeCombo);
+        ui.exposureModeCombo->addItem(_("Legacy Exposure"), static_cast<int>(ExposureMode::Legacy));
+        ui.exposureModeCombo->addItem(_("Manual Exposure"), static_cast<int>(ExposureMode::Manual));
+        ui.exposureModeCombo->addItem(_("Auto Exposure"), static_cast<int>(ExposureMode::Auto));
+        SetComboBoxValue(ui.exposureModeCombo, static_cast<int>(renderer->getExposureMode()));
+    }
     {
         bool toneMapping = ui.toneMappingCombo->currentIndex() > 0;
         ui.toneMappingExposureLabel->setVisible(toneMapping);
@@ -324,6 +325,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     ui.psfExposureSpinBox->setValue(renderer->getStarExposure());
 
     updatePsfControlsVisibility();
+    updateExposureControlsVisibility();
 
     {
         QSignalBlocker blocker(ui.starColorBox);
@@ -837,12 +839,6 @@ PreferencesDialog::on_antialiasLinesCheck_stateChanged(int state)
 }
 
 void
-PreferencesDialog::on_separateRayleighMieScaleHeightsCheck_stateChanged(int state) const
-{
-    appCore->getRenderer()->setSeparateRayleighMieScaleHeights(state == Qt::Checked);
-}
-
-void
 PreferencesDialog::on_atmosphereSegmentCountSpinBox_valueChanged(int value) const
 {
     appCore->getRenderer()->setAtmosphereSegmentCount(static_cast<unsigned int>(value));
@@ -852,16 +848,6 @@ void
 PreferencesDialog::on_cloudSegmentCountSpinBox_valueChanged(int value) const
 {
     appCore->getRenderer()->setCloudSegmentCount(static_cast<unsigned int>(value));
-}
-
-void
-PreferencesDialog::on_sRGBRenderingCombo_currentIndexChanged(int index)
-{
-    QSettings settings;
-    if (index == 0)
-        settings.remove("sRGBRendering");
-    else
-        settings.setValue("sRGBRendering", index == 1);
 }
 
 void
@@ -878,6 +864,12 @@ void
 PreferencesDialog::on_toneMappingExposureSpinBox_valueChanged(double value) const
 {
     appCore->getRenderer()->setToneMappingExposure(static_cast<float>(value));
+}
+
+void
+PreferencesDialog::on_bloomStrengthSpinBox_valueChanged(double value) const
+{
+    appCore->getRenderer()->setBloomStrength(static_cast<float>(value));
 }
 
 // Texture resolution
@@ -1033,9 +1025,72 @@ PreferencesDialog::on_psfDimClipFactorSpinBox_valueChanged(double value) const
 }
 
 void
+PreferencesDialog::updateExposureControlsVisibility() const
+{
+    auto* renderer = appCore->getRenderer();
+    ExposureMode mode = renderer->getExposureMode();
+    bool legacy = mode == ExposureMode::Legacy;
+    ui.cameraExposureLabel->setVisible(!legacy);
+    ui.cameraExposureSpinBox->setVisible(!legacy);
+    ui.psfExposureLabel->setVisible(legacy);
+    ui.psfExposureSpinBox->setVisible(legacy);
+    ui.autoExposureMeteringRateLabel->setVisible(mode == ExposureMode::Auto);
+    ui.autoExposureMeteringRateSpinBox->setVisible(mode == ExposureMode::Auto);
+    if (!legacy)
+    {
+        QSignalBlocker blocker(ui.cameraExposureSpinBox);
+        if (mode == ExposureMode::Auto)
+        {
+            QSignalBlocker rateBlocker(ui.autoExposureMeteringRateSpinBox);
+            ui.autoExposureMeteringRateSpinBox->setValue(renderer->getAutoExposureMeteringRate());
+            ui.cameraExposureLabel->setText(_("Exposure Compensation (EV)"));
+            ui.cameraExposureSpinBox->setRange(-6.0, 6.0);
+            ui.cameraExposureSpinBox->setSingleStep(0.25);
+            ui.cameraExposureSpinBox->setValue(renderer->getAutoExposureCompensation());
+        }
+        else
+        {
+            ui.cameraExposureLabel->setText(_("Camera Exposure (EV)"));
+            ui.cameraExposureSpinBox->setRange(-40.0, 40.0);
+            ui.cameraExposureSpinBox->setSingleStep(0.5);
+            ui.cameraExposureSpinBox->setValue(std::log2(renderer->getCameraExposure()));
+        }
+    }
+}
+
+void
+PreferencesDialog::on_exposureModeCombo_currentIndexChanged(int index) const
+{
+    if (index < 0)
+        return;
+    appCore->getRenderer()->setExposureMode(static_cast<ExposureMode>(ui.exposureModeCombo->itemData(index).toInt()));
+    {
+        QSignalBlocker blocker(ui.exposureModeCombo);
+        SetComboBoxValue(ui.exposureModeCombo, static_cast<int>(appCore->getRenderer()->getExposureMode()));
+    }
+    updateExposureControlsVisibility();
+}
+
+void
 PreferencesDialog::on_psfExposureSpinBox_valueChanged(double value) const
 {
     appCore->getRenderer()->setStarExposure(static_cast<float>(value));
+}
+
+void
+PreferencesDialog::on_cameraExposureSpinBox_valueChanged(double value) const
+{
+    auto* renderer = appCore->getRenderer();
+    if (renderer->getExposureMode() == ExposureMode::Auto)
+        renderer->setAutoExposureCompensation(static_cast<float>(value));
+    else
+        renderer->setCameraExposure(static_cast<float>(std::exp2(value)));
+}
+
+void
+PreferencesDialog::on_autoExposureMeteringRateSpinBox_valueChanged(int value) const
+{
+    appCore->getRenderer()->setAutoExposureMeteringRate(value);
 }
 
 void

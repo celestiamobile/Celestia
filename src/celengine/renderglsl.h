@@ -23,18 +23,29 @@
 struct Atmosphere;
 class LightingState;
 class LODSphereMesh;
+enum class SurfaceDraw;
 struct Matrices;
 class Renderer;
 class RenderGeometry;
+class RenderContext;
 struct RenderInfo;
 class Texture;
+
+namespace celestia::gpu { class RenderPassEncoder; class RenderTarget; }
+namespace celestia::engine { struct MeshPass; }
+
+void renderGeometryWithMaterialOverride(RenderGeometry*, const RenderInfo&, celestia::util::TextureHandle,
+                                        double tsec, RenderContext&);
+
+bool prepareMeshShadow_GLSL(RenderGeometry*, const RenderInfo&, celestia::gpu::RenderTarget*,
+                            const LightingState&, double, Renderer*, Eigen::Matrix4f&);
 
 namespace celestia::math
 {
 class Frustum;
 }
 
-void renderEllipsoid_GLSL(const RenderInfo& ri,
+SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
                           const LightingState& ls,
                           const Atmosphere* atmosphere,
                           float cloudTexOffset,
@@ -45,19 +56,20 @@ void renderEllipsoid_GLSL(const RenderInfo& ri,
                           const celestia::math::Frustum& frustum,
                           const Matrices &m,
                           Renderer* renderer,
-                          LODSphereMesh* lodSphere);
+                          LODSphereMesh* lodSphere,
+                          celestia::gpu::RenderPassEncoder& pass);
 
 void renderGeometry_GLSL(RenderGeometry* geometry,
                          const RenderInfo& ri,
                          celestia::util::TextureHandle texOverride,
                          const LightingState& ls,
                          const Atmosphere* atmosphere,
-                         float geometryScale,
+                         const Eigen::Vector3f& geometryScale,
                          RenderFlags renderFlags,
                          const Eigen::Quaternionf& planetOrientation,
                          double tsec,
                          const Matrices &m,
-                         Renderer* renderer);
+                         Renderer* renderer, celestia::engine::MeshPass*);
 
 void renderClouds_GLSL(const RenderInfo& ri,
                        const LightingState& ls,
@@ -72,11 +84,13 @@ void renderClouds_GLSL(const RenderInfo& ri,
                        const celestia::math::Frustum& frustum,
                        const Matrices &m,
                        Renderer* renderer,
-                       LODSphereMesh* lodSphere);
+                       LODSphereMesh* lodSphere,
+                       celestia::gpu::RenderPassEncoder* pass,
+                       bool depthBias);
 
 void renderGeometry_GLSL_Unlit(RenderGeometry* geometry,
                                const RenderInfo& ri,
                                celestia::util::TextureHandle texOverride,
                                double tsec,
                                const Matrices &m,
-                               Renderer* renderer);
+                               Renderer* renderer, celestia::engine::MeshPass*);

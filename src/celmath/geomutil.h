@@ -142,42 +142,6 @@ ProjectPerspective(const Eigen::Matrix<T, 3, 1>& from,
     return true;
 }
 
-template<class T> bool
-ProjectFisheye(const Eigen::Matrix<T, 3, 1>& from,
-               const Eigen::Matrix<T, 4, 4>& modelViewMatrix,
-               const Eigen::Matrix<T, 4, 4>& projMatrix,
-               std::span<const int, 4> viewport,
-               Eigen::Matrix<T, 3, 1>& to)
-{
-    using std::atan2, std::hypot;
-    Eigen::Matrix<T, 4, 1> inPos = modelViewMatrix * Eigen::Matrix<T, 4, 1>(from.x(),
-                                                                            from.y(),
-                                                                            from.z(),
-                                                                            static_cast<T>(1));
-    T l = hypot(inPos.x(), inPos.y());
-    if (l != static_cast<T>(0))
-    {
-        T phi = atan2(l, -inPos.z());
-        T ratio = phi / static_cast<T>(M_PI_2) / l;
-        inPos.x() *= ratio;
-        inPos.y() *= ratio;
-    }
-
-    Eigen::Matrix<T, 4, 1> out = projMatrix * inPos;
-    if (out.w() == static_cast<T>(0))
-        return false;
-
-    out = out.array() / out.w();
-    // Map x, y and z to range 0-1
-    out = static_cast<T>(0.5) + out.array() * static_cast<T>(0.5);
-    // Map x,y to viewport
-    out.x() = viewport[0] + out.x() * viewport[2];
-    out.y() = viewport[1] + out.y() * viewport[3];
-
-    to = { out.x(), out.y(), out.z() };
-    return true;
-}
-
 /*! Return vertical FOV for perspective projection based on screen dpi, number of vertical
  *  pixels, and screen distance
  */

@@ -285,7 +285,7 @@ Model::determineOpacity()
 {
     for (unsigned int i = 0; i < materials.size(); i++)
     {
-        if ((materials[i].opacity > 0.01f && materials[i].opacity < 1.0f) ||
+        if ((materials[i].pbr ? materials[i].pbr->blend : (materials[i].opacity > 0.01f && materials[i].opacity < 1.0f)) ||
             materials[i].blend == BlendMode::AdditiveBlend)
         {
             opaque = false;
@@ -305,6 +305,15 @@ Model::usesTextureType(TextureSemantic t) const
 void
 Model::sortMeshes()
 {
+    // Animated primitives are already partitioned at import. Reordering or
+    // merging them would break the mesh-to-node mapping.
+    if (animation)
+    {
+        for (auto& mesh : meshes)
+            mesh.rebuildIndexMetadata();
+        return;
+    }
+
     // Sort submeshes by material; if materials have been uniquified,
     // then the submeshes will be ordered so that opaque ones are first.
     for (auto& mesh : meshes)
@@ -320,30 +329,23 @@ Model::sortMeshes()
               });
 
     std::vector<Mesh> newMeshes;
-    for (const auto &mesh : meshes)
+    for (auto &mesh : meshes)
     {
         if (mesh.getGroupCount() == 0)
             continue;
 
-        if (newMeshes.empty())
-        {
-            newMeshes.push_back(mesh.clone());
-            continue;
-        }
-
-        auto &p = newMeshes.back();
-        if (!p.canMerge(mesh, materials))
-        {
-            newMeshes.push_back(mesh.clone());
-            continue;
-        }
-        p.merge(mesh);
+        if (!newMeshes.empty() && newMeshes.back().canMerge(mesh, materials))
+            newMeshes.back().merge(mesh);
+        else
+            newMeshes.push_back(std::move(mesh));
     }
     GetLogger()->info("Merged similar meshes: {} -> {}.\n", meshes.size(), newMeshes.size());
 
     for (auto &mesh : newMeshes)
     {
-        mesh.optimize();
+        const auto* material = getMaterial(getMeshMaterialIndex(mesh));
+        if (!material || !material->pbr || !material->pbr->blend)
+            mesh.optimize();
         mesh.rebuildIndexMetadata();
     }
     meshes = std::move(newMeshes);

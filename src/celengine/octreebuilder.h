@@ -17,6 +17,8 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <limits>
 #include <memory>
 #include <tuple>
 #include <type_traits>
@@ -398,7 +400,10 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
 
     prevByDepth.push_back(staticNodeIdx);
 
-    PrecisionType nodeSize = nodeBox.sizes().maxCoeff() / PrecisionType{ 2 };
+    // The rounded center need not be equidistant from the two faces.
+    const auto extent = std::max((node.center - nodeBox.min()).maxCoeff(),
+                                 (nodeBox.max() - node.center).maxCoeff());
+    const auto nodeSize = std::nextafter(extent, std::numeric_limits<PrecisionType>::infinity());
     auto& staticNode = staticOctree.m_nodes.emplace_back(node.center, nodeSize, depth);
 
     if (node.objIndices.empty())
@@ -412,6 +417,10 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
     {
         ObjectType& obj = m_objects[objIdx];
         staticNode.brightFactor = std::min(staticNode.brightFactor, TRAITS::getMagnitude(obj));
+        if constexpr (requires { TRAITS::getLuminosityBound(obj); })
+            staticNode.maxLuminosity = std::max(staticNode.maxLuminosity, TRAITS::getLuminosityBound(obj));
+        else
+            staticNode.maxLuminosity = std::numeric_limits<float>::infinity();
         staticOctree.m_objects.emplace_back(std::move(obj));
     }
 
@@ -420,10 +429,11 @@ DynamicOctree<TRAITS, STORAGE>::buildNode(StaticOctreeType& staticOctree,
     for (OctreeNodeIndex parentDepth = depth; parentDepth-- > 0;)
     {
         auto& parentNode = staticOctree.m_nodes[prevByDepth[parentDepth]];
-        if (parentNode.brightFactor <= staticNode.brightFactor)
+        if (parentNode.brightFactor <= staticNode.brightFactor && parentNode.maxLuminosity >= staticNode.maxLuminosity)
             break;
 
-        parentNode.brightFactor = staticNode.brightFactor;
+        parentNode.brightFactor = std::min(parentNode.brightFactor, staticNode.brightFactor);
+        parentNode.maxLuminosity = std::max(parentNode.maxLuminosity, staticNode.maxLuminosity);
     }
 }
 

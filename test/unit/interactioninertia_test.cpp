@@ -92,6 +92,34 @@ TEST_CASE("Only a recent moving release starts coasting")
     CHECK_FALSE(fling(0.0001, 0.0001).coasting());
 }
 
+TEST_CASE("A blocked orbit discards momentum but allows a new fling")
+{
+    InteractionInertia inertia(0.0);
+    move(inertia, 0.01, 0.03, 0.03, true);
+    inertia.update(0.02);
+    inertia.resetSamples();
+    SUBCASE("Release at the limit")
+    {
+        inertia.release(0.02);
+        CHECK_FALSE(inertia.coasting());
+    }
+    SUBCASE("Catch-up rotation opposes the returning pointer")
+    {
+        move(inertia, 0.03, 0.7, -0.11, true);
+        inertia.release(0.03);
+        CHECK_FALSE(inertia.coasting());
+    }
+    SUBCASE("Reverse before release")
+    {
+        move(inertia, 0.03, 0.7, -0.11, true);
+        move(inertia, 0.04, -0.01, -0.01, true);
+        inertia.release(0.04);
+        REQUIRE(inertia.coasting());
+        CHECK(inertia.isOrbit());
+        CHECK(inertia.advance(1.0 / 60.0).y() < 0.0f);
+    }
+}
+
 TEST_CASE("A reversal uses recent movement rather than the whole drag")
 {
     InteractionInertia inertia(0.0);

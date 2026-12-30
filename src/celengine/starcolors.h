@@ -33,6 +33,12 @@ enum class ColorTableType
 class ColorTemperatureTable
 {
  public:
+    struct PsfColor
+    {
+        Color color;
+        float greenScale;
+    };
+
     explicit ColorTemperatureTable(ColorTableType _type);
 
     Color lookupColor(float temp) const
@@ -44,6 +50,17 @@ class ColorTemperatureTable
             return colors.back();
 
         return colors[static_cast<std::size_t>(colorTableIndex)];
+    }
+
+    const PsfColor& lookupPsfColor(float temp) const
+    {
+        assert(temp >= 0.0f);
+
+        float colorTableIndex = std::nearbyint(temp * tempScale);
+        if (colorTableIndex >= static_cast<float>(psfColors.size()))
+            return psfColors.back();
+
+        return psfColors[static_cast<std::size_t>(colorTableIndex)];
     }
 
     Color lookupTintColor(float temp, float saturation, float fadeFactor) const
@@ -62,7 +79,10 @@ class ColorTemperatureTable
     bool setType(ColorTableType _type);
 
  private:
+    void rebuildPsfTable();
+
     std::vector<Color> colors{ };
+    std::vector<PsfColor> psfColors{ };
     float tempScale;
     ColorTableType tableType;
 };

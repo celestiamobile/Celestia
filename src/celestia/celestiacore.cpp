@@ -41,14 +41,16 @@
 #include <celastro/astro.h>
 #include <celastro/date.h>
 #include <celengine/asterism.h>
+#include <celengine/autoexposure.h>
+#include <celengine/bloom.h>
 #include <celengine/axisarrow.h>
 #include <celengine/body.h>
 #include <celengine/boundaries.h>
 #include <celengine/console.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/framebuffer.h>
-#include <celengine/fisheyeprojectionmode.h>
 #include <celengine/frametree.h>
+#include <celengine/galaxy.h>
 #include <celengine/location.h>
 #include <celengine/overlay.h>
 #include <celengine/perspectiveprojectionmode.h>
@@ -61,7 +63,6 @@
 #include <celengine/rectangle.h>
 #include <celengine/urlmanager.h>
 #include <celengine/visibleregion.h>
-#include <celengine/warpmesh.h>
 #include <celestia/celestiastate.h>
 #include <celestia/configfile.h>
 #include <celestia/favorites.h>
@@ -72,10 +73,13 @@
 #include <celestia/progressnotifier.h>
 #include <celestia/textprintposition.h>
 #include <celestia/viewmanager.h>
+#include <celimage/imageformats.h>
 #include <celmath/geomutil.h>
+#include <celrender/capabilities.h>
 #include <celscript/legacy/execution.h>
 #include <celscript/legacy/cmdparser.h>
-#include <celttf/truetypefont.h>
+#include <celttf/fontcache.h>
+#include <celttf/texturefont.h>
 #include <celutil/color.h>
 #include <celutil/filetype.h>
 #include <celutil/fsutils.h>
@@ -101,6 +105,7 @@ using namespace celestia::astro::literals;
 using namespace celestia::engine;
 using namespace celestia::scripts;
 using namespace celestia::util;
+namespace ttf = celestia::ttf;
 
 constexpr int DragThreshold = 3;
 
@@ -159,34 +164,6 @@ bool ReadLeapSecondsFile(const std::filesystem::path& path, std::vector<astro::L
 
     astro::setLeapSeconds(leapSeconds);
     return true;
-}
-
-// If right dragging to rotate, adjust the rotation rate based on the
-// distance from the reference object.  This makes right drag rotation
-// useful even when the camera is very near the surface of an object.
-// Disable adjustments if the reference is a deep sky object, since they
-// have no true surface (and the observer is likely to be inside one.)
-float ComputeRotationCoarseness(const Simulation& sim)
-{
-    float coarseness = 1.5f;
-
-    Selection selection = sim.getActiveObserver()->getFrame()->getRefObject();
-    if (selection.getType() == SelectionType::Star ||
-        selection.getType() == SelectionType::Body)
-    {
-        double radius = selection.radius();
-        double t = sim.getTime();
-        UniversalCoord observerPosition = sim.getActiveObserver()->getPosition();
-        UniversalCoord selectionPosition = selection.getPosition(t);
-        double distance = observerPosition.distanceFromKm(selectionPosition);
-        double altitude = distance - radius;
-        if (altitude > 0.0 && altitude < radius)
-        {
-            coarseness *= static_cast<float>(std::max(0.01, altitude / radius));
-        }
-    }
-
-    return coarseness;
 }
 
 } // anonymous namespace
@@ -262,6 +239,10 @@ CelestiaCore::~CelestiaCore()
     if (resourceSystem != nullptr)
         resourceSystem->shutdown();
 
+    viewManager.reset();
+#ifdef CELX
+    m_luaDrawResources.reset();
+#endif
     delete timer;
     delete renderer;
 
@@ -523,7 +504,7 @@ void CelestiaCore::mouseButtonDown(float x, float y, int button)
     Eigen::Vector2f newLocation(x, y);
 
     dragLocation = newLocation;
-    dragStartFromSurface = std::nullopt;
+    mouseDrag = {};
     dragStart = newLocation;
 
 #ifdef CELX
@@ -556,7 +537,7 @@ void CelestiaCore::mouseButtonUp(float x, float y, int button)
 void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelled)
 {
     dragLocation = std::nullopt;
-    dragStartFromSurface = std::nullopt;
+    mouseDrag = {};
     dragStart = std::nullopt;
 
     // Four pixel tolerance for picking
@@ -599,7 +580,8 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
             Vector3f pickRay = getPickRay(x, y, viewManager->activeView());
 
             Selection oldSel = sim->getSelection();
-            Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+            Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
+                                               renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
             sim->setSelection(newSel);
             if (!oldSel.empty() && oldSel == newSel)
                 sim->centerSelection();
@@ -608,7 +590,8 @@ void CelestiaCore::finishMouseButton(float x, float y, int button, bool cancelle
         {
             Eigen::Vector3f pickRay = getPickRay(x, y, viewManager->activeView());
 
-            Selection sel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance);
+            Selection sel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
+                                            renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
             if (!sel.empty())
             {
                 if (contextMenuHandler != nullptr)
@@ -1032,7 +1015,7 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
         }
         else
         {
-            dragUpdate(Eigen::Vector2f(dx, dy), oldLocation, (modifiers & RightButton) != 0, dragStartFromSurface);
+            dragUpdate(Eigen::Vector2f(dx, dy), oldLocation, (modifiers & RightButton) != 0, mouseDrag);
         }
 
         mouseMotion += abs(dy) + abs(dx);
@@ -1040,10 +1023,17 @@ void CelestiaCore::mouseMove(float dx, float dy, int modifiers)
 }
 
 void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<Eigen::Vector2f>& from,
-                             bool orbit, std::optional<bool>& startFromSurface)
+                             bool orbit, SurfaceDrag& drag)
 {
+    const auto* view = viewManager->activeView();
+    if (drag.view != view || drag.observer != sim->getActiveObserver() || !orbit)
+    {
+        drag = {};
+        drag.view = view;
+        drag.observer = sim->getActiveObserver();
+    }
     if (dragInertia && (!dragInertia->motion.isDragging() ||
-                       !dragInertia->matches(*sim, viewManager->activeView())))
+                       !dragInertia->matches(*sim, view)))
         dragInertia.reset();
     const Quaterniond before = dragInertia ? sim->getObserver().getOrientation() : Quaterniond::Identity();
     auto record = [&]()
@@ -1058,7 +1048,6 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
 
     if (is_set(interactionFlags, InteractionFlags::RayBasedDragging) && from.has_value())
     {
-        const auto* view = viewManager->activeView();
         Eigen::Vector2f to = from.value() + delta;
         auto oldRay = getPickRay(from.value().x(), from.value().y(), view);
         auto newRay = getPickRay(to.x(), to.y(), view);
@@ -1069,21 +1058,35 @@ void CelestiaCore::dragUpdate(const Eigen::Vector2f& delta, const std::optional<
             return;
         }
 
-        bool surfaceDrag = false;
-        if (!startFromSurface.has_value() || startFromSurface.value())
+        if (drag.started.value_or(true))
         {
-            surfaceDrag = sim->orbit(oldRay, newRay);
-            if (!startFromSurface.has_value())
-                startFromSurface = surfaceDrag;
-        }
-        if (surfaceDrag)
-        {
-            record();
-            return;
+            // Picking uses fractional view bounds, not the rounded render viewport.
+            float w = static_cast<float>(metrics.width);
+            float h = static_cast<float>(metrics.height);
+            Eigen::Vector4f viewport(view->x * w, view->y * h, view->width * w, view->height * h);
+            if (drag.held && drag.viewport != viewport)
+                drag.held.reset();
+            auto result = sim->getObserver().dragSurface(sim->getSelection(), oldRay, newRay, drag.held);
+            if (result == Observer::DragResult::Blocked)
+            {
+                // Reassess ground versus sky when the held grab is released.
+                drag.started.reset();
+                drag.viewport = viewport;
+                if (dragInertia)
+                    dragInertia->motion.resetSamples();
+                return;
+            }
+            if (!drag.started)
+                drag.started = result == Observer::DragResult::Moved;
+            if (result == Observer::DragResult::Moved)
+            {
+                record();
+                return;
+            }
         }
     }
 
-    float coarseness = orbit ? ComputeRotationCoarseness(*sim)
+    float coarseness = orbit ? sim->getObserver().getOrbitCoarseness(sim->getSelection())
                             : math::radToDeg(sim->getActiveObserver()->getFOV()) / 30.0f;
     Quaternionf q = math::XRotation(delta.y() / static_cast<float>(metrics.height) * coarseness) *
                     math::YRotation(delta.x() / static_cast<float>(metrics.width) * coarseness);
@@ -1127,8 +1130,36 @@ void CelestiaCore::interactionUpdate(InteractionPhase phase, double timestamp, d
     }
 }
 
+static const char* joyAxisName(CelestiaCore::JoyAxis axis)
+{
+    switch (axis)
+    {
+    case CelestiaCore::JoyAxis::X:
+        return "x";
+    case CelestiaCore::JoyAxis::Y:
+        return "y";
+    case CelestiaCore::JoyAxis::Z:
+        return "z";
+    case CelestiaCore::JoyAxis::RX:
+        return "rx";
+    case CelestiaCore::JoyAxis::RY:
+        return "ry";
+    case CelestiaCore::JoyAxis::RZ:
+        return "rz";
+    default:
+        return nullptr;
+    }
+}
+
 void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 {
+    if (m_scriptHook != nullptr)
+    {
+        if (const char* axisName = joyAxisName(axis);
+            axisName != nullptr && m_scriptHook->call("joystickaxis", axisName, amount))
+            amount = 0.0f;
+    }
+
     float deadZone = 0.25f;
 
     if (abs(amount) < deadZone)
@@ -1162,6 +1193,15 @@ void CelestiaCore::joystickAxis(JoyAxis axis, float amount)
 
 void CelestiaCore::joystickButton(int button, bool down)
 {
+    if (button >= 0 && button < JoyButtonCount &&
+        m_scriptHook != nullptr &&
+        m_scriptHook->call(down ? "joystickbuttondown" : "joystickbuttonup", button + 1))
+    {
+        if (!down)
+            joyButtonsPressed[button] = false;
+        return;
+    }
+
     if (down)
         dragInertia.reset();
     if (button >= 0 && button < JoyButtonCount)
@@ -1196,8 +1236,8 @@ void CelestiaCore::rotateUpdate(float focusX, float focusY, float rotation, bool
     const View* view = viewManager->activeView();
     auto focusRay = getPickRay(focusX, focusY, view);
     auto& observer = sim->getObserver();
-    if (orbit && is_set(interactionFlags, InteractionFlags::RayBasedDragging) &&
-        observer.orbitSurface(sim->getSelection(), focusRay, rotation))
+    if (orbit && observer.orbitSurface(sim->getSelection(), focusRay, rotation,
+                                      is_set(interactionFlags, InteractionFlags::RayBasedDragging)))
         return;
 
     Quaternionf q(AngleAxisf(rotation, focusRay.normalized()));
@@ -1210,10 +1250,10 @@ void CelestiaCore::rotateUpdate(float focusX, float focusY, float rotation, bool
 void CelestiaCore::panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin)
 {
     if (begin)
-        panStartFromSurface.reset();
+        panDrag = {};
     Eigen::Vector2f from(focusX - dx, focusY - dy);
     viewManager->pickView(sim.get(), metrics, from.x(), from.y());
-    dragUpdate(Eigen::Vector2f(dx, dy), from, orbit, panStartFromSurface);
+    dragUpdate(Eigen::Vector2f(dx, dy), from, orbit, panDrag);
 }
 
 void CelestiaCore::keyDown(int key, int modifiers)
@@ -1504,6 +1544,8 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '\027':  // Ctrl+W
+        if (!renderer->supportsWireframe())
+            break;
         wireframe = !wireframe;
         renderer->setRenderMode(wireframe ? RenderMode::Line : RenderMode::Fill);
         break;
@@ -1775,6 +1817,8 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         if (sim->getFrame()->getCoordinateSystem() == ObserverFrame::CoordinateSystem::Universal)
             sim->follow();
         sim->gotoSelection(5.0, Vector3f::UnitY(), ObserverFrame::CoordinateSystem::ObserverLocal);
+        if (!sim->getSelection().empty())
+            sim->getObserver().setLandmarkView();
         break;
 
     case 'H':
@@ -1917,7 +1961,19 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '[':
-        if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
+        if (renderer->getExposureMode() == ExposureMode::Auto)
+        {
+            renderer->setAutoExposureCompensation(renderer->getAutoExposureCompensation() - 0.25f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Exposure compensation: {:+.2f} EV")), renderer->getAutoExposureCompensation());
+            flash(buf);
+        }
+        else if (renderer->getExposureMode() == ExposureMode::Manual)
+        {
+            renderer->setCameraExposure(renderer->getCameraExposure() / 1.1f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
+            flash(buf);
+        }
+        else if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
         {
             renderer->setStarExposure(renderer->getStarExposure() / 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Star exposure: {:.3f}")), renderer->getStarExposure());
@@ -1946,7 +2002,19 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case ']':
-        if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
+        if (renderer->getExposureMode() == ExposureMode::Auto)
+        {
+            renderer->setAutoExposureCompensation(renderer->getAutoExposureCompensation() + 0.25f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Exposure compensation: {:+.2f} EV")), renderer->getAutoExposureCompensation());
+            flash(buf);
+        }
+        else if (renderer->getExposureMode() == ExposureMode::Manual)
+        {
+            renderer->setCameraExposure(renderer->getCameraExposure() * 1.1f);
+            auto buf = fmt::format(loc, fmt::runtime(_("Camera exposure: {:.3g}")), renderer->getCameraExposure());
+            flash(buf);
+        }
+        else if (renderer->getStarStyle() == StarStyle::PointSpreadFunction)
         {
             renderer->setStarExposure(renderer->getStarExposure() * 1.1f);
             auto buf = fmt::format(loc, fmt::runtime(_("Star exposure: {:.3f}")), renderer->getStarExposure());
@@ -1997,16 +2065,13 @@ void CelestiaCore::charEntered(const char *c_p, int modifiers)
         break;
 
     case '(':
-        {
-            Galaxy::decreaseLightGain();
-            auto buf = fmt::format(loc, fmt::runtime(_("Light gain: {:3.0f} %")), Galaxy::getLightGain() * 100.0f);
-            flash(buf);
-        }
-        break;
-
     case ')':
+        if (!renderer->usesCalibratedLighting())
         {
-            Galaxy::increaseLightGain();
+            if (C == '(')
+                Galaxy::decreaseLightGain();
+            else
+                Galaxy::increaseLightGain();
             auto buf = fmt::format(loc, fmt::runtime(_("Light gain: {:3.0f} %")), Galaxy::getLightGain() * 100.0f);
             flash(buf);
         }
@@ -2200,7 +2265,7 @@ void CelestiaCore::tick(double dt)
     inputAV = inputAV * decayFactor;
 
     float fov = sim->getActiveObserver()->getFOV() / stdFOV;
-    Selection refObject = sim->getFrame()->getRefObject();
+    Selection refObject = sim->getObserver().getOrbitCenter({});
 
     // Handle arrow keys; disable them when the log console is displayed,
     // because then they're used to scroll up and down.
@@ -2300,10 +2365,11 @@ void CelestiaCore::tick(double dt)
         sim->setTargetSpeed(sim->getTargetSpeed());
     }
 
-    if (!refObject.empty())
+    if (!refObject.empty() && (shiftKeysPressed[Key_Left] || shiftKeysPressed[Key_Right] ||
+                               shiftKeysPressed[Key_Up] || shiftKeysPressed[Key_Down]))
     {
         Quaternionf q = Quaternionf::Identity();
-        float coarseness = ComputeRotationCoarseness(*sim);
+        float coarseness = sim->getObserver().getOrbitCoarseness(sim->getSelection());
 
         if (shiftKeysPressed[Key_Left])
             q = q * math::YRotation((float) (dt * -KeyRotationAccel * coarseness));
@@ -2338,9 +2404,13 @@ void CelestiaCore::tick(double dt)
         dragInertia.reset();
 
     auto altAzActive = altAzimuthMode && !refObject.empty();
-    Quaterniond preUpdateOrientation;
-    if (altAzActive)
-        preUpdateOrientation = sim->getObserver().getOrientation();
+    std::optional<Quaterniond> beforePitch;
+    auto savePitch = [&]()
+    {
+        const auto& eye = sim->getObserver();
+        if (altAzActive && eye.getMode() == Observer::ObserverMode::Free && eye.getTrackedObject().empty())
+            beforePitch = eye.getFrame()->convertFromUniversal(eye.getOrientation(), eye.getTime());
+    };
 
     if (dragInertia && dragInertia->motion.coasting())
     {
@@ -2358,18 +2428,25 @@ void CelestiaCore::tick(double dt)
             if (q.vec().squaredNorm() > 0.0f)
             {
                 if (dragInertia->motion.isOrbit())
+                {
                     sim->orbit(q);
+                }
                 else
+                {
+                    savePitch();
                     sim->rotate(q);
+                }
             }
             if (!dragInertia->motion.coasting())
                 dragInertia.reset();
         }
     }
 
-    // Alt-azimuth mode: re-level the camera each frame to keep the horizon
-    // flat, and stop the view from entering a small cone around the
-    // zenith/nadir where the right axis (forward x up) is undefined.
+    // Orbit motion moves the eye and camera together. Only undo manual pitch,
+    // in the observer frame so a rotating reference continues to advance.
+    if (altAzActive && !beforePitch && (!av.isZero() || !inputAV.isZero()))
+        savePitch();
+    bool travelling = altAzActive && sim->getObserverMode() == Observer::ObserverMode::Travelling;
     sim->update(dt);
 
     if (altAzActive)
@@ -2381,58 +2458,138 @@ void CelestiaCore::tick(double dt)
         {
             upWorld /= upN;
             Quaterniond q = observer.getOrientation();
-            Vector3d forward = q.conjugate() * Vector3d(0.0, 0.0, -1.0);
-            Vector3d desiredUp = upWorld - forward * forward.dot(upWorld);
-            double sinAngle = desiredUp.norm(); // 0 at zenith/nadir, 1 at horizon
+            Vector3d up = q * upWorld;
 
-            // Prevent the view from crossing zenith/nadir.
+            // A journey can finish at a pole. Only allow pitch back toward
+            // the horizon, not through the pole onto the inverted side.
             constexpr double kZenithLimit = 0.05; // sin(~3 deg)
-            if (sinAngle > kZenithLimit)
+            if (beforePitch)
             {
-                // Eliminate roll: rebuild the orientation from a leveled basis.
-                desiredUp /= sinAngle;
-                Eigen::Matrix3d basis;
-                basis.col(0) = forward.cross(desiredUp);
-                basis.col(1) = desiredUp;
-                basis.col(2) = -forward;
-                observer.setOrientation(Quaterniond(basis).conjugate());
+                auto previous = observer.getFrame()->convertToUniversal(*beforePitch, observer.getTime());
+                Vector3d previousUp = previous * upWorld;
+                // Use elevation, not a particular input axis: a rolled camera
+                // can approach the pole using either joystick axis.
+                double from = previousUp.head<2>().norm();
+                double to = up.head<2>().norm();
+                bool approaching = to <= kZenithLimit && to + 1.0e-12 < from;
+                // Opposite horizontal headings catch a step across the entire cone.
+                Vector3d oldAxis = previous.conjugate() * Vector3d::UnitZ();
+                Vector3d newAxis = q.conjugate() * Vector3d::UnitZ();
+                bool crossing = from < 1.0e-12 ? up.y() < -1.0e-12
+                    : !up.isApprox(previousUp) && oldAxis.cross(upWorld).dot(newAxis.cross(upWorld)) < -1.0e-12;
+                if (approaching || crossing)
+                {
+                    observer.setOrientation(previous);
+                    observer.setAngularVelocity(Vector3d::Zero());
+                    dragInertia.reset();
+                    up = previousUp;
+                    q = previous;
+                }
             }
-            else
+            if (up.head<2>().norm() > kZenithLimit)
             {
-                // Inside the zenith/nadir cone: reject this frame's rotation.
-                observer.setOrientation(preUpdateOrientation);
-                observer.setAngularVelocity(Vector3d::Zero());
-                dragInertia.reset();
+                double roll = std::atan2(up.x(), up.y());
+                // Journeys replace the orientation each tick. Fade out their
+                // leveling as the horizon disappears instead of cutting it off.
+                if (travelling)
+                {
+                    roll *= std::min(1.0, (up.head<2>().norm() - kZenithLimit) / 0.15);
+                }
+                else
+                {
+                    double maxRoll = 2.0 * std::max(0.0, dt);
+                    roll = std::clamp(roll, -maxRoll, maxRoll);
+                }
+                observer.setOrientation(Eigen::AngleAxisd(roll, Vector3d::UnitZ()) * q);
             }
         }
+    }
+
+    if (m_scriptHook != nullptr)
+    {
+        std::optional<UniversalCoord> positionBeforePostTick;
+        Quaterniond orientationBeforePostTick;
+        if (dragInertia)
+        {
+            positionBeforePostTick = sim->getObserver().getPosition();
+            orientationBeforePostTick = sim->getObserver().getOrientation();
+        }
+        m_scriptHook->call("posttick", dt);
+        if (dragInertia && positionBeforePostTick.has_value() &&
+            (!positionBeforePostTick->offsetFromKm(sim->getObserver().getPosition()).isZero(0.0) ||
+             orientationBeforePostTick.coeffs() != sim->getObserver().getOrientation().coeffs()))
+            dragInertia.reset();
     }
 }
 
 
+void CelestiaCore::setSceneDepthRequired(bool required)
+{
+    sceneDepthRequired = required;
+}
+
 void CelestiaCore::draw()
+{
+    if (viewUpdateRequired())
+    {
+        auto output = currentFrameTarget();
+        if (output.binding.belongsTo(renderer->device().targets()))
+            drawFrame(output);
+        else if (recording)
+            recordPause();
+    }
+}
+
+void CelestiaCore::draw(const gpu::FrameTarget& output)
 {
     if (!viewUpdateRequired())
         return;
+    if (prepareFrameTarget(output))
+        drawFrame(output);
+    else if (recording)
+        recordPause();
+}
 
-    if (needsUpdateFonts)
-    {
-        needsUpdateFonts = false;
-        renderer->updateFonts();
-        hud->updateFonts();
-    }
-
-    // Render each view
+void CelestiaCore::drawFrame(const gpu::FrameTarget& output)
+{
+    // Keep the drawable free until every split view has finished its offscreen passes.
+    const bool split = viewManager->views().size() > 1;
+    const bool defer = split && (output.source ||
+        (!sceneDepthRequired && renderer->device().targets().deferPresentation(output.binding)));
+    bool complete = true;
+    resourceSystem->beginViewGroup();
     for (const auto view : viewManager->views())
-        draw(view);
+        complete &= drawView(view, output, defer ? ViewOutput::Defer : ViewOutput::Direct);
+    resourceSystem->endViewGroup();
+
+    if (renderer->getExposureMode() == ExposureMode::Auto && viewManager->activeView()->autoExposure != nullptr)
+        renderer->setAutoCameraExposure(viewManager->activeView()->autoExposure->exposure());
+
+    if (defer && complete)
+        complete = presentViews(output);
 
     // Reset to render to the main window
-    if (viewManager->views().size() > 1)
+    if (split)
         renderer->setRenderRegion(0, 0, metrics.width, metrics.height, false);
 
-    bool toggleAA = renderer->isMSAAEnabled();
+    if (!complete && (output.source || defer))
+    {
+        if (output.source)
+            output.source->discard();
+        else
+            output.binding.bind();
+        if (recording)
+            recordPause();
+        return;
+    }
+
+    const bool explicitPasses = renderer->device().requiresExplicitPasses();
+    const bool toggleAA = !explicitPasses && renderer->isMSAAEnabled();
     if (toggleAA && util::is_set(renderer->getRenderFlags(), RenderFlags::ShowCloudMaps))
         renderer->disableMSAA();
 
+    if (explicitPasses)
+        renderer->beginOverlay(*output.binding.renderTarget());
     renderOverlay();
     if (showConsole)
     {
@@ -2443,12 +2600,36 @@ void CelestiaCore::draw()
         console->render(Console::PageRows);
         console->end();
     }
-
+    if (explicitPasses)
+        complete &= renderer->endOverlay();
     if (toggleAA)
         renderer->enableMSAA();
 
     if (movieCapture != nullptr && recording)
-        movieCapture->captureFrame();
+    {
+        bool captured = false;
+        if (complete && output.width >= movieCapture->getWidth() && output.height >= movieCapture->getHeight())
+        {
+            if (explicitPasses)
+            {
+                renderer->setCaptureTarget(output.binding.renderTarget());
+                captured = movieCapture->captureFrame();
+                renderer->setCaptureTarget(nullptr);
+            }
+            else if (output.binding.supportsDirectReadbackWhileBound())
+            {
+                // Only errors from read-buffer selection or capture should pause recording.
+                gpu::clearErrors();
+                gpu::FrameReadBuffer readBuffer(gpu::FrameReadBuffer::Source::Draw);
+                captured = movieCapture->captureFrame();
+            }
+        }
+        if (!captured)
+        {
+            recordPause();
+            GetLogger()->error("Movie capture paused: unable to capture the requested frame from this output.\n");
+        }
+    }
 
     // Frame rate counter
     nFrames++;
@@ -2461,10 +2642,9 @@ void CelestiaCore::draw()
 }
 
 
-void CelestiaCore::resize(GLsizei w, GLsizei h)
+void CelestiaCore::resize(int w, int h)
 {
     dragInertia.reset();
-    annotationDepthFramebuffer.reset();
     if (h == 0)
         h = 1;
 
@@ -2483,107 +2663,394 @@ void CelestiaCore::resize(GLsizei w, GLsizei h)
         return;
 }
 
-bool CelestiaCore::hasAnnotationDepthBuffer(GLuint framebuffer)
+gpu::FrameTarget CelestiaCore::currentFrameTarget()
 {
-    if (annotationDepthFramebuffer == framebuffer)
-        return annotationDepthAvailable;
+    auto& targets = renderer->device().targets();
+    auto framebuffer = targets.current();
+    // A frontend can replace the depth attachment without changing the FBO name.
+    return { framebuffer, metrics.width, metrics.height, framebuffer.depthBitsWhileBound(), targets.currentSamples() };
+}
 
-    annotationDepthFramebuffer = framebuffer;
-    annotationDepthAvailable = false;
-    GLenum attachment = framebuffer == 0 ? GL_DEPTH : GL_DEPTH_ATTACHMENT;
-    GLint type = GL_NONE;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
-                                         GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type);
-    if (type == GL_NONE)
+bool CelestiaCore::prepareFrameTarget(const gpu::FrameTarget& output, const View* view)
+{
+    auto& device = renderer->device();
+    if (output.width <= 0 || output.height <= 0 || output.samples < 1 ||
+        !output.binding.belongsTo(device.targets()) || (!device.requiresExplicitPasses() && !output.binding.bind()))
         return false;
-    GLint bits = 0;
-    glGetFramebufferAttachmentParameteriv(GL_DRAW_FRAMEBUFFER, attachment,
-                                         GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE, &bits);
-    // Require at least the precision requested for the scene framebuffer.
-    annotationDepthAvailable = bits >= 24;
-    return annotationDepthAvailable;
+    if (device.requiresExplicitPasses())
+    {
+        auto* target = output.binding.renderTarget();
+        if (!target || target->width() != static_cast<unsigned int>(output.width) ||
+            target->height() != static_cast<unsigned int>(output.height) || target->samples() != output.samples)
+            return false;
+    }
+    if (output.width != metrics.width || output.height != metrics.height)
+    {
+        // A resize hook can close the view that owns a standalone view's camera.
+        const auto* observer = view != nullptr ? view->observer : nullptr;
+        const auto* owner = observer != nullptr ? getViewByObserver(observer) : nullptr;
+        resize(output.width, output.height);
+        if (owner != nullptr && getViewByObserver(observer) != owner)
+            return false;
+    }
+    return true;
 }
 
 void CelestiaCore::draw(View* view)
 {
-    if (view->type != View::ViewWindow) return;
+    if (view->type == View::ViewWindow)
+    {
+        auto output = currentFrameTarget();
+        if (output.binding.belongsTo(renderer->device().targets()))
+            drawView(view, output);
+    }
+}
 
-    isViewportEffectUsed = false;
+void CelestiaCore::draw(View* view, const gpu::FrameTarget& output)
+{
+    if (view->type == View::ViewWindow && prepareFrameTarget(output, view))
+    {
+        if (!drawView(view, output, output.samples > 1 ? ViewOutput::Resolve : ViewOutput::Direct) && output.source)
+            output.source->discard();
+    }
+}
+
+bool CelestiaCore::presentViews(const gpu::FrameTarget& output)
+{
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+    gpu::RenderPassEncoder* pass = nullptr;
+    if (output.source)
+    {
+        encoder = renderer->createCommandEncoder();
+        if (!encoder || !output.source->acquireDrawable())
+            return false;
+        gpu::PassLoad load{ .clear = gpu::Attachment::Color };
+        load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
+        pass = encoder->beginRenderPass({ *output.binding.renderTarget(), load });
+        if (!pass)
+            return false;
+    }
+    else
+    {
+        renderer->setRenderRegion(0, 0, output.width, output.height, false);
+        if (!presentationEffect->beginPass(renderer, output.binding))
+            return false;
+    }
+
+    for (const auto view : viewManager->views())
+    {
+        if (view->type != View::ViewWindow)
+            continue;
+        auto [x, y, width, height] = view->pixelViewport(output.width, output.height);
+        if (width <= 0 || height <= 0)
+            continue;
+        auto* source = view->getFBO(static_cast<int>(viewportEffects.size()));
+        if (pass)
+        {
+            if (!pass->setRenderRegion(x, y, width, height) ||
+                !presentationEffect->encode(*renderer, *pass, *source, *output.binding.renderTarget()))
+                return false;
+        }
+        else
+        {
+            renderer->setRenderRegion(x, y, width, height);
+            if (!presentationEffect->render(renderer, source, width, height))
+                return false;
+        }
+    }
+    return !pass || (pass->end() && renderer->device().submit(encoder->finish()));
+}
+
+bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutput mode)
+{
+    if (view->type != View::ViewWindow)
+        return true;
+
+    if (needsUpdateFonts)
+    {
+        needsUpdateFonts = false;
+        renderer->updateFonts();
+        hud->updateFonts();
+    }
 
     int nEffects = static_cast<int>(viewportEffects.size());
     if (presentationEffect == nullptr || sceneDisplayEffect == nullptr)
     {
         GetLogger()->error("No viewport presentation pass configured.\n");
-        return;
+        return false;
     }
 
-    auto screenFbo = FramebufferObject::wrapCurrentBinding();
-    bool needsComposition = !presentationEffect->isIdentity() || !hasAnnotationDepthBuffer(screenFbo.id());
-    if (!view->updateFBOs(viewportEffects, metrics.width, metrics.height, needsComposition, sceneSamples))
-        return;
+    auto [x, y, viewWidth, viewHeight] = view->pixelViewport(output.width, output.height);
+    if (viewWidth <= 0 || viewHeight <= 0)
+        return true;
 
-    if (!presentationEffect->preprocess(renderer, view->getFBO(0)))
+    auto screenFbo = output.binding;
+    const bool explicitPasses = renderer->device().requiresExplicitPasses();
+    bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
+    const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0;
+    bool needsComposition = mode == ViewOutput::Defer || (!explicitPasses && output.depthBits < 24);
+    auto disableMeter = [&]()
+    {
+        renderer->setExposureMode(ExposureMode::Legacy);
+        view->autoExposure.reset();
+        autoExposure = false;
+    };
+    if (autoExposure)
+    {
+        if (view->autoExposure == nullptr)
+            view->autoExposure = std::make_unique<AutoExposure>(renderer->getCameraExposure());
+        if (!renderer->device().targets().supportsMetering() || !view->autoExposure->advance(timer->getTime()))
+            disableMeter();
+    }
+    else
+    {
+        view->autoExposure.reset();
+    }
+    auto updateFBOs = [&]()
+    {
+        sceneDisplayEffect->setMetering(autoExposure);
+        return view->updateFBOs(renderer->device(), viewportEffects, viewWidth, viewHeight,
+                               needsComposition, sceneSamples, output.samples);
+    };
+    if (!updateFBOs())
+    {
+        if (!autoExposure)
+            return false;
+        disableMeter();
+        if (!updateFBOs())
+            return false;
+    }
+
+    renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
+
+    if (autoExposure)
+        renderer->setAutoCameraExposure(view->autoExposure->exposure());
+
+    const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
+    const float lightScale = meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f;
+    auto* sceneFbo = view->getFBO(0);
+    using gpu::Attachment;
+    std::unique_ptr<gpu::CommandEncoder> encoder;
+    gpu::RenderPassEncoder* pass = nullptr;
+    if (explicitPasses)
+    {
+        encoder = renderer->createCommandEncoder();
+        if (encoder)
+        {
+            auto load = renderer->scenePassLoad(meterScene);
+            load.physicalLightScale = lightScale;
+            pass = encoder->beginRenderPass({
+                .target = *sceneFbo,
+                .load = load,
+                .store = {
+                    .resolve = sceneFbo->isMultisample() ? load.clear & (Attachment::Color | Attachment::Meter)
+                                                         : Attachment::None,
+                    .discard = Attachment::Stencil,
+                },
+            });
+        }
+        if (!pass)
+        {
+            GetLogger()->error("Unable to begin scene render pass.\n");
+            return false;
+        }
+    }
+    // Immediate draws defer the clear until after any auxiliary galaxy pass.
+    else if (!sceneFbo->binding().beginPass({}))
     {
         GetLogger()->error("Unable to prepare scene framebuffer.\n");
         screenFbo.bind();
-        return;
+        return false;
+    }
+    // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
+    renderer->device().targets().setMetering(explicitPasses ? autoExposure : meterScene);
+    sceneDisplayEffect->setMetering(meterScene);
+    renderer->getShaderManager().setPhysicalLightScale(lightScale);
+
+    renderer->setRingStencilEnabled(true);
+    renderer->setMeteringScene(meterScene);
+    auto* observer = view->observer;
+    if (observer == nullptr || (view->isRootView() && view == viewManager->activeView()))
+        observer = &sim->getObserver();
+    sim->renderScene(*renderer, *observer, pass);
+    renderer->setMeteringScene(false);
+    renderer->setRingStencilEnabled(false);
+    renderer->getShaderManager().setPhysicalLightScale(1.0f);
+
+    bool ok;
+    bool sampleDepth = false;
+    bool restoreDepth = false;
+    if (pass)
+    {
+        ok = pass->end() && (!autoExposure || renderer->device().targets().supportsMetering());
+    }
+    else
+    {
+        const bool annotationDepth = renderer->annotationsRequireDepth();
+        const bool preserveDepth = useOutputDepth || annotationDepth;
+        const bool msDepth = sceneFbo->hasMultisampleDepth();
+        if (mode != ViewOutput::Defer && !annotationDepth)
+            needsComposition = false;
+        restoreDepth = useOutputDepth && (needsComposition || renderer->annotationsWriteDepth());
+        sampleDepth = annotationDepth && (!useOutputDepth || restoreDepth) && msDepth &&
+                      renderer->canSampleAnnotationDepth();
+        sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
+
+        // Direct multisample depth reads need the original samples, not a resolve.
+        ok = sceneFbo->endPass({
+            .resolve = sceneDisplayEffect->sourceAttachments(),
+            .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
+        });
+    }
+    sceneDisplayEffect->setBloomSource(nullptr);
+    if (ok && meterScene)
+    {
+        if (encoder)
+        {
+            if (!view->autoExposure->meter(*renderer, *sceneFbo, *encoder))
+                disableMeter();
+        }
+        else
+        {
+            auto immediate = renderer->createCommandEncoder();
+            if (!immediate || !view->autoExposure->meter(*renderer, *sceneFbo, *immediate)
+                || !renderer->device().submit(immediate->finish()) || !view->autoExposure->startReadback())
+                disableMeter();
+        }
+    }
+    const bool bloom = renderer->getBloomStrength() > 0.0f;
+    if (!bloom)
+    {
+        view->bloom.reset();
+    }
+    else if (ok)
+    {
+        if (view->bloom == nullptr)
+            view->bloom = std::make_unique<Bloom>();
+        if (encoder ? view->bloom->encode(*renderer, *encoder, *sceneFbo)
+                    : view->bloom->render(*renderer, *sceneFbo))
+        {
+            sceneDisplayEffect->setBloomSource(view->bloom->output());
+        }
+        else
+        {
+            renderer->setBloomStrength(0.0f);
+            view->bloom.reset();
+        }
     }
 
-    auto x = static_cast<int>(view->x * static_cast<float>(metrics.width));
-    auto y = static_cast<int>(view->y * static_cast<float>(metrics.height));
-    auto viewWidth = static_cast<int>(view->width * static_cast<float>(metrics.width));
-    auto viewHeight = static_cast<int>(view->height * static_cast<float>(metrics.height));
-    renderer->setRenderRegion(0, 0, viewWidth, viewHeight, false);
-
-    auto* sceneFbo = view->getFBO(0);
-    renderer->setRingStencilTarget(sceneFbo != nullptr ? sceneFbo->id() : 0);
-    if (view->isRootView())
-        sim->renderScene(*renderer);
-    else
-        sim->renderScene(*renderer, *view->observer);
-    renderer->setRingStencilTarget(0);
-
-    bool preserveDepth = renderer->annotationsRequireDepth();
-    sceneDisplayEffect->setPreserveDepth(preserveDepth);
-    if (!preserveDepth && presentationEffect->isIdentity())
-        needsComposition = false;
-
-    bool ok = true;
-    for (int i = 0; i < nEffects; i++)
+    if (encoder)
     {
+        auto* target = screenFbo.renderTarget();
+        auto* composition = needsComposition ? view->getFBO(nEffects) : target;
+        sceneDisplayEffect->setPreserveDepth(sceneDepthRequired && !needsComposition &&
+                                             target->layout().depth != gpu::RenderTarget::DepthFormat::None,
+                                             sceneFbo->hasMultisampleDepth());
+        gpu::PassStore outputStore;
+        if (mode == ViewOutput::Resolve)
+            outputStore = { .resolve = Attachment::Color, .preserveResolvedColor = true };
+        gpu::PassStore compositionStore;
+        if (needsComposition && composition->isMultisample())
+            compositionStore.resolve = Attachment::Color;
+        if (ok && !needsComposition && output.source && !output.source->acquireDrawable())
+        {
+            renderer->discardAnnotations();
+            return false;
+        }
+        auto* display = ok ? encoder->beginRenderPass({
+            .target = *composition,
+            .load = { .discard = needsComposition ? Attachment::Color : Attachment::None },
+            .store = needsComposition ? compositionStore : outputStore,
+        }) : nullptr;
+        ok = display && (needsComposition || display->setRenderRegion(x, y, viewWidth, viewHeight)) &&
+             sceneDisplayEffect->encode(*renderer, *display, *sceneFbo, *composition);
+        if (!ok && sceneFbo->hasMeter())
+        {
+            // Discard the incomplete recording and free the meter before drawing without it.
+            encoder.reset();
+            renderer->discardAnnotations();
+            disableMeter();
+            return drawView(view, output, mode);
+        }
+        if (ok)
+        {
+            renderer->renderAnnotations(sceneFbo, display, needsComposition ? 0 : x,
+                                        needsComposition ? 0 : output.height - y - viewHeight);
+            ok = display->end();
+        }
+        if (ok && needsComposition && mode != ViewOutput::Defer)
+        {
+            gpu::PassLoad load;
+            if (viewWidth == output.width && viewHeight == output.height)
+            {
+                load.clear = Attachment::Color;
+                load.color[3] = renderer->getTransparentBackground() ? 0.0f : 1.0f;
+            }
+            if (output.source && !output.source->acquireDrawable())
+                return false;
+            auto* present = encoder->beginRenderPass({ *target, load, outputStore });
+            ok = present && present->setRenderRegion(x, y, viewWidth, viewHeight) &&
+                 presentationEffect->encode(*renderer, *present, *composition, *target) && present->end();
+        }
+        ok = ok && renderer->device().submit(encoder->finish());
+        if (!ok)
+        {
+            GetLogger()->error("Unable to present scene render pass.\n");
+        }
+        else if (meterScene && view->autoExposure && !view->autoExposure->startReadback())
+        {
+            disableMeter();
+        }
+        return ok;
+    }
+
+    for (int i = 0; ok && i < nEffects; i++)
+    {
+        auto* src = view->getFBO(i);
+        auto& effect = *viewportEffects[i];
+        if (i != 0)
+        {
+            auto inputs = effect.sourceAttachments();
+            if (!src->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs }))
+            {
+                ok = false;
+                break;
+            }
+        }
         bool toScreen = !needsComposition && i == nEffects - 1;
         if (toScreen)
             renderer->setRenderRegion(x, y, viewWidth, viewHeight);
-        FramebufferObject* dst = toScreen ? &screenFbo : view->getFBO(i + 1);
-        FramebufferObject* src = view->getFBO(i);
-        if (!viewportEffects[i]->prerender(renderer, src, dst) ||
-            !viewportEffects[i]->render(renderer, src, viewWidth, viewHeight))
-        {
-            GetLogger()->error("Unable to render viewport effect.\n");
-            ok = false;
-            break;
-        }
+        else if (i == 0 && (meterScene || bloom))
+            renderer->setViewport(0, 0, viewWidth, viewHeight);
+        auto dst = toScreen ? screenFbo : view->getFBO(i + 1)->binding();
+        ok = effect.beginPass(renderer, dst) && effect.render(renderer, src, viewWidth, viewHeight);
     }
     if (!ok)
     {
+        GetLogger()->error("Unable to render viewport effect.\n");
         renderer->discardAnnotations();
         screenFbo.bind();
-        return;
+        return false;
     }
 
-    renderer->renderAnnotations();
+    renderer->renderAnnotations(sampleDepth ? sceneFbo : nullptr);
     if (needsComposition)
     {
         auto* composition = view->getFBO(nEffects);
-        screenFbo.bind();
+        auto inputs = presentationEffect->sourceAttachments();
+        ok = composition->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs });
+        if (mode == ViewOutput::Defer)
+            return ok;
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
-        ok = presentationEffect->prerender(renderer, composition, &screenFbo) &&
+        ok = ok && presentationEffect->beginPass(renderer, screenFbo) &&
              presentationEffect->render(renderer, composition, viewWidth, viewHeight);
         if (!ok)
             GetLogger()->error("Unable to present annotated view.\n");
     }
+    if (ok && restoreDepth)
+        ok = sceneDisplayEffect->restoreDepth(*renderer, *sceneFbo);
     screenFbo.bind();
-    isViewportEffectUsed = ok;
+    return ok;
 }
 
 void CelestiaCore::setSafeAreaInsets(int left, int top, int right, int bottom)
@@ -2883,12 +3350,6 @@ Eigen::Vector3f CelestiaCore::getPickRay(float x, float y, const celestia::View 
                           y / windowHeight,
                           pickX, pickY);
     pickX *= aspectRatio;
-    if (isViewportEffectUsed)
-    {
-        presentationEffect->distortXY(pickX, pickY);
-        for (auto effect = viewportEffects.rbegin(); effect != viewportEffects.rend(); ++effect)
-            (*effect)->distortXY(pickX, pickY);
-    }
 
     // Pick ray depends on view size, setting the size from the view
     // and then restore to the size of the window
@@ -2947,8 +3408,17 @@ void CelestiaCore::initLocale()
 bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
                                   const vector<std::filesystem::path>& extrasDirs,
                                   [[maybe_unused]] const vector<std::filesystem::path>& luaHooks,
-                                  ProgressNotifier* progressNotifier)
+                                  ProgressNotifier* progressNotifier,
+                                  bool meshLod,
+                                  std::shared_ptr<gpu::Device> device)
 {
+    if (device)
+    {
+        if (!renderer->setDevice(device))
+            return false;
+        m_device = std::move(device);
+    }
+
     config = std::make_unique<CelestiaConfig>();
     bool hasConfig = false;
     texturePaths = std::make_shared<engine::TexturePaths>();
@@ -3030,6 +3500,27 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
             GetLogger()->warn("Unknown script system access policy {}\n", config->scriptSystemAccessPolicy);
     }
 
+    struct PendingResources
+    {
+        std::shared_ptr<engine::ResourceSystem> system{ std::make_shared<engine::ResourceSystem>() };
+        std::shared_ptr<engine::GeometryPaths> geometryPaths{ std::make_shared<engine::GeometryPaths>() };
+        std::shared_ptr<engine::GeometryManager> geometry;
+        std::unique_ptr<Universe> universe;
+    };
+
+    PendingResources pendingResources;
+    auto& geometryPaths = pendingResources.geometryPaths;
+    pendingResources.geometry = std::make_shared<engine::GeometryManager>(
+        geometryPaths, texturePaths, *pendingResources.system, meshLod);
+    pendingResources.universe = std::make_unique<Universe>(
+        pendingResources.geometry, std::make_unique<engine::UrlManager>());
+    auto& universe = pendingResources.universe;
+
+    auto previousGeometryPaths = m_geometryPaths;
+    if (renderer != nullptr)
+        renderer->clearDynamicModels();
+    m_geometryPaths = geometryPaths;
+
 #ifdef CELX
     initLuaHook(progressNotifier);
 #endif
@@ -3041,6 +3532,9 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
 #ifdef CELX
         m_scriptHook.reset();
 #endif
+        if (renderer != nullptr)
+            renderer->clearDynamicModels();
+        m_geometryPaths = std::move(previousGeometryPaths);
         fatalError(message, false);
         return false;
     };
@@ -3054,21 +3548,6 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     // an empty list.
     if (favorites == nullptr)
         favorites = std::make_unique<FavoritesList>();
-
-    struct PendingResources
-    {
-        std::shared_ptr<engine::ResourceSystem> system{ std::make_shared<engine::ResourceSystem>() };
-        std::shared_ptr<engine::GeometryManager> geometry;
-        std::unique_ptr<Universe> universe;
-    };
-
-    auto geometryPaths = std::make_shared<engine::GeometryPaths>();
-    PendingResources pendingResources;
-    pendingResources.geometry = std::make_shared<engine::GeometryManager>(
-        geometryPaths, texturePaths, *pendingResources.system);
-    pendingResources.universe = std::make_unique<Universe>(
-        pendingResources.geometry, std::make_unique<engine::UrlManager>());
-    auto& universe = pendingResources.universe;
 
     /***** Load star catalogs *****/
 
@@ -3084,6 +3563,19 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
     std::unique_ptr<DSODatabase> dsoCatalog = loadDSO(*config, progressNotifier, *geometryPaths, *universe->getUrlManager());
     if (dsoCatalog == nullptr)
         return failCatalogLoad(_("Cannot read DSO database."));
+    if (renderer->usesVolumetricGalaxies())
+    {
+        // Preload volumes containing the catalog origin while other catalogs load.
+        for (std::uint32_t i = 0; i < dsoCatalog->size(); ++i)
+        {
+            const auto* dso = dsoCatalog->getDSO(i);
+            if (dso->getObjType() != DeepSkyObjectType::Galaxy)
+                continue;
+            const auto& galaxy = static_cast<const Galaxy&>(*dso);
+            if (galaxy.getPosition().norm() < galaxy.getRadius())
+                renderer->preloadGalaxy(galaxy, *pendingResources.system);
+        }
+    }
     universe->setDSOCatalog(std::move(dsoCatalog));
     m_policyBeforeCatalogLoad.reset();
 
@@ -3116,51 +3608,8 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
         }
     }
 
-    std::shared_ptr<ProjectionMode> projectionMode = nullptr;
-    if (compareIgnoringCase(config->projectionMode, "fisheye") == 0)
-    {
-        projectionMode = std::make_shared<FisheyeProjectionMode>(static_cast<float>(metrics.width),
-                                                                 static_cast<float>(metrics.height),
-                                                                 metrics.screenDpi);
-    }
-    else
-    {
-        if (!config->projectionMode.empty() && compareIgnoringCase(config->projectionMode, "perspective") != 0)
-        {
-            GetLogger()->warn("Unknown projection mode {}\n", config->projectionMode);
-        }
-        projectionMode = std::make_shared<PerspectiveProjectionMode>(static_cast<float>(metrics.width),
-                                                                     static_cast<float>(metrics.height),
-                                                                     distanceToScreen,
-                                                                     metrics.screenDpi);
-    }
-    renderer->setProjectionMode(projectionMode);
-
-    if (!config->viewportEffect.empty() && config->viewportEffect != "none")
-    {
-        std::unique_ptr<ViewportEffect> effect;
-        if (config->viewportEffect == "warpmesh")
-        {
-            if (config->paths.warpMeshFile.empty())
-            {
-                GetLogger()->warn("No warp mesh file specified for this effect\n");
-            }
-            else
-            {
-                auto mesh = WarpMesh::load(config->paths.warpMeshFile);
-                if (mesh != nullptr)
-                    effect = std::make_unique<WarpMeshViewportEffect>(std::move(mesh));
-                else
-                    GetLogger()->error("Failed to read warp mesh file {}\n", config->paths.warpMeshFile);
-            }
-        }
-        else
-        {
-            GetLogger()->warn("Unknown viewport effect {}\n", config->viewportEffect);
-        }
-        if (effect != nullptr)
-            presentationEffect = std::move(effect);
-    }
+    renderer->setProjectionMode(std::make_shared<PerspectiveProjectionMode>(
+        static_cast<float>(metrics.width), static_cast<float>(metrics.height), distanceToScreen, metrics.screenDpi));
 
     if (!config->measurementSystem.empty())
     {
@@ -3250,36 +3699,36 @@ void CelestiaCore::setFontProvider(std::shared_ptr<celestia::font::Provider> pro
     renderer->setFontProvider(std::move(provider));
 }
 
-static std::shared_ptr<TextureFont>
+static std::shared_ptr<ttf::TextureFont>
 LoadFontHelper(const Renderer* renderer,
                const std::filesystem::path& configPath,
                const char* defaultKey,
                const std::filesystem::path& defaultPath,
                bool bold = false)
 {
+    auto fontCache = renderer->getFontCache();
+    std::shared_ptr<ttf::TextureFont> font;
     if (!configPath.empty())
+        font = fontCache->loadFont(configPath.is_absolute() ? configPath : "fonts" / configPath);
+
+    if (!font && renderer->getFontProvider())
+        return fontCache->loadSystemFont(defaultPath, bold);
+
+    if (!font)
     {
-        if (auto font = LoadTextureFont(
-                renderer,
-                configPath.is_absolute() ? configPath : std::filesystem::path("fonts") / configPath);
-            font != nullptr)
+        const char* translated = _(defaultKey);
+        if (std::strcmp(translated, defaultKey) == 0)
         {
-            return font;
+            font = fontCache->loadFont(defaultPath.is_absolute() ? defaultPath : "fonts" / defaultPath);
+        }
+        else
+        {
+            auto translatedPath = util::U8Path(translated);
+            font = fontCache->loadFont(translatedPath.is_absolute() ? translatedPath : "fonts" / translatedPath);
         }
     }
 
-    if (renderer->getFontProvider())
-    {
-        int index = 0;
-        int size = TextureFont::kDefaultSize;
-        ParseFontName(defaultPath, index, size);
-        return LoadSystemTextureFont(renderer, size, bold);
-    }
-
-    // Reading default font as fallback
-    const char* translated = _(defaultKey);
-    std::filesystem::path fontPath = translated == defaultKey ? defaultPath : translated;
-    return LoadTextureFont(renderer, fontPath.is_absolute() ? fontPath : std::filesystem::path("fonts") / fontPath);
+    return font;
 }
 
 unsigned int CelestiaCore::getSceneMSAASamples() const
@@ -3295,6 +3744,9 @@ unsigned int CelestiaCore::getMaxSceneMSAASamples() const
 void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 {
     int clampedSamples = static_cast<int>(std::clamp(samples, 1u, maxSceneSamples));
+    // WebGPU exposes only one multisampled count (4x).
+    if (clampedSamples > 1 && renderer->device().requiresExplicitPasses())
+        clampedSamples = static_cast<int>(maxSceneSamples);
     if (sceneSamples == clampedSamples)
         return;
 
@@ -3303,31 +3755,21 @@ void CelestiaCore::setSceneMSAASamples(unsigned int samples)
 }
 
 bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
-                                std::optional<bool> sRGBRendering,
                                 std::optional<unsigned int> aaSamples,
-                                [[maybe_unused]] bool useMesaPackInvert)
+                                bool useMesaPackInvert)
 {
-    annotationDepthFramebuffer.reset();
-    GLint maxSamples = 1;
-    glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
-    maxSceneSamples = static_cast<unsigned int>(std::max(1, maxSamples));
+    maxSceneSamples = renderer->device().maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
-    gl::sRGBRendering = sRGBRendering.value_or(config->renderDetails.output.sRGB);
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);
 
-    bool useFloatScene = gl::sRGBRendering && gl::colorBufferHalfFloat;
-    if (gl::sRGBRendering && !useFloatScene)
+    const bool useFloatScene = renderer->device().colorBufferHalfFloat();
+    if (!useFloatScene)
         GetLogger()->warn("Half-float color buffers are unavailable; using RGBA8 scene rendering "
                          "with reduced precision and clipped HDR highlights.\n");
 
-    // Even an identity pass keeps annotations out of the scene framebuffer.
-    auto sceneEffect = std::make_unique<PassthroughViewportEffect>(
-        useFloatScene, gl::sRGBRendering, true);
+    auto sceneEffect = std::make_unique<ViewportEffect>(useFloatScene, true, true);
     sceneDisplayEffect = sceneEffect.get();
     viewportEffects.push_back(std::move(sceneEffect));
-    if (presentationEffect == nullptr)
-        presentationEffect = std::make_unique<PassthroughViewportEffect>();
-
     renderer->setRenderFlags(RenderFlags::ShowStars |
                              RenderFlags::ShowPlanets |
                              RenderFlags::ShowAtmospheres |
@@ -3338,7 +3780,6 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     detailOptions.atmosphereSegmentCount = config->renderDetails.atmosphere.segmentCount;
     detailOptions.cloudSegmentCount = config->renderDetails.atmosphere.cloudSegmentCount;
     detailOptions.atmosphereExtinctionThreshold = config->renderDetails.atmosphere.extinctionThreshold;
-    detailOptions.separateRayleighMieScaleHeights = config->renderDetails.atmosphere.separateRayleighMieScaleHeights;
     detailOptions.shadowTextureSize = config->renderDetails.textures.shadowSize;
     detailOptions.eclipseTextureSize = config->renderDetails.textures.eclipseSize;
     detailOptions.orbitWindowEnd = config->renderDetails.orbitWindowEnd;
@@ -3351,9 +3792,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     detailOptions.renderBoundariesFadeEndDist = config->renderDetails.renderBoundariesFadeEndDist;
     detailOptions.labelConstellationsFadeStartDist = config->renderDetails.labelConstellationsFadeStartDist;
     detailOptions.labelConstellationsFadeEndDist = config->renderDetails.labelConstellationsFadeEndDist;
-#ifndef GL_ES
     detailOptions.useMesaPackInvert = useMesaPackInvert;
-#endif
 
     // Prepare the scene for rendering.
     if (!renderer->init(metrics.width, metrics.height, detailOptions, resolution, geometryManager, texturePaths, resourceSystem))
@@ -3362,9 +3801,16 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         return false;
     }
 
-    renderer->colors = renderer->colors.linearizeSceneColors(gl::sRGBRendering);
+    presentationEffect = std::make_unique<ViewportEffect>();
+
+    renderer->colors = renderer->colors.linearizeSceneColors();
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
+    renderer->setCameraExposure(config->renderDetails.output.cameraExposure);
+    renderer->setAutoExposureCompensation(config->renderDetails.output.autoExposureCompensation);
+    renderer->setAutoExposureMeteringRate(config->renderDetails.output.autoExposureMeteringRate);
+    renderer->setExposureMode(config->renderDetails.output.exposureMode);
+    renderer->setBloomStrength(config->renderDetails.output.bloomStrength);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))
     {
@@ -3478,9 +3924,9 @@ CelestiaCore::ContextMenuHandler* CelestiaCore::getContextMenuHandler() const
     return contextMenuHandler;
 }
 
-bool CelestiaCore::setHudFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize)
+bool CelestiaCore::setHudFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize)
 {
-    if (auto f = LoadTextureFont(renderer, fontPath, collectionIndex, fontSize); f != nullptr)
+    if (auto f = renderer->getFontCache()->loadFont(fontPath, collectionIndex, fontSize); f)
     {
         hud->font(f);
         return true;
@@ -3488,9 +3934,9 @@ bool CelestiaCore::setHudFont(const std::filesystem::path& fontPath, int collect
     return false;
 }
 
-bool CelestiaCore::setHudTitleFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize)
+bool CelestiaCore::setHudTitleFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize)
 {
-    if (auto f = LoadTextureFont(renderer, fontPath, collectionIndex, fontSize); f != nullptr)
+    if (auto f = renderer->getFontCache()->loadFont(fontPath, collectionIndex, fontSize); f)
     {
         hud->titleFont(f);
         return true;
@@ -3498,9 +3944,9 @@ bool CelestiaCore::setHudTitleFont(const std::filesystem::path& fontPath, int co
     return false;
 }
 
-bool CelestiaCore::setRendererFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize, Renderer::FontStyle fontStyle)
+bool CelestiaCore::setRendererFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize, Renderer::FontStyle fontStyle)
 {
-    if (auto f = LoadTextureFont(renderer, fontPath, collectionIndex, fontSize); f != nullptr)
+    if (auto f = renderer->getFontCache()->loadFont(fontPath, collectionIndex, fontSize); f)
     {
         renderer->setFont(fontStyle, f);
         return true;
@@ -3653,7 +4099,7 @@ void CelestiaCore::recordBegin()
     if (movieCapture != nullptr)
     {
         recording = true;
-        movieCapture->recordingStatus(true);
+        movieCapture->recordingStatus(recording);
     }
 }
 
@@ -3669,6 +4115,7 @@ void CelestiaCore::recordEnd()
     {
         recordPause();
         movieCapture->end();
+        renderer->device().releaseFrameReadback();
         delete movieCapture;
         movieCapture = nullptr;
     }
@@ -3878,10 +4325,19 @@ bool CelestiaCore::saveScreenShot(const std::filesystem::path& filename, Content
     std::array<int, 4> viewport;
     PixelFormat format;
     getCaptureInfo(viewport, format);
+    const bool transparent = renderer->getTransparentBackground();
+    if (transparent)
+        format = PixelFormat::RGBA;
     Image image(format, viewport[2], viewport[3]);
     if (!captureImage(image.getPixels(), viewport, format))
         return false;
 
+    if (transparent)
+    {
+        unpremultiplyRGBA(image);
+        if (type == ContentType::PNG)
+            return SavePNGImage(filename, image, true);
+    }
     return image.save(filename, type);
 }
 
@@ -4061,6 +4517,29 @@ CelestiaCore::createHttpRequest(const celestia::scripts::HttpRequestOptions &opt
 {
     auto handler = m_httpRequestHandler;
     return handler ? (*handler)(options) : nullptr;
+}
+
+void
+CelestiaCore::setTextRequestHandler(celestia::scripts::TextRequestHandler handler)
+{
+    m_textRequestHandler = std::move(handler);
+}
+
+std::shared_ptr<celestia::scripts::TextRequest>
+CelestiaCore::createTextRequest(const celestia::scripts::TextRequestOptions& options, const char*& error)
+{
+    if (!m_textRequest.expired())
+        error = "busy";
+    else if (!m_textRequestHandler)
+        error = "unsupported";
+    else
+    {
+        std::shared_ptr<celestia::scripts::TextRequest> request = m_textRequestHandler(options);
+        m_textRequest = request;
+        error = request ? nullptr : "failed";
+        return request;
+    }
+    return nullptr;
 }
 
 celestia::LayoutDirection CelestiaCore::getLayoutDirection() const

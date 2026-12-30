@@ -17,14 +17,16 @@
 #include <celscript/legacy/execenv.h>
 #include <celscript/legacy/execution.h>
 #include <celengine/textlayout.h>
+#include <celrender/device.h>
 #include <celestia/celestiacore.h>
-#include <celttf/truetypefont.h>
+#include <celttf/texturefont.h>
 #include <celutil/gettext.h>
 #include "glcompat.h"
 
 using namespace std;
 using namespace celestia::engine;
 using namespace celestia::scripts;
+namespace ttf = celestia::ttf;
 
 LuaState *getLuaStateObject(lua_State*);
 
@@ -99,11 +101,11 @@ class CelScriptWrapper : public ExecutionEnvironment
 };
 
 // ==================== Celscript-object ====================
-
-int celxClassId(CelScriptWrapper*)
+template<>
+struct CelxClassId<CelScriptWrapper*>
 {
-    return Celx_CelScript;
-}
+    static constexpr int value = Celx_CelScript;
+};
 
 // create a CelScriptWrapper from a string:
 int celscript_from_string(lua_State* l, const char* script_text)
@@ -189,7 +191,7 @@ static int font_bind(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected for font:bind()");
 
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     (*font)->bind();
     return 0;
 }
@@ -200,7 +202,7 @@ static int font_unbind(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected for font:unbind()");
 
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     (*font)->unbind();
     return 0;
 }
@@ -212,13 +214,12 @@ static int font_render(lua_State* l)
     celx.checkArgs(2, 2, "One argument required for font:render");
 
     const char* s = celx.safeGetString(2, AllErrors, "First argument to font:render must be a string");
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
-    Eigen::Matrix4f p, m;
-    glGetFloatv(GL_PROJECTION_MATRIX, p.data());
-    glGetFloatv(GL_MODELVIEW_MATRIX, m.data());
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     TextLayout layout;
     layout.setFont(*font);
-    layout.begin(p, m);
+    layout.begin(fpcProjection(), fpcModelView());
+    if (auto& core = *getAppCore(l, AllErrors); core.getRenderer()->device().requiresExplicitPasses())
+        (*font)->setColor(fpcColor(core));
     layout.render(s);
     layout.end();
     return celx.push(layout.getCurrentPosition().first);
@@ -230,7 +231,7 @@ static int font_getwidth(lua_State* l)
 
     celx.checkArgs(2, 2, "One argument expected for font:getwidth");
     const char* s = celx.safeGetString(2, AllErrors, "Argument to font:getwidth must be a string");
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     return celx.push(TextLayout::getTextWidth(s, font->get()));
 }
 
@@ -240,7 +241,7 @@ static int font_getheight(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected for font:getheight()");
 
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     lua_pushnumber(l, (*font)->getHeight());
     return 1;
 }
@@ -251,7 +252,7 @@ static int font_getmaxascent(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected for font:getmaxascent()");
 
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     lua_pushnumber(l, (*font)->getMaxAscent());
     return 1;
 }
@@ -262,7 +263,7 @@ static int font_getmaxdescent(lua_State* l)
 
     celx.checkArgs(1, 1, "No arguments expected for font:getmaxdescent()");
 
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     lua_pushnumber(l, (*font)->getMaxDescent());
     return 1;
 }
@@ -275,7 +276,7 @@ static int font_gettextwidth(lua_State* l)
 
     // Do not put the shared_ptr on the stack, otherwise the destructor may be skipped
     // if Celx_SafeGetString calls lua_error (longjmp)
-    const auto* font = celx.getThis<std::shared_ptr<TextureFont>>();
+    const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     const char* s = Celx_SafeGetString(l, 2, AllErrors, "First argument to font:gettextwidth must be a string");
 
     lua_pushnumber(l, TextLayout::getTextWidth(s, font->get()));
@@ -292,7 +293,7 @@ static int font_tostring(lua_State* l)
 static int font_gc(lua_State* l)
 {
     CelxLua celx(l);
-    auto *font = celx.getThis<std::shared_ptr<TextureFont>>();
+    auto *font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     std::destroy_at(font);
     return 0;
 }
@@ -318,10 +319,11 @@ void CreateFontMetaTable(lua_State* l)
 }
 
 // ==================== Image =============================================
-int celxClassId(Image*)
+template<>
+struct CelxClassId<Image*>
 {
-    return Celx_Image;
-}
+    static constexpr int value = Celx_Image;
+};
 
 static int image_getheight(lua_State* l)
 {
@@ -373,7 +375,7 @@ static int texture_bind(lua_State* l)
     celx.checkArgs(1, 1, "No arguments expected for texture:bind()");
 
     auto texture = *celx.getThis<Texture*>();
-    texture->bind();
+    fpcBindTexture(*getAppCore(l, AllErrors), *texture);
     return 0;
 }
 

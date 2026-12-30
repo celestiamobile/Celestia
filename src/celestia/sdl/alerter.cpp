@@ -11,10 +11,17 @@
 
 #include <array>
 
+#ifdef USE_SDL3
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_keyboard.h>
+#include <SDL3/SDL_log.h>
+#include <SDL3/SDL_messagebox.h>
+#else
 #include <SDL_error.h>
 #include <SDL_keyboard.h>
 #include <SDL_log.h>
 #include <SDL_messagebox.h>
+#endif
 
 #include <celutil/gettext.h>
 
@@ -51,7 +58,11 @@ Alerter::requestScriptSystemAccess(const std::string& scriptPath)
         static_cast<int>(buttons.size()), buttons.data(), nullptr,
     };
     int selected = -1;
+#ifdef USE_SDL3
+    if (!SDL_ShowMessageBox(&prompt, &selected))
+#else
     if (SDL_ShowMessageBox(&prompt, &selected) != 0)
+#endif
     {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Could not display script system access prompt; denying access: %s", SDL_GetError());

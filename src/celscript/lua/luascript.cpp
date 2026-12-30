@@ -85,7 +85,7 @@ bool LuaScript::tick(double dt)
 
 void LuaScript::processAsyncCallbacks(const std::function<bool()>& running)
 {
-    m_celxScript->processHttpResponses(running);
+    m_celxScript->processAsyncCallbacks(running);
 }
 
 bool LuaScript::wantsKeyboard() const
@@ -200,6 +200,16 @@ bool LuaHook::call(const char *method, double dt) const
     return dispatch(method, Dispatch::Broadcast, dt);
 }
 
+bool LuaHook::call(const char *method, int value) const
+{
+    return dispatch(method, Dispatch::Input, value);
+}
+
+bool LuaHook::call(const char *method, const char *name, float value) const
+{
+    return dispatch(method, Dispatch::Input, name, value);
+}
+
 class LuaPathFinder
 {
     set<std::filesystem::path> dirs;
@@ -273,7 +283,7 @@ static bool loadHook(LuaState& state, CelestiaCore& appCore, const std::filesyst
             return false;
         }
         if (progressNotifier != nullptr)
-            progressNotifier->update(util::PathToString(path));
+            progressNotifier->update(util::PathToString(path.filename()));
         status = state.loadScript(scriptfile, path);
     }
 

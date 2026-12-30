@@ -19,15 +19,45 @@ Atmosphere::hasValidScaleHeights() const noexcept
            rayleighScaleHeight > 0.0f && std::isfinite(rayleighScaleHeight);
 }
 
-float
-Atmosphere::getLegacyScaleHeight() const noexcept
+bool
+Atmosphere::hasDistinctScaleHeights() const noexcept
 {
-    return hasValidScaleHeights() ? std::max(mieScaleHeight, rayleighScaleHeight) : mieScaleHeight;
+    return hasValidScaleHeights() && rayleighScaleHeight != mieScaleHeight;
+}
+
+bool
+Atmosphere::hasValidScatteringParameters() const noexcept
+{
+    auto valid = [](const Eigen::Vector3f& coeff)
+    {
+        return coeff.allFinite() && coeff.minCoeff() >= 0.0f;
+    };
+    return mieScaleHeight > 0.0f && std::isfinite(mieScaleHeight) &&
+           (rayleighScaleHeight == 0.0f || hasValidScaleHeights()) &&
+           std::abs(miePhaseAsymmetry) < 1.0f &&
+           valid(mieCoeff) && valid(mieAbsorption) && valid(rayleighCoeff) && valid(absorptionCoeff);
 }
 
 float
-Atmosphere::getLegacyMieCoeff() const noexcept
+Atmosphere::getMaxScaleHeight() const noexcept
 {
-    float legacyScaleHeight = getLegacyScaleHeight();
-    return hasValidScaleHeights() ? mieCoeff * mieScaleHeight / legacyScaleHeight : mieCoeff;
+    return std::max(mieScaleHeight, getRayleighScaleHeight());
+}
+
+float
+Atmosphere::getRayleighScaleHeight() const noexcept
+{
+    return hasValidScaleHeights() ? rayleighScaleHeight : mieScaleHeight;
+}
+
+Atmosphere
+Atmosphere::modelExtinction() const
+{
+    Atmosphere result = *this;
+    if (mieScaleHeight == 0 && mieCoeff.isZero(0) && mieAbsorption.isZero(0))
+    {
+        // An absent layer still needs a defined exponential in the beam integral.
+        result.mieScaleHeight = rayleighScaleHeight;
+    }
+    return result;
 }

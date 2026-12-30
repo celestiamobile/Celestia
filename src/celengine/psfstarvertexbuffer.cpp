@@ -10,29 +10,30 @@
 #include "psfstarvertexbuffer.h"
 
 #include <cassert>
-#include <cmath>
 #include <numbers>
-#include <span>
+#include <utility>
 
-#include <celrender/gl/vertexobject.h>
-#include <celrender/psfpointlargerenderer.h>
+#include <celrender/capabilities.h>
 #include <celastro/astro.h>
 #include <celutil/color.h>
 
-#include "glsupport.h"
 #include "render.h"
 #include "shadermanager.h"
 #include "starpipelineowner.h"
-
-namespace gl  = celestia::gl;
-namespace util = celestia::util;
 
 namespace celestia::render
 {
 
 Color
-psfGreenNormalization(const Color &c, float saturationLimit, float &greenScale)
+psfGreenNormalization(const Color &c, float saturationLimit, float &greenScale,
+                      bool referenceEmission)
 {
+    if (referenceEmission)
+    {
+        greenScale = 1.0f;
+        return c;
+    }
+
     float r = c.red();
     float g = c.green();
     float b = c.blue();
@@ -64,8 +65,7 @@ psfGreenNormalization(const Color &c, float saturationLimit, float &greenScale)
     return Color(r, g, b);
 }
 
-PsfStarVertexBuffer::PsfStarVertexBuffer(const Renderer &renderer,
-                                         capacity_t capacity) :
+PsfStarVertexBuffer::PsfStarVertexBuffer(Renderer &renderer, capacity_t capacity) :
     m_renderer(renderer),
     m_capacity(capacity),
     m_vertices(std::make_unique<StarVertex[]>(capacity))
@@ -78,149 +78,51 @@ void
 PsfStarVertexBuffer::start(Mode mode)
 {
     m_mode = mode;
-    m_useLargePoints = mode == Mode::Point
-                      && 2.0f * m_pointRadius * m_pointScale > static_cast<float>(gl::maxPointSize);
-    if (m_useLargePoints)
-    {
-        if (m_largePointRenderer == nullptr)
-            m_largePointRenderer = std::make_unique<PsfPointLargeRenderer>(m_renderer, m_capacity);
-        m_largePointRenderer->setPointRadius(m_pointRadius);
-        m_largePointRenderer->setPointScale(m_pointScale);
-        m_largePointRenderer->start();
-        return;
-    }
-
-    StaticShader id = (mode == Mode::Point) ? StaticShader::PsfStarPoint
-                                            : StaticShader::PsfStarGlow;
-    m_prog = m_renderer.getShaderManager().getShader(id);
+    const bool billboard = m_renderer.starPipelineOwner().pass || mode == Mode::LargeGlow ||
+        (mode == Mode::Point && 2.0f * m_pointRadius * m_pointScale > gpu::maxPointSize());
+    m_batch.start(billboard);
+    auto id = mode == Mode::Point ? StaticShader::PsfStarPoint : StaticShader::PsfStarGlow;
+    m_prog = m_renderer.getShaderManager().getShader(id, billboard ? StaticShaderOptions::Billboard
+                                                                  : StaticShaderOptions::None);
 }
 
 void
 PsfStarVertexBuffer::render()
 {
-    if (m_useLargePoints)
+    const int count = std::exchange(m_nStars, 0u);
+    if (count == 0 || !m_prog)
+        return;
+
+    m_renderer.starPipelineOwner().setActive(this);
+
+    std::array<int, 4> vp;
+    m_renderer.getViewport(vp);
+    const auto& model = m_renderer.getModelViewMatrix();
+    const auto& projection = m_renderer.getCurrentProjectionMatrix();
+    const auto& shaders = m_renderer.getShaderManager();
+    const float a = m_pointRadius > 0.0f ? m_optimization / m_pointRadius : 0.0f;
+    const float denom = std::numbers::pi_v<float> / std::max(m_pointRadius, 1e-6f) - a;
+    const PsfStarParams params{
+        projection * model,
+        1.0f / vp[2], 1.0f / vp[3], m_pointRadius, m_pointScale,
+        a, denom != 0.0f ? 1.0f / denom : 0.0f,
+        astro::LOWEST_IRRADIATION_SRGB,
+        shaders.physicalLightScale(), m_mode == Mode::Point ? 0.0f : 1.0f,
+    };
+    auto configure = [&](auto add)
     {
-        m_largePointRenderer->render();
-        return;
-    }
-
-    if (m_nStars == 0 || m_prog == nullptr)
-        return;
-
-    makeCurrent();
-
-    m_bo->invalidateData().setSubData(0, std::as_bytes(std::span(m_vertices.get(), m_nStars)));
-
-#ifndef GL_ES
-    // makeCurrent() may flush another buffer, so enable only after it returns.
-    glEnable(GL_PROGRAM_POINT_SIZE);
-#endif
-    m_vo->draw(m_nStars);
-#ifndef GL_ES
-    glDisable(GL_PROGRAM_POINT_SIZE);
-#endif
-    m_nStars = 0;
-}
-
-void
-PsfStarVertexBuffer::makeCurrent()
-{
-    auto &owner = m_renderer.starPipelineOwner();
-    if (m_prog == nullptr)
-        return;
-
-    owner.setActive(this);  // flushes whoever held the pipeline before
-
-    setupVertexArrayObject();
-
-    m_prog->use();
-    m_prog->setMVPMatrices(m_renderer.getCurrentProjectionMatrix(),
-                           m_renderer.getCurrentModelViewMatrix());
-    m_prog->floatParam("pointRadius") = m_pointRadius;
-    m_prog->floatParam("pointScale")  = m_pointScale;
-    if (m_mode == Mode::Glow)
-    {
-        float a = (m_pointRadius > 0.0f) ? (m_optimization / m_pointRadius) : 0.0f;
-        float denom = (std::numbers::pi_v<float> / std::max(m_pointRadius, 1e-6f)) - a;
-        float b = (denom != 0.0f) ? (1.0f / denom) : 0.0f;
-        m_prog->floatParam("psfA") = a;
-        m_prog->floatParam("psfB") = b;
-        m_prog->floatParam("psfMinVisRad") = celestia::gl::sRGBRendering
-                                                 ? celestia::astro::LOWEST_IRRADIATION_SRGB
-                                                 : celestia::astro::LOWEST_IRRADIATION;
-    }
-}
-
-void
-PsfStarVertexBuffer::setupVertexArrayObject()
-{
-    if (m_initialized)
-        return;
-
-    m_initialized = true;
-
-    m_bo = gl::Buffer::create(gl::Buffer::TargetHint::Array,
-                              static_cast<GLsizeiptr>(sizeof(StarVertex) * m_capacity),
-                              gl::Buffer::BufferUsage::StreamDraw);
-    m_vo = std::make_unique<gl::VertexObject>(gl::VertexObject::Primitive::Points);
-
-    m_vo->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        3,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, position));
-
-    // peakRadiance bound to IntensityAttributeIndex (vec1 float)
-    m_vo->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::IntensityAttributeIndex,
-        1,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, peakRadiance));
-
-    // continuous distance-derived glow fade; float for a smooth transition
-    m_vo->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::AlphaAttributeIndex,
-        1,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, alpha));
-
-    m_vo->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::LimbRadiusAttributeIndex,
-        1,
-        gl::VertexObject::DataType::Float,
-        false,
-        sizeof(StarVertex),
-        offsetof(StarVertex, limbRadius));
-
-    m_vo->addVertexBuffer(
-        m_bo,
-        CelestiaGLProgram::ColorAttributeIndex,
-        3,
-        gl::VertexObject::DataType::UnsignedByte,
-        true,
-        sizeof(StarVertex),
-        offsetof(StarVertex, color));
+        using P = CelestiaGLProgram;
+        add(m_batch.billboard() ? P::CenterAttributeIndex : P::VertexCoordAttributeIndex, 3, offsetof(StarVertex, position));
+        add(P::IntensityAttributeIndex, 2, offsetof(StarVertex, radiance));
+        add(P::LimbRadiusAttributeIndex, 2, offsetof(StarVertex, limbRadius));
+        add(P::ColorAttributeIndex, 4, offsetof(StarVertex, color), true);
+    };
+    m_batch.submit(m_renderer, *m_prog, params, m_vertices.get(), count, m_capacity, configure);
 }
 
 void
 PsfStarVertexBuffer::finish()
 {
-    if (m_useLargePoints)
-    {
-        m_largePointRenderer->finish();
-        return;
-    }
-
     render();
     m_renderer.starPipelineOwner().clearIfActive(this);
 }
@@ -232,24 +134,26 @@ PsfStarVertexBuffer::addStar(const Eigen::Vector3f &pos,
                              float limbRadius,
                              float alpha)
 {
-    if (m_useLargePoints)
-    {
-        m_largePointRenderer->addStar(pos, color, peakRadiance);
-        return;
-    }
+    addStar(pos, color, Eigen::Vector2f(peakRadiance, 0.0f), limbRadius, alpha);
+}
 
+void
+PsfStarVertexBuffer::addStar(const Eigen::Vector3f &pos,
+                             const Color &color,
+                             const Eigen::Vector2f &radiance,
+                             float limbRadius,
+                             float alpha)
+{
     assert(m_nStars < m_capacity);
     m_vertices[m_nStars].position = pos;
-    m_vertices[m_nStars].peakRadiance = peakRadiance;
+    m_vertices[m_nStars].radiance = radiance;
     m_vertices[m_nStars].limbRadius = limbRadius;
     m_vertices[m_nStars].alpha = alpha;
     color.get(m_vertices[m_nStars].color);
     ++m_nStars;
 
     if (m_nStars == m_capacity)
-    {
         render();
-        m_nStars = 0;
-    }
 }
+
 } // namespace celestia::render

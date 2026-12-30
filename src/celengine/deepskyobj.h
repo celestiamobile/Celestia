@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iosfwd>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -75,6 +76,7 @@ public:
      *  astronomical definition for the size of the object (e.g. mu25 isophote radius.)
      */
     virtual float getBoundingSphereRadius() const { return radius; }
+    virtual float getCullingRadius() const { return getBoundingSphereRadius(); }
 
     /*! Return the radius of the object. This radius will be displayed in the UI and
      *  should match the conventional astronomical definition of the object size.
@@ -119,6 +121,7 @@ protected:
 private:
     Eigen::Vector3d position{ Eigen::Vector3d::Zero() };
     Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
+    double       luminosity{ std::numeric_limits<double>::infinity() }; // DSO_DEFAULT_ABS_MAGNITUDE
     float        radius{ 1 };
     float        absMag{ DSO_DEFAULT_ABS_MAGNITUDE } ;
     AstroCatalog::IndexNumber indexNumber{ AstroCatalog::InvalidIndex };

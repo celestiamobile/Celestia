@@ -3,6 +3,8 @@
 #include <span>
 #include <string>
 
+#include <celrender/gl/profile.h>
+
 #ifdef _WIN32
 #ifdef IMPORT_GLSUPPORT
 #define CELAPI __declspec(dllimport)
@@ -44,9 +46,13 @@ enum Version
     GLES_3_2 = 32,
 };
 
+inline constexpr Version RequiredVersion = IsEmbedded ? GLES_3_0 : GL_3_3;
+
 #ifndef GL_ES
 extern CELAPI bool ARB_invalidate_subdata; //NOSONAR
 extern CELAPI bool ARB_texture_storage; //NOSONAR
+extern CELAPI bool ARB_compute_shader; //NOSONAR
+extern CELAPI bool ARB_shader_storage_buffer_object; //NOSONAR
 #endif
 extern CELAPI bool dualSourceBlending; //NOSONAR
 extern CELAPI bool colorBufferHalfFloat; //NOSONAR
@@ -58,12 +64,17 @@ extern CELAPI bool EXT_texture_sRGB_R8; //NOSONAR
 extern CELAPI bool MESA_pack_invert; //NOSONAR
 #ifdef GL_ES
 extern CELAPI bool OES_texture_border_clamp; //NOSONAR
+extern CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE; //NOSONAR
 #endif
 extern CELAPI GLint maxPointSize; //NOSONAR
 extern CELAPI GLint maxTextureSize; //NOSONAR
+extern CELAPI GLint maxDepthTextureSamples; //NOSONAR
 extern CELAPI GLfloat maxLineWidth; //NOSONAR
 extern CELAPI GLint maxTextureAnisotropy; //NOSONAR
-extern CELAPI bool sRGBRendering; //NOSONAR
+// Set explicitly before starting resource workers on backends that emulate
+// RGB8 or legacy L8/L8A8 with RGBA8 (ANGLE Metal and D3D11).
+extern CELAPI bool expandRGB8ToRGBA8; //NOSONAR
+extern CELAPI bool expandLuminanceToRGBA8; //NOSONAR
 
 bool init(std::span<const std::string> = {}) noexcept;
 bool checkVersion(int) noexcept;

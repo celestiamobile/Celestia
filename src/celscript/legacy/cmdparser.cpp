@@ -61,9 +61,10 @@ namespace celestia::scripts
 namespace
 {
 
-template<typename T>
+template<typename T, typename F>
 T
-parseFlags(const std::string& s, const celestia::scripts::ScriptMap<T>& flagMap, std::string_view flagTypeName)
+parseFlags(const std::string& s, const celestia::scripts::ScriptMap<T>& flagMap,
+           std::string_view flagTypeName, F tryAdditional)
 {
     std::istringstream in(s);
     Tokenizer tokenizer(in);
@@ -75,10 +76,10 @@ parseFlags(const std::string& s, const celestia::scripts::ScriptMap<T>& flagMap,
         if (!tokenValue.has_value())
             break;
 
-        if (auto it = flagMap.find(*tokenValue); it == flagMap.end())
-            GetLogger()->warn("Unknown {} flag: {}\n", flagTypeName, *tokenValue);
-        else
+        if (auto it = flagMap.find(*tokenValue); it != flagMap.end())
             flags = static_cast<T>(flags | it->second);
+        else if (!tryAdditional(*tokenValue))
+            GetLogger()->warn("Unknown {} flag: {}\n", flagTypeName, *tokenValue);
 
         ttype = tokenizer.nextToken();
         if (ttype == util::TokenType::Bar)
@@ -86,6 +87,13 @@ parseFlags(const std::string& s, const celestia::scripts::ScriptMap<T>& flagMap,
     }
 
     return flags;
+}
+
+template<typename T>
+T
+parseFlags(const std::string& s, const celestia::scripts::ScriptMap<T>& flagMap, std::string_view flagTypeName)
+{
+    return parseFlags(s, flagMap, flagTypeName, [](std::string_view) { return false; });
 }
 
 int
@@ -600,15 +608,23 @@ ParseResult parseSetOrientationCommand(const AssociativeArray& paramList, const 
 
 ParseResult parseRenderFlagsCommand(const AssociativeArray& paramList, const ScriptMaps& scriptMaps)
 {
-    RenderFlags setFlags = RenderFlags::ShowNothing;
-    RenderFlags clearFlags = RenderFlags::ShowNothing;
-
-    if (const std::string* s = paramList.getString("set"); s != nullptr)
-        setFlags = parseFlags(*s, scriptMaps.RenderFlagMap, "render"sv);
-    if (const std::string* s = paramList.getString("clear"); s != nullptr)
-        clearFlags = parseFlags(*s, scriptMaps.RenderFlagMap, "render"sv);
-
-    return std::make_unique<CommandRenderFlags>(setFlags, clearFlags);
+    auto parse = [&](const std::string* value, AdditionalRenderFlags& additional)
+    {
+        if (!value)
+            return RenderFlags::ShowNothing;
+        return parseFlags(*value, scriptMaps.RenderFlagMap, "render"sv, [&](std::string_view name)
+        {
+            auto it = scriptMaps.AdditionalRenderFlagMap.find(name);
+            if (it == scriptMaps.AdditionalRenderFlagMap.end())
+                return false;
+            additional |= it->second;
+            return true;
+        });
+    };
+    AdditionalRenderFlags setAdditional{}, clearAdditional{};
+    auto setFlags = parse(paramList.getString("set"), setAdditional);
+    auto clearFlags = parse(paramList.getString("clear"), clearAdditional);
+    return std::make_unique<CommandRenderFlags>(setFlags, clearFlags, setAdditional, clearAdditional);
 }
 
 

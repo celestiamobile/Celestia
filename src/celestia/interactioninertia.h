@@ -32,6 +32,11 @@ public:
             cancel();
     }
 
+    void resetSamples()
+    {
+        samples.clear();
+    }
+
     void update(double timestamp)
     {
         if (!dragging)
@@ -72,6 +77,7 @@ public:
 
         if (samples.empty())
         {
+            // The first movement after a block may catch up to a held anchor.
             samples.push_back({ eventTime, Eigen::Vector3d::Zero(), Eigen::Vector2d::Zero() });
             return;
         }

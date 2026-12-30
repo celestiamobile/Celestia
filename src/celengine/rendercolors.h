@@ -19,8 +19,8 @@ namespace celestia::engine
 
 // A plain aggregate holding one default Color per renderer visual element.
 // Construct a fresh set of defaults via RendererColors::defaults().
-// Label colors and SelectionCursor remain in display sRGB; scene colors may
-// be converted to linear light.
+// Label colors and SelectionCursor remain in display sRGB; scene colors
+// are converted to linear light.
 struct RendererColors
 {
     // --- label colors ---
@@ -72,7 +72,6 @@ struct RendererColors
 
     // Convert scene colors to linear light, retaining display-space annotations.
     RendererColors linearizeSceneColors() const;
-    RendererColors linearizeSceneColors(bool enabled) const { return enabled ? linearizeSceneColors() : *this; }
 };
 
 } // namespace celestia::engine

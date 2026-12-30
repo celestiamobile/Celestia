@@ -15,32 +15,40 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include <Eigen/Core>
 
-#include <celimage/image.h>
+#include <celimage/imageformats.h>
+#include <celrender/sampledtexture.h>
 #include <celutil/classops.h>
 #include <celutil/color.h>
+
+namespace celestia::gpu { class Device; }
 
 namespace celestia::engine
 {
 void SetTextureAnisotropy(int);
+int GetTextureAnisotropy();
 }
 
 struct TextureTile
 {
-    TextureTile(unsigned int _texID) :
-        texID(_texID) {}
-    TextureTile(unsigned int _texID, float _u, float _v) :
-        u(_u), v(_v), texID(_texID) {}
-    TextureTile(unsigned int _texID, float _u, float _v, float _du, float _dv) :
-        u(_u), v(_v), du(_du), dv(_dv), texID(_texID) {}
+    // Borrowed from the owning texture for the current usage interval.
+    const celestia::gpu::SampledTexture* texture{ nullptr };
+
+    void bind(celestia::gpu::TextureSlot slot = {}) const
+    {
+        if (texture)
+            texture->bind(slot);
+        else
+            slot.clear2D();
+    }
 
     float u{ 0.0f };
     float v{ 0.0f };
     float du{ 1.0f };
     float dv{ 1.0f };
-    unsigned int texID;
 };
 
 class Texture : private celestia::util::NoCopy
@@ -49,12 +57,13 @@ public:
     virtual ~Texture() = default;
 
     virtual TextureTile getTile(int lod, int u, int v) = 0;
-    virtual void bind() = 0;
+    virtual void bind(celestia::gpu::TextureSlot = {}) = 0;
 
     virtual int getLODCount() const;
     virtual int getUTileCount(int lod) const;
     virtual int getVTileCount(int lod) const;
     virtual int getWTileCount(int lod) const;
+    bool isSingleTile2D() const { return getLODCount() == 1 && getUTileCount(0) == 1 && getVTileCount(0) == 1; }
 
     // Currently, these methods are only implemented by virtual textures; they
     // may be useful later when a more sophisticated texture management scheme
@@ -79,12 +88,8 @@ public:
     //! Set the format options.
     void setFormatOptions(unsigned int opts);
 
-    enum AddressMode
-    {
-        Wrap        = 0,
-        BorderClamp = 1,
-        EdgeClamp   = 2,
-    };
+    using AddressMode = celestia::gpu::Sampler::AddressMode;
+    using enum AddressMode;
 
     enum MipMapMode
     {
@@ -116,32 +121,47 @@ private:
     unsigned int formatOptions{ 0 };
 };
 
+namespace celestia::engine
+{
+std::unique_ptr<Image> LoadTextureImage(const std::filesystem::path&, const gpu::Device*,
+                                        Texture::MipMapMode, DDSOptions = {});
+// Run after decoding and colorspace selection, before queuing the upload.
+inline constexpr std::size_t TextureExpansionBudget = 32u * 1024u * 1024u;
+std::size_t TextureExpansionBytes(const Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
+void PrepareTextureForUpload(Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
+}
+
 class ImageTexture : public Texture
 {
 public:
-    ImageTexture(const celestia::engine::Image& img, AddressMode, MipMapMode);
-    ~ImageTexture();
+    ImageTexture(celestia::gpu::Device& device, const celestia::engine::Image& img, AddressMode, MipMapMode);
+    ImageTexture(celestia::gpu::Device& device, const celestia::engine::Image&, celestia::gpu::Sampler, MipMapMode);
+    const celestia::gpu::Sampler& sampler() const { return m_sampler; }
 
     template<typename F>
-    static std::unique_ptr<ImageTexture> createProcedural(int width, int height,
+    static std::unique_ptr<ImageTexture> createProcedural(celestia::gpu::Device& device, int width, int height,
                                                           celestia::engine::PixelFormat format,
                                                           F func,
                                                           Texture::AddressMode addressMode = Texture::EdgeClamp,
                                                           Texture::MipMapMode mipMode = Texture::DefaultMipMaps);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
-
-    unsigned int getName() const;
+    void updateR8(int x, int y, int w, int h, std::span<const std::uint8_t> pixels)
+    {
+        if (x >= 0 && y >= 0 && w > 0 && h > 0 && x <= getWidth() - w && y <= getHeight() - h)
+            texture->updateR8(x, y, w, h, pixels);
+    }
 
 private:
-    unsigned int glName;
+    celestia::gpu::Sampler m_sampler;
+    std::unique_ptr<celestia::gpu::SampledTexture> texture;
 };
 
 template<typename F>
 std::unique_ptr<ImageTexture>
-ImageTexture::createProcedural(int width, int height,
+ImageTexture::createProcedural(celestia::gpu::Device& device, int width, int height,
                                celestia::engine::PixelFormat format,
                                F func,
                                Texture::AddressMode addressMode,
@@ -162,17 +182,16 @@ ImageTexture::createProcedural(int width, int height,
         }
     }
 
-    return std::make_unique<ImageTexture>(img, addressMode, mipMode);
+    return std::make_unique<ImageTexture>(device, img, addressMode, mipMode);
 }
 
 class TiledTexture : public Texture
 {
 public:
-    TiledTexture(const celestia::engine::Image& img, int _uSplit, int _vSplit, MipMapMode);
-    ~TiledTexture();
+    TiledTexture(celestia::gpu::Device& device, const celestia::engine::Image& img, int _uSplit, int _vSplit, MipMapMode);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
 
     int getUTileCount(int lod) const override;
@@ -181,33 +200,32 @@ public:
 private:
     int uSplit;
     int vSplit;
-    std::unique_ptr<unsigned int[]> glNames; //NOSONAR
+    std::vector<std::unique_ptr<celestia::gpu::SampledTexture>> tiles;
 };
 
 class CubeMap : public Texture
 {
 public:
-    explicit CubeMap(std::span<const celestia::engine::Image, 6>);
-    ~CubeMap();
+    CubeMap(celestia::gpu::Device&, std::span<const celestia::engine::Image, 6>);
 
     template<typename F>
-    static std::unique_ptr<CubeMap> createProcedural(int size,
+    static std::unique_ptr<CubeMap> createProcedural(celestia::gpu::Device& device, int size,
                                                      celestia::engine::PixelFormat format,
                                                      F func);
 
     TextureTile getTile(int lod, int u, int v) override;
-    void bind() override;
+    void bind(celestia::gpu::TextureSlot = {}) override;
     void setBorderColor(Color) override;
 
 private:
     static Eigen::Vector3f cubeVector(int face, float s, float t);
 
-    unsigned int glName;
+    std::unique_ptr<celestia::gpu::SampledTexture> texture;
 };
 
 template<typename F>
 std::unique_ptr<CubeMap>
-CubeMap::createProcedural(int size, celestia::engine::PixelFormat format, F func)
+CubeMap::createProcedural(celestia::gpu::Device& device, int size, celestia::engine::PixelFormat format, F func)
 {
     using celestia::engine::Image;
     std::array<Image, 6> faces
@@ -234,23 +252,23 @@ CubeMap::createProcedural(int size, celestia::engine::PixelFormat format, F func
         }
     }
 
-    return std::make_unique<CubeMap>(faces);
+    return std::make_unique<CubeMap>(device, faces);
 }
 
 std::unique_ptr<Texture>
-LoadTextureFromFile(const std::filesystem::path& filename,
+LoadTextureFromFile(celestia::gpu::Device& device, const std::filesystem::path& filename,
                     Texture::AddressMode addressMode = Texture::EdgeClamp,
                     Texture::MipMapMode mipMode = Texture::DefaultMipMaps,
                     Texture::Colorspace colorspace = Texture::DefaultColorspace);
 
 std::unique_ptr<Texture>
-LoadHeightMapFromFile(const std::filesystem::path& filename,
+LoadHeightMapFromFile(celestia::gpu::Device& device, const std::filesystem::path& filename,
                       float height,
                       Texture::AddressMode addressMode = Texture::EdgeClamp);
 
 // Build a GL texture from a decoded Image. This is the only GL step, so it
 // must run on the render thread; the decode (Image::load) can run on a worker.
 std::unique_ptr<Texture>
-CreateTextureFromImage(const celestia::engine::Image& img,
+CreateTextureFromImage(celestia::gpu::Device& device, const celestia::engine::Image& img,
                        Texture::AddressMode addressMode,
                        Texture::MipMapMode mipMode);

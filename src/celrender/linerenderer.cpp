@@ -15,8 +15,9 @@
 #include <cstddef>
 #include <span>
 
-#include <celengine/glsupport.h>
 #include <celengine/render.h>
+#include <celrender/capabilities.h>
+#include <celrender/rasterstate.h>
 #include <celengine/shadermanager.h>
 
 namespace celestia::render
@@ -61,21 +62,21 @@ LineRenderer::color_type() const
 void
 LineRenderer::draw_triangles(int count, int offset)
 {
-    m_trVO.draw(gl::VertexObject::Primitive::Triangles, count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_trVO, { gpu::VertexObject::Primitive::Triangles, count, offset });
 }
 
 //! Draw triangle strips.
 void
 LineRenderer::draw_triangle_strip(int count, int offset)
 {
-    m_trVO.draw(gl::VertexObject::Primitive::TriangleStrip, count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_trVO, { gpu::VertexObject::Primitive::TriangleStrip, count, offset });
 }
 
 //! Draw lines defined with segments.
 void
 LineRenderer::draw_lines(int count, int offset)
 {
-    m_lnVO.draw(static_cast<gl::VertexObject::Primitive>(m_primType), count, offset);
+    gpu::ImmediatePass(m_renderer.device()).draw(m_lnVO, { m_lnVO.primitive(), count, offset });
 }
 
 //! Enable GPU shader and set it's uniform values. Set line width.
@@ -87,10 +88,9 @@ LineRenderer::setup_shader()
         ShaderProperties props;
         props.texUsage = TexUsage::VertexColors;
         props.lightModel = LightingModel::UnlitModel;
+        props.applyCameraExposure = false;
         if (m_useTriangles)
             props.texUsage |= TexUsage::LineAsTriangles;
-        if ((m_hints & DISABLE_FISHEYE_TRANFORMATION) != 0)
-            props.fishEyeOverride = FisheyeOverrideMode::Disabled;
         m_prog = m_renderer.getShaderManager().getShader(props);
         if (m_prog == nullptr)
             return;
@@ -107,34 +107,35 @@ LineRenderer::setup_shader()
         // which spans [-1, +1] across the inflated width). fwidth() is core
         // on both desktop GL (1.10+) and GLSL ES 3.00, so no capability
         // gate is needed.
-        float visiblePx    = rasterized_width();
-        float inflateRatio = (visiblePx + 2.0f) / visiblePx;
-        float w = m_width * width_multiplyer() * inflateRatio;
-        m_prog->lineWidthX = w * m_renderer.getPointWidth();
-        m_prog->lineWidthY = w * m_renderer.getPointHeight();
-        m_prog->lineEdge   = 1.0f / inflateRatio;
+        auto widths = triangleWidths();
+        m_prog->lineWidthX = widths.x();
+        m_prog->lineWidthY = widths.y();
+        m_prog->lineEdge   = widths.z();
     }
     else
     {
-        glLineWidth(rasterized_width());
+        gpu::setLineWidth(rasterized_width());
     }
 }
 
 //! Allocate GPU memory for vertices and define its layout.
 void
-LineRenderer::create_vbo_lines()
+LineRenderer::create_vbo_lines(std::size_t capacity)
 {
-    m_lnVO = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    m_lnBO = gl::Buffer::create(gl::Buffer::TargetHint::Array);
-
-    m_lnBO->setData(std::as_bytes(std::span{m_vertices}),
-                    static_cast<gl::Buffer::BufferUsage>(m_storageType));
+    using Primitive = gpu::VertexObject::Primitive;
+    m_lnVO = m_renderer.device().createVertexObject(m_primType == PrimType::Lines ? Primitive::Lines :
+                               m_primType == PrimType::LineLoop ? Primitive::LineLoop : Primitive::LineStrip);
+    m_lnBO = capacity
+        ? m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, capacity, m_storageType)
+        : m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{m_vertices}), m_storageType);
+    if (!m_lnBO)
+        return;
 
     m_lnVO.addVertexBuffer(
         m_lnBO,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         pos_count(),
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         sizeof(m_vertices[0]),
         offsetof(Vertex, pos));
@@ -145,7 +146,7 @@ LineRenderer::create_vbo_lines()
             m_lnBO,
             CelestiaGLProgram::ColorAttributeIndex,
             color_count(),
-            color_type() == VF_UBYTE ? gl::VertexObject::DataType::UnsignedByte : gl::VertexObject::DataType::Float,
+            color_type() == VF_UBYTE ? gpu::VertexObject::DataType::UnsignedByte : gpu::VertexObject::DataType::Float,
             color_type() == VF_UBYTE,
             sizeof(m_vertices[0]),
             offsetof(Vertex, color));
@@ -156,11 +157,11 @@ LineRenderer::create_vbo_lines()
 void
 LineRenderer::setup_vbo_lines()
 {
-    if (m_lnVO.id() != 0)
+    if (m_lnVO.created())
     {
         if (m_storageType != StorageType::Static)
         {
-            m_lnBO->invalidateData().setData(std::as_bytes(std::span{m_vertices}));
+            m_lnBO->setData(std::as_bytes(std::span{m_vertices}), m_storageType);
         }
     }
     else
@@ -171,16 +172,22 @@ LineRenderer::setup_vbo_lines()
 
 //! Allocate GPU memory for vertices and define its layout.
 void
-LineRenderer::create_vbo_triangles()
+LineRenderer::create_vbo_triangles(std::size_t capacity)
 {
-    m_trVO = gl::VertexObject(gl::VertexObject::Primitive::Triangles);
-    m_trBO = gl::Buffer::create(gl::Buffer::TargetHint::Array);
+    using Primitive = gpu::VertexObject::Primitive;
+    const bool segments = m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0;
+    m_trVO = m_renderer.device().createVertexObject(segments ? Primitive::Triangles : Primitive::TriangleStrip);
+    m_trBO = capacity
+        ? m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex, capacity, m_storageType)
+        : m_renderer.device().createBuffer(gpu::Buffer::Type::Vertex);
+    if (!m_trBO)
+        return;
 
-    GLsizei                    stride;
+    int stride;
     std::array<std::size_t, 5> offset;
-    if (m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0)
+    if (segments)
     {
-        stride = static_cast<GLsizei>(sizeof(LineSegment));
+        stride = static_cast<int>(sizeof(LineSegment));
         offset =
         {
             offsetof(LineSegment, point1),
@@ -190,13 +197,15 @@ LineRenderer::create_vbo_triangles()
             offsetof(LineSegment, point1) + offsetof(Vertex, color)
         };
 
-        m_trBO->setData(std::as_bytes(std::span{m_segments}),
-                        static_cast<gl::Buffer::BufferUsage>(m_storageType));
-        m_segments.clear();
+        if (!capacity)
+        {
+            m_trBO->setData(std::as_bytes(std::span{m_segments}), m_storageType);
+            m_segments.clear();
+        }
     }
     else
     {
-        stride = static_cast<GLsizei>(sizeof(LineVertex));
+        stride = static_cast<int>(sizeof(LineVertex));
         offset =
         {
             offsetof(LineVertex, point),
@@ -206,52 +215,54 @@ LineRenderer::create_vbo_triangles()
             offsetof(LineVertex, point) + offsetof(Vertex, color)
         };
 
-        m_trBO->setData(std::as_bytes(std::span{m_verticesTr}),
-                        static_cast<gl::Buffer::BufferUsage>(m_storageType));
-        m_verticesTr.clear();
+        if (!capacity)
+        {
+            m_trBO->setData(std::as_bytes(std::span{m_verticesTr}), m_storageType);
+            m_verticesTr.clear();
+        }
     }
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::VertexCoordAttributeIndex,
         pos_count(),
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[0]));
+        offset[0]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::NextVCoordAttributeIndex,
         pos_count(),
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[1]));
+        offset[1]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::ScaleFactorAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[2]));
+        offset[2]);
     m_trVO.addVertexBuffer(
         m_trBO,
         CelestiaGLProgram::LineSideAttributeIndex,
         1,
-        gl::VertexObject::DataType::Float,
+        gpu::VertexObject::DataType::Float,
         false,
         stride,
-        static_cast<GLsizeiptr>(offset[3]));
+        offset[3]);
     if (color_count() != 0)
     {
         m_trVO.addVertexBuffer(
             m_trBO,
             CelestiaGLProgram::ColorAttributeIndex,
             color_count(),
-            color_type() == VF_UBYTE ? gl::VertexObject::DataType::UnsignedByte : gl::VertexObject::DataType::Float,
+            color_type() == VF_UBYTE ? gpu::VertexObject::DataType::UnsignedByte : gpu::VertexObject::DataType::Float,
             color_type() == VF_UBYTE,
             stride,
-            static_cast<GLsizeiptr>(offset[4]));
+            offset[4]);
     }
 }
 
@@ -259,19 +270,17 @@ LineRenderer::create_vbo_triangles()
 void
 LineRenderer::setup_vbo_triangles()
 {
-    if (m_trVO.id() != 0)
+    if (m_trVO.created())
     {
         if (m_storageType != StorageType::Static)
         {
-            m_trBO->invalidateData();
-
             if (m_primType == PrimType::Lines || (m_hints & PREFER_SIMPLE_TRIANGLES) != 0)
             {
-                m_trBO->setData(std::as_bytes(std::span{m_segments}));
+                m_trBO->setData(std::as_bytes(std::span{m_segments}), m_storageType);
             }
             else
             {
-                m_trBO->setData(std::as_bytes(std::span{m_verticesTr}));
+                m_trBO->setData(std::as_bytes(std::span{m_verticesTr}), m_storageType);
             }
         }
     }
@@ -415,7 +424,7 @@ LineRenderer::triangulate_and_segment()
 bool
 LineRenderer::should_triangulate() const
 {
-    return rasterized_width() > celestia::gl::maxLineWidth;
+    return rasterized_width() > gpu::maxLineWidth();
 }
 
 float
@@ -428,6 +437,14 @@ float
 LineRenderer::rasterized_width() const
 {
     return m_width * width_multiplyer() * m_renderer.getScaleFactor();
+}
+
+Eigen::Vector3f LineRenderer::triangleWidths() const
+{
+    float visiblePx = rasterized_width();
+    float inflateRatio = (visiblePx + 2.0f) / visiblePx;
+    float w = m_width * width_multiplyer() * inflateRatio;
+    return { w * m_renderer.getPointWidth(), w * m_renderer.getPointHeight(), 1.0f / inflateRatio };
 }
 
 LineRenderer::LineRenderer(const Renderer &renderer, float width, PrimType primType, StorageType storageType, VertexFormat format) :
@@ -463,21 +480,8 @@ LineRenderer::clear()
 }
 
 void
-LineRenderer::orphan()
-{
-    if (m_lnBO)
-        m_lnBO->invalidateData();
-    if (m_trBO)
-        m_trBO->invalidateData();
-}
-
-void
 LineRenderer::finish()
 {
-    if (m_lnBO)
-        m_lnBO->unbind();
-    if (m_trBO)
-        m_trBO->unbind();
     m_inUse = false;
     m_prog = nullptr;
 }
@@ -535,11 +539,7 @@ LineRenderer::render(const Matrices &mvp, int count, int offset)
 void
 LineRenderer::render(const Matrices &mvp, const Color &color, int count, int offset)
 {
-#ifdef GL_ES
-    glVertexAttrib4fv(CelestiaGLProgram::ColorAttributeIndex, color.toVector4().data());
-#else
-    glVertexAttrib4Nubv(CelestiaGLProgram::ColorAttributeIndex, color.data());
-#endif
+    m_renderer.device().setVertexConstant(CelestiaGLProgram::ColorAttributeIndex, color);
     render(mvp, count, offset);
 }
 
@@ -633,21 +633,9 @@ LineRenderer::dropLast()
 }
 
 void
-LineRenderer::setVertexCount(int count)
-{
-    m_vertices.reserve(count);
-}
-
-void
 LineRenderer::setHints(int hints)
 {
     m_hints = hints;
-}
-
-void
-LineRenderer::setCustomShader(CelestiaGLProgram *prog)
-{
-    m_prog = prog;
 }
 
 } // namespace celestia::render

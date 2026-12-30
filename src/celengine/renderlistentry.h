@@ -30,6 +30,7 @@ struct RenderListEntry
         RenderableAtmosphere,
         RenderableCometTail,
         RenderableReferenceMark,
+        RenderableModel,
     };
 
     union
@@ -37,6 +38,7 @@ struct RenderListEntry
         const Star* star;
         Body* body;
         const ReferenceMark* refMark;
+        std::uint64_t modelId;
     };
 
     Eigen::Vector3f position;

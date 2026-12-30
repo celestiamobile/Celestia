@@ -41,6 +41,7 @@
 #include <celengine/texmanager.h>
 #include <celestia/configfile.h>
 #include <celutil/gettext.h>
+#include <celutil/logger.h>
 #include "qtdraghandler.h"
 
 namespace celestia::qt
@@ -133,21 +134,14 @@ void
 CelestiaGlWidget::initializeGL()
 {
     using namespace celestia;
-#ifdef GL_ES
     if (!gl::init(appCore->getConfig()->renderDetails.ignoreGLExtensions) ||
-        !gl::checkVersion(gl::GLES_3_0))
+        !gl::checkVersion(gl::RequiredVersion))
     {
-        QMessageBox::critical(nullptr, "Celestia", _("Celestia was unable to initialize OpenGL ES 3.0."));
+        QMessageBox::critical(nullptr, "Celestia", gl::IsEmbedded
+            ? _("Celestia was unable to initialize OpenGL ES 3.0.")
+            : _("Celestia was unable to initialize OpenGL 3.3."));
         std::exit(1);
     }
-#else
-    if (!gl::init(appCore->getConfig()->renderDetails.ignoreGLExtensions) ||
-        !gl::checkVersion(gl::GL_3_3))
-    {
-        QMessageBox::critical(nullptr, "Celestia", _("Celestia was unable to initialize OpenGL 3.3."));
-        std::exit(1);
-    }
-#endif
 
     appCore->setScreenDpi(static_cast<int>(logicalDpiY() * devicePixelRatioF()));
 
@@ -157,15 +151,11 @@ CelestiaGlWidget::initializeGL()
     if (textureResolution < 0 || textureResolution > static_cast<int>(engine::TextureResolution::hires))
         textureResolution = DEFAULT_TEXTURE_RESOLUTION;
 
-    std::optional<bool> sRGBOverride;
-    if (settings.contains("sRGBRendering"))
-        sRGBOverride = settings.value("sRGBRendering").toBool();
-
     std::optional<unsigned int> sceneSamples;
     if (settings.contains("SceneAntialiasingSamples"))
         sceneSamples = settings.value("SceneAntialiasingSamples").toUInt();
 
-    if (!appCore->initRenderer(static_cast<engine::TextureResolution>(textureResolution), sRGBOverride, sceneSamples, false))
+    if (!appCore->initRenderer(static_cast<engine::TextureResolution>(textureResolution), sceneSamples, false))
     {
         // cerr << "Failed to initialize renderer.\n";
         exit(1);
@@ -195,7 +185,6 @@ CelestiaGlWidget::initializeGL()
     appRenderer->setSolarSystemMaxDistance(appCore->getConfig()->renderDetails.SolarSystemMaxDistance);
     appRenderer->setShadowMapSize(appCore->getConfig()->renderDetails.ShadowMapSize);
     auto& atmosphereConfig = appCore->getConfig()->renderDetails.atmosphere;
-    appRenderer->setSeparateRayleighMieScaleHeights(settings.value("SeparateRayleighMieScaleHeights", atmosphereConfig.separateRayleighMieScaleHeights).toBool());
     appRenderer->setAtmosphereSegmentCount(settings.value("AtmosphereSegmentCount", atmosphereConfig.segmentCount).toUInt());
     appRenderer->setCloudSegmentCount(settings.value("CloudSegmentCount", atmosphereConfig.cloudSegmentCount).toUInt());
     appRenderer->setStarPointRadius(
@@ -210,6 +199,17 @@ CelestiaGlWidget::initializeGL()
     appRenderer->setStarDimClipFactor(
         (float) settings.value("StarDimClipFactor",
                                appCore->getConfig()->renderDetails.stars.dimClipFactor).toDouble());
+    appRenderer->setCameraExposure(static_cast<float>(settings.value("CameraExposure", appCore->getConfig()->renderDetails.output.cameraExposure).toDouble()));
+    appRenderer->setAutoExposureCompensation(static_cast<float>(settings.value("AutoExposureCompensation", appCore->getConfig()->renderDetails.output.autoExposureCompensation).toDouble()));
+    appRenderer->setAutoExposureMeteringRate(
+        settings.value("AutoExposureMeteringRate", appCore->getConfig()->renderDetails.output.autoExposureMeteringRate).toInt());
+    int exposureMode = settings.value(
+        "ExposureMode", static_cast<int>(appCore->getConfig()->renderDetails.output.exposureMode)).toInt();
+    if (exposureMode >= static_cast<int>(ExposureMode::Legacy) &&
+        exposureMode <= static_cast<int>(ExposureMode::Auto))
+        appRenderer->setExposureMode(static_cast<ExposureMode>(exposureMode));
+    else
+        util::GetLogger()->warn("Unknown exposure mode in saved preferences: {}.\n", exposureMode);
     appRenderer->setStarExposure(
         (float) settings.value("StarExposure",
                                appCore->getConfig()->renderDetails.stars.exposure).toDouble());
@@ -220,6 +220,10 @@ CelestiaGlWidget::initializeGL()
     int toneMapMode = settings.value("ToneMappingMode", defaultToneMapMode).toInt();
     toneMapMode = std::clamp(toneMapMode, 0, static_cast<int>(ToneMappingMode::Reinhard));
     appRenderer->setToneMappingMode(static_cast<ToneMappingMode>(toneMapMode));
+    if (appRenderer->supportsBloom())
+        appRenderer->setBloomStrength(
+            static_cast<float>(settings.value("BloomStrength",
+                                              appCore->getConfig()->renderDetails.output.bloomStrength).toDouble()));
 }
 
 void

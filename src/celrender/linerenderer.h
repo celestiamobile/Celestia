@@ -16,12 +16,14 @@
 #include <Eigen/Core>
 
 #include <celutil/color.h>
-#include "gl/buffer.h"
-#include "gl/vertexobject.h"
+#include "buffer.h"
+#include "vertexobject.h"
 
 class CelestiaGLProgram;
 class Renderer;
 struct Matrices;
+
+namespace celestia::gpu { class RenderPassEncoder; }
 
 namespace celestia::render
 {
@@ -49,6 +51,8 @@ namespace celestia::render
  */
 class LineRenderer
 {
+    friend class SkyLineRenderer;
+    friend class ReferenceMarkRenderer;
     enum
     {
         VF_VOID             = 0,
@@ -66,34 +70,21 @@ class LineRenderer
 
 public:
     //! Defines the GPU storage type, i.e. vertices update mode.
-    enum class StorageType
-    {
-        //! Update multiple times per frame
-        Stream                        = 0x88E0,
-        //! Don't update
-        Static                        = 0x88E4,
-        //! Update once per frame
-        Dynamic                       = 0x88E8,
-    };
+    using StorageType = gpu::Buffer::Usage;
 
     //! Defines the primitive used to render lines.
     enum class PrimType
     {
-        //! Line segments, i.e. GL_LINES
-        Lines                         = 0x0001,
-        //! Line loop, i.e. GL_LINE_LOOP
-        LineLoop                      = 0x0002,
-        //! Line strip, i.e. GL_LINE_STRIP
-        LineStrip                     = 0x0003,
+        Lines,
+        LineLoop,
+        LineStrip,
     };
 
     //! Bit flags to defines additional hints to renderer.
     enum Hints
     {
         //! Convert LineStrip and LineLoop into Lines before triangulation.
-        PREFER_SIMPLE_TRIANGLES       = 0x0001,
-        //! If default rendering mode enables fish eye transformation, then disable it.
-        DISABLE_FISHEYE_TRANFORMATION = 0x0002,
+        PREFER_SIMPLE_TRIANGLES = 0x0001,
     };
 
     /**
@@ -146,9 +137,6 @@ public:
     //! Clear CPU side memory buffers
     void clear();
 
-    //! Clear GPU side memory buffers
-    void orphan();
-
     //! Finish renderring
     void finish();
 
@@ -174,21 +162,11 @@ public:
     void dropLast();
 
     /**
-     * @brief Preallocate CPU buffer.
-     *
-     * @param count Number of expected vertices.
-     */
-    void setVertexCount(int count);
-
-    /**
      * @brief Set rendering hints
      *
      * @param hints OR-ed LineRenderer::Hints
      */
     void setHints(int hints);
-
-    //! Set a custom shader compiled into CelestiaGLProgram to use instead of default one
-    void setCustomShader(CelestiaGLProgram *prog);
 
     /**
      * @brief Return the line width
@@ -258,10 +236,13 @@ private:
     void draw_triangles(int count, int offset);
     void draw_triangle_strip(int count, int offset);
     void setup_shader();
+    void startLineUpdate(gpu::RenderPassEncoder&);
+    Eigen::Vector3f lineWidths(bool marker) const;
+    int lineVertexFactor() const;
     void setup_vbo();
-    void create_vbo_lines();
+    void create_vbo_lines(std::size_t capacity = 0);
     void setup_vbo_lines();
-    void create_vbo_triangles();
+    void create_vbo_triangles(std::size_t capacity = 0);
     void setup_vbo_triangles();
     void triangulate_and_segment();
     void triangulate_segments();
@@ -276,15 +257,16 @@ private:
     bool should_triangulate() const;
     float width_multiplyer() const;
     float rasterized_width() const;
+    Eigen::Vector3f triangleWidths() const;
 
     std::vector<LineVertex>   m_verticesTr;
     std::vector<LineSegment>  m_segments;
     std::vector<Vertex>       m_vertices;
     std::vector<Color>        m_colors;
-    gl::VertexObject          m_lnVO;
-    gl::VertexObject          m_trVO;
-    gl::Buffer::SharedPtr     m_lnBO;
-    gl::Buffer::SharedPtr     m_trBO;
+    gpu::VertexObject          m_lnVO;
+    gpu::VertexObject          m_trVO;
+    gpu::Buffer::SharedPtr     m_lnBO;
+    gpu::Buffer::SharedPtr     m_trBO;
     const Renderer           &m_renderer;
     float                     m_width;
     PrimType                  m_primType;

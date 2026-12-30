@@ -22,7 +22,6 @@
 
 class ColorTemperatureTable;
 class PointStarVertexBuffer;
-namespace celestia::render { class PsfGlowLargeRenderer; }
 namespace celestia::render { class PsfStarVertexBuffer; }
 class Star;
 class StarDatabase;
@@ -69,6 +68,28 @@ float psfReflectiveGlowOnset(float glowPeak, float linkedGlowPeak);
 // Fade the cone after the mesh resolves, using physical pixels for the disc radius.
 float psfPointFade(float discRadiusPixels, float pointRadius, float pointScale);
 
+struct SurfacePsfWeights
+{
+    float point;
+    float filtered;
+    float mesh;
+    float pointFlux;
+    float secondary;
+};
+
+SurfacePsfWeights surfacePsfWeights(float projectedRadius, float meshRadius, float shadowOverlap = 0.0f);
+
+float psfStellarVisualFade(float pointFade, float discRadiusPixels, float pointRadius,
+                          float pointScale, float peakRadiance);
+
+// Visual soft-clipped peak and linear metering peak, before color normalization.
+struct PsfPeaks
+{
+    float visual;
+    float meter;
+};
+
+PsfPeaks psfPeakRadiances(float irradiance, float minimumIrradiance, float peakScale, bool meter);
 } // namespace celestia::engine::detail
 
 class PointStarRenderer : public ObjectRenderer<Star, float>
@@ -80,7 +101,7 @@ public:
     {
         celestia::render::PsfStarVertexBuffer*  pointBuffer       { nullptr };
         celestia::render::PsfStarVertexBuffer*  glowBuffer        { nullptr };
-        celestia::render::PsfGlowLargeRenderer* glowLargeRenderer { nullptr };
+        celestia::render::PsfStarVertexBuffer* glowLargeRenderer { nullptr };
 
         // Projection/modelview used by the large-glow fallback for
         // far-star PSF blooms whose gl_PointSize would exceed the
@@ -101,6 +122,7 @@ public:
         // before findVisibleStars runs.
         float peakRadScale          { 0.0f }; // psfPeakRadianceScale, before tint and dim clipping
         float minimumIrradiance     { 0.0f }; // source-space soft-clip threshold
+        float minimumMeterIrradiance{ 0.0f }; // exposure-independent catalog cutoff
         float glowA                 { 0.0f }; // optimization / r
         float glowPeakLargeThreshold{ 0.0f }; // glowPeak above which sizePhys > maxPointSize
     };
@@ -120,5 +142,9 @@ public:
     float cosFOV                                { 1.0f };
 
     StarStyle starStyle                         { StarStyle::FuzzyPointStars };
+    float legacyBaseDiscSize                    { BaseStarDiscSize };
+    float legacyLogExposure                     { 0.0f };
+    float legacyResponseScale                   { 0.0f };
+    float legacyBrightnessBias                  { 0.0f };
     PsfState  psf;
 };

@@ -53,6 +53,7 @@
 #include <celscript/lua/luascript.h>
 #endif
 #include <celscript/common/httprequest.h>
+#include <celscript/common/textrequest.h>
 #include <celscript/common/script.h>
 #include <celscript/common/scriptrunner.h>
 #include <celscript/legacy/legacyscript.h>
@@ -66,8 +67,14 @@ namespace celestia
 namespace engine
 {
 class GeometryManager;
+class GeometryPaths;
 class ResourceSystem;
 class TexturePaths;
+}
+
+namespace ttf
+{
+class TextureFont;
 }
 
 class TextPrintPosition;
@@ -134,7 +141,9 @@ public:
         JoyButton6          = 5,
         JoyButton7          = 6,
         JoyButton8          = 7,
-        JoyButtonCount      = 8,
+        JoyButton9          = 8,
+        JoyButton10         = 9,
+        JoyButtonCount      = 10,
     };
 
     enum
@@ -211,12 +220,15 @@ public:
 
     static constexpr int apiVersion() noexcept { return CELESTIA_API_VERSION; }
     static void initLocale();
+    // Startup hooks can load GPU resources. Supply a GL-compatible device on
+    // the first initialization, or omit it to use the current GL context.
     bool initSimulation(const std::filesystem::path& configFileName = std::filesystem::path(),
                         const std::vector<std::filesystem::path>& extrasDirs = {},
                         const std::vector<std::filesystem::path>& luaHooks = {},
-                        ProgressNotifier* progressNotifier = nullptr);
+                        ProgressNotifier* progressNotifier = nullptr,
+                        bool meshLod = false,
+                        std::shared_ptr<celestia::gpu::Device> device = {});
     bool initRenderer(celestia::engine::TextureResolution,
-                      std::optional<bool> sRGBRendering = std::nullopt,
                       std::optional<unsigned int> aaSamples = std::nullopt,
                       bool useMesaPackInvert = true);
     unsigned int getSceneMSAASamples() const;
@@ -261,9 +273,14 @@ public:
     // Rotation is measured in clockwise radians.
     void rotateUpdate(float focusX, float focusY, float rotation, bool orbit);
     void panUpdate(float focusX, float focusY, float dx, float dy, bool orbit, bool begin);
-    void resize(GLsizei w, GLsizei h);
+    void resize(int w, int h);
+    // Preserve scene depth in depth-equipped outputs even without annotations.
+    void setSceneDepthRequired(bool required);
     void draw();
     void draw(celestia::View*);
+    // Resize to the target's pixel extent. Immediate backends leave it bound.
+    void draw(const celestia::gpu::FrameTarget&);
+    void draw(celestia::View*, const celestia::gpu::FrameTarget&);
     void tick();
     // Tick with elapsed time in seconds after last update, useful when
     // app provides a presentation time for the next frame to render
@@ -397,9 +414,9 @@ public:
     void setContextMenuHandler(ContextMenuHandler*);
     ContextMenuHandler* getContextMenuHandler() const;
 
-    bool setHudFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize);
-    bool setHudTitleFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize);
-    bool setRendererFont(const std::filesystem::path& fontPath, int collectionIndex, int fontSize, Renderer::FontStyle fontStyle);
+    bool setHudFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize);
+    bool setHudTitleFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize);
+    bool setRendererFont(const std::filesystem::path& fontPath, unsigned int collectionIndex, float fontSize, Renderer::FontStyle fontStyle);
 
     void toggleReferenceMark(const std::string& refMark, Selection sel = Selection());
     bool referenceMarkEnabled(const std::string& refMark, Selection sel = Selection()) const;
@@ -483,6 +500,10 @@ public:
     void setScriptSystemAccessHandler(const std::optional<ScriptSystemAccessHandler>&);
     std::optional<ScriptSystemAccessHandler> getScriptSystemAccessHandler() const;
 
+    void setTextRequestHandler(celestia::scripts::TextRequestHandler);
+    std::shared_ptr<celestia::scripts::TextRequest>
+    createTextRequest(const celestia::scripts::TextRequestOptions&, const char*& error);
+
     void setHttpRequestHandler(celestia::scripts::HttpRequestHandler);
     std::unique_ptr<celestia::scripts::HttpRequest>
     createHttpRequest(const celestia::scripts::HttpRequestOptions &) const;
@@ -491,21 +512,37 @@ public:
     void setLayoutDirection(celestia::LayoutDirection);
 
     celestia::engine::TexturePaths* getTexturePaths() const noexcept { return texturePaths.get(); }
+    celestia::engine::GeometryPaths* getGeometryPaths() const noexcept { return m_geometryPaths.get(); }
 
 private:
     void finishMouseButton(float x, float y, int button, bool cancelled);
     void charEnteredAutoComplete(const char*);
     void updateSelectionFromInput();
     void renderOverlay();
-    bool hasAnnotationDepthBuffer(GLuint framebuffer);
+    celestia::gpu::FrameTarget currentFrameTarget();
+    bool prepareFrameTarget(const celestia::gpu::FrameTarget&, const celestia::View* = nullptr);
+    void drawFrame(const celestia::gpu::FrameTarget&);
+    enum class ViewOutput { Direct, Resolve, Defer };
+    bool drawView(celestia::View*, const celestia::gpu::FrameTarget&, ViewOutput = ViewOutput::Direct);
+    bool presentViews(const celestia::gpu::FrameTarget&);
     Eigen::Vector3f getPickRay(float x, float y, const celestia::View *view) const;
+    struct SurfaceDrag
+    {
+        const celestia::View* view{};
+        const Observer* observer{};
+        std::optional<bool> started;
+        std::optional<Observer::DragAnchor> held;
+        Eigen::Vector4f viewport{ Eigen::Vector4f::Zero() };
+    };
     void dragUpdate(const Eigen::Vector2f &delta, const std::optional<Eigen::Vector2f> &from,
-                    bool orbit, std::optional<bool> &startFromSurface);
+                    bool orbit, SurfaceDrag& drag);
     void updateFOV(float fov, const std::optional<Eigen::Vector2f> &focus, const celestia::View *view);
 #ifdef CELX
     bool initLuaHook(ProgressNotifier*);
 #endif // CELX
 
+    // Outlive HUD and script resources even after the renderer is deleted.
+    std::shared_ptr<celestia::gpu::Device> m_device;
     std::unique_ptr<CelestiaConfig> config;
 
     std::unique_ptr<FavoritesList> favorites;
@@ -555,6 +592,9 @@ private:
     std::unique_ptr<celestia::scripts::LegacyScriptPlugin>  m_legacyPlugin;
 #ifdef CELX
     std::unique_ptr<celestia::scripts::LuaScriptPlugin>     m_luaPlugin;
+    // Scripts can finish without a current graphics context.
+    std::shared_ptr<struct LuaDrawResources> m_luaDrawResources;
+    friend struct LuaDrawResources;
 #endif
 
     bool m_shuttingDown{ false };
@@ -598,6 +638,8 @@ private:
     ContextMenuHandler* contextMenuHandler{ nullptr };
     std::optional<ScriptSystemAccessHandler> scriptSystemAccessHandler{ std::nullopt };
     std::shared_ptr<celestia::scripts::HttpRequestHandler> m_httpRequestHandler;
+    celestia::scripts::TextRequestHandler m_textRequestHandler;
+    std::weak_ptr<celestia::scripts::TextRequest> m_textRequest;
 
     std::string startURL;
 
@@ -613,18 +655,16 @@ private:
     std::unique_ptr<DragInertia> dragInertia;
 
     std::optional<Eigen::Vector2f> dragLocation { std::nullopt };
-    std::optional<bool> dragStartFromSurface { std::nullopt };
-    std::optional<bool> panStartFromSurface { std::nullopt };
+    SurfaceDrag mouseDrag;
+    SurfaceDrag panDrag;
     std::optional<Eigen::Vector2f> dragStart{ std::nullopt };
 
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;
-    PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
+    ViewportEffect* sceneDisplayEffect{ nullptr };
+    bool sceneDepthRequired{ false };
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
-    std::optional<GLuint> annotationDepthFramebuffer{ std::nullopt };
-    bool annotationDepthAvailable{ false };
     std::unique_ptr<ViewportEffect> presentationEffect;
-    bool isViewportEffectUsed { false };
     bool needsUpdateFonts{ false };
 
     ScriptSystemAccessPolicy scriptSystemAccessPolicy { ScriptSystemAccessPolicy::Ask };
@@ -640,14 +680,15 @@ private:
     std::vector<celestia::astro::LeapSecondRecord> leapSeconds;
 
     std::shared_ptr<celestia::engine::ResourceSystem> resourceSystem;
+    std::shared_ptr<celestia::engine::GeometryPaths> m_geometryPaths;
     std::shared_ptr<celestia::engine::GeometryManager> geometryManager;
     std::shared_ptr<celestia::engine::TexturePaths> texturePaths;
 
 #ifdef CELX
     friend celestia::View* getViewByObserver(const CelestiaCore*, const Observer*);
     friend void getObservers(const CelestiaCore*, std::vector<Observer*>&);
-    friend std::shared_ptr<TextureFont> getFont(CelestiaCore*);
-    friend std::shared_ptr<TextureFont> getTitleFont(CelestiaCore*);
+    friend std::shared_ptr<celestia::ttf::TextureFont> getFont(const CelestiaCore*);
+    friend std::shared_ptr<celestia::ttf::TextureFont> getTitleFont(const CelestiaCore*);
 #endif
 };
 

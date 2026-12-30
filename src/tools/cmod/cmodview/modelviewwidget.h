@@ -13,7 +13,9 @@
 #include <cstddef>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
+#include <celengine/framebuffer.h>
 #include <celengine/glsupport.h>
 
 #include <QtGlobal>
@@ -32,7 +34,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
-#include <celengine/glshader.h>
+#include <celrender/shaderprogram.h>
 #include <celmodel/material.h>
 #include <celmodel/mesh.h>
 
@@ -40,8 +42,6 @@ namespace cmod
 {
 class Model;
 }
-
-class FramebufferObject;
 
 namespace cmodview
 {
@@ -231,12 +231,12 @@ private:
     void renderSelection(cmod::Model* model);
     void renderDepthOnly(cmod::Model* model);
     void renderShadow(unsigned int lightIndex);
-    void bindMaterial(const cmod::Material* material,
+    bool bindMaterial(const cmod::Material* material,
                       const LightingEnvironment* lighting,
                       const cmod::VertexDescription* vertexDesc);
 
     void setupDefaultLightSources();
-    GLProgram createProgram(const ShaderKey& shaderKey);
+    std::unique_ptr<celestia::gpu::ShaderProgram> createProgram(const ShaderKey& shaderKey);
 
     std::unique_ptr<cmod::Model> m_model;
     double m_modelBoundingRadius;
@@ -249,13 +249,13 @@ private:
     std::unique_ptr<MaterialLibrary> m_materialLibrary;
 
     QSet<const cmod::PrimitiveGroup*> m_selection;
-    std::unordered_map<ShaderKey, GLProgram> m_shaderCache;
+    std::unordered_map<ShaderKey, std::unique_ptr<celestia::gpu::ShaderProgram>> m_shaderCache;
 
     QColor m_backgroundColor;
 
     QList<LightSource> m_lightSources;
     Eigen::Quaterniond m_lightOrientation;
-    QList<FramebufferObject*> m_shadowBuffers;
+    std::vector<std::unique_ptr<FramebufferObject>> m_shadowBuffers;
 
     bool m_lightingEnabled;
     bool m_ambientLightEnabled;

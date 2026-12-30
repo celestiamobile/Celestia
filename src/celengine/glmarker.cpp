@@ -8,23 +8,25 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <algorithm>
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <numbers>
 #include <span>
+#include <utility>
 
 #include <celmath/mathlib.h>
 #include <celmath/vecgl.h>
-#include <celrender/gl/buffer.h>
-#include <celrender/gl/vertexobject.h>
-#include <celrender/linerenderer.h>
+#include <celrender/buffer.h>
+#include <celrender/vertexobject.h>
+#include <celrender/skylinerenderer.h>
 #include "marker.h"
 #include "render.h"
+#include "selectionpointer.h"
 
-using celestia::render::LineRenderer;
+using celestia::engine::MarkerBatch;
 
-namespace gl = celestia::gl;
+namespace gpu = celestia::gpu;
 namespace math = celestia::math;
 
 using MarkerSymbol = celestia::engine::MarkerSymbol;
@@ -35,80 +37,56 @@ constexpr float pif = std::numbers::pi_v<float>;
 
 #include "markers.inc"
 
-void
-initialize(LineRenderer &lr, gl::VertexObject &vo)
+Eigen::Matrix4f
+markerModelView(const Matrices& m, float size, float scale)
 {
-    auto bo = gl::Buffer::create(gl::Buffer::TargetHint::Array, std::as_bytes(std::span{FilledMarkersData}));
+    const float s = size / 2.0f * scale;
+    return *m.modelview * math::scale(Eigen::Vector3f(s, s, 0));
+}
 
-    vo.addVertexBuffer(
-        bo,
-        CelestiaGLProgram::VertexCoordAttributeIndex,
-        2,
-        gl::VertexObject::DataType::Float);
-
-    bo->unbind();
-
-    lr.setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
-
-    for (std::size_t i = 0; i < HollowMarkersData.size(); i+=2)
-        lr.addVertex(HollowMarkersData[i], HollowMarkersData[i+1]);
+template<typename Params>
+bool bindParams(gpu::Device& device, gpu::RenderPassEncoder& pass, gpu::Buffer::SharedPtr& buffer,
+                const Params& params, std::size_t offset = 0)
+{
+    if (!buffer)
+        buffer = device.createBuffer(gpu::Buffer::Type::Uniform, sizeof(Params), gpu::Buffer::Usage::Stream);
+    if (!buffer)
+        return false;
+    const auto bytes = std::as_bytes(std::span{ &params, 1 });
+    if (device.requiresExplicitPasses())
+        buffer->setSubData(offset, bytes);
+    else
+        buffer->setData(bytes, gpu::Buffer::Usage::Stream);
+    return pass.setUniformBuffer(Params::Slot, *buffer, offset);
 }
 
 } // end unnamed namespace
 
 void
-Renderer::renderMarker(MarkerSymbol symbol,
-                       float size,
-                       const Color &color,
-                       const Matrices &m)
+Renderer::initializeMarkers()
 {
-    assert(shaderManager != nullptr);
+    if (m_markerDataInitialized)
+        return;
 
-    if (!m_markerDataInitialized)
-    {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
-    }
-
-    float s = size / 2.0f * getScaleFactor();
-    Eigen::Matrix4f mv = (*m.modelview) * math::scale(Eigen::Vector3f(s, s, 0));
-
-    using enum MarkerSymbol;
-    switch (symbol)
-    {
-    case Diamond:
-    case Plus:
-    case X:
-    case Square:
-    case Triangle:
-    case Circle:
-        RenderHollowMarker(*m_hollowMarkerRenderer, symbol, size, color, {m.projection, &mv});
-        break;
-    case FilledSquare:
-    case RightArrow:
-    case LeftArrow:
-    case UpArrow:
-    case DownArrow:
-    case Disk:
-        RenderFilledMarker(*this, *m_markerVO, symbol, size, color, {m.projection, &mv});
-        break;
-    default:
-        break;
-    }
+    auto bo = device().createBuffer(gpu::Buffer::Type::Vertex, std::as_bytes(std::span{FilledMarkersData}));
+    m_markerVO->addVertexBuffer(bo, CelestiaGLProgram::VertexCoordAttributeIndex, 4,
+                                gpu::VertexObject::DataType::Float);
+    for (std::size_t i = 0; i < HollowMarkersData.size(); i += 2)
+        m_hollowMarkerRenderer->addVertex(HollowMarkersData[i], HollowMarkersData[i+1]);
+    m_markerDataInitialized = true;
 }
 
 /*! Draw an arrow at the view border pointing to an offscreen selection. This method
  *  should only be called when the selection lies outside the view frustum.
  */
 void
-Renderer::renderSelectionPointer(Eigen::Vector3d position)
+Renderer::renderSelectionPointer(gpu::RenderPassEncoder& pass)
 {
-    constexpr float cursorDistance = 20.0f;
-    assert(shaderManager != nullptr);
-    auto* prog = shaderManager->getShader(StaticShader::SelPointer);
-    if (prog == nullptr)
+    if (!selectionPointerPosition)
         return;
-
+    using Params = celestia::engine::SelectionPointerParams;
+    constexpr float cursorDistance = 20.0f;
+    Eigen::Vector3d position = *selectionPointerPosition;
     Eigen::Matrix3f cameraMatrix = getCameraOrientationf().conjugate().toRotationMatrix();
     Eigen::Vector3f u = cameraMatrix.col(0);
     Eigen::Vector3f v = cameraMatrix.col(1);
@@ -132,49 +110,34 @@ Renderer::renderSelectionPointer(Eigen::Vector3d position)
     x0 *= t;
     y0 *= t;
 
-    if (!m_markerDataInitialized)
+    initializeMarkers();
+
+    const auto target = pass.targetLayout();
+    const bool transparent = getTransparentBackground();
+    if (!m_pointerPipeline || m_pointerPipeline->target != target ||
+        m_pointerPipeline->transparentBackground != transparent)
     {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
+        auto* prog = shaderManager->getShader(StaticShader::SelPointer);
+        if (!prog)
+            return;
+        m_pointerPipeline = device().createRenderPipeline({
+            prog->shaderProgram(), m_markerVO->layout(), target, { .blend = gpu::Blend::Alpha }, transparent });
     }
-
-    Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.depthMask = true;
-    setPipelineState(ps);
-
-    prog->use();
-    Eigen::Vector3f center = cameraMatrix.col(2);
-    prog->setMVPMatrices(getProjectionMatrix(), getModelViewMatrix() * math::translate(Eigen::Vector3f(-center)));
-    prog->vec4Param("color") = Color(colors.SelectionCursor, 0.6f).toVector4();
-    prog->floatParam("pixelSize") = pixelSize * getScaleFactor();
-    prog->floatParam("s") = s;
-    prog->floatParam("c") = c;
-    prog->floatParam("x0") = x0;
-    prog->floatParam("y0") = y0;
-    prog->vec3Param("u") = u;
-    prog->vec3Param("v") = v;
-    m_markerVO->draw(gl::VertexObject::Primitive::Triangles, SelPointerCount, SelPointerOffset);
-}
-
-void
-Renderer::renderCrosshair(float selectionSizeInPixels,
-                          double tsec,
-                          const Color &color,
-                          const Matrices &m)
-{
-    assert(shaderManager != nullptr);
-    auto* prog = shaderManager->getShader(StaticShader::Crosshair);
-    if (prog == nullptr)
+    if (!m_pointerPipeline || !pass.setPipeline(*m_pointerPipeline))
         return;
 
-    if (!m_markerDataInitialized)
-    {
-        initialize(*m_hollowMarkerRenderer, *m_markerVO);
-        m_markerDataInitialized = true;
-    }
+    const Eigen::Matrix4f mv = getModelViewMatrix() * math::translate(Eigen::Vector3f(-cameraMatrix.col(2)));
+    const Params params{ getProjectionMatrix() * mv,
+                         Color(colors.SelectionCursor, 0.6f).toVector4(),
+                         { u.x(), u.y(), u.z(), x0 }, { v.x(), v.y(), v.z(), y0 },
+                         { pixelSize * getScaleFactor(), s, c, 0.0f } };
+    if (bindParams(device(), pass, m_pointerParams, params))
+        static_cast<void>(pass.draw(m_markerVO->setCount(SelPointerCount), 1, SelPointerOffset));
+}
 
+static Eigen::Vector3f
+crosshairShape(float selectionSizeInPixels, double tsec, float scale)
+{
     const float cursorMinRadius = 6.0f;
     const float cursorRadiusVariability = 4.0f;
     const float minCursorWidth = 7.0f;
@@ -188,19 +151,99 @@ Renderer::renderCrosshair(float selectionSizeInPixels,
     // Enlarge the size of the cross hair sligtly when the selection
     // has a large apparent size
     float cursorGrow = std::clamp((selectionSizeInPixels - 10.0f) / 100.0f, 1.0f, 2.5f);
+    return { cursorRadius, minCursorWidth * cursorGrow * scale, 2.0f * cursorGrow * scale };
+}
 
-    prog->use();
-    prog->setMVPMatrices(*m.projection, *m.modelview);
-    prog->vec4Param("color") = color.toVector4();
-    prog->floatParam("radius") = cursorRadius;
-    float scaleFactor = getScaleFactor();
-    prog->floatParam("width") = minCursorWidth * cursorGrow * scaleFactor;
-    prog->floatParam("h") = 2.0f * cursorGrow * scaleFactor;
+void
+Renderer::queueMarker(MarkerBatch& batch, MarkerSymbol symbol, float size, const Color &color, const Matrices &m)
+{
+    const auto draw = GetMarkerDraw(symbol, size);
+    if (batch.count == batch.params.markers.size() || batch.draw.first != draw.first || draw.count == 0)
+        flushMarkers(batch);
 
-    for (unsigned int markCount = 4, i = 0; i < markCount; i++)
+    initializeMarkers();
+    const float scale = getScaleFactor();
+    const bool crosshair = symbol == MarkerSymbol::Crosshair;
+    const auto mv = crosshair ? *m.modelview : markerModelView(m, size, scale);
+    if (draw.count == 0)
     {
-        float theta = (pif / 4.0f) + (2.0f * pif) * static_cast<float>(i) / static_cast<float>(markCount);
-        prog->floatParam("angle") = theta;
-        m_markerVO->draw(gl::VertexObject::Primitive::Triangles, CrosshairCount, CrosshairOffset);
+        const auto lines = GetHollowMarkerDraw(symbol, size);
+        if (lines.count != 0)
+            m_hollowMarkerRenderer->drawMarker(m_annotationPass, {m.projection, &mv}, color, lines,
+                                               m_annotationDepth, m_annotationOrigin, m_annotationState.depthTest);
+        return;
     }
+
+    auto& params = batch.params;
+    if (batch.count == 0)
+    {
+        batch.draw = draw;
+        params.shape = { 0.f, 0.f, 0.f, m_annotationState.depthTest ? 1.f : 0.f };
+        params.viewOrigin = { m_annotationOrigin.x(), m_annotationOrigin.y(), crosshair ? 1.f : 0.f, 0.f };
+        if (crosshair)
+            params.shape.head<3>() = crosshairShape(size, realTime, scale);
+        else if (m_annotationPass)
+            params.shape.head<2>() = Eigen::Vector2f(0.5f * viewportWidth, 0.5f * viewportHeight);
+    }
+    params.markers[batch.count++] = { *m.projection * mv, color.toVector4() };
+    // Crosshair instances select arms rather than independent markers.
+    if (crosshair)
+        flushMarkers(batch);
+}
+
+void
+Renderer::drawMarkers(const MarkerBatch& batch, gpu::RenderPassEncoder& pass)
+{
+
+    auto options = StaticShaderOptions::None;
+    if (m_annotationPass)
+    {
+        options = StaticShaderOptions::PreserveDepth;
+        if (m_annotationDepth->hasMultisampleDepth())
+            options |= StaticShaderOptions::MultisampleDepth;
+    }
+    else if (m_annotationDepth)
+    {
+        options = StaticShaderOptions::MultisampleDepth;
+    }
+    auto* prog = shaderManager->getShader(StaticShader::Crosshair, options);
+    if (!prog)
+        return;
+
+    const auto target = pass.targetLayout();
+    const bool transparent = getTransparentBackground();
+    // Explicit display targets can be color-only; compare against scene depth in the fragment shader.
+    const auto state = m_annotationPass ? PipelineState{ .blend = Blend::Alpha } : m_pipelineState.current();
+    auto& pipeline = !state.depthTest ? m_foregroundCursor : state.depthMask ? m_sortedCursor : m_backgroundCursor;
+    if (!pipeline || pipeline->target != target || pipeline->transparentBackground != transparent ||
+        pipeline->state.blend != state.blend || pipeline->state.depthMask != state.depthMask ||
+        &pipeline->program != &prog->shaderProgram())
+    {
+        pipeline = device().createRenderPipeline({
+            prog->shaderProgram(), m_markerVO->layout(), target, state, transparent });
+    }
+    if (!pipeline || !pass.setPipeline(*pipeline) || (m_annotationDepth && !pass.setDepthTexture(*m_annotationDepth)))
+        return;
+
+    const auto& params = batch.params;
+    const auto offset = m_crosshairOffset;
+    if (m_annotationPass)
+    {
+        // Recorded draws need distinct ranges until the display pass is submitted.
+        const auto alignment = device().uniformBufferOffsetAlignment();
+        const auto stride = (sizeof(params) + alignment - 1) / alignment * alignment;
+        if (offset == m_crosshairCapacity)
+        {
+            const auto capacity = std::max(2 * stride, 2 * m_crosshairCapacity);
+            auto buffer = device().createBuffer(gpu::Buffer::Type::Uniform, capacity, gpu::Buffer::Usage::Stream);
+            if (!buffer)
+                return;
+            m_crosshairParams = std::move(buffer);
+            m_crosshairCapacity = capacity;
+        }
+        m_crosshairOffset += stride;
+    }
+    const auto& draw = batch.draw;
+    if (bindParams(device(), pass, m_crosshairParams, params, offset))
+        static_cast<void>(pass.draw(m_markerVO->setCount(draw.count), draw.instances * static_cast<int>(batch.count), draw.first));
 }

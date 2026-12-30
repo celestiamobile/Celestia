@@ -21,6 +21,7 @@
 #include <celengine/starcolors.h>
 #include <celengine/texmanager.h>
 #include <celestia/celestiacore.h>
+#include <celrender/gl/profile.h>
 #include <celutil/gettext.h>
 #include "helpers.h"
 
@@ -108,11 +109,7 @@ miscellaneousPanel(CelestiaCore* appCore)
     RenderFlags rf = renderer->getRenderFlags();
     RenderFlags rfNew = rf;
 
-#ifdef GL_ES
-    ImGui::Text("Render path: OpenGL ES");
-#else
-    ImGui::Text("Render path: OpenGL");
-#endif
+    ImGui::TextUnformatted(gl::IsEmbedded ? "Render path: OpenGL ES" : "Render path: OpenGL");
 
     enumCheckbox("Anti-aliased lines", rfNew, RenderFlags::ShowSmoothLines);
 

@@ -28,7 +28,9 @@ struct Atmosphere
     celestia::util::TextureHandle cloudTexture{ celestia::util::TextureHandle::Invalid };
     celestia::util::TextureHandle cloudNormalMap{ celestia::util::TextureHandle::Invalid };
 
-    float mieCoeff{ 0.0f };
+    Eigen::Vector3f mieCoeff{ Eigen::Vector3f::Zero() };
+    Eigen::Vector3f mieAbsorption{ Eigen::Vector3f::Zero() };
+    bool multipleScattering{ false };
     float mieScaleHeight{ 0.0f };
     float miePhaseAsymmetry{ 0.0f };
     Eigen::Vector3f rayleighCoeff{ Eigen::Vector3f::Zero() };
@@ -37,7 +39,13 @@ struct Atmosphere
 
     float cloudShadowDepth{ 0.0f };
 
+    float refractivity{ 0.0f };
+    float refractionScaleHeight{ 0.0f };
+
     bool hasValidScaleHeights() const noexcept;
-    float getLegacyScaleHeight() const noexcept;
-    float getLegacyMieCoeff() const noexcept;
+    bool hasDistinctScaleHeights() const noexcept;
+    bool hasValidScatteringParameters() const noexcept;
+    float getMaxScaleHeight() const noexcept;
+    float getRayleighScaleHeight() const noexcept;
+    Atmosphere modelExtinction() const;
 };

@@ -28,7 +28,7 @@ constexpr float PI = std::numbers::pi_v<float>;
 
 EclipticLineRenderer::EclipticLineRenderer(Renderer &renderer) :
     m_renderer(renderer),
-    m_lineRenderer(renderer, 1.0f, LineRenderer::PrimType::LineLoop, LineRenderer::StorageType::Static)
+    m_lineRenderer(renderer, LineRenderer::PrimType::LineStrip)
 {
 }
 
@@ -43,22 +43,18 @@ EclipticLineRenderer::init()
         math::sincos(angle, s, c);
         m_lineRenderer.addVertex(c * kEclipticScale, 0.0f, s * kEclipticScale);
     }
+    // Close the strip explicitly; WebGPU has no line-loop topology.
+    m_lineRenderer.addVertex(kEclipticScale, 0.0f, 0.0f);
 }
 
 void
-EclipticLineRenderer::render()
+EclipticLineRenderer::render(gpu::RenderPassEncoder& pass)
 {
     if (!m_initialized)
         init();
 
-    Renderer::PipelineState ps;
-    ps.blending = true;
-    ps.blendFunc = {GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA};
-    ps.smoothLines = true;
-    m_renderer.setPipelineState(ps);
-
-    m_lineRenderer.render({&m_renderer.getProjectionMatrix(), &m_renderer.getModelViewMatrix()}, m_renderer.colors.Ecliptic, kEclipticCount);
-    m_lineRenderer.finish();
+    if (m_lineRenderer.begin(pass, {&m_renderer.getProjectionMatrix(), &m_renderer.getModelViewMatrix()}))
+        m_lineRenderer.draw(pass, m_renderer.colors.Ecliptic, kEclipticCount + 1);
 }
 
 } // namespace celestia::render

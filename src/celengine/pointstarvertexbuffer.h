@@ -14,38 +14,39 @@
 #include <memory>
 #include <Eigen/Core>
 
-#include <celrender/gl/buffer.h>
 #include <celutil/classops.h>
-#include "starpipelineowner.h"
+#include <celutil/color.h>
+#include "starbatch.h"
 
-class Color;
-class Renderer;
-class Texture;
-class CelestiaGLProgram;
-
-namespace celestia::gl
+struct alignas(16) StarParams
 {
-class VertexObject;
-}
+    static constexpr unsigned int Slot = 1;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix mvp;
+    float invWidth, invHeight, pointScale;
+    float exposure, meterScale;
 
-// PointStarVertexBuffer is used when hardware supports point sprites.
+    bool operator==(const StarParams&) const = default;
+};
+
+static_assert(sizeof(StarParams) == 96);
+
+// Legacy stars and glare, drawn as native points or instanced billboards.
 class PointStarVertexBuffer : public celestia::render::StarPipelineFlushable,
                               private celestia::util::NoMove
 {
 public:
     using capacity_t = unsigned int;
 
-    PointStarVertexBuffer(const Renderer &renderer, capacity_t capacity);
+    PointStarVertexBuffer(Renderer &renderer, capacity_t capacity);
     ~PointStarVertexBuffer() override = default;
     PointStarVertexBuffer() = delete;
 
-    void startBasicPoints();
-    void startSprites();
+    void start(bool billboard, float pointScale = 0.0f);
     void render();
     void finish() override;
     void addStar(const Eigen::Vector3f &pos, const Color &color, float size);
-    void setTexture(Texture* texture);
-    void setPointScale(float);
+    void setTexture(Texture&, const celestia::gpu::SamplerState*);
 
 private:
     struct StarVertex
@@ -55,22 +56,16 @@ private:
         unsigned char color[4];
     };
 
-    const Renderer                 &m_renderer;
+    Renderer                       &m_renderer;
     capacity_t                      m_capacity;
     capacity_t                      m_nStars                { 0 };
     std::unique_ptr<StarVertex[]>   m_vertices;
-    Texture                        *m_texture               { nullptr };
-    bool                            m_pointSizeFromVertex   { false };
-    float                           m_pointScale            { 1.0f };
+    const celestia::gpu::SampledTexture* m_texture{};
+    const celestia::gpu::SamplerState* m_sampler{};
+    float                           m_pointScale{};
     CelestiaGLProgram              *m_prog                  { nullptr };
 
-    celestia::gl::Buffer::SharedPtr             m_bo;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo1;
-    std::unique_ptr<celestia::gl::VertexObject> m_vo2;
-    bool m_initialized{ false };
-
-    void makeCurrent();
-    void setupVertexArrayObject();
+    celestia::render::StarBatch<StarParams> m_batch;
 };
 
 inline void

@@ -44,6 +44,21 @@ std::array<Processor::PlaneType, 5> visiblePlanes()
 
 TEST_SUITE_BEGIN("DSO rendering");
 
+TEST_CASE("DSO irradiance tracks magnitude changes at catalog precision")
+{
+    namespace astro = celestia::astro;
+    Galaxy galaxy;
+    constexpr double distance = 1.0e8;
+    constexpr float distanceKm = static_cast<float>(astro::lightYearsToKilometers(distance));
+    CHECK(std::isinf(galaxy.getApparentIrradiance(distance)));
+    for (float magnitude : { -19.04f, -100.0f, 5.0f, DSO_DEFAULT_ABS_MAGNITUDE })
+    {
+        CAPTURE(magnitude);
+        galaxy.setAbsoluteMagnitude(magnitude);
+        CHECK(galaxy.getApparentIrradiance(distance) == astro::absMagToIrradiance(magnitude, distanceKm));
+    }
+}
+
 TEST_CASE("DSO culling retains the flux boundary and supplies irradiance to handlers")
 {
     namespace astro = celestia::astro;

@@ -14,6 +14,8 @@ set(CELX_SOURCES
   celx_internal.h
   celx_misc.cpp
   celx_misc.h
+  celx_model.cpp
+  celx_model.h
   celx_object.cpp
   celx_object.h
   celx_observer.cpp
@@ -24,6 +26,7 @@ set(CELX_SOURCES
   celx_position.h
   celx_rotation.cpp
   celx_rotation.h
+  celx_text.cpp
   celx_vector.cpp
   celx_vector.h
   luascript.cpp

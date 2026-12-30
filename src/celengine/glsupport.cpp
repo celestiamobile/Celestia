@@ -4,15 +4,25 @@
 #include <cstring>
 #include <fmt/format.h>
 #include <celutil/gettext.h>
+#ifdef GL_ES
+#if __has_include(<epoxy/egl.h>) && __has_include(<EGL/eglplatform.h>)
+#include <epoxy/egl.h>
+#elif __has_include(<libEGL/EGL/egl.h>)
+#include <libEGL/EGL/egl.h>
+#endif
+#endif
 
 namespace celestia::gl
 {
 
 #ifdef GL_ES
 CELAPI bool OES_texture_border_clamp          = false; //NOSONAR
+CELAPI PFNGLTEXSTORAGE2DMULTISAMPLEPROC texStorage2DMultisampleANGLE = nullptr; //NOSONAR
 #else
 CELAPI bool ARB_invalidate_subdata             = false; //NOSONAR
 CELAPI bool ARB_texture_storage                = false; //NOSONAR
+CELAPI bool ARB_compute_shader                 = false; //NOSONAR
+CELAPI bool ARB_shader_storage_buffer_object   = false; //NOSONAR
 #endif
 CELAPI bool dualSourceBlending                 = false; //NOSONAR
 CELAPI bool colorBufferHalfFloat               = false; //NOSONAR
@@ -24,12 +34,16 @@ CELAPI bool EXT_texture_sRGB_R8               = false; //NOSONAR
 CELAPI bool MESA_pack_invert                  = false; //NOSONAR
 CELAPI GLint maxPointSize                     = 0; //NOSONAR
 CELAPI GLint maxTextureSize                   = 0; //NOSONAR
+CELAPI GLint maxDepthTextureSamples           = 0; //NOSONAR
 CELAPI GLfloat maxLineWidth                   = 0.0f; //NOSONAR
 CELAPI GLint maxTextureAnisotropy             = 0; //NOSONAR
-CELAPI bool sRGBRendering                     = false; //NOSONAR
+CELAPI bool expandRGB8ToRGBA8                 = false; //NOSONAR
+CELAPI bool expandLuminanceToRGBA8            = false; //NOSONAR
 
 namespace
 {
+
+int version = 0;
 
 inline bool has_extension(const char *name) noexcept
 {
@@ -46,7 +60,14 @@ bool check_extension(std::span<const std::string> list, const char *name) noexce
 
 bool init(std::span<const std::string> ignore) noexcept
 {
+    version = epoxy_gl_version();
 #ifdef GL_ES
+#ifdef EGL_VERSION_1_0
+    texStorage2DMultisampleANGLE = nullptr;
+    if (!checkVersion(GLES_3_1) && check_extension(ignore, "GL_ANGLE_texture_multisample"))
+        texStorage2DMultisampleANGLE = reinterpret_cast<PFNGLTEXSTORAGE2DMULTISAMPLEPROC>(
+            eglGetProcAddress("glTexStorage2DMultisampleANGLE"));
+#endif
     OES_texture_border_clamp           = check_extension(ignore, "GL_OES_texture_border_clamp") || check_extension(ignore, "GL_EXT_texture_border_clamp");
     dualSourceBlending                 = check_extension(ignore, "GL_EXT_blend_func_extended");
     colorBufferHalfFloat               = checkVersion(GLES_3_2)
@@ -66,6 +87,9 @@ bool init(std::span<const std::string> ignore) noexcept
 #else
     ARB_invalidate_subdata         = check_extension(ignore, "GL_ARB_invalidate_subdata");
     ARB_texture_storage            = check_extension(ignore, "GL_ARB_texture_storage");
+    ARB_compute_shader             = check_extension(ignore, "GL_ARB_compute_shader");
+    ARB_shader_storage_buffer_object = check_extension(ignore, "GL_ARB_shader_storage_buffer_object")
+                                       && check_extension(ignore, "GL_ARB_program_interface_query");
     ARB_texture_compression_bptc   = check_extension(ignore, "GL_ARB_texture_compression_bptc");
     dualSourceBlending             = true;
     colorBufferHalfFloat           = true;
@@ -97,6 +121,13 @@ bool init(std::span<const std::string> ignore) noexcept
     maxLineWidth = lineWidthRange[1];
 
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+#ifdef GL_ES
+    maxDepthTextureSamples = 0;
+    if (checkVersion(GLES_3_1) || texStorage2DMultisampleANGLE)
+        glGetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &maxDepthTextureSamples);
+#else
+    glGetIntegerv(GL_MAX_DEPTH_TEXTURE_SAMPLES, &maxDepthTextureSamples);
+#endif
 
     if (gl::EXT_texture_filter_anisotropic)
         glGetIntegerv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxTextureAnisotropy);
@@ -106,10 +137,11 @@ bool init(std::span<const std::string> ignore) noexcept
 
 bool checkVersion(int v) noexcept
 {
-    static int version = 0;
     if (version == 0)
         version = epoxy_gl_version(); // this function always queries GL
     return version >= v;
 }
 
 } // end namespace celestia::gl
+
+#include <celrender/gl/capabilities.inc>

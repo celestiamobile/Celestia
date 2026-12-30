@@ -17,7 +17,7 @@ namespace celestia::render
 {
 
 BoundariesRenderer::BoundariesRenderer(const Renderer &renderer, const ConstellationBoundaries *boundaries) :
-    m_lineRenderer(LineRenderer(renderer, 1.0f, LineRenderer::PrimType::Lines, LineRenderer::StorageType::Static)),
+    m_lineRenderer(renderer),
     m_boundaries(boundaries)
 {
 }
@@ -27,7 +27,7 @@ bool BoundariesRenderer::sameBoundaries(const ConstellationBoundaries *boundarie
     return m_boundaries == boundaries;
 }
 
-void BoundariesRenderer::render(const Color &color, const Matrices &mvp)
+void BoundariesRenderer::render(const Color &color, const Matrices &mvp, gpu::RenderPassEncoder& pass)
 {
     if (!m_initialized)
     {
@@ -35,8 +35,8 @@ void BoundariesRenderer::render(const Color &color, const Matrices &mvp)
         m_initialized = true;
     }
 
-    m_lineRenderer.render(mvp, color, m_lineCount * 2);
-    m_lineRenderer.finish();
+    if (m_lineRenderer.begin(pass, mvp))
+        m_lineRenderer.draw(pass, color, m_lineCount * 2);
 }
 
 

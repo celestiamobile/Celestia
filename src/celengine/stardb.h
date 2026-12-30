@@ -62,7 +62,8 @@ public:
                           const Eigen::Quaternionf& obsOrientation,
                           float fovY,
                           float aspectRatio,
-                          float minimumIrradiance) const;
+                          float minimumIrradiance,
+                          celestia::engine::DistantStarFilter = {}) const;
 
     void findCloseStars(celestia::engine::StarHandler& starHandler,
                         const Eigen::Vector3f& obsPosition,

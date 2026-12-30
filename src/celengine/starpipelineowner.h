@@ -9,6 +9,8 @@
 
 #pragma once
 
+namespace celestia::gpu { class RenderPassEncoder; }
+
 namespace celestia::render
 {
 
@@ -36,6 +38,9 @@ public:
     StarPipelineOwner() = default;
     StarPipelineOwner(const StarPipelineOwner&) = delete;
     StarPipelineOwner& operator=(const StarPipelineOwner&) = delete;
+
+    gpu::RenderPassEncoder* pass{ nullptr };
+    bool depthTest{ false };
 
     bool isActive(const StarPipelineFlushable *p) const noexcept
     {

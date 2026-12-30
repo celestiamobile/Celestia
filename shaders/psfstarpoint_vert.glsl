@@ -15,34 +15,32 @@
 layout(location = 0) in vec2 in_Position;
 layout(location = 15) in vec3 in_Center;
 layout(location = 2) in vec2 in_TexCoord0;
-uniform vec2 viewportRcp;
 out vec2 v_uv;
 #else
 layout(location = 0) in vec4 in_Position;
 #endif
 layout(location = 8) in vec3 in_Color;        // green-normalised, linear-space, 8-bit per channel
-layout(location = 9) in float in_Intensity;   // exposed peak after dim clipping and tint normalization
-
-uniform float pointRadius; // 96-DPI logical pixels
-uniform float pointScale;  // DPI scale
+layout(location = 9) in vec2 in_Intensity;    // visual and unclipped metering peaks
 
 out vec3  v_color;
 out float v_peakRadiance;
+out float v_meterRadiance;
 out float v_pointSize;
 
 void main(void)
 {
     v_color = in_Color;
-    v_peakRadiance = in_Intensity;
+    v_peakRadiance = in_Intensity.x;
+    v_meterRadiance = in_Intensity.y;
 
     float size = 2.0 * pointRadius * pointScale;
     v_pointSize = size;
 #ifdef BILLBOARD
-    v_uv = in_TexCoord0;
-    set_vp(vec4(in_Center, 1.0));
+    v_uv = vec2(in_TexCoord0.x, 1.0 - in_TexCoord0.y);
+    set_point_vp(vec4(in_Center, 1.0));
     gl_Position.xy += in_Position * size * viewportRcp * gl_Position.w;
 #else
     gl_PointSize = size;
-    set_vp(in_Position);
+    set_point_vp(in_Position);
 #endif
 }

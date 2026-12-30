@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -23,6 +24,7 @@
 #include <celutil/flag.h>
 #include <celutil/fsutils.h>
 #include <celutil/texhandle.h>
+#include "gltftexture.h"
 #include "texture.h"
 
 namespace celestia::engine
@@ -42,15 +44,24 @@ enum class TextureFlags : unsigned int
     NoMipMaps        = 0x2,
     BorderClamp      = 0x4,
     LinearColorspace = 0x8,
+    HeightMap        = 0x10,
+    Mesh             = 0x20,
 };
 
 ENUM_CLASS_BITWISE_OPS(TextureFlags)
+
+using EncodedImage = std::shared_ptr<const std::vector<unsigned char>>;
+struct SurfaceRegion;
 
 struct TextureInfo
 {
     std::filesystem::path path;
     TextureFlags flags;
-    float bumpHeight;
+    float bumpHeight{ 0.0f };
+    EncodedImage encoded;
+    GltfTextureOptions gltf;
+    std::shared_ptr<const SurfaceRegion> regions;
+    const gpu::Device* device{ nullptr };
 };
 
 class TexturePaths : private util::NoCopy
@@ -64,6 +75,9 @@ public:
                                   TextureFlags flags = TextureFlags::None,
                                   float bumpHeight = 0.0f);
     bool getInfo(util::TextureHandle, TextureResolution, TextureInfo&) const;
+    util::TextureHandle registerRegions(std::shared_ptr<const SurfaceRegion>, util::TextureHandle base);
+    util::TextureHandle meshHandle(util::TextureHandle) const;
+    util::TextureHandle getModelTexture(const std::filesystem::path&, TextureFlags, GltfTextureOptions, EncodedImage&);
     bool samePath(util::TextureHandle, TextureResolution, TextureResolution) const;
 
 private:
@@ -96,14 +110,19 @@ private:
     using DirectoryPaths = std::unordered_map<std::filesystem::path, PathSetIndex, util::PathHasher>;
 
     PathSetIndex getPathSetIndex(const std::filesystem::path&, const std::filesystem::path&);
+    util::TextureHandle registerTexture(const Info&) const;
     bool checkPath(const std::filesystem::path&, const std::filesystem::path&, PathSetIndex&);
 
     std::vector<std::filesystem::path> m_paths;
     std::vector<PathSet> m_pathSets;
-    std::vector<Info> m_info;
+    std::map<std::pair<std::filesystem::path, GltfTextureOptions>, PathSetIndex> m_modelImages;
+    std::unordered_map<PathSetIndex, GltfTextureOptions> m_gltfOptions;
+    std::unordered_map<std::filesystem::path, std::weak_ptr<const std::vector<unsigned char>>, util::PathHasher> m_encoded;
+    mutable std::vector<Info> m_info;
+    std::unordered_map<util::TextureHandle, std::shared_ptr<const SurfaceRegion>> m_regions;
 
     std::unordered_map<std::filesystem::path, DirectoryPaths, util::PathHasher> m_dirPaths;
-    std::unordered_map<Info, util::TextureHandle, InfoHash, InfoEqual> m_handles;
+    mutable std::unordered_map<Info, util::TextureHandle, InfoHash, InfoEqual> m_handles;
 
     // Guards all member containers (see class comment for the threading
     // contract).
@@ -121,7 +140,9 @@ public:
     ~TextureManager();
 
     Texture* find(util::TextureHandle handle);
+    util::TextureHandle meshHandle(util::TextureHandle handle) const { return m_paths->meshHandle(handle); }
     bool isLoading(util::TextureHandle handle) const;
+    bool mayHaveAlpha(util::TextureHandle handle);
     Texture* findShadow(util::TextureHandle handle);
     TextureResolution resolution() const noexcept { return m_resolution; }
     void resolution(TextureResolution);
@@ -129,6 +150,7 @@ public:
 private:
     std::shared_ptr<const TexturePaths> m_paths;
     TextureResolution m_resolution;
+    ResourceSystem& m_system;
     std::unique_ptr<AsyncResourceCache<TextureTraits>> m_cache;
     std::unique_ptr<AsyncResourceCache<TextureTraits>> m_shadowCache;
 };

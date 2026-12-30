@@ -17,11 +17,11 @@
 #include <numeric>
 
 #include <celephem/orbit.h>
+#include <celmath/ellipsoid.h>
 #include <celmath/geomutil.h>
 #include <celmath/intersect.h>
 #include <celmath/mathlib.h>
 #include <celmath/solve.h>
-#include <celmath/sphere.h>
 #include <celutil/r128.h>
 #include "body.h"
 #include "frame.h"
@@ -38,19 +38,102 @@ namespace
 
 constexpr float VELOCITY_CHANGE_TIME = 0.25f;
 
+bool isSurfaceLandmark(const Selection& selection)
+{
+    return (selection.location() && (selection.location()->getFeatureType() & Location::City)) ||
+           (selection.body() && selection.body()->isTerrainMesh());
+}
+
+struct OrbitSurface
+{
+    OrbitSurface(const Selection& center, const Eigen::Vector3d& offset, double time) :
+        eye(offset), axes(Eigen::Vector3d::Constant(center.radius())), radius(center.radius()),
+        solid(center.body() || center.star())
+    {
+        const Body* body = center.body();
+        if (body && body->isEllipsoid() && !body->isSphere() && body->getSemiAxes().minCoeff() > 0.0f)
+        {
+            rotation = body->getGeometryOrientationDouble() * body->getOrientation(time);
+            eye = rotation * offset;
+            axes = body->getSemiAxes().cast<double>();
+            // The eye can be above the local datum but inside the equatorial sphere.
+            if (!eye.isZero())
+                radius = radiusAt(offset);
+        }
+    }
+
+    double radiusAt(const Eigen::Vector3d& offset) const
+    {
+        return offset.norm() / (rotation * offset).cwiseQuotient(axes).norm();
+    }
+
+    std::optional<Eigen::Vector3d> intersect(const Eigen::Vector3d& direction) const
+    {
+        if (radius <= 0.0 || (solid && eye.norm() <= radius))
+            return std::nullopt;
+
+        Eigen::ParametrizedLine<double, 3> ray(eye, rotation * direction);
+        double distance;
+        if (!math::testIntersection(ray, math::Ellipsoidd(axes), distance))
+            return std::nullopt;
+
+        // Distant rays can produce off-surface intersections through roundoff.
+        if (std::abs(ray.pointAt(distance).cwiseQuotient(axes).norm() - 1.0) > 1.0e-3)
+            return std::nullopt;
+        return distance * direction;
+    }
+
+    Eigen::Vector3d normal(const Eigen::Vector3d& hit) const
+    {
+        Eigen::Vector3d local = eye + rotation * hit;
+        return rotation.conjugate() * local.cwiseQuotient(axes.cwiseProduct(axes));
+    }
+
+    Eigen::Vector3d pivotOffset(const Eigen::Vector3d& offset, const Eigen::Vector3d& hit,
+                                const Eigen::Vector3d& surfaceNormal) const
+    {
+        // Blend the tangent pivot into the body center at a distance. The
+        // weighted sum of squared distances stays constant during rotation,
+        // so the reverse gesture gets the same weight.
+        double major = axes.maxCoeff();
+        Eigen::Vector3d tangent = surfaceNormal * (major * major) - hit;
+        double limit = major + (tangent - offset).norm();
+        double nearWeight = std::max(0.0, 4.0 * limit * limit - offset.squaredNorm());
+        double farWeight = std::max(0.0, tangent.squaredNorm() - limit * limit);
+        return offset + (tangent - offset) * (nearWeight / (nearWeight + farWeight));
+    }
+
+    // Spins about a symmetry axis leave the apparent shape unchanged.
+    Eigen::Matrix3d cameraShape(const Eigen::Quaterniond& orientation) const
+    {
+        Eigen::Matrix3d basis = (orientation * rotation.conjugate()).toRotationMatrix() * axes.asDiagonal();
+        return basis * basis.transpose();
+    }
+
+    Eigen::Quaterniond rotation{ Eigen::Quaterniond::Identity() };
+    Eigen::Vector3d eye;
+    Eigen::Vector3d axes;
+    double radius;
+    bool solid;
+};
+
 Eigen::Vector3d
 slerp(double t, const Eigen::Vector3d& v0, const Eigen::Vector3d& v1)
 {
     double r0 = v0.norm();
     double r1 = v1.norm();
     Eigen::Vector3d u = v0 / r0;
-    Eigen::Vector3d n = u.cross(v1 / r1);
+    Eigen::Vector3d end = v1 / r1;
+    double cosTheta = std::clamp(u.dot(end), -1.0, 1.0);
+    if (cosTheta > 1.0 - 1.0e-12)
+        return v0 + t * (v1 - v0);
+
+    Eigen::Vector3d n = u.cross(end);
     n.normalize();
     Eigen::Vector3d v = n.cross(u);
     if (v.dot(v1) < 0.0)
         v = -v;
 
-    double cosTheta = u.dot(v1 / r1);
     double theta = std::acos(cosTheta);
     double sThetaT;
     double cThetaT;
@@ -59,22 +142,14 @@ slerp(double t, const Eigen::Vector3d& v0, const Eigen::Vector3d& v1)
     return (cThetaT * u + sThetaT * v) * math::lerp(r0, r1, t);
 }
 
-std::optional<Eigen::Vector3d>
-getNearIntersectionPoint(const Eigen::ParametrizedLine<double, 3>& ray,
-                         const math::Sphered& sphere)
+Eigen::Quaterniond
+lookAtTarget(const Eigen::Quaterniond& initial, const Eigen::Vector3d& focus, const Eigen::Vector3d& up)
 {
-    double distance;
-    bool intersects = math::testIntersection(ray, sphere, distance);
-    if (intersects)
-    {
-        Eigen::Vector3d point = ray.origin() + distance * ray.direction();
-        // Distant rays can produce off-surface intersections through roundoff.
-        if (std::abs((point - sphere.center).norm() - sphere.radius) > sphere.radius * 1.0e-3)
-            return std::nullopt;
-        return point;
-    }
-    else
-        return std::nullopt;
+    if (focus.isZero())
+        return initial;
+    if (focus.cross(up).squaredNorm() < 1.0e-12 * focus.squaredNorm())
+        return Eigen::Quaterniond::FromTwoVectors(initial * focus, -Eigen::Vector3d::UnitZ()) * initial;
+    return math::LookAt<double>(Eigen::Vector3d::Zero(), focus, up);
 }
 
 class TravelExpFunc
@@ -286,6 +361,10 @@ interpolatePosition(const Observer::JourneyParams& journey,
     double x = u < journey.accelTime
         ? std::expm1(journey.expFactor * u) // expm1 == exp - 1
         : (std::exp(journey.expFactor * journey.accelTime) * (journey.expFactor * (u - journey.accelTime) + 1.0) - 1.0);
+
+    // Keep the same eased fraction when the landmark endpoint moves.
+    if (journey.landmarkOffset)
+        x *= computeJourneyVector(journey).norm() / (2.0 * TravelExpFunc(0, journey.accelTime)(journey.expFactor));
 
     switch (journey.traj)
     {
@@ -661,7 +740,16 @@ Observer::update(double dt, double timeScale)
         if (journey.duration > 0)
             t = std::clamp((realTime - journey.startTime) / journey.duration, 0.0, 1.0);
 
+        if (journey.landmarkOffset)
+            setLandmarkView();
         position = interpolatePosition(journey, frame.get(), simTime, t);
+        if (journey.landmarkOffset && t < 1.0)
+        {
+            // Keep the approach plane's right axis while aiming from the current position.
+            Eigen::Vector3d right = journey.finalOrientation.conjugate() * Eigen::Vector3d::UnitX();
+            Eigen::Vector3d back = position.offsetFromKm(UniversalCoord::Zero()).normalized();
+            journey.finalOrientation = lookAtTarget(journey.finalOrientation, -back, back.cross(right));
+        }
 
         // Spherically interpolate the orientation over the first half
         // of the journey.
@@ -841,7 +929,7 @@ Observer::computeGotoParameters(const Selection& destination,
 
     jparams.initialOrientation = getOrientation();
     Eigen::Vector3d focus = targetPosition.offsetFromKm(jparams.to);
-    jparams.finalOrientation = math::LookAt<double>(Eigen::Vector3d::Zero(), focus, upd);
+    jparams.finalOrientation = lookAtTarget(jparams.initialOrientation, focus, upd);
 
     double distance = jparams.from.offsetFromKm(jparams.to).norm() / 2.0;
     jparams.expFactor = math::solve_bisection(TravelExpFunc(distance, jparams.accelTime),
@@ -891,7 +979,7 @@ Observer::computeGotoParametersGC(const Selection& destination,
 
     jparams.initialOrientation = getOrientation();
     Eigen::Vector3d focus = targetPosition.offsetFromKm(jparams.to);
-    jparams.finalOrientation = math::LookAt<double>(Eigen::Vector3d::Zero(), focus, upd);
+    jparams.finalOrientation = lookAtTarget(jparams.initialOrientation, focus, upd);
 
     double distance = jparams.from.offsetFromKm(jparams.to).norm() / 2.0;
     jparams.expFactor = math::solve_bisection(TravelExpFunc(distance, jparams.accelTime),
@@ -920,7 +1008,7 @@ Observer::computeCenterParameters(const Selection& destination,
 
     jparams.initialOrientation = getOrientation();
     Eigen::Vector3d focus = targetPosition.offsetFromKm(jparams.to);
-    jparams.finalOrientation = math::LookAt<double>(Eigen::Vector3d::Zero(), focus, up);
+    jparams.finalOrientation = lookAtTarget(jparams.initialOrientation, focus, up);
     jparams.startInterpolation = 0;
     jparams.endInterpolation   = 1;
 
@@ -972,7 +1060,11 @@ Observer::centerSelectionCO(const Selection& selection, double centerTime)
 {
     if (!selection.empty() && !frame->getRefObject().empty())
     {
-        computeCenterCOParameters(selection, journey, centerTime);
+        // A surface landmark is not an orbit pivot. Use ordinary centering.
+        if (isSurfaceLandmark(frame->getRefObject()))
+            computeCenterParameters(selection, journey, centerTime);
+        else
+            computeCenterCOParameters(selection, journey, centerTime);
         startTraveling();
     }
 }
@@ -1061,6 +1153,20 @@ Observer::rotate(const Eigen::Quaternionf& q)
     updateUniversal();
 }
 
+Selection
+Observer::getOrbitCenter(const Selection& selection) const
+{
+    Selection center = frame->getRefObject();
+    if (center.empty())
+        center = selection;
+
+    // A surface landmark can remain the frame reference without being the pivot.
+    while (isSurfaceLandmark(center))
+        center = center.frameParent(getTime());
+
+    return center;
+}
+
 /*! Orbit around the reference object (if there is one.)  This involves changing
  *  both the observer's position and orientation. If there is no current center
  *  object, the specified selection will be used as the center of rotation, and
@@ -1069,13 +1175,9 @@ Observer::rotate(const Eigen::Quaternionf& q)
 void
 Observer::orbit(const Selection& selection, const Eigen::Quaternionf& q)
 {
-    Selection center = frame->getRefObject();
-    if (center.empty() && !selection.empty())
-    {
-        // Automatically set the center of the reference frame
-        center = selection;
-        setFrame(frame->getCoordinateSystem(), center);
-    }
+    Selection center = getOrbitCenter(selection);
+    if (frame->getRefObject().empty() && !center.empty())
+        setFrame(frame->getCoordinateSystem(), selection);
 
     if (!center.empty())
     {
@@ -1101,12 +1203,20 @@ Observer::orbit(const Selection& selection, const Eigen::Quaternionf& q)
         Eigen::Quaterniond qd2 = transformedOrientation.conjugate() * qd * transformedOrientation;
         qd2.normalize();
 
-        // Roundoff errors will accumulate and cause the distance between
-        // viewer and focus to drift unless we take steps to keep the
-        // length of v constant.
+        // Keep the clearance above the datum as the local radius changes.
         double distance = v.norm();
-        v = qd2.conjugate() * v;
-        v = v.normalized() * distance;
+        Eigen::Vector3d rotated = qd2.conjugate() * v;
+        if (center.body() && center.body()->isEllipsoid() && !center.body()->isSphere() && distance > 0.0)
+        {
+            auto toUniversal = frame->getOrientation(getTime()).conjugate();
+            OrbitSurface surface(center, toUniversal * v, getTime());
+            double nextRadius = surface.radiusAt(toUniversal * rotated);
+            if (distance < surface.radius)
+                distance *= nextRadius / surface.radius;
+            else
+                distance += nextRadius - surface.radius;
+        }
+        v = rotated.normalized() * distance;
 
         originalOrientation = undoTransform(transformedOrientation * qd2);
         position = focusPosition.offsetKm(v);
@@ -1120,80 +1230,187 @@ Observer::orbit(const Selection& selection, const Eigen::Quaternionf& q)
 bool
 Observer::orbit(const Selection& selection, const Eigen::Vector3f &from, const Eigen::Vector3f &to)
 {
-    Selection center = frame->getRefObject();
+    std::optional<DragAnchor> held;
+    return dragSurface(selection, from, to, held) == DragResult::Moved;
+}
+
+Observer::DragResult
+Observer::dragSurface(const Selection& selection, const Eigen::Vector3f& from, const Eigen::Vector3f& to,
+                      std::optional<DragAnchor>& held)
+{
+    Selection center = getOrbitCenter(selection);
     if (center.empty())
     {
-        if (selection.empty())
-            return false;
-        center = selection;
+        held.reset();
+        return DragResult::Miss;
     }
 
-    double radius = center.radius();
-    if (radius <= 0.0)
-        return false;
-
     // Both the center and the oriented rays must use universal coordinates.
-    UniversalCoord focusPosition = center.getPosition(getTime());
-    Eigen::Vector3d objectCenter = focusPosition.offsetFromKm(getPosition());
+    auto currentPosition = getPosition();
+    Eigen::Vector3d offset = currentPosition.offsetFromKm(center.getPosition(getTime()));
+    OrbitSurface surface(center, offset, getTime());
     Eigen::Quaterniond orientation = getOrientation();
 
-    // Get the rays adjusted to orientation
-    Eigen::Vector3d transformedFrom = orientation.conjugate() * from.cast<double>();
+    if (held && (held->center != center || held->tracked != trackObject || held->fov != getFOV() ||
+                 (held->pointer - from).norm() > 1.0e-6f * getFOV() ||
+                 held->frameOrientation.angularDistance(transformedOrientation) > 1.0e-9 ||
+                 !held->centerOffset.isApprox(orientation * offset, 1.0e-9) ||
+                 !held->shape.isApprox(surface.cameraShape(orientation), 1.0e-9)))
+        held.reset();
+
+    Eigen::Vector3d transformedFrom = orientation.conjugate() * (held ? held->ray : from).cast<double>();
     Eigen::Vector3d transformedTo = orientation.conjugate() * to.cast<double>();
+    auto orbitStartPosition = surface.intersect(transformedFrom);
+    if (!orbitStartPosition)
+    {
+        held.reset();
+        return DragResult::Miss;
+    }
+    if (from == to)
+    {
+        if (held)
+            return DragResult::Blocked;
+        if (frame->getRefObject().empty())
+            setFrame(frame->getCoordinateSystem(), selection);
+        return DragResult::Moved;
+    }
 
-    // Find intersections for the rays, if no intersection, return false
-    math::Sphered sphere { objectCenter, radius };
-    auto orbitStartPosition = getNearIntersectionPoint(Eigen::ParametrizedLine<double, 3>(Eigen::Vector3d::Zero(), transformedFrom), sphere);
-    if (!orbitStartPosition.has_value())
-        return false;
-
-    auto orbitEndPosition = getNearIntersectionPoint(Eigen::ParametrizedLine<double, 3>(Eigen::Vector3d::Zero(), transformedTo), sphere);
-    if (!orbitEndPosition.has_value())
-        return false;
-
-    orbit(selection,
-          Eigen::Quaterniond::FromTwoVectors(orientation * (orbitStartPosition.value() - objectCenter),
-                                             orientation * (orbitEndPosition.value() - objectCenter)).cast<float>());
-    return true;
+    Eigen::Quaterniond transform;
+    if (center.body() && !center.body()->isSphere() && center.body()->isEllipsoid())
+    {
+        Eigen::Vector3d normal = surface.normal(*orbitStartPosition);
+        // Keep the globe centered at a distance. Near the surface the eye
+        // can be inside the grabbed point's sphere, so use a tangent pivot.
+        bool tracked = trackObject == center;
+        const Eigen::Vector3d eye = offset;
+        if (!tracked)
+        {
+            if (!held && !surface.intersect(transformedTo))
+                return DragResult::Miss;
+            offset = surface.pivotOffset(eye, *orbitStartPosition, normal);
+        }
+        Eigen::Vector3d grabbed = offset + *orbitStartPosition;
+        auto blocked = [&]()
+        {
+            if (held)
+                held->pointer = to;
+            else
+                held = DragAnchor{ center, trackObject, from, to, getFOV(), transformedOrientation, orientation * eye,
+                                   surface.cameraShape(orientation) };
+            return DragResult::Blocked;
+        };
+        Eigen::Vector3d direction = transformedTo.normalized();
+        double mid = -offset.dot(direction);
+        double halfChordSquared = grabbed.squaredNorm() - (offset + mid * direction).squaredNorm();
+        if (halfChordSquared < 0.0)
+            return blocked();
+        // A visible ellipsoid point can be on either side of this sphere.
+        double distance = mid + std::copysign(std::sqrt(halfChordSquared), grabbed.dot(*orbitStartPosition));
+        if (distance <= 0.0)
+            return blocked();
+        transform = Eigen::Quaterniond::FromTwoVectors(offset + distance * direction, grabbed);
+        if (normal.dot(transform * direction) >= 0.0)
+            return blocked();
+        held.reset();
+    }
+    else
+    {
+        auto hit = surface.intersect(transformedTo);
+        if (!hit.has_value())
+            return DragResult::Miss;
+        transform = Eigen::Quaterniond::FromTwoVectors(offset + *hit, offset + *orbitStartPosition);
+    }
+    // Rotate the eye about the pivot without inheriting intersection-distance error.
+    auto newPosition = currentPosition.offsetKm(transform * offset - offset);
+    if (newPosition.isOutOfBounds())
+        return DragResult::Blocked;
+    if (frame->getRefObject().empty())
+        setFrame(frame->getCoordinateSystem(), selection);
+    setPosition(newPosition);
+    setOrientation((orientation * transform.conjugate()).normalized());
+    return DragResult::Moved;
 }
 
 bool
-Observer::orbitSurface(const Selection& selection, const Eigen::Vector3f& focus, float rotation)
+Observer::orbitSurface(const Selection& selection, const Eigen::Vector3f& focus, float rotation, bool useRay)
 {
-    Selection center = frame->getRefObject();
-    if (center.empty())
-        center = selection;
+    Selection center = getOrbitCenter(selection);
 
     if (center.getType() != SelectionType::Body && center.getType() != SelectionType::Star)
         return false;
 
-    double radius = center.radius();
-    if (radius <= 0.0)
-        return false;
-
     auto currentPosition = getPosition();
     Eigen::Quaterniond orientation = getOrientation();
-    Eigen::Vector3d objectCenter = center.getPosition(getTime()).offsetFromKm(currentPosition);
-    // Inside the bounding sphere, the far-side hit would reverse the twist.
-    if (objectCenter.norm() <= radius)
-        return false;
-
+    Eigen::Vector3d eye = currentPosition.offsetFromKm(center.getPosition(getTime()));
+    OrbitSurface surface(center, eye, getTime());
     Eigen::Vector3d direction = orientation.conjugate() * focus.cast<double>().normalized();
-    Eigen::ParametrizedLine<double, 3> ray(Eigen::Vector3d::Zero(), direction);
-    math::Sphered sphere{ objectCenter, radius };
-    auto intersection = getNearIntersectionPoint(ray, sphere);
-    if (!intersection.has_value())
+    auto intersection = useRay ? surface.intersect(direction) : std::nullopt;
+    if (intersection.has_value())
+    {
+        Eigen::Vector3d normal = surface.normal(*intersection);
+        if (trackObject != center)
+            eye = surface.pivotOffset(eye, *intersection, normal);
+        Eigen::Vector3d axis = (eye + *intersection).normalized();
+        Eigen::Quaterniond transform(Eigen::AngleAxisd(static_cast<double>(rotation), axis));
+        Eigen::Vector3d relativeEye = transform * -intersection.value();
+        if (frame->getRefObject().empty())
+            setFrame(frame->getCoordinateSystem(), selection);
+        // Stop at the last visible position instead of switching to a sky twist.
+        if (normal.dot(relativeEye) > 0.0)
+        {
+            setPosition(currentPosition.offsetKm(*intersection + relativeEye));
+            setOrientation((orientation * transform.conjugate()).normalized());
+        }
+        return true;
+    }
+
+    if (!center.body() || !center.body()->isEllipsoid() || surface.radius <= 0.0)
         return false;
 
-    Eigen::Vector3d normal = (intersection.value() - objectCenter).normalized();
-    Eigen::Vector3d offset = -intersection.value();
-    Eigen::Quaterniond transform(Eigen::AngleAxisd(static_cast<double>(rotation), normal));
-    auto pivot = currentPosition.offsetKm(intersection.value());
-    if (frame->getRefObject().empty())
-        setFrame(frame->getCoordinateSystem(), center);
-    setPosition(pivot.offsetKm(transform * offset));
-    setOrientation(Eigen::Quaterniond(orientation * transform.conjugate()).normalized());
+    // Clearance is preserved during an orbit. Use a fixed radius so the
+    // reverse gesture has the same blend even at a different latitude.
+    double altitude = (eye.norm() - surface.radius) / surface.axes.minCoeff();
+    if (altitude >= 1.0)
+        return false;
+    float blend = static_cast<float>(std::max(0.0, (altitude - 0.01) / 0.99));
+    Eigen::Vector3f axis = focus.normalized();
+    if (trackObject == center)
+    {
+        // Blend axes, not successive pitch and roll rotations, so tracking
+        // preserves the twist and opposite inputs undo one another.
+        const Eigen::Vector3f forward = -Eigen::Vector3f::UnitZ();
+        auto tilt = Eigen::Quaternionf::FromTwoVectors(forward, axis);
+        axis = Eigen::Quaternionf::Identity().slerp(blend, tilt) * forward;
+        orbit(selection, Eigen::Quaternionf(Eigen::AngleAxisf(rotation, axis)));
+        return true;
+    }
+
+    float orbitAngle = rotation * blend;
+    if (orbitAngle != 0.0f)
+        orbit(selection, Eigen::Quaternionf(Eigen::AngleAxisf(orbitAngle, axis)));
+    else if (frame->getRefObject().empty())
+        setFrame(frame->getCoordinateSystem(), selection);
+    rotate(Eigen::Quaternionf(Eigen::AngleAxisf(rotation - orbitAngle, axis)));
     return true;
+}
+
+float
+Observer::getOrbitCoarseness(const Selection& selection) const
+{
+    Selection center = getOrbitCenter(selection);
+    if (!center.body() && !center.star())
+        return 1.5f;
+
+    Eigen::Vector3d offset = getPosition().offsetFromKm(center.getPosition(getTime()));
+    double radius = OrbitSurface(center, offset, getTime()).radius;
+    if (radius <= 0.0)
+        return 1.5f;
+
+    double altitude = offset.norm() - radius;
+    if (center.body() && center.body()->isEllipsoid())
+        return 1.5f * static_cast<float>(std::clamp(std::abs(altitude) / radius, 1.0e-6, 1.0));
+
+    return altitude > 0.0 ? 1.5f * static_cast<float>(std::clamp(altitude / radius, 0.01, 1.0)) : 1.5f;
 }
 
 /*! Exponential camera dolly--move toward or away from the selected object
@@ -1208,6 +1425,7 @@ Observer::changeOrbitDistance(const Selection& selection, float d)
 void
 Observer::scaleOrbitDistance(const Selection& selection, float scale, const std::optional<Eigen::Vector3f> &focus)
 {
+    // Dolly toward the reference itself, even when orbiting its parent.
     Selection center = frame->getRefObject();
     if (center.empty())
     {
@@ -1225,36 +1443,32 @@ Observer::scaleOrbitDistance(const Selection& selection, float scale, const std:
     Eigen::Vector3d positionFromCenter = currentPosition.offsetFromKm(centerPosition);
     double currentDistance = positionFromCenter.norm();
 
-    double minOrbitDistance = center.radius();
-    if (currentDistance < minOrbitDistance)
-        minOrbitDistance = currentDistance * 0.5;
+    if (currentDistance == 0.0)
+        return;
 
-    double span = currentDistance - minOrbitDistance;
-    double newDistance = minOrbitDistance + span / static_cast<double>(scale);
-    positionFromCenter *= (newDistance / currentDistance);
-
-    if (focus.has_value())
+    OrbitSurface surface(center, positionFromCenter, getTime());
+    // A zero clearance cannot grow multiplicatively. Start an outward
+    // dolly at one millimeter, allowing for roundoff at the datum.
+    bool atSurface = center.body() && center.body()->isEllipsoid() &&
+                     std::abs(currentDistance - surface.radius) <= 1.0e-9;
+    Eigen::Vector3d direction = -positionFromCenter / currentDistance;
+    double span = currentDistance - surface.radius;
+    if (span < 0.0)
+        span = currentDistance * 0.5;
+    else if (!atSurface && focus && surface.solid)
     {
-        Eigen::Vector3d focusRay = getOrientation().conjugate() * focus.value().cast<double>().normalized();
-        if (currentDistance > center.radius() && center.radius() > 0.0 &&
-            (center.getType() == SelectionType::Body || center.getType() == SelectionType::Star))
+        Eigen::Vector3d ray = getOrientation().conjugate() * focus->cast<double>().normalized();
+        if (auto hit = surface.intersect(ray))
         {
-            Eigen::ParametrizedLine<double, 3> ray(Eigen::Vector3d::Zero(), focusRay);
-            math::Sphered sphere{ centerPosition.offsetFromKm(currentPosition), center.radius() };
-            auto surfacePoint = getNearIntersectionPoint(ray, sphere);
-            if (surfacePoint.has_value())
-            {
-                // Dolly along the focus ray so the actual touched surface point
-                // stays fixed, including for large, off-center scale changes.
-                auto newPosition = currentPosition.offsetKm(surfacePoint.value() * (1.0 - 1.0 / scale));
-                position = frame->convertFromUniversal(newPosition, getTime());
-                updateUniversal();
-                return;
-            }
+            direction = ray;
+            span = hit->norm();
         }
     }
 
-    auto newPosition = centerPosition.offsetKm(positionFromCenter);
+    if (atSurface && scale >= 1.0f)
+        return;
+    double travel = atSurface ? -1.0e-6 / scale : span * (1.0 - 1.0 / scale);
+    auto newPosition = currentPosition.offsetKm(direction * travel);
     position = frame->convertFromUniversal(newPosition, getTime());
     updateUniversal();
 }
@@ -1306,8 +1520,48 @@ Observer::gotoJourney(const JourneyParams& params)
 void
 Observer::startTraveling()
 {
+    journey.landmarkOffset.reset();
     journey.orientationTransformInverse = devicePoseQuaternion.inverse() * eulerDrivenOrientation.inverse();
     observerMode = ObserverMode::Travelling;
+}
+
+void
+Observer::setLandmarkView()
+{
+    const Selection site = frame->getRefObject();
+    if (!isSurfaceLandmark(site))
+        return;
+    const Selection parent = site.frameParent(simTime);
+    if (!parent.body())
+        return;
+
+    const auto rotation = frame->getOrientation(simTime);
+    const Eigen::Vector3d radial = site.getPosition(simTime).offsetFromKm(parent.getPosition(simTime));
+    const Eigen::Vector3d up = rotation * radial.normalized();
+    if (up.isZero())
+        return;
+
+    const auto body = rotation * parent.body()->getOrientation(simTime).conjugate();
+    Eigen::Vector3d north = body * Eigen::Vector3d::UnitY();
+    if (up.cross(north).squaredNorm() < 1.0e-12)
+        north = body * Eigen::Vector3d::UnitX();
+    const auto local = math::LookAt<double>(Eigen::Vector3d::Zero(), -up, north);
+    if (!journey.landmarkOffset)
+    {
+        setTargetSpeed(0.0f);
+        setVelocity(Eigen::Vector3d::Zero());
+        // Preserve the approach side, looking north from overhead, with a 45-degree view.
+        Eigen::Vector3d side = local * journey.from.offsetFromKm(UniversalCoord::Zero()).normalized();
+        side.z() = 0.0;
+        if (side.isZero(1.0e-6))
+            side = -Eigen::Vector3d::UnitY();
+        side.z() = side.norm();
+        journey.landmarkOffset = side.normalized() * journey.to.distanceFromKm(UniversalCoord::Zero());
+    }
+
+    const Eigen::Vector3d offset = local.conjugate() * *journey.landmarkOffset;
+    journey.to = UniversalCoord::Zero().offsetKm(offset);
+    journey.finalOrientation = lookAtTarget(journey.initialOrientation, -offset, up);
 }
 
 void
@@ -1478,6 +1732,7 @@ Observer::gotoLocation(const UniversalCoord& toPosition,
                        const Eigen::Quaterniond& toOrientation,
                        double duration)
 {
+    journey.traj = TrajectoryType::Linear;
     journey.startTime = realTime;
     journey.duration = duration;
 

@@ -8,6 +8,7 @@
 // as published by the Free Software Foundation; either version 2
 // of the License, or (at your option) any later version.
 
+#include <algorithm>
 #include <csetjmp>
 #include <cstddef>
 #include <cstdio>  // fopen, fclose
@@ -22,6 +23,7 @@ extern "C"
 #include <celutil/gettext.h>
 #include <celutil/logger.h>
 #include "image.h"
+#include "imageformats.h"
 
 namespace celestia::engine
 {
@@ -50,9 +52,9 @@ METHODDEF(void) my_error_exit(j_common_ptr cinfo)
 }
 
 Image*
-LoadJPEGImage(std::FILE* in, const std::filesystem::path& filename)
+LoadJPEGImage(std::FILE* in, const std::filesystem::path& filename, std::span<const unsigned char> bytes = {})
 {
-    Image* img = nullptr;
+    Image* volatile img = nullptr;
 
     // This struct contains the JPEG decompression parameters and pointers to
     // working space (which is allocated as needed by the JPEG library).
@@ -91,7 +93,37 @@ LoadJPEGImage(std::FILE* in, const std::filesystem::path& filename)
     jpeg_create_decompress(&cinfo);
 
     // Step 2: specify data source (eg, a file)
-    jpeg_stdio_src(&cinfo, in);
+    if (in)
+        jpeg_stdio_src(&cinfo, in);
+    else
+    {
+#if JPEG_LIB_VERSION >= 80 || defined(MEM_SRCDST_SUPPORTED)
+        jpeg_mem_src(&cinfo, const_cast<unsigned char*>(bytes.data()), static_cast<unsigned long>(bytes.size()));
+#else
+        auto* src = static_cast<jpeg_source_mgr*>((*cinfo.mem->alloc_small)(
+            reinterpret_cast<j_common_ptr>(&cinfo), JPOOL_PERMANENT, sizeof(jpeg_source_mgr)));
+        src->init_source = [](j_decompress_ptr) {};
+        src->term_source = [](j_decompress_ptr) {};
+        src->fill_input_buffer = [](j_decompress_ptr decoder) -> boolean {
+            static constexpr JOCTET end[] = { 0xff, JPEG_EOI };
+            decoder->src->next_input_byte = end;
+            decoder->src->bytes_in_buffer = sizeof(end);
+            return TRUE;
+        };
+        src->skip_input_data = [](j_decompress_ptr decoder, long length) {
+            if (length <= 0)
+                return;
+            auto* source = decoder->src;
+            auto skip = std::min(static_cast<std::size_t>(length), source->bytes_in_buffer);
+            source->next_input_byte += skip;
+            source->bytes_in_buffer -= skip;
+        };
+        src->resync_to_restart = jpeg_resync_to_restart;
+        src->next_input_byte = bytes.data();
+        src->bytes_in_buffer = bytes.size();
+        cinfo.src = src;
+#endif
+    }
 
     // Step 3: read file parameters with jpeg_read_header()
     jpeg_read_header(&cinfo, TRUE);
@@ -116,6 +148,12 @@ LoadJPEGImage(std::FILE* in, const std::filesystem::path& filename)
     // Step 5: Start decompressor
 
     jpeg_start_decompress(&cinfo);
+    if (cinfo.output_components != 1 && cinfo.output_components != 3)
+    {
+        jpeg_destroy_decompress(&cinfo);
+        util::GetLogger()->error("Unsupported JPEG component count: {}\n", filename);
+        return nullptr;
+    }
     // We can ignore the return value since suspension is not possible
     // with the stdio data source.
 
@@ -249,6 +287,12 @@ SaveJPEGImage(const std::filesystem::path& filename,
 }
 
 } // anonymous namespace
+
+std::unique_ptr<Image>
+LoadJPEGImage(std::span<const unsigned char> bytes, const std::filesystem::path& filename)
+{
+    return std::unique_ptr<Image>(LoadJPEGImage(nullptr, filename, bytes));
+}
 
 std::unique_ptr<Image>
 LoadJPEGImage(const std::filesystem::path& filename)

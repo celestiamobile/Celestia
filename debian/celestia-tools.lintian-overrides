@@ -16,7 +16,6 @@ binary-without-manpage usr/bin/charm2.pl
 binary-without-manpage usr/bin/charm2simbatch.pl
 binary-without-manpage usr/bin/cmodfix
 binary-without-manpage usr/bin/cmodsphere
-binary-without-manpage usr/bin/cmodview
 binary-without-manpage usr/bin/deepsky.pl
 binary-without-manpage usr/bin/globulars.pl
 binary-without-manpage usr/bin/makestardb

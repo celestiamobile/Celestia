@@ -61,6 +61,22 @@ applyString(std::string& target, const AssociativeArray& hash, std::string_view 
 }
 
 void
+applyExposureMode(ExposureMode& target, const AssociativeArray& hash)
+{
+    auto str = hash.getString("ExposureMode"sv);
+    if (str == nullptr)
+        return;
+    if (compareIgnoringCase(*str, "Legacy") == 0)
+        target = ExposureMode::Legacy;
+    else if (compareIgnoringCase(*str, "Manual") == 0)
+        target = ExposureMode::Manual;
+    else if (compareIgnoringCase(*str, "Auto") == 0)
+        target = ExposureMode::Auto;
+    else
+        GetLogger()->error("Unknown ExposureMode value '{}'.\n", *str);
+}
+
+void
 applyToneMappingMode(ToneMappingMode& target, const AssociativeArray& hash, std::string_view key)
 {
     auto str = hash.getString(key);
@@ -168,7 +184,6 @@ applyPaths(CelestiaConfig::Paths& paths, const AssociativeArray& hash)
     applyPath(paths.destinationsFile, hash, "DestinationFile"sv);
     applyPath(paths.HDCrossIndexFile, hash, "HDCrossIndex"sv);
     applyPath(paths.SAOCrossIndexFile, hash, "SAOCrossIndex"sv);
-    applyPath(paths.warpMeshFile, hash, "WarpMeshFile"sv);
     applyPath(paths.leapSecondsFile, hash, "LeapSecondsFile"sv);
 #ifdef CELX
     applyPath(paths.scriptScreenshotDirectory, hash, "ScriptScreenshotDirectory"sv);
@@ -239,7 +254,6 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
         GetLogger()->error("AtmosphereExtinctionThreshold must be between 0 and 1.\n");
         renderDetails.atmosphere.extinctionThreshold = 0.000125f;
     }
-    applyBoolean(renderDetails.atmosphere.separateRayleighMieScaleHeights, hash, "SeparateRayleighMieScaleHeights"sv);
     applyNumber(renderDetails.aaSamples, hash, "AntialiasingSamples"sv);
     if (auto samples = hash.getNumber<unsigned int>("SceneAntialiasingSamples"sv); samples.has_value())
         renderDetails.output.sceneAaSamples = *samples;
@@ -250,10 +264,11 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
     renderDetails.SolarSystemMaxDistance = std::clamp(renderDetails.SolarSystemMaxDistance, 1.0f, 10.0f);
     applyNumber(renderDetails.ShadowMapSize, hash, "ShadowMapSize"sv);
     applyStringArray(renderDetails.ignoreGLExtensions, hash, "IgnoreGLExtensions"sv);
-    applyBoolean(renderDetails.output.sRGB, hash, "SRGBRendering"sv);
     applyNumber(renderDetails.output.toneMappingExposure, hash, "ToneMappingExposure"sv);
     renderDetails.output.toneMappingExposure = std::clamp(renderDetails.output.toneMappingExposure, 1.0e-3f, 1.0e6f);
     applyToneMappingMode(renderDetails.output.toneMapping, hash, "ToneMappingMode"sv);
+    applyNumber(renderDetails.output.bloomStrength, hash, "BloomStrength"sv);
+    renderDetails.output.bloomStrength = std::clamp(renderDetails.output.bloomStrength, 0.0f, 1.0f);
     applyNumber(renderDetails.stars.pointRadius, hash, "StarPointRadius"sv);
     renderDetails.stars.pointRadius = std::clamp(renderDetails.stars.pointRadius, 1.0f, 10.0f);
     applyNumber(renderDetails.stars.optimization, hash, "StarOptimization"sv);
@@ -265,8 +280,20 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
         renderDetails.stars.maxIrradiance = std::clamp(renderDetails.stars.maxIrradiance, 1.0f, 1.0e6f);
     applyNumber(renderDetails.stars.dimClipFactor, hash, "StarDimClipFactor"sv);
     renderDetails.stars.dimClipFactor = std::clamp(renderDetails.stars.dimClipFactor, 1.0f, 100.0f);
+    applyExposureMode(renderDetails.output.exposureMode, hash);
     applyNumber(renderDetails.stars.exposure, hash, "StarExposure"sv);
     renderDetails.stars.exposure = std::clamp(renderDetails.stars.exposure, 1.0e-3f, 1.0e6f);
+    applyNumber(renderDetails.output.cameraExposure, hash, "CameraExposure"sv);
+    renderDetails.output.cameraExposure = std::clamp(renderDetails.output.cameraExposure, 1.0e-12f, 1.0e12f);
+    applyNumber(renderDetails.output.autoExposureCompensation, hash, "AutoExposureCompensation"sv);
+    renderDetails.output.autoExposureCompensation = std::clamp(renderDetails.output.autoExposureCompensation, -6.0f, 6.0f);
+    if (auto rate = hash.getNumber<double>("AutoExposureMeteringRate"sv); rate.has_value())
+    {
+        if (std::isfinite(*rate))
+            renderDetails.output.autoExposureMeteringRate = static_cast<int>(std::clamp(*rate, 1.0, 30.0));
+        else
+            GetLogger()->warn("Auto exposure metering rate must be finite.\n");
+    }
 }
 
 util::TextureHandle&
@@ -358,8 +385,6 @@ ReadCelestiaConfig(const std::filesystem::path& filename,
     applyRenderDetails(config.renderDetails, *configParams);
     applyStarTextures(config.starTextures, *configParams, "StarTextures"sv, texturePaths);
 
-    applyString(config.projectionMode, *configParams, "ProjectionMode"sv);
-    applyString(config.viewportEffect, *configParams, "ViewportEffect"sv);
     applyString(config.x264EncoderOptions, *configParams, "X264EncoderOptions"sv);
     applyString(config.ffvhEncoderOptions, *configParams, "FFVHEncoderOptions"sv);
     applyString(config.measurementSystem, *configParams, "MeasurementSystem"sv);

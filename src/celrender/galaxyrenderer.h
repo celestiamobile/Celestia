@@ -16,14 +16,31 @@
 #include <Eigen/Geometry>
 
 #include <celengine/galaxyform.h>
+#include <celrender/buffer.h>
+#include <celrender/commandencoder.h>
 
-class CelestiaGLProgram;
 class Galaxy;
 class Renderer;
 class Texture;
 
+namespace celestia::engine { class ResourceSystem; }
+
 namespace celestia::render
 {
+
+class GalaxyVolumeRenderer;
+
+struct alignas(16) GalaxyParams
+{
+    static constexpr unsigned int Slot = 2;
+    using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
+    Matrix mvp, transform;
+    Eigen::Vector4f viewAxis;
+    float pixelWidth, pixelHeight, angularWidth, maxSpriteRadius;
+    float size, brightness, calibratedSamples, cameraExposure;
+};
+
+static_assert(sizeof(GalaxyParams) == 176);
 
 class GalaxyRenderer
 {
@@ -35,29 +52,31 @@ public:
 
     void update(const Eigen::Quaternionf &viewerOrientation, float pixelSize, float fov, float zoom);
 
-    void render();
+    void preload(const Galaxy&, engine::ResourceSystem&);
+    void purgeStale(const engine::ResourceSystem&);
+    bool prepareSprites(engine::ResourceSystem&, gpu::RenderPassEncoder*);
+    void renderSprites(gpu::RenderPassEncoder&);
 
 private:
     struct Object;
     struct RenderData;
 
-    bool getRenderInfo(const GalaxyRenderer::Object &obj,
-                       float &brightness,
-                       float &size,
-                       float &minimumFeatureSize,
-                       Eigen::Matrix4f &m,
-                       Eigen::Matrix4f &pr,
-                       int &nPoints) const;
+    bool getRenderInfo(const Object &obj, GalaxyParams& params, int &nPoints) const;
 
-    void bindTextures();
-
-    void initializeGL(const CelestiaGLProgram *prog);
+    void initialize();
 
     std::vector<RenderData>  m_renderData;
+    std::unique_ptr<GalaxyVolumeRenderer> m_volumeRenderer;
 
     // global state
     std::unique_ptr<Texture> m_galaxyTex;
     std::unique_ptr<Texture> m_colorTex;
+    std::unique_ptr<gpu::SamplerState> m_galaxySampler;
+    std::unique_ptr<gpu::SamplerState> m_colorSampler;
+    std::unique_ptr<gpu::RenderPipeline> m_alphaPipeline;
+    std::unique_ptr<gpu::RenderPipeline> m_additivePipeline;
+    gpu::Buffer::SharedPtr m_uniform;
+    std::size_t m_uniformCapacity{};
     std::vector<Object>      m_objects;
     Renderer                &m_renderer;
 

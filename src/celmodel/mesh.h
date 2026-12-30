@@ -189,7 +189,8 @@ public:
     const std::string& getName() const;
     void setName(std::string&&);
 
-    bool pick(const Eigen::Vector3d& origin, const Eigen::Vector3d& direction, PickResult* result) const;
+    bool pick(const Eigen::Vector3d& origin, const Eigen::Vector3d& direction, PickResult* result,
+              const Eigen::Affine3d* transform = nullptr) const;
     bool pick(const Eigen::Vector3d& origin, const Eigen::Vector3d& direction, double& distance) const;
 
     Eigen::AlignedBox<float, 3> getBoundingBox() const;
