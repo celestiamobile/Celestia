@@ -1272,7 +1272,6 @@ void CelestiaCore::touchUp(const Eigen::Vector3f& focus)
         Selection oldSel = sim->getSelection();
         Selection newSel = sim->pickObject(pickRay, renderer->getRenderFlags(), obsPickTolerance,
                                            renderer->usesVolumetricGalaxies(), renderer->showTerrainMesh());
-        addToHistory();
         sim->setSelection(newSel);
         if (!oldSel.empty() && oldSel == newSel)
             sim->centerSelection();
@@ -2871,10 +2870,11 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         return false;
     }
 
-    auto [x, y, viewWidth, viewHeight] = view->pixelViewport(output.width, output.height);
+    const auto viewport = view->pixelViewport(output.width, output.height);
+    const auto [x, y, viewWidth, viewHeight] = viewport;
     const bool foveated = metrics.physicalWidth > 0 && metrics.physicalHeight > 0;
-    auto [px, py, pw, ph] = view->pixelViewport(foveated ? metrics.physicalWidth : output.width,
-                                                foveated ? metrics.physicalHeight : output.height);
+    const auto [px, py, pw, ph] = foveated ? view->pixelViewport(metrics.physicalWidth, metrics.physicalHeight)
+                                           : viewport;
     if (viewWidth <= 0 || viewHeight <= 0 || pw <= 0 || ph <= 0)
         return true;
 
@@ -3145,7 +3145,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     if (foveated && (needsComposition || restoreDepth))
         physicalRasterization.emplace();
 #endif
-    if (foveated && (needsComposition || restoreDepth))
+    if (foveated && !needsComposition && restoreDepth)
         renderer->setRenderRegion(px, py, pw, ph);
     if (needsComposition)
     {
@@ -3162,6 +3162,9 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     }
     if (ok && restoreDepth)
         ok = sceneDisplayEffect->restoreDepth(*renderer, *sceneFbo);
+#if defined(GL_ES) && defined(__APPLE__)
+    physicalRasterization.reset();
+#endif
     if (foveated && (needsComposition || restoreDepth))
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
     screenFbo.bind();
