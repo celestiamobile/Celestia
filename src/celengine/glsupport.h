@@ -5,7 +5,7 @@
 
 #include <celrender/gl/profile.h>
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CELESTIA_STATIC_CORE)
 #ifdef IMPORT_GLSUPPORT
 #define CELAPI __declspec(dllimport)
 #else

@@ -96,19 +96,21 @@ list(GET PROJECT_VERSION_LIST 0 PROJECT_VERSION_MAJOR)
 list(GET PROJECT_VERSION_LIST 1 PROJECT_VERSION_MINOR)
 set(CELSO "celestia-${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}")
 
-add_library(celestia SHARED ${CELESTIA_SOURCES}
-                            ${SCRIPT_LIBS}
-                            ${CELESTIA_CORE_LIBS}
-)
+list(APPEND CELESTIA_SOURCES ${SCRIPT_LIBS} ${CELESTIA_CORE_LIBS})
+if(CELESTIA_STATIC_CORE)
+  add_library(celestia STATIC ${CELESTIA_SOURCES})
+else()
+  add_library(celestia SHARED ${CELESTIA_SOURCES})
 
-set_target_properties(celestia PROPERTIES
-  VERSION ${PROJECT_VERSION}
-  SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
-  WINDOWS_EXPORT_ALL_SYMBOLS TRUE
-)
+  set_target_properties(celestia PROPERTIES
+    VERSION ${PROJECT_VERSION}
+    SOVERSION ${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}
+    WINDOWS_EXPORT_ALL_SYMBOLS TRUE
+  )
 
-if(MINGW)
-  target_link_options(celestia PRIVATE -Wl,--export-all-symbols)
+  if(MINGW)
+    target_link_options(celestia PRIVATE -Wl,--export-all-symbols)
+  endif()
 endif()
 
 if(ENABLE_SPICE)
@@ -131,7 +133,9 @@ if(ENABLE_LTO)
   set_target_properties(celestia PROPERTIES INTERPROCEDURAL_OPTIMIZATION ON)
 endif()
 
-if(WIN32 AND CMAKE_CROSSCOMPILING)
+if(CELESTIA_STATIC_CORE)
+  # The core is part of each executable; there is no runtime library to install.
+elseif(WIN32 AND CMAKE_CROSSCOMPILING)
   install(
     TARGETS celestia
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}

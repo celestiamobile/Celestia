@@ -69,6 +69,7 @@ option(ENABLE_GLES        "Build for OpenGL ES 3.0 instead of OpenGL 3.3 core (D
 option(ENABLE_DAWN        "Build experimental native WebGPU support with Dawn (Default: off)" OFF)
 option(ENABLE_LTO         "Enable link time optimizations (Default: off)" OFF)
 option(ENABLE_STEAM       "Integrate the Steamworks SDK into the Qt6 frontend (Default: off)" OFF)
+option(CELESTIA_STATIC_CORE "Link the Celestia core statically into executables" OFF)
 option(ENABLE_SENTRY      "Integrate Sentry crash reporting into the Qt6 frontend (Default: off)" OFF)
 set(SENTRY_DSN          "" CACHE STRING "Sentry DSN baked into the build (empty disables crash reporting at runtime)")
 set(SENTRY_BUILD_NUMBER "" CACHE STRING "Build number appended to the Sentry release version")
@@ -360,6 +361,9 @@ add_definitions(
 )
 
 if(WIN32)
+  if(CELESTIA_STATIC_CORE)
+    add_compile_definitions(CELESTIA_STATIC_CORE)
+  endif()
   add_definitions(
     -D_CRT_SECURE_NO_WARNINGS
     -D_SCL_SECURE_NO_WARNINGS

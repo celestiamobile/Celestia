@@ -20,7 +20,7 @@ macro(test_case)
     DOCTEST_CONFIG_USE_STD_HEADERS
   )
   target_include_directories(${tgt} PRIVATE "${_CELESTIA_TESTS_BASE_DIR}/doctest")
-  if(WIN32)
+  if(WIN32 AND NOT CELESTIA_STATIC_CORE)
     target_compile_definitions(${tgt} PRIVATE IMPORT_GLSUPPORT)
     # Need to copy the dlls before test discovery
     add_custom_command(
