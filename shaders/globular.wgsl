@@ -3,7 +3,7 @@
 
 @vertex fn vs(@location(0) position: vec4f, @location(2) attributes: vec4f, @location(3) corner: vec2f) -> Sprite {
     let p = g.transform * position.xyz;
-    let clip = project(vec4f(p, 1), g.modelView, g.projection, g.mvp, true);
+    let clip = project(vec4f(p, 1), g.mvp);
     let br = 2.0 * g.brightness;
     let size = br * attributes.x * g.scale * min(length(p + g.offset) / 100.0, 1.0);
     let tint = textureSampleLevel(colorTex, colorSampler, vec2f(attributes.z, 0), 0.0).rgb;

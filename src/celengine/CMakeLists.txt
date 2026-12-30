@@ -43,8 +43,6 @@ set(CELENGINE_SOURCES
   eclipse.h
   eclipsetexture.cpp
   eclipsetexture.h
-  fisheyeprojectionmode.cpp
-  fisheyeprojectionmode.h
   frame.cpp
   frame.h
   framebuffer.cpp
@@ -206,8 +204,6 @@ set(CELENGINE_SOURCES
   virtualtex.h
   visibleregion.cpp
   visibleregion.h
-  warpmesh.cpp
-  warpmesh.h
 )
 
 if(ENABLE_FFMPEG)

@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 struct Star {
-    modelView: mat4x4f,
-    projection: mat4x4f,
     mvp: mat4x4f,
     viewportRcp: vec2f,
     pointScale: f32,
-    fisheye: f32,
     exposure: f32,
     meterScale: f32,
 }
@@ -22,15 +19,6 @@ struct Billboard {
               @location(15) center: vec3f) -> Billboard {
     let anchor = vec4f(center, 1.0);
     var clip = star.mvp * anchor;
-    if star.fisheye != 0.0 {
-        var eye = star.modelView * anchor;
-        let l = length(eye.xy);
-        if l > 0.0 {
-            let scale = atan2(l, -eye.z) / 1.57079632679 / l;
-            eye = vec4f(eye.xy * scale, eye.zw);
-        }
-        clip = star.projection * eye;
-    }
     // Aliased GL points round half up; textured sprites retain fractional sizes.
     let diameter = select(size, floor(star.pointScale + 0.5), star.pointScale > 0.0);
     let extent = max(diameter, 1.0) * star.viewportRcp;

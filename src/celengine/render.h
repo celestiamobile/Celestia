@@ -145,7 +145,6 @@ class Renderer
         unsigned int atmosphereSegmentCount{ 3 };
         unsigned int cloudSegmentCount{ 2 };
         float atmosphereExtinctionThreshold{ 0.000125f };
-        bool separateRayleighMieScaleHeights{ false };
         unsigned int shadowTextureSize{ 256 };
         unsigned int eclipseTextureSize{ 128 };
         double orbitWindowEnd{ 0.5 };
@@ -277,7 +276,6 @@ class Renderer
     void setCaptureTarget(const FramebufferObject* target) { m_captureTarget = target; }
 
     void drawRectangle(const celestia::Rect& r,
-                       FisheyeOverrideMode fishEyeOverrideMode,
                        const Eigen::Matrix4f& p,
                        const Eigen::Matrix4f& m = Eigen::Matrix4f::Identity()) const;
     void setRenderRegion(int x, int y, int width, int height, bool withScissor = true);
@@ -294,9 +292,6 @@ class Renderer
     float getAtmosphereShellHeight(float scaleHeight) const noexcept;
     float getAtmosphereShellHeight(const Atmosphere&) const noexcept;
     const celestia::gpu::DataTexture* setupScattering(ShaderProperties&, const Atmosphere&, float radius, bool terrainView = false);
-    void setSeparateRayleighMieScaleHeights(bool) noexcept;
-    bool getSeparateRayleighMieScaleHeights() const noexcept;
-    bool getSeparateRayleighMieScaleHeights(const Atmosphere&) const noexcept;
 
     bool captureFrame(int, int, int, int, celestia::engine::PixelFormat format, std::byte*) const;
 
@@ -1057,7 +1052,6 @@ class Renderer
     unsigned int cloudSegmentCount{ 2 };
     float atmosphereExtinctionThreshold{ 0.000125f };
     float atmosphereExtinctionFactor{ 0.0f };
-    bool separateRayleighMieScaleHeights{ false };
 
     std::uint32_t frameCount{ 0 };
 

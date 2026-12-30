@@ -11,13 +11,8 @@ out vec2 texCoord;
 float projectedRadius(float angularRadius)
 {
     float radius = angularRadius / logicalPixel.z;
-#ifdef FISHEYE_PROJECTION
-    float theta = length(gl_Position.xy / logicalPixel.xy) * logicalPixel.z * 1.57079632679;
-    radius *= sqrt(theta > 0.0 ? theta / sin(theta) : 1.0) / 1.57079632679;
-#else
     vec2 slope = clamp(gl_Position.xy / gl_Position.w, -1.0, 1.0) * logicalPixel.z / logicalPixel.xy;
     radius *= pow(1.0 + dot(slope, slope), 0.75);
-#endif
     return radius;
 }
 
@@ -58,11 +53,5 @@ void main(void)
         color = vec4(tint, alpha);
     }
 
-#ifdef FISHEYE_PROJECTION
-    // Fade over the last sprite radius before the center crosses the horizon.
-    float rim = 1.0 / logicalPixel.z - length(gl_Position.xy / logicalPixel.xy);
-    float fade = smoothstep(0.0, radius, rim);
-    color *= calibrated ? vec4(vec3(fade), 1.0) : vec4(1.0, 1.0, 1.0, fade);
-#endif
     gl_Position.xy += (2.0 * texCoord - 1.0) * logicalPixel.xy * radius * gl_Position.w;
 }

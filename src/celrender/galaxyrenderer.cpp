@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <cmath>
 #include <memory>
-#include <numbers>
 #include <span>
 
 #include <celengine/galaxy.h>
@@ -189,9 +188,8 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
         return;
 
     GalaxyParams params;
-    params.modelView = m_renderer.getModelViewMatrix();
     params.viewAxis.head<3>() = m_viewMat.col(2);
-    params.viewAxis.w() = m_renderer.getShaderManager().fisheyeEnabled() ? 1.f : 0.f;
+    params.viewAxis.w() = 0.f;
     params.pixelWidth = m_renderer.getPointWidth();
     params.pixelHeight = m_renderer.getPointHeight();
     params.angularWidth = m_renderer.getLogicalPixelAngularWidth();
@@ -238,7 +236,6 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
         }
         if (recorded)
         {
-            params.mvp = params.projection * params.modelView;
             m_uniform->setSubData(offset, std::as_bytes(std::span{ &params, 1 }));
             if (!pass.setUniformBuffer(GalaxyParams::Slot, *m_uniform, offset))
                 continue;
@@ -246,7 +243,7 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
         }
         else
         {
-            prog->setMVPMatrices(params.projection, params.modelView);
+            prog->MVPMatrix = params.mvp;
             transform = params.transform;
             size = params.size;
             brightness = params.brightness;
@@ -272,18 +269,9 @@ GalaxyRenderer::getRenderInfo(const Object &obj, GalaxyParams& params, int &nPoi
         // Use the same local pixel scale as projectedRadius before culling or fading.
         const auto& projection = m_renderer.getProjectionMatrix();
         Eigen::Vector3f eye = m_viewerOrientation * obj.offset;
-        if (std::abs(projection(3, 3)) > 0.5f)
-        {
-            float sine = eye.head<2>().norm() / distance;
-            float theta = std::atan2(sine, -eye.z() / distance);
-            minimumFeatureSize *= std::numbers::pi_v<float> * 0.5f * (theta > 0.f ? std::sqrt(sine / theta) : 1.f);
-        }
-        else
-        {
-            Eigen::Vector2f limit = projection.diagonal().head<2>().cwiseInverse();
-            Eigen::Vector2f slope = (eye.head<2>().cwiseAbs() / std::max(-eye.z(), obj.galaxy->getRadius())).cwiseMin(limit);
-            minimumFeatureSize /= std::pow(1.f + slope.squaredNorm(), 0.75f);
-        }
+        Eigen::Vector2f limit = projection.diagonal().head<2>().cwiseInverse();
+        Eigen::Vector2f slope = (eye.head<2>().cwiseAbs() / std::max(-eye.z(), obj.galaxy->getRadius())).cwiseMin(limit);
+        minimumFeatureSize /= std::pow(1.f + slope.squaredNorm(), 0.75f);
     }
     const float size = 2.0f * obj.galaxy->getRadius();
     if (size <= 0.f || size < minimumFeatureSize)
@@ -300,11 +288,11 @@ GalaxyRenderer::getRenderInfo(const Object &obj, GalaxyParams& params, int &nPoi
     {
         Eigen::Matrix4f projection;
         m_renderer.buildProjectionMatrix(projection, obj.nearZ, obj.farZ, m_zoom);
-        params.projection = projection;
+        params.mvp = projection * m_renderer.getModelViewMatrix();
     }
     else
     {
-        params.projection = m_renderer.getProjectionMatrix();
+        params.mvp = m_renderer.getProjectionMatrix() * m_renderer.getModelViewMatrix();
     }
 
     const auto &points = galacticForm->blobs;

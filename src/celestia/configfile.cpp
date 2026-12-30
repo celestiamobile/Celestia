@@ -184,7 +184,6 @@ applyPaths(CelestiaConfig::Paths& paths, const AssociativeArray& hash)
     applyPath(paths.destinationsFile, hash, "DestinationFile"sv);
     applyPath(paths.HDCrossIndexFile, hash, "HDCrossIndex"sv);
     applyPath(paths.SAOCrossIndexFile, hash, "SAOCrossIndex"sv);
-    applyPath(paths.warpMeshFile, hash, "WarpMeshFile"sv);
     applyPath(paths.leapSecondsFile, hash, "LeapSecondsFile"sv);
 #ifdef CELX
     applyPath(paths.scriptScreenshotDirectory, hash, "ScriptScreenshotDirectory"sv);
@@ -255,7 +254,6 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
         GetLogger()->error("AtmosphereExtinctionThreshold must be between 0 and 1.\n");
         renderDetails.atmosphere.extinctionThreshold = 0.000125f;
     }
-    applyBoolean(renderDetails.atmosphere.separateRayleighMieScaleHeights, hash, "SeparateRayleighMieScaleHeights"sv);
     applyNumber(renderDetails.aaSamples, hash, "AntialiasingSamples"sv);
     if (auto samples = hash.getNumber<unsigned int>("SceneAntialiasingSamples"sv); samples.has_value())
         renderDetails.output.sceneAaSamples = *samples;
@@ -388,8 +386,6 @@ ReadCelestiaConfig(const std::filesystem::path& filename,
     applyRenderDetails(config.renderDetails, *configParams);
     applyStarTextures(config.starTextures, *configParams, "StarTextures"sv, texturePaths);
 
-    applyString(config.projectionMode, *configParams, "ProjectionMode"sv);
-    applyString(config.viewportEffect, *configParams, "ViewportEffect"sv);
     applyString(config.x264EncoderOptions, *configParams, "X264EncoderOptions"sv);
     applyString(config.ffvhEncoderOptions, *configParams, "FFVHEncoderOptions"sv);
     applyString(config.measurementSystem, *configParams, "MeasurementSystem"sv);

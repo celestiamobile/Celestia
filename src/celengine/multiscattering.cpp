@@ -22,7 +22,7 @@ ScatteringMedium::ScatteringMedium(const Atmosphere& a, float planetRadius, floa
     asymmetry(a.miePhaseAsymmetry),
     gasAbsorption(a.absorptionCoeff),
     mieAbsorption(a.mieAbsorption),
-    gasHeight(a.hasValidScaleHeights() ? a.rayleighScaleHeight : a.mieScaleHeight),
+    gasHeight(a.getRayleighScaleHeight()),
     mieHeight(a.mieScaleHeight),
     radius(planetRadius),
     height(shellHeight)

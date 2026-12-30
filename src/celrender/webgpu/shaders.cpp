@@ -43,17 +43,17 @@ class MaterialShader
 public:
     MaterialShader(const ShaderProperties& properties, ShaderFiles& sources) : props(properties), files(sources) {}
 
-    std::string build(bool fisheye)
+    std::string build()
     {
         bool success;
         if (model == LightingModel::RingIllumModel)
-            success = rings(fisheye);
+            success = rings();
         else if (shell || props.isLitMesh() || (uses(TexUsage::TextureCoordTransform) &&
                  (model == LightingModel::DiffuseModel || model == LightingModel::StarModel ||
                   model == LightingModel::PerPixelSpecularModel || model == LightingModel::UnlitModel)))
-            success = surface(fisheye);
+            success = surface();
         else
-            success = emissive(fisheye);
+            success = emissive();
         return success ? std::move(code) : std::string{};
     }
 
@@ -117,12 +117,11 @@ private:
         return true;
     }
 
-    bool rings(bool fisheye)
+    bool rings()
     {
         code = files.load("shaders/rings.wgsl");
         if (code.empty())
             return false;
-        flag("fisheye", fisheye);
         code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
         if (uses(TexUsage::ScreenRing))
         {
@@ -137,7 +136,7 @@ private:
         return true;
     }
 
-    bool surface(bool fisheye)
+    bool surface()
     {
         auto supported = TexUsage::TextureCoordTransform | TexUsage::SpecularInDiffuseAlpha |
                          TexUsage::CompressedNormalTexture | TexUsage::CloudShadowTexture |
@@ -169,7 +168,7 @@ private:
 
         code = files.load("shaders/surface.wgsl");
         if (code.empty() || !addNode() || !surfaceLayout() ||
-            (terrain && !appendTerrain()) || !appendLighting(fisheye))
+            (terrain && !appendTerrain()) || !appendLighting())
             return false;
         if (gltf)
             return appendGltf();
@@ -266,7 +265,7 @@ fn storedClearance(grid: vec2i, row: i32) -> f32 {
         return true;
     }
 
-    bool appendLighting(bool fisheye)
+    bool appendLighting()
     {
         if ((props.hasEclipseShadows() || terrain) && !insert("// ECLIPSE_ROWS", "eclipses: array<Eclipse, 12>,"))
             return false;
@@ -295,9 +294,23 @@ fn storedClearance(grid: vec2i, row: i32) -> f32 {
         flag("planetshine", props.usesPlanetshine());
         flag("terrainView", uses(TexUsage::TerrainScattering));
         flag("extendBelowDatum", props.extendsBelowDatum());
-        flag("separateHeights", props.separateRayleighMieScaleHeights);
         if (props.hasScattering())
         {
+            code += props.dualScaleHeights ? R"(
+alias Column = vec2f;
+fn heights() -> Column { return vec2f(p.env.mie.w, p.env.rayleigh.w); }
+fn boundaryDensity() -> Column {
+    return exp(min((p.env.radii.y - p.env.radii.x) * heights(), Column(0)));
+}
+fn opticalDepth(depth: Column) -> vec3f {
+    return p.env.mieExtinction.xyz * depth.x + (p.env.extinction.xyz - p.env.mieExtinction.xyz) * depth.y;
+}
+)" : R"(
+alias Column = f32;
+fn heights() -> Column { return p.env.mie.w; }
+fn boundaryDensity() -> Column { return p.env.extinction.w; }
+fn opticalDepth(depth: Column) -> vec3f { return p.env.extinction.xyz * depth; }
+)";
             if (!append("shaders/scattering.wgsl"))
                 return false;
             code += "const lutSize = " + std::to_string(engine::ScatterLutSize) + ".0;\n";
@@ -336,7 +349,6 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
             if (props.hasCloudShadowForLight(i))
                 cloudMask |= 1u << i;
         code += "const cloudMask = " + std::to_string(cloudMask) + "u;\n";
-        flag("fisheye", fisheye);
         code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
         flag("star", props.lightModel == LightingModel::StarModel);
         flag("glossy", model == LightingModel::PerPixelSpecularModel);
@@ -492,7 +504,7 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
         code += uses(TexUsage::RegionNormal) ? ", regionNormal(v)); }\n" : ", vec4f(0)); }\n";
     }
 
-    bool emissive(bool fisheye)
+    bool emissive()
     {
         const bool sky = props.lightModel == LightingModel::UnlitModel && props.texUsage == TexUsage::VertexColors;
         if (!sky && props.lightModel != LightingModel::EmissiveModel)
@@ -501,7 +513,6 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
         if (code.empty() || !addNode() || !appendPointShader())
             return false;
         const bool emission = uses(TexUsage::EmissiveTexture);
-        flag("fisheye", fisheye);
         code += "@vertex fn vs(@location(0) pos: vec4f, @builtin(vertex_index) id: u32";
         if (uses(TexUsage::VertexColors))
             code += ", @location(8) color: vec4f";
@@ -552,9 +563,9 @@ private:
         return { std::move(vertex), std::move(code), m_meter };
     }
 
-    Sources load(const ShaderProperties& props, bool fisheye) override
+    Sources load(const ShaderProperties& props) override
     {
-        return scene(MaterialShader(props, m_files).build(fisheye));
+        return scene(MaterialShader(props, m_files).build());
     }
 
     Sources error() const override { return {}; }
@@ -601,7 +612,7 @@ private:
         return { code, std::move(code) };
     }
 
-    Sources galaxyVolume(StaticShaderProperties props, bool fisheye)
+    Sources galaxyVolume(StaticShaderProperties props)
     {
         auto uses = [&](Options option) { return util::is_set(props.options, option); };
         const bool composite = uses(Options::GalaxyComposite);
@@ -611,7 +622,6 @@ private:
                                                       : "shaders/galaxyvolume_frag.wgsl");
         if (code.empty() || fragment.empty())
             return {};
-        code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
         code += uses(Options::ConvertToSRGB) ? "const convertToSRGB = true;\n" : "const convertToSRGB = false;\n";
         code += uses(Options::SurfaceBrightness) ? "const surfaceBrightness = true;\n" : "const surfaceBrightness = false;\n";
         code += disk ? "const singleDisk = true;\n" : "const singleDisk = false;\n";
@@ -640,7 +650,7 @@ private:
         return scene(std::move(code));
     }
 
-    Sources load(StaticShaderProperties props, std::string_view name, bool fisheye) override
+    Sources load(StaticShaderProperties props, std::string_view name) override
     {
         if (props.shader == StaticShader::Depth)
             return depth(props);
@@ -662,11 +672,10 @@ private:
             auto code = m_files.load("shaders/comet.wgsl");
             if (code.empty())
                 return {};
-            code += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             return scene(std::move(code));
         }
         if (props.shader == StaticShader::GalaxyVolume)
-            return galaxyVolume(props, fisheye);
+            return galaxyVolume(props);
         if (props.shader == StaticShader::Globular || props.shader == StaticShader::Tidal)
         {
             const bool calibrated = util::is_set(props.options, Options::CalibratedLighting);
@@ -676,7 +685,6 @@ private:
                 : m_files.load(calibrated ? "shaders/tidal_calibrated.wgsl" : "shaders/tidal.wgsl");
             if (common.empty() || variant.empty())
                 return {};
-            common += fisheye ? "const fisheye = true;\n" : "const fisheye = false;\n";
             common += variant;
             return scene(std::move(common));
         }
@@ -690,7 +698,7 @@ private:
             props.options == Options::Billboard)
             return scene(m_files.load("shaders/psfstar_frag.wgsl"), m_files.load("shaders/psfstar_vert.wgsl"));
 
-        if (props.shader == StaticShader::WarpMesh || props.isExposure() || props.shader == StaticShader::sRGB ||
+        if (props.isExposure() || props.shader == StaticShader::sRGB ||
             props.shader == StaticShader::BloomDownsample || props.shader == StaticShader::BloomUpsample)
             return postProcess(props, name);
         return annotation(props);
@@ -782,18 +790,7 @@ fn checkDepth(p: vec4f) {
 
     Sources postProcess(StaticShaderProperties props, std::string_view name)
     {
-        if (props.shader == StaticShader::WarpMesh && props.options == Options::None)
-        {
-            auto warp = m_files.load("shaders/warpmesh.wgsl");
-            return { warp, std::move(warp) };
-        }
         auto vertex = m_files.load("shaders/quad_vert.wgsl");
-        if (props.shader == StaticShader::WarpMesh)
-        {
-            std::string clear = "@fragment fn fs() -> @location(0) vec4f { return vec4f(0, 0, 0, ";
-            clear += props.options == Options::ClearTransparent ? "0); }" : "1); }";
-            return { std::move(vertex), std::move(clear) };
-        }
         if (props.isExposure())
         {
             auto fragment = m_files.load(("shaders/" + std::string(name) + "_frag.wgsl").c_str());

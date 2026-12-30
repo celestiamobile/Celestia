@@ -3037,7 +3037,7 @@ TEST_CASE("Surface navigation uses the parent datum below the equatorial radius"
     CHECK((eye.getOrientation() * center.offsetFromKm(eye.getPosition()).normalized() - from.cast<double>()).norm() < 1.0e-7);
 
     eye.setTrackedObject(world);
-    // A sky twist at the fisheye rim must survive recentering by tracking.
+    // A sky twist at the edge of the view must survive recentering by tracking.
     eye.setPosition(pole.offsetKm(up * 0.01));
     eye.setOrientation(Eigen::Quaterniond::FromTwoVectors(up, Eigen::Vector3d::UnitZ()));
     const auto beforeRimTwist = eye.getOrientation();

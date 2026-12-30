@@ -81,7 +81,6 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "star", {} },
     { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
     { "tidal", {} },
-    { "warpmesh", { { "tex", 0 } } },
     { "exposuresample", { { "tex", 0 } } },
     { "exposurehistogram", { { "tex", 0 } } },
     { "exposurereduce", { { "tex", 0 } } },
@@ -342,11 +341,6 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         };
         sources.uniformBlocks = blocks;
     }
-    if (shader == StaticShader::WarpMesh && variant.options == StaticShaderOptions::None && device.requiresExplicitPasses())
-    {
-        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 1 } };
-        sources.textureSamplers = textures;
-    }
     if (shader == StaticShader::sRGB)
     {
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "scene", 0, 3 }, { "bloom", 2, 4 } };
@@ -419,7 +413,7 @@ ShaderManager::sourceProvider()
 std::shared_ptr<CelestiaGLProgram>
 ShaderManager::loadShader(const ShaderProperties& props)
 {
-    auto sources = sourceProvider().load(props, m_fisheyeEnabled);
+    auto sources = sourceProvider().load(props);
     return compileProgram(m_renderer.device(), sources,
                           { .preferTextureGather = util::is_set(props.texUsage, TexUsage::Terrain) &&
                                                    props.hasSelfShadows() && !m_renderer.device().requiresExplicitPasses() },
@@ -629,10 +623,9 @@ std::hash<ShaderProperties>::operator()(const ShaderProperties& props) const
     boost::hash_combine(seed, props.nLights);
     boost::hash_combine(seed, props.shadowCounts);
     boost::hash_combine(seed, props.effects);
-    boost::hash_combine(seed, props.fishEyeOverride);
     boost::hash_combine(seed, props.lightModel);
-    boost::hash_combine(seed, props.separateRayleighMieScaleHeights);
     boost::hash_combine(seed, props.multipleScattering);
+    boost::hash_combine(seed, props.dualScaleHeights);
     boost::hash_combine(seed, props.applyCameraExposure);
     boost::hash_combine(seed, props.animatedMesh);
     boost::hash_combine(seed, props.localShadow);
@@ -709,7 +702,7 @@ std::shared_ptr<CelestiaGLProgram>
 ShaderManager::loadShader(StaticShaderProperties props)
 {
     auto name = StaticShaders[static_cast<std::size_t>(props.shader)].name;
-    auto sources = sourceProvider().load(props, name, m_fisheyeEnabled);
+    auto sources = sourceProvider().load(props, name);
     auto result = compileProgram(m_renderer.device(), sources,
                                  { .multisampleDepth = util::is_set(props.options, StaticShaderOptions::MultisampleDepth) },
                                  nullptr, props);
@@ -733,11 +726,6 @@ ShaderManager::getErrorProgram()
     }
 
     return m_errorProgram;
-}
-
-void ShaderManager::setFisheyeEnabled(bool enabled)
-{
-    m_fisheyeEnabled = enabled;
 }
 
 void ShaderManager::setCameraExposure(float exposure)
@@ -949,7 +937,7 @@ CelestiaGLProgram::initAtmosphereParameters()
     mieScaleHeight = floatParam("mieH");
     miePhaseAsymmetry = floatParam("mieK");
     rayleighCoeff = vec3Param("rayleighCoeff");
-    if (props.separateRayleighMieScaleHeights)
+    if (props.dualScaleHeights)
         rayleighScaleHeight = floatParam("rayleighH");
     atmosphereRadius = vec3Param("atmosphereRadius");
     solidRadius = floatParam("solidRadius");
@@ -1376,17 +1364,10 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
                                            float terrainInnerRadius,
                                            celestia::engine::SurfaceParams* surface)
 {
-    float sourceMieScaleHeight = props.separateRayleighMieScaleHeights
-        ? atmosphere.mieScaleHeight : atmosphere.getLegacyScaleHeight();
-    const bool mergeHeights = !props.separateRayleighMieScaleHeights && atmosphere.hasValidScaleHeights();
-    auto scaledMie = [&](Eigen::Vector3f coeff) -> Eigen::Vector3f
-    {
-        if (mergeHeights)
-            coeff = coeff * atmosphere.mieScaleHeight / sourceMieScaleHeight;
-        return coeff * objRadius;
-    };
-    Eigen::Vector3f tMieCoeff = scaledMie(atmosphere.mieCoeff);
-    Eigen::Vector3f tMieExtinction = tMieCoeff + scaledMie(atmosphere.mieAbsorption);
+    const float invMieHeight = objRadius / atmosphere.mieScaleHeight;
+    const float invRayleighHeight = objRadius / atmosphere.getRayleighScaleHeight();
+    Eigen::Vector3f tMieCoeff = atmosphere.mieCoeff * objRadius;
+    Eigen::Vector3f tMieExtinction = tMieCoeff + atmosphere.mieAbsorption * objRadius;
     Eigen::Vector3f tRayleighCoeff   = atmosphere.rayleighCoeff * objRadius;
     Eigen::Vector3f tAbsorptionCoeff = atmosphere.absorptionCoeff * objRadius;
 
@@ -1404,7 +1385,7 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
         scatteringTexture->bind(scatterUnit);
         gpu::TextureSlot::restoreDefault();
     }
-    mieScaleHeight = objRadius / sourceMieScaleHeight;
+    mieScaleHeight = invMieHeight;
 
     // The scattering shaders use the Schlick approximation to the
     // Henyey-Greenstein phase function because it's slightly faster
@@ -1416,17 +1397,16 @@ CelestiaGLProgram::setAtmosphereParameters(const Atmosphere& atmosphere,
     miePhaseAsymmetry = phase;
 
     rayleighCoeff = tRayleighCoeff;
-    if (props.separateRayleighMieScaleHeights)
-        rayleighScaleHeight = objRadius / atmosphere.rayleighScaleHeight;
+    if (props.dualScaleHeights)
+        rayleighScaleHeight = invRayleighHeight;
 
     extinctionCoeff = tRayleighCoeff + tMieExtinction + tAbsorptionCoeff;
     if (surface)
     {
         const float base = atmPlanetRadius / objRadius;
         surface->radii << r, base, terrainInnerRadius * base, static_cast<float>(segmentCount);
-        surface->mie << tMieCoeff, objRadius / sourceMieScaleHeight;
-        surface->rayleigh << tRayleighCoeff, objRadius / (props.separateRayleighMieScaleHeights
-                                                         ? atmosphere.rayleighScaleHeight : sourceMieScaleHeight);
+        surface->mie << tMieCoeff, invMieHeight;
+        surface->rayleigh << tRayleighCoeff, invRayleighHeight;
         surface->mieExtinction << tMieExtinction, phase;
         surface->extinction << tRayleighCoeff + tMieExtinction + tAbsorptionCoeff, extinctionThreshold;
     }

@@ -10,7 +10,6 @@
 #include "perspectiveprojectionmode.h"
 #include <celmath/frustum.h>
 #include <celmath/geomutil.h>
-#include <celengine/shadermanager.h>
 
 namespace celestia::engine
 {
@@ -91,21 +90,6 @@ Eigen::Vector3f PerspectiveProjectionMode::getPickRay(float x, float y, float zo
     Eigen::Vector3f pickDirection(x * s, y * s, -1.0f);
 
     return pickDirection.normalized();
-}
-
-void PerspectiveProjectionMode::configureShaderManager(ShaderManager *shaderManager) const
-{
-    shaderManager->setFisheyeEnabled(false);
-}
-
-bool PerspectiveProjectionMode::project(const Eigen::Vector3f& pos,
-                                        const Eigen::Matrix4f& /*existingModelViewMatrix*/,
-                                        const Eigen::Matrix4f& /*existingProjectionMatrix*/,
-                                        const Eigen::Matrix4f& existingMVPMatrix,
-                                        std::span<const int, 4> viewport,
-                                        Eigen::Vector3f& result) const
-{
-    return math::ProjectPerspective(pos, existingMVPMatrix, viewport, result);
 }
 
 }

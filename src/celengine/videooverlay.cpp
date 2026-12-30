@@ -599,7 +599,7 @@ void VideoOverlay::drawRect(int vpWidth, int vpHeight) const
     r.tex = m_impl->texture.get();
     r.colors.fill(Color::White);
     r.hasColors = true;
-    m_renderer.drawRectangle(r, FisheyeOverrideMode::Disabled,
+    m_renderer.drawRectangle(r,
                              m_renderer.getOrthoProjectionMatrix());
 }
 

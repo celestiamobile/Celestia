@@ -15,14 +15,6 @@ struct Vertex {
 
 @vertex fn vs(@location(0) position: vec3f, @location(1) brightness: f32) -> Vertex {
     var clip = p.mvp * vec4f(position, 1);
-    if fisheye {
-        var eye = p.modelView * vec4f(position, 1);
-        let l = length(eye.xy);
-        if l > 0 {
-            eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
-        }
-        clip = p.projection * eye;
-    }
     clip.z = 0.5 * (clip.z + clip.w);
     return Vertex(clip, brightness * p.colorFade.a);
 }

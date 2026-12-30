@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 struct Globular {
-    modelView: mat4x4f,
-    projection: mat4x4f,
     mvp: mat4x4f,
     transform: mat3x3f,
     offset: vec3f,
@@ -15,8 +13,6 @@ struct Globular {
 }
 
 struct Tidal {
-    modelView: mat4x4f,
-    projection: mat4x4f,
     mvp: mat4x4f,
     screenAxes: vec4f,
     diffuseLight: vec3f,
@@ -44,19 +40,8 @@ fn halfLight(light: vec3f, pixel: vec2f) -> vec4f {
     return vec4f(floor(min(light, vec3f(65504)) * units + seed) / units, 0);
 }
 
-fn project(p: vec4f, modelView: mat4x4f, projection: mat4x4f, mvp: mat4x4f, point: bool) -> vec4f {
+fn project(p: vec4f, mvp: mat4x4f) -> vec4f {
     var clip = mvp * p;
-    if fisheye {
-        var eye = modelView * p;
-        if point && eye.z >= 0 {
-            return vec4f(0, 0, -1, 1);
-        }
-        let l = length(eye.xy);
-        if l > 0 {
-            eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
-        }
-        clip = projection * eye;
-    }
     clip.z = clamp(0.5 * (clip.z + clip.w), 0.0, abs(clip.w));
     return clip;
 }
@@ -65,13 +50,11 @@ struct Profile {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) color: vec4f,
-    @location(2) lens: vec2f,
 }
 
 fn profileVertex(t: Tidal, corner: vec2f, color: vec4f) -> Profile {
-    let clip = project(vec4f(0, 0, 0, 1), t.modelView, t.projection, t.mvp, false);
+    let clip = project(vec4f(0, 0, 0, 1), t.mvp);
     let axes = mat2x2f(t.screenAxes.xy, t.screenAxes.zw);
     let xy = clip.xy + (axes * corner) * clip.w;
-    let lens = xy / vec2f(t.projection[0][0], t.projection[1][1]);
-    return Profile(vec4f(xy, clip.zw), corner, color, lens);
+    return Profile(vec4f(xy, clip.zw), corner, color);
 }

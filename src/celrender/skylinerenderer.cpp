@@ -106,9 +106,9 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
         return false;
 
     const auto widths = lineWidths(m_marker);
-    m_params = { *mvp.modelview, *mvp.projection, *mvp.projection * *mvp.modelview,
+    m_params = { *mvp.projection * *mvp.modelview,
                  Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(),
-                 !m_marker && !m_border && shaders.fisheyeEnabled() ? 1.0f : 0.0f, Eigen::Vector4f::Zero() };
+                 0.0f, Eigen::Vector4f::Zero() };
     return true;
 }
 
@@ -133,7 +133,6 @@ void SkyLineRenderer::drawMarker(gpu::RenderPassEncoder* pass, const Matrices& m
 {
     if (!pass)
     {
-        setHints(DISABLE_FISHEYE_TRANFORMATION);
         render(mvp, color, lines.count, lines.first);
         finish();
         return;

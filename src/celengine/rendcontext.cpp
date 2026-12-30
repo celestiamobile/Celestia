@@ -942,7 +942,7 @@ GLSL_RenderContext::setAtmosphere(const Atmosphere* _atmosphere, float planetRad
 {
     atmosphere = _atmosphere;
     modelShaderProps.texUsage = TexUsage::None;
-    modelShaderProps.separateRayleighMieScaleHeights = false;
+    modelShaderProps.dualScaleHeights = false;
     modelShaderProps.multipleScattering = false;
     if (atmosphere != nullptr && atmosphere->mieScaleHeight > 0.0f &&
         (!atmosphere->multipleScattering || modelShaderProps.nLights > 0))

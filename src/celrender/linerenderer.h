@@ -84,9 +84,7 @@ public:
     enum Hints
     {
         //! Convert LineStrip and LineLoop into Lines before triangulation.
-        PREFER_SIMPLE_TRIANGLES       = 0x0001,
-        //! If default rendering mode enables fish eye transformation, then disable it.
-        DISABLE_FISHEYE_TRANFORMATION = 0x0002,
+        PREFER_SIMPLE_TRIANGLES = 0x0001,
     };
 
     /**

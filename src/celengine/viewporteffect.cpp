@@ -17,12 +17,9 @@
 #include "bloom.h"
 #include "framebuffer.h"
 #include "render.h"
-#include "warpmesh.h"
 
 namespace gpu = celestia::gpu;
 namespace util = celestia::util;
-
-static const Renderer::PipelineState ps;
 
 bool ViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
 {
@@ -33,26 +30,20 @@ bool ViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
                            .color = { 0.0f, 0.0f, 0.0f, renderer->getTransparentBackground() ? 0.0f : 1.0f } });
 }
 
-bool ViewportEffect::distortXY(float &x, float &y)
-{
-    return true;
-}
-
-PassthroughViewportEffect::PassthroughViewportEffect(bool needsFloatSource, bool convertToSRGB,
-                                                   bool preserveDepth) :
+ViewportEffect::ViewportEffect(bool needsFloatSource, bool convertToSRGB, bool preserveDepth) :
     m_needsFloatSource(needsFloatSource),
     m_convertToSRGB(convertToSRGB),
     m_baseOptions(preserveDepth ? StaticShaderOptions::PreserveDepth : StaticShaderOptions::None)
 {
 }
 
-void PassthroughViewportEffect::setPreserveDepth(bool enabled, bool multisample)
+void ViewportEffect::setPreserveDepth(bool enabled, bool multisample)
 {
     util::set_or_unset(m_baseOptions, StaticShaderOptions::PreserveDepth, enabled);
     util::set_or_unset(m_baseOptions, StaticShaderOptions::MultisampleDepth, enabled && multisample);
 }
 
-FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() const
+FramebufferObject::Attachment ViewportEffect::sourceAttachments() const
 {
     auto attachments = FramebufferObject::Attachment::Color;
     if (util::is_set(m_baseOptions, StaticShaderOptions::PreserveDepth)
@@ -61,9 +52,9 @@ FramebufferObject::Attachment PassthroughViewportEffect::sourceAttachments() con
     return m_metering ? attachments | FramebufferObject::Attachment::Meter : attachments;
 }
 
-bool PassthroughViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pass,
-                                           const FramebufferObject& source, const FramebufferObject::Layout& destination,
-                                           const CelestiaGLProgram& shader, StaticShaderOptions options, bool depthOnly)
+bool ViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                                 const FramebufferObject& source, const FramebufferObject::Layout& destination,
+                                 const CelestiaGLProgram& shader, StaticShaderOptions options, bool depthOnly)
 {
     auto& device = renderer.device();
     if (!vo.created() && !celestia::engine::initializeFullscreenQuad(device, vo))
@@ -110,8 +101,8 @@ bool PassthroughViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassE
         && pass.setUniformBuffer(DisplayParams::Slot, *buffer) && pass.draw(vo);
 }
 
-bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
-                                       const FramebufferObject& source, const FramebufferObject& destination)
+bool ViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
+                            const FramebufferObject& source, const FramebufferObject& destination)
 {
     // The WGSL shader requires both color bindings even when bloom strength is zero.
     const auto options = m_baseOptions | StaticShaderOptions::Bloom;
@@ -119,12 +110,12 @@ bool PassthroughViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncode
     return shader && drawDisplay(renderer, pass, source, destination.layout(), *shader, options);
 }
 
-bool PassthroughViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
+bool ViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
 {
     return renderGL(*renderer, *fbo, false);
 }
 
-bool PassthroughViewportEffect::renderGL(Renderer& renderer, FramebufferObject& fbo, bool depthOnly)
+bool ViewportEffect::renderGL(Renderer& renderer, FramebufferObject& fbo, bool depthOnly)
 {
     auto options = m_baseOptions;
     if (!depthOnly && m_convertToSRGB && renderer.getToneMappingMode() != ToneMappingMode::None)
@@ -154,7 +145,7 @@ bool PassthroughViewportEffect::renderGL(Renderer& renderer, FramebufferObject& 
     return pass->end() && drawn && renderer.device().submit(encoder->finish());
 }
 
-bool PassthroughViewportEffect::restoreDepth(Renderer& renderer, FramebufferObject& source)
+bool ViewportEffect::restoreDepth(Renderer& renderer, FramebufferObject& source)
 {
     // GL annotations use the destination depth buffer to order overlapping labels.
     setPreserveDepth(true, source.hasMultisampleDepth());
@@ -165,97 +156,4 @@ bool PassthroughViewportEffect::restoreDepth(Renderer& renderer, FramebufferObje
     const bool ok = renderGL(renderer, source, true);
     gpu::setColorMask(mask);
     return ok;
-}
-
-WarpMeshViewportEffect::WarpMeshViewportEffect(std::unique_ptr<WarpMesh>&& _mesh) :
-    mesh(std::move(_mesh))
-{
-}
-
-WarpMeshViewportEffect::~WarpMeshViewportEffect() = default;
-
-bool WarpMeshViewportEffect::beginPass(Renderer* renderer, gpu::TargetBinding dst)
-{
-    if (mesh == nullptr)
-        return false;
-
-    return ViewportEffect::beginPass(renderer, dst);
-}
-
-bool WarpMeshViewportEffect::render(Renderer* renderer, FramebufferObject* fbo, int width, int height)
-{
-    auto *prog = renderer->getShaderManager().getShader(StaticShader::WarpMesh);
-    if (prog == nullptr)
-        return false;
-
-    initialize(renderer->device());
-
-    prog->use();
-    prog->floatParam("screenRatio") = (float)height / width;
-    fbo->bindColor(0);
-    renderer->setPipelineState(ps);
-    const bool drawn = gpu::ImmediatePass(renderer->device()).draw(vo);
-    gpu::TextureSlot(0).clear2D();
-
-    return drawn;
-}
-
-bool WarpMeshViewportEffect::encode(Renderer& renderer, gpu::RenderPassEncoder& pass,
-                                    const FramebufferObject& source, const FramebufferObject& destination)
-{
-    auto& device = renderer.device();
-    initialize(device);
-    const auto layout = destination.layout();
-    const bool transparent = renderer.getTransparentBackground();
-    auto bind = [&](auto& pipeline, const auto& vertices, StaticShaderOptions options)
-    {
-        if (!pipeline || pipeline->target != layout || pipeline->transparentBackground != transparent)
-        {
-            auto* shader = renderer.getShaderManager().getShader(StaticShader::WarpMesh, options);
-            if (!shader)
-                return false;
-            pipeline = device.createRenderPipeline({ shader->shaderProgram(), vertices.layout(), layout, ps, transparent });
-        }
-        return pipeline && pass.setPipeline(*pipeline);
-    };
-    // A load clear would erase the other views. Clear only this view's scissor.
-    if (source.width() != destination.width() || source.height() != destination.height())
-    {
-        if (!m_clearQuad.created() && !celestia::engine::initializeFullscreenQuad(device, m_clearQuad))
-            return false;
-        auto options = transparent ? StaticShaderOptions::ClearTransparent : StaticShaderOptions::ClearOpaque;
-        if (!bind(m_clearPipeline, m_clearQuad, options) || !pass.draw(m_clearQuad))
-            return false;
-    }
-    if (!m_sampler)
-        m_sampler = device.createSampler({ .wrapS = gpu::Sampler::AddressMode::EdgeClamp,
-                                           .wrapT = gpu::Sampler::AddressMode::EdgeClamp,
-                                           .mipFilter = gpu::Sampler::MipFilter::None });
-    return m_sampler && bind(m_pipeline, vo, StaticShaderOptions::None) &&
-           pass.setColorTexture(0, source, *m_sampler) && pass.draw(vo);
-}
-
-void WarpMeshViewportEffect::initialize(gpu::Device& device)
-{
-    if (initialized)
-        return;
-    initialized = true;
-
-    vo = device.createVertexObject(gpu::VertexObject::Primitive::Triangles);
-    mesh->setUpVertexObject(device, vo);
-}
-
-bool WarpMeshViewportEffect::distortXY(float &x, float &y)
-{
-    if (mesh == nullptr)
-        return false;
-
-    float u;
-    float v;
-    if (!mesh->mapVertex(x * 2.0f, y * 2.0f, u, v))
-        return false;
-
-    x = u / 2.0f;
-    y = v / 2.0f;
-    return true;
 }

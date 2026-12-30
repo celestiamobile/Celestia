@@ -4,7 +4,7 @@
 @vertex fn vs(@location(0) position: vec4f, @location(2) attributes: vec4f,
               @location(3) corner: vec2f, @builtin(instance_index) index: u32) -> Sprite {
     let p = g.transform * position.xyz;
-    let clip = project(vec4f(p, 1), g.modelView, g.projection, g.mvp, true);
+    let clip = project(vec4f(p, 1), g.mvp);
     let tint = textureLoad(colorTex, vec2i(i32(round(attributes.z * 255.0)), 0), 0).rgb;
     let distance2 = max(dot(p + g.offset, p + g.offset), 1.0e-16);
     let weight = clamp(g.samples - f32(index), 0.0, 1.0);

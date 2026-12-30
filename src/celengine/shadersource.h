@@ -19,8 +19,8 @@ public:
     };
 
     virtual ~ShaderSourceProvider() = default;
-    virtual Sources load(const ShaderProperties&, bool fisheye) = 0;
-    virtual Sources load(StaticShaderProperties, std::string_view name, bool fisheye) = 0;
+    virtual Sources load(const ShaderProperties&) = 0;
+    virtual Sources load(StaticShaderProperties, std::string_view name) = 0;
     virtual Sources error() const = 0;
     virtual std::string terrainCompute(bool /*streamed*/) { return {}; }
 };

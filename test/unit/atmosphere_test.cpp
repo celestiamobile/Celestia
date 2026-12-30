@@ -157,19 +157,24 @@ TEST_CASE("Direct sunlight reddens near the horizon without counting the eclipse
     CHECK((solarBeamTransmission({ atmosphere, 6378.0f, 76.0f }, 0.0f, 0.0f, 0.00465, true) == 1.0f).all());
 }
 
-TEST_CASE("Merged scale heights preserve the vertical haze column for direct sunlight")
+TEST_CASE("Direct sunlight preserves the independent Mie height and vertical haze column")
 {
     Atmosphere atmosphere;
     atmosphere.rayleighScaleHeight = 8.5f;
     atmosphere.mieScaleHeight = 1.2f;
     atmosphere.mieCoeff.setConstant(0.01f);
     atmosphere.mieAbsorption.setConstant(0.02f);
-    ScatteringMedium merged(atmosphere.modelExtinction(false), 6378.0f, 76.0f);
-    const auto overhead = solarBeamTransmission(merged, 0.0, 1.0, 0.00465, true);
+    ScatteringMedium medium(atmosphere.modelExtinction(), 6378.0f, 76.0f);
+    const auto overhead = solarBeamTransmission(medium, 0.0, 1.0, 0.00465, true);
     CHECK(overhead.x() == doctest::Approx(std::exp(-0.036f)).epsilon(1e-5f));
-    ScatteringMedium separate(atmosphere.modelExtinction(true), 6378.0f, 76.0f);
-    CHECK(solarBeamTransmission(merged, 0.0, 0.0, 0.00465, true).x() >
-          solarBeamTransmission(separate, 0.0, 0.0, 0.00465, true).x());
+    CHECK(medium.gasHeight == 8.5f);
+    CHECK(medium.mieHeight == 1.2f);
+    CHECK(atmosphere.hasDistinctScaleHeights());
+    atmosphere.rayleighScaleHeight = atmosphere.mieScaleHeight;
+    CHECK_FALSE(atmosphere.hasDistinctScaleHeights());
+    atmosphere.rayleighScaleHeight = 0.0f;
+    CHECK_FALSE(atmosphere.hasDistinctScaleHeights());
+    CHECK(ScatteringMedium(atmosphere, 6378.0f, 76.0f).gasHeight == 1.2f);
 }
 
 TEST_CASE("A Rayleigh-only model sunset does not need a Mie scale height")
@@ -177,13 +182,13 @@ TEST_CASE("A Rayleigh-only model sunset does not need a Mie scale height")
     Atmosphere atmosphere;
     atmosphere.rayleighScaleHeight = 8.5f;
     atmosphere.rayleighCoeff = { 0.004847f, 0.01149f, 0.02870f };
-    const auto extinction = atmosphere.modelExtinction(false);
+    const auto extinction = atmosphere.modelExtinction();
     REQUIRE(extinction.hasValidScatteringParameters());
     const auto sunset = solarBeamTransmission({ extinction, 6378.0f, 76.0f }, 0.15, 0.012, 0.00465, true);
     CHECK(sunset.x() > sunset.y());
     CHECK(sunset.y() > sunset.z());
     atmosphere.mieAbsorption.setConstant(0.01f);
-    CHECK_FALSE(atmosphere.modelExtinction(false).hasValidScatteringParameters());
+    CHECK_FALSE(atmosphere.modelExtinction().hasValidScatteringParameters());
 }
 
 TEST_CASE("A grazing solar ray stays attenuated as a model leaves the atmosphere")

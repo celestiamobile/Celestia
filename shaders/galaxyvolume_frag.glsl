@@ -93,12 +93,7 @@ pointPixel(vec2 center, float sigma)
     // Match the projected area of the diffuse light replaced by this point.
     vec2 ndc = 2.0 * (center - viewport.xy) / viewport.zw - 1.0;
     vec2 plane = (ndc + projectionOffset) / projectionScale;
-#ifdef FISHEYE_PROJECTION
-    float theta = min(length(plane), 1.0) * 1.5707963267948966;
-    weight *= theta > 0.000001 ? theta / sin(theta) : 1.0;
-#else
     weight *= pow(1.0 + dot(plane, plane), 1.5);
-#endif
 #endif
     return weight;
 }
@@ -324,23 +319,9 @@ galaxyPixel(vec2 pixel)
     vec2  plane = (ndc + projectionOffset) / projectionScale;
     vec3  eyeRay;
     float solidAngle = 4.0 / (viewport.z * viewport.w * abs(projectionScale.x * projectionScale.y));
-#ifdef FISHEYE_PROJECTION
-    float radius = length(plane);
-    if (radius > 1.0)
-        return vec3(0.0);
-    float theta = radius * 1.5707963267948966;
-    eyeRay      = vec3(
-        plane * (radius > 0.000001 ? sin(theta) / radius : 1.5707963267948966),
-        -cos(theta));
-    solidAngle *= 2.4674011002723395;
-#ifndef SURFACE_BRIGHTNESS
-    solidAngle *= theta > 0.000001 ? sin(theta) / theta : 1.0;
-#endif
-#else
     eyeRay = normalize(vec3(plane, -1.0));
 #ifndef SURFACE_BRIGHTNESS
     solidAngle *= pow(1.0 + dot(plane, plane), -1.5);
-#endif
 #endif
     vec3  origin   = cameraGalaxy;
     float rayStart = 0.0;
@@ -370,14 +351,6 @@ void writeGalaxyLight(vec3 radiance)
 void
 main(void)
 {
-#ifdef FISHEYE_PROJECTION
-    if (length(gl_FragCoord.xy - viewport.xy - 0.5 * viewport.zw) > 0.5 * viewport.w)
-    {
-        fragColor = vec4(0.0);
-        meterColor = vec4(0.0);
-        return;
-    }
-#endif
     if (renderMode == 3)
     {
         vec2 ndc = 2.0 * (gl_FragCoord.xy - viewport.xy) / viewport.zw - 1.0;

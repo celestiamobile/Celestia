@@ -1,8 +1,6 @@
 #define STAR_MATRICES
 layout(std140) uniform PsfStar
 {
-    highp mat4 ModelViewMatrix;
-    highp mat4 ProjectionMatrix;
     highp mat4 MVPMatrix;
     highp vec2 viewportRcp;
     highp float pointRadius;

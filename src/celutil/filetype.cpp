@@ -45,7 +45,6 @@ constexpr std::string_view CelestiaModelExt = ".cmod"sv;
 constexpr std::string_view CelestiaXYZTrajectoryExt = ".xyz"sv;
 constexpr std::string_view CelestiaXYZVTrajectoryExt = ".xyzv"sv;
 constexpr std::string_view ContentXYZVBinaryExt = ".xyzvbin"sv;
-constexpr std::string_view ContentWarpMeshExt = ".map"sv;
 
 } // end unnamed namespace
 
@@ -100,8 +99,6 @@ ContentType DetermineFileType(const std::filesystem::path& filename, bool isExte
         return ContentType::CelestiaXYZTrajectory;
     if (compareIgnoringCase(CelestiaXYZVTrajectoryExt, ext) == 0)
         return ContentType::CelestiaXYZVTrajectory;
-    if (compareIgnoringCase(ContentWarpMeshExt, ext) == 0)
-        return ContentType::WarpMesh;
     if (compareIgnoringCase(ContentXYZVBinaryExt, ext) == 0)
         return ContentType::CelestiaXYZVBinary;
     return ContentType::Unknown;

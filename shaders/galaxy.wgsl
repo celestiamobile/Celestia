@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 struct Galaxy {
-    modelView: mat4x4f,
-    projection: mat4x4f,
     mvp: mat4x4f,
     transform: mat4x4f,
     viewAxis: vec3f,
-    fisheye: f32,
     logicalPixel: vec3f,
     maxSpriteRadius: f32,
     size: f32,
@@ -40,19 +37,8 @@ struct Sprite {
     let pixel = galaxy.logicalPixel;
     var clip = galaxy.mvp * p;
     var radius = screenFrac / pixel.z;
-    if galaxy.fisheye != 0 {
-        var eye = galaxy.modelView * p;
-        let l = length(eye.xy);
-        if l > 0 {
-            eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
-        }
-        clip = galaxy.projection * eye;
-        let theta = length(clip.xy / pixel.xy) * pixel.z * 1.57079632679;
-        radius *= sqrt(select(1.0, theta / sin(theta), theta > 0)) / 1.57079632679;
-    } else {
-        let slope = clamp(clip.xy / clip.w, vec2f(-1), vec2f(1)) * pixel.z / pixel.xy;
-        radius *= pow(1.0 + dot(slope, slope), 0.75);
-    }
+    let slope = clamp(clip.xy / clip.w, vec2f(-1), vec2f(1)) * pixel.z / pixel.xy;
+    radius *= pow(1.0 + dot(slope, slope), 0.75);
     let tint = textureSampleLevel(colorTex, colorSampler, vec2f(attributes.y, 0), 0.0).rgb;
     var color: vec4f;
     if calibrated {
@@ -64,11 +50,6 @@ struct Sprite {
         color = vec4f((tint / tint.g) * (flux / (radius * radius)), 1);
     } else {
         color = vec4f(tint, (0.1 - screenFrac) * attributes.z * galaxy.brightness);
-    }
-    if galaxy.fisheye != 0 {
-        let rim = 1.0 / pixel.z - length(clip.xy / pixel.xy);
-        let fade = smoothstep(0.0, radius, rim);
-        color *= select(vec4f(1, 1, 1, fade), vec4f(vec3f(fade), 1), calibrated);
     }
     let xy = clip.xy + (2.0 * uv - 1.0) * pixel.xy * radius * clip.w;
     let z = clamp(0.5 * (clip.z + clip.w), 0.0, clip.w);

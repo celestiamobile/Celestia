@@ -103,11 +103,11 @@ PsfStarVertexBuffer::render()
     const float a = m_pointRadius > 0.0f ? m_optimization / m_pointRadius : 0.0f;
     const float denom = std::numbers::pi_v<float> / std::max(m_pointRadius, 1e-6f) - a;
     const PsfStarParams params{
-        model, projection, projection * model,
+        projection * model,
         1.0f / vp[2], 1.0f / vp[3], m_pointRadius, m_pointScale,
         a, denom != 0.0f ? 1.0f / denom : 0.0f,
         gpu::sRGBRendering() ? astro::LOWEST_IRRADIATION_SRGB : astro::LOWEST_IRRADIATION,
-        shaders.physicalLightScale(), m_mode == Mode::Point ? 0.0f : 1.0f, shaders.fisheyeEnabled() ? 1.0f : 0.0f,
+        shaders.physicalLightScale(), m_mode == Mode::Point ? 0.0f : 1.0f,
     };
     auto configure = [&](auto add)
     {

@@ -36,8 +36,8 @@ namespace
 class GLSLSourceProvider final : public ShaderSourceProvider
 {
 public:
-    Sources load(const ShaderProperties&, bool fisheye) override;
-    Sources load(StaticShaderProperties, std::string_view name, bool fisheye) override;
+    Sources load(const ShaderProperties&) override;
+    Sources load(StaticShaderProperties, std::string_view name) override;
     Sources error() const override;
     std::string terrainCompute(bool) override { return std::string(loadSource("terrain_compute.glsl")); }
 
@@ -105,7 +105,7 @@ shaderName(LightingModel model)
 }
 
 std::string
-shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
+shaderDefines(const ShaderProperties& props)
 {
     std::string result;
     auto define = [&](std::string_view name, bool enabled)
@@ -118,7 +118,6 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
         fmt::format_to(std::back_inserter(result), "#define {} {}\n", name, value);
     };
 
-    define("FISHEYE_PROJECTION", fisheyeEnabled && props.fishEyeOverride != FisheyeOverrideMode::Disabled);
     define("CAMERA_EXPOSURE", props.applyCameraExposure && props.effects != LightingEffects::AtmosphereTransmission);
     define("RINGS", props.lightModel == LightingModel::RingIllumModel);
     define("ATMOSPHERE", props.lightModel == LightingModel::AtmosphereModel);
@@ -168,7 +167,7 @@ shaderDefines(const ShaderProperties& props, bool fisheyeEnabled)
     define("NORMALIZED_POSITION", needsNormalizedPosition(props));
     define("INDIRECT_LIGHT", usesIndirectLight(props) && props.effects != LightingEffects::CloudLighting);
     define("ATMOSPHERIC_LIGHTING", props.usesAtmosphericLighting());
-    define("SEPARATE_HEIGHTS", props.separateRayleighMieScaleHeights);
+    define("SEPARATE_HEIGHTS", props.dualScaleHeights);
     define("MULTIPLE_SCATTERING", props.multipleScattering);
     define("DISPLACED_ATMOSPHERE", props.usesDisplacedAtmosphere());
     define("NEEDS_TRANSMISSION", props.needsTransmission());
@@ -287,7 +286,7 @@ GLSLSourceProvider::loadSource(const std::string& name)
 }
 
 ShaderSourceProvider::Sources
-GLSLSourceProvider::load(const ShaderProperties& props, bool fisheye)
+GLSLSourceProvider::load(const ShaderProperties& props)
 {
     auto name = shaderName(props.lightModel);
     auto vs = loadSource(fmt::format("{}_vert.glsl", name));
@@ -297,13 +296,13 @@ GLSLSourceProvider::load(const ShaderProperties& props, bool fisheye)
     if (vs.empty() || fs.empty() || projection.empty() || fragment.empty())
         return {};
 
-    auto defines = shaderDefines(props, fisheye);
+    auto defines = shaderDefines(props);
     return { fmt::format("{}{}{}", defines, projection, vs),
              fmt::format("{}{}{}", defines, fragment, fs) };
 }
 
 ShaderSourceProvider::Sources
-GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bool fisheye)
+GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name)
 {
     auto vertexName = props.isExposure() ? "exposure"sv : name;
     auto vs = loadSource(fmt::format("{}_vert.glsl", vertexName));
@@ -316,8 +315,6 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
     auto options = props.options;
     std::string_view billboardDefine =
         util::is_set(options, StaticShaderOptions::Billboard) ? "#define BILLBOARD\n"sv : ""sv;
-    std::string_view fisheyeDefine =
-        fisheye ? "#define FISHEYE_PROJECTION\n"sv : ""sv;
     std::string_view convertToSRGBDefine =
         util::is_set(options, StaticShaderOptions::ConvertToSRGB) ? "#define CONVERT_TO_SRGB\n"sv : ""sv;
     std::string_view preserveDepthDefine =
@@ -359,8 +356,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         // Let the compiler discard ray marching and cluster work for cached fields.
         auto mode = util::is_set(options, StaticShaderOptions::GalaxyComposite)
                         ? "#define GALAXY_COMPOSITE\n#define renderMode 3\n"sv : ""sv;
-        return { fmt::format("{}{}{}{}{}", fisheyeDefine, block, mode, projection, vs),
-                 fmt::format("{}{}{}{}{}{}{}{}", fragment, fisheyeDefine, convertToSRGBDefine,
+        return { fmt::format("{}{}{}{}", block, mode, projection, vs),
+                 fmt::format("{}{}{}{}{}{}{}", fragment, convertToSRGBDefine,
                              surfaceBrightnessDefine, singleSampleDiskDefine, block, mode, fs) };
     }
     if (props.shader == StaticShader::Galaxy || props.shader == StaticShader::SelPointer ||
@@ -370,8 +367,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         auto block = loadSource(fmt::format("{}.glsl", name));
         if (block.empty())
             return {};
-        return { fmt::format("{}{}{}{}{}", calibratedDefine, fisheyeDefine, block, projection, vs),
-                 fmt::format("{}{}{}{}{}", calibratedDefine, fisheyeDefine, block, fragment, fs) };
+        return { fmt::format("{}{}{}{}", calibratedDefine, block, projection, vs),
+                 fmt::format("{}{}{}{}", calibratedDefine, block, fragment, fs) };
     }
     if (props.shader == StaticShader::SkyLine)
     {
@@ -380,7 +377,7 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
             return {};
         auto triangles = util::is_set(options, StaticShaderOptions::LineAsTriangles) ? "#define LINE_AS_TRIANGLES\n"sv : ""sv;
         auto colors = util::is_set(options, StaticShaderOptions::Orbit) ? "#define VERTEX_COLORS\n"sv : ""sv;
-        return { fmt::format("{}{}{}{}{}{}", colors, triangles, fisheyeDefine, block, projection, vs),
+        return { fmt::format("{}{}{}{}{}", colors, triangles, block, projection, vs),
                  fmt::format("{}{}{}{}", colors, triangles, fragment, fs) };
     }
     std::string_view star;
@@ -391,8 +388,8 @@ GLSLSourceProvider::load(StaticShaderProperties props, std::string_view name, bo
         if (star.empty())
             return {};
     }
-    std::string vsSrc = fmt::format("{}{}{}{}{}{}\n", billboardDefine, fisheyeDefine, calibratedDefine, star, projection, vs);
-    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, fisheyeDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, toneMapDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
+    std::string vsSrc = fmt::format("{}{}{}{}{}\n", billboardDefine, calibratedDefine, star, projection, vs);
+    std::string fsSrc = fmt::format("{}{}{}{}{}{}{}{}{}{}{}{}\n", calibratedDefine, fragment, billboardDefine, convertToSRGBDefine, preserveDepthDefine, surfaceBrightnessDefine, toneMapDefine, bloomDefine, bloomPrefilterDefine, bloomCoarseDefine, singleSampleDiskDefine, fs);
 
     return { std::move(vsSrc), std::move(fsSrc) };
 }

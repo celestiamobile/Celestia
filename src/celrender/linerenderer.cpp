@@ -91,8 +91,6 @@ LineRenderer::setup_shader()
         props.applyCameraExposure = false;
         if (m_useTriangles)
             props.texUsage |= TexUsage::LineAsTriangles;
-        if ((m_hints & DISABLE_FISHEYE_TRANFORMATION) != 0)
-            props.fishEyeOverride = FisheyeOverrideMode::Disabled;
         m_prog = m_renderer.getShaderManager().getShader(props);
         if (m_prog == nullptr)
             return;

@@ -18,7 +18,7 @@ Renderer::getSurfacePsf(const Body& body, const Surface& surface, const Eigen::V
 {
     if (!celestia::util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowBodyPsf) ||
         starStyle != StarStyle::PointSpreadFunction || !usesCalibratedLighting() ||
-        m_projMatrix(3, 2) != -1.0f || !body.isEllipsoid() ||
+        !body.isEllipsoid() ||
         surface.emissiveTexture != celestia::util::TextureHandle::Invalid ||
         celestia::util::is_set(surface.appearanceFlags, Surface::Flags::Emissive | Surface::Flags::ApplyNightMap))
         return nullptr;

@@ -22,16 +22,14 @@ struct alignas(16) StarParams
 {
     static constexpr unsigned int Slot = 1;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView;
-    Matrix projection;
     Matrix mvp;
-    float invWidth, invHeight, pointScale, fisheye;
+    float invWidth, invHeight, pointScale;
     float exposure, meterScale;
 
     bool operator==(const StarParams&) const = default;
 };
 
-static_assert(sizeof(StarParams) == 224);
+static_assert(sizeof(StarParams) == 96);
 
 // Legacy stars and glare, drawn as native points or instanced billboards.
 class PointStarVertexBuffer : public celestia::render::StarPipelineFlushable,

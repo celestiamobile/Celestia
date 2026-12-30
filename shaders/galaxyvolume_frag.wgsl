@@ -74,12 +74,7 @@ fn pointPixel(pixel: vec2f, center: vec2f, sigma: f32) -> f32 {
         // Match the projected area of the diffuse light replaced by this point.
         let ndc = 2.0 * (center - g.viewport.xy) / g.viewport.zw - 1.0;
         let plane = (ndc + g.projectionOffset) / g.projectionScale;
-        if fisheye {
-            let theta = min(length(plane), 1.0) * 1.5707963267948966;
-            if (theta > 0.000001) { weight *= theta / sin(theta); }
-        } else {
-            weight *= pow(1.0 + dot(plane, plane), 1.5);
-        }
+        weight *= pow(1.0 + dot(plane, plane), 1.5);
     }
     return weight;
 }
@@ -289,24 +284,9 @@ fn galaxyPixel(pixel: vec2f, fragment: vec2f) -> vec3f {
     let plane = (ndc + g.projectionOffset) / g.projectionScale;
     var eyeRay: vec3f;
     var solidAngle: f32 = 4.0 / (g.viewport.z * g.viewport.w * abs(g.projectionScale.x * g.projectionScale.y));
-    if fisheye {
-        let radius = length(plane);
-        if (radius > 1.0) {
-            return vec3f(0.0);
-        }
-        let theta = radius * 1.5707963267948966;
-        eyeRay = vec3f(
-            plane * select(1.5707963267948966, sin(theta) / max(radius, 0.000001), radius > 0.000001),
-            -cos(theta));
-        solidAngle *= 2.4674011002723395;
-        if !surfaceBrightness {
-            if (theta > 0.000001) { solidAngle *= sin(theta) / theta; }
-        }
-    } else {
-        eyeRay = normalize(vec3f(plane, -1.0));
-        if !surfaceBrightness {
-            solidAngle *= pow(1.0 + dot(plane, plane), -1.5);
-        }
+    eyeRay = normalize(vec3f(plane, -1.0));
+    if !surfaceBrightness {
+        solidAngle *= pow(1.0 + dot(plane, plane), -1.5);
     }
     var origin: vec3f = g.cameraGalaxy;
     var rayStart: f32 = 0.0;
@@ -321,9 +301,6 @@ fn galaxyPixel(pixel: vec2f, fragment: vec2f) -> vec3f {
 
 @fragment fn fs(v: Vertex) -> SceneLight {
     let pixel = vec2f(v.position.x, g.targetHeight - v.position.y);
-    if fisheye && length(pixel - g.viewport.xy - 0.5 * g.viewport.zw) > 0.5 * g.viewport.w {
-        return sceneLight(vec4f(0));
-    }
     if g.renderMode == 3 {
         return fieldLight(pixel);
     }

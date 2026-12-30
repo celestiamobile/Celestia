@@ -127,10 +127,10 @@ Renderer::renderSelectionPointer(gpu::RenderPassEncoder& pass)
         return;
 
     const Eigen::Matrix4f mv = getModelViewMatrix() * math::translate(Eigen::Vector3f(-cameraMatrix.col(2)));
-    const Params params{ mv, getProjectionMatrix(), getProjectionMatrix() * mv,
+    const Params params{ getProjectionMatrix() * mv,
                          Color(colors.SelectionCursor, 0.6f).toVector4(),
                          { u.x(), u.y(), u.z(), x0 }, { v.x(), v.y(), v.z(), y0 },
-                         { pixelSize * getScaleFactor(), s, c, shaderManager->fisheyeEnabled() ? 1.0f : 0.0f } };
+                         { pixelSize * getScaleFactor(), s, c, 0.0f } };
     if (bindParams(device(), pass, m_pointerParams, params))
         static_cast<void>(pass.draw(m_markerVO->setCount(SelPointerCount), 1, SelPointerOffset));
 }

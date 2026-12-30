@@ -25,14 +25,6 @@ struct Vertex {
 
 fn vertex(pos: vec4f, id: u32, tint: vec4f, size: f32, uv: vec2f) -> Vertex {
     var clip = p.mvp * pos;
-    if fisheye {
-        var eye = p.modelView * pos;
-        let l = length(eye.xy);
-        if l > 0 {
-            eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
-        }
-        clip = p.projection * eye;
-    }
     clip.z = 0.5 * (clip.z + clip.w);
     let point = meshPoint(clip, pos, id, size, vec3f(p.pixel, p.pointScale), uv);
     return Vertex(point.clip, vec4f(tint.rgb, tint.a * point.fade), point.uv);

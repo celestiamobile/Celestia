@@ -217,7 +217,7 @@ void Overlay::print(std::string_view s)
 
 void Overlay::drawRectangle(const celestia::Rect& r) const
 {
-    renderer.drawRectangle(r, FisheyeOverrideMode::Disabled, projection);
+    renderer.drawRectangle(r, projection);
 }
 
 void Overlay::setColor(float r, float g, float b, float a)

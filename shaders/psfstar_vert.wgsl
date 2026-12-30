@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 struct PsfStar {
-    modelView: mat4x4f,
-    projection: mat4x4f,
     mvp: mat4x4f,
     viewportRcp: vec2f,
     pointRadius: f32,
@@ -11,8 +9,6 @@ struct PsfStar {
     minVisRad: f32,
     meterScale: f32,
     glow: f32,
-    fisheye: f32,
-    padding: vec2f,
 }
 @group(0) @binding(0) var<uniform> psf: PsfStar;
 
@@ -30,18 +26,6 @@ struct Billboard {
               @location(14) limbFade: vec2f, @location(15) center: vec3f) -> Billboard {
     let anchor = vec4f(center, 1.0);
     var clip = psf.mvp * anchor;
-    if psf.fisheye != 0.0 {
-        var eye = psf.modelView * anchor;
-        let l = length(eye.xy);
-        if l > 0.0 {
-            let scale = atan2(l, -eye.z) / 1.57079632679 / l;
-            eye = vec4f(eye.xy * scale, eye.zw);
-        }
-        clip = psf.projection * eye;
-        if eye.z >= 0.0 {
-            clip.w = -1.0;
-        }
-    }
     // Convert GL's clamped anchor depth to WebGPU's [0, w] interval.
     clip.z = clamp(0.5 * (clip.z + clip.w), 0.0, max(clip.w, 0.0));
     var radius = psf.pointRadius;

@@ -1,6 +1,4 @@
 #define STAR_MATRICES
-uniform highp mat4 ModelViewMatrix;
-uniform highp mat4 ProjectionMatrix;
 uniform highp mat4 MVPMatrix;
 uniform highp mat4 m;
 uniform highp vec4 viewAxis;

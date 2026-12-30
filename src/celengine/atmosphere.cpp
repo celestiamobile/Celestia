@@ -20,6 +20,12 @@ Atmosphere::hasValidScaleHeights() const noexcept
 }
 
 bool
+Atmosphere::hasDistinctScaleHeights() const noexcept
+{
+    return hasValidScaleHeights() && rayleighScaleHeight != mieScaleHeight;
+}
+
+bool
 Atmosphere::hasValidScatteringParameters() const noexcept
 {
     auto valid = [](const Eigen::Vector3f& coeff)
@@ -33,27 +39,25 @@ Atmosphere::hasValidScatteringParameters() const noexcept
 }
 
 float
-Atmosphere::getLegacyScaleHeight() const noexcept
+Atmosphere::getMaxScaleHeight() const noexcept
 {
-    return hasValidScaleHeights() ? std::max(mieScaleHeight, rayleighScaleHeight) : mieScaleHeight;
+    return std::max(mieScaleHeight, getRayleighScaleHeight());
+}
+
+float
+Atmosphere::getRayleighScaleHeight() const noexcept
+{
+    return hasValidScaleHeights() ? rayleighScaleHeight : mieScaleHeight;
 }
 
 Atmosphere
-Atmosphere::modelExtinction(bool separateHeights) const
+Atmosphere::modelExtinction() const
 {
     Atmosphere result = *this;
     if (mieScaleHeight == 0 && mieCoeff.isZero(0) && mieAbsorption.isZero(0))
     {
         // An absent layer still needs a defined exponential in the beam integral.
         result.mieScaleHeight = rayleighScaleHeight;
-    }
-    else if (!separateHeights && hasValidScaleHeights())
-    {
-        // Match setAtmosphereParameters: conserve the vertical Mie column.
-        const float merged = getLegacyScaleHeight();
-        result.mieCoeff *= mieScaleHeight / merged;
-        result.mieAbsorption *= mieScaleHeight / merged;
-        result.rayleighScaleHeight = result.mieScaleHeight = merged;
     }
     return result;
 }

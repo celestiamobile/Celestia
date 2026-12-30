@@ -410,14 +410,6 @@ StarTextures
 #   outer edge of an atmosphere. It must be between 0 and 1. The default
 #   value is 0.000125.
 #
-#   SeparateRayleighMieScaleHeights uses valid RayleighScaleHeight and
-#   MieScaleHeight values independently. When disabled and both are valid, both
-#   scattering components use the larger scale height and the Mie coefficient
-#   is adjusted to preserve its vertical optical depth. Atmospheres that only
-#   define MieScaleHeight keep the legacy behavior. The default is false.
-#   SSC atmospheres with MultipleScattering true always use independent
-#   heights when available.
-#
 #   ShadowTextureSize defines the size* of shadow texture to be used.
 #   The default value is 256. Maximum useful value is 2048.
 #
@@ -438,7 +430,6 @@ StarTextures
   AtmosphereSegmentCount 3
   CloudSegmentCount  2
   AtmosphereExtinctionThreshold 0.000125
-  SeparateRayleighMieScaleHeights false
 
   ShadowTextureSize      256
   EclipseTextureSize     128
@@ -549,21 +540,6 @@ StarTextures
 #------------------------------------------------------------------------
 # MeasurementSystem "imperial"
 # TemperatureScale "celsius"
-
-#------------------------------------------------------------------------
-# The following options are used to configure how scenes in Celestia
-# are projected and what distortion method is used.
-# Available options for ProjectionMode are `perspective` (default) and
-# `fisheye`. Available `ViewportEffect`s (distortion methods) are `none`
-# (default) and `warpmesh`.
-# For `warpmesh` viewport effect, you need to specify a warp mesh file
-# under the parameter name `WarpMeshFile`, The file should be placed
-# inside the `warp` folder.
-# File format for warp mesh: http://paulbourke.net/dataformats/meshwarp/
-#------------------------------------------------------------------------
-# ProjectionMode "fisheye"
-# ViewportEffect "warpmesh"
-# WarpMeshFile "warp.map"
 
 #------------------------------------------------------------------------
 # The following option provides location of NIST format leap-seconds.list

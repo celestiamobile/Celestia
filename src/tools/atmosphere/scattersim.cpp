@@ -65,7 +65,6 @@ struct Options
     unsigned int OutputImageWidth{ 600 };
     unsigned int OutputImageHeight{ 450 };
     LUTUsageType LUTUsage{ LUTUsageType::NoLUT };
-    bool UseFisheyeCameras{ false };
     double CameraExposure{ 0.0 };
     std::filesystem::path configFilename;
     std::filesystem::path outputImageName{ "out.png" };
@@ -159,12 +158,6 @@ floatToByte(float f)
         return static_cast<std::uint8_t>(f * 255.99f);
 }
 
-enum class CameraType
-{
-    Planar,
-    Spherical,
-};
-
 struct Camera
 {
     Camera() = default;
@@ -174,25 +167,11 @@ struct Camera
     {
         Eigen::Vector3d viewDir;
 
-        if (type == CameraType::Planar)
-        {
-            double viewPlaneHeight = std::tan(fov / 2.0) * 2 * front;
-            viewDir.x() = viewportX * viewPlaneHeight;
-            viewDir.y() = viewportY * viewPlaneHeight;
-            viewDir.z() = front;
-            viewDir.normalize();
-        }
-        else
-        {
-            double sphi, cphi;
-            math::sincos(-viewportY * fov / 2.0 + std::numbers::pi / 2.0, sphi, cphi);
-            double stheta, ctheta;
-            math::sincos(viewportX * fov / 2.0 + std::numbers::pi / 2.0, stheta, ctheta);
-            viewDir.x() = sphi * ctheta;
-            viewDir.y() = cphi;
-            viewDir.z() = sphi * stheta;
-            viewDir.normalize();
-        }
+        double viewPlaneHeight = std::tan(fov / 2.0) * 2 * front;
+        viewDir.x() = viewportX * viewPlaneHeight;
+        viewDir.y() = viewportY * viewPlaneHeight;
+        viewDir.z() = front;
+        viewDir.normalize();
 
         Eigen::ParametrizedLine<double, 3> viewRay(Eigen::Vector3d::Zero(), viewDir);
         return math::transformRay(viewRay, transform);
@@ -201,7 +180,6 @@ struct Camera
     double fov{ std::numbers::pi / 2.0 };
     double front{ 1.0 };
     Eigen::Matrix4d transform{ Eigen::Matrix4d::Identity() };
-    CameraType type{ CameraType::Planar };
 };
 
 struct Viewport
@@ -422,7 +400,6 @@ usage()
 {
     std::cerr << "Usage: scattersim [options] <config file>\n"
                  "   --lut (or -l)              : accelerate calculation by using a lookup table\n"
-                 "   --fisheye (or -f)          : use wide angle cameras on surface\n"
                  "   --exposure <value> (or -e) : set exposure for HDR\n"
                  "   --width <value> (or -w)    : set width of output image\n"
                  "   --height <value> (or -h)   : set height of output image\n"
@@ -1815,10 +1792,6 @@ parseCommandLine(int argc, char* argv[])
             {
                 options.LUTUsage = LUTUsageType::UseScatteringLUT;
             }
-            else if (arg == "-f"sv || arg == "--fisheye"sv)
-            {
-                options.UseFisheyeCameras = true;
-            }
             else if (arg == "-e"sv || arg == "--exposure"sv)
             {
                 if (i == argc - 1)
@@ -1990,51 +1963,19 @@ main(int argc, char* argv[])
         math::XRotation(math::degToRad(-85.0));
     cameraSurface.transform = t.matrix();
 
-    double aspectRatio = static_cast<double>(options->OutputImageWidth) / static_cast<double>(options->OutputImageHeight);
-    // Make the horizontal FOV of the fisheye cameras 180 degrees
-    double fisheyeFOV = math::degToRad(std::max(180.0, 180.0 / aspectRatio));
-
-    Camera cameraFisheyeMidday;
-    cameraFisheyeMidday.fov = fisheyeFOV;
-    cameraFisheyeMidday.type = CameraType::Spherical;
-    t = math::YRotation(math::degToRad(-20.0)) *
-        Eigen::Translation3d(0.0, 0.0, -planetRadius * 1.0002) *
-        math::XRotation(math::degToRad(-85.0));
-    cameraFisheyeMidday.transform = t.matrix();
-
-    Camera cameraFisheyeSunset;
-    cameraFisheyeSunset.fov = math::degToRad(180.0);
-    cameraFisheyeSunset.type = CameraType::Spherical;
-    t = math::YRotation(math::degToRad(-80.0)) *
-        Eigen::Translation3d(0.0, 0.0, -planetRadius * 1.0002) *
-        math::XRotation(math::degToRad(-85.0)) *
-        math::YRotation(math::degToRad(-90.0)) *
-        math::ZRotation(math::degToRad(5.0));
-    cameraFisheyeSunset.transform = t.matrix();
-
     RGBImage image(options->OutputImageWidth, options->OutputImageHeight);
 
     Viewport topleft (0, 0, image.width / 2, image.height / 2);
     Viewport topright(image.width / 2, 0, image.width / 2, image.height / 2);
     Viewport botleft (0, image.height / 2, image.width / 2, image.height / 2);
     Viewport botright(image.width / 2, image.height / 2, image.width / 2, image.height / 2);
-    Viewport tophalf (0, 0, image.width, image.height / 2);
-    Viewport bothalf (0, image.height / 2, image.width, image.height / 2);
 
     image.clear({0.1f, 0.1f, 1.0f});
 
-    if (options->UseFisheyeCameras)
-    {
-        render(scene, cameraFisheyeMidday, tophalf, image);
-        render(scene, cameraFisheyeSunset, bothalf, image);
-    }
-    else
-    {
-        render(scene, cameraLowPhase, topleft, image);
-        render(scene, cameraHighPhase, topright, image);
-        render(scene, cameraClose, botleft, image);
-        render(scene, cameraSurface, botright, image);
-    }
+    render(scene, cameraLowPhase, topleft, image);
+    render(scene, cameraHighPhase, topright, image);
+    render(scene, cameraClose, botleft, image);
+    render(scene, cameraSurface, botright, image);
 
     WritePNG(options->outputImageName, image);
 

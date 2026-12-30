@@ -44,7 +44,6 @@ struct CelestiaConfig
         std::filesystem::path destinationsFile;
         std::filesystem::path HDCrossIndexFile;
         std::filesystem::path SAOCrossIndexFile;
-        std::filesystem::path warpMeshFile;
         std::filesystem::path leapSecondsFile;
 #ifdef CELX
         std::filesystem::path scriptScreenshotDirectory;
@@ -122,7 +121,6 @@ struct CelestiaConfig
             unsigned int segmentCount{ 3 };
             unsigned int cloudSegmentCount{ 2 };
             float extinctionThreshold{ 0.000125f };
-            bool separateRayleighMieScaleHeights{ false };
         };
         AtmosphereRendering atmosphere;
         struct StarRendering
@@ -155,8 +153,6 @@ struct CelestiaConfig
 
     unsigned int consoleLogRows{ 200 };
 
-    std::string projectionMode;
-    std::string viewportEffect;
     std::string measurementSystem;
     std::string temperatureScale;
     std::string homeObject;

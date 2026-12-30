@@ -43,7 +43,9 @@ struct Atmosphere
     float refractionScaleHeight{ 0.0f };
 
     bool hasValidScaleHeights() const noexcept;
+    bool hasDistinctScaleHeights() const noexcept;
     bool hasValidScatteringParameters() const noexcept;
-    float getLegacyScaleHeight() const noexcept;
-    Atmosphere modelExtinction(bool separateHeights) const;
+    float getMaxScaleHeight() const noexcept;
+    float getRayleighScaleHeight() const noexcept;
+    Atmosphere modelExtinction() const;
 };

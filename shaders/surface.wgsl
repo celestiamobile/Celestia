@@ -103,14 +103,6 @@ fn transformUV(slot: u32, uv: vec2f) -> vec2f {
 
 fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
     var clip = p.mvp * vec4f(offset, 1);
-    if fisheye {
-        var eye = p.modelView * vec4f(offset, 1);
-        let l = length(eye.xy);
-        if l > 0 {
-            eye = vec4f(eye.xy * (atan2(l, -eye.z) / 1.57079632679 / l), eye.zw);
-        }
-        clip = p.projection * eye;
-    }
     clip.z = 0.5 * (clip.z + clip.w);
     var ringUV = vec4f(0);
     for (var i = 0u; i < lightCount; i++) {

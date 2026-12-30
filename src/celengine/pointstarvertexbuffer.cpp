@@ -50,8 +50,8 @@ void PointStarVertexBuffer::render()
     const auto& projection = m_renderer.getCurrentProjectionMatrix();
     const auto& shaders = m_renderer.getShaderManager();
     const StarParams params{
-        model, projection, projection * model,
-        1.0f / vp[2], 1.0f / vp[3], m_pointScale, shaders.fisheyeEnabled() ? 1.0f : 0.0f,
+        projection * model,
+        1.0f / vp[2], 1.0f / vp[3], m_pointScale,
         m_renderer.getEffectiveCameraExposure(), shaders.physicalLightScale(),
     };
     auto configure = [&](auto add)

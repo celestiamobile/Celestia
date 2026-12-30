@@ -15,8 +15,6 @@ struct alignas(16) SelectionPointerParams
 {
     static constexpr unsigned int Slot = 1;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView;
-    Matrix projection;
     Matrix mvp;
     Eigen::Vector4f color;
     Eigen::Vector4f u;
@@ -24,7 +22,7 @@ struct alignas(16) SelectionPointerParams
     Eigen::Vector4f shape;
 };
 
-static_assert(sizeof(SelectionPointerParams) == 256);
+static_assert(sizeof(SelectionPointerParams) == 128);
 
 struct MarkerInstance
 {

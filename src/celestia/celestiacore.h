@@ -661,12 +661,11 @@ private:
     std::optional<Eigen::Vector2f> dragStart{ std::nullopt };
 
     std::vector<std::unique_ptr<ViewportEffect>> viewportEffects;
-    PassthroughViewportEffect* sceneDisplayEffect{ nullptr };
+    ViewportEffect* sceneDisplayEffect{ nullptr };
     bool sceneDepthRequired{ false };
     int sceneSamples{ 1 };
     unsigned int maxSceneSamples{ 1 };
     std::unique_ptr<ViewportEffect> presentationEffect;
-    bool isViewportEffectUsed { false };
     bool needsUpdateFonts{ false };
 
     ScriptSystemAccessPolicy scriptSystemAccessPolicy { ScriptSystemAccessPolicy::Ask };

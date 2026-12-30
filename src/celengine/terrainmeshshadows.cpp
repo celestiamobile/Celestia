@@ -509,12 +509,10 @@ TerrainMeshShadows::prepare(
 
         auto &device = renderer.device();
         const bool explicitPass = device.requiresExplicitPasses();
-        // Match Renderer::renderObject: fisheye views keep full detail.
         const Eigen::Matrix4f viewProjection
             = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
-        const bool useLod = viewProjection(3, 3) == 0.0f;
         // The right half of the mesh receiver map holds the near map.
-        const bool hasNear = useLod && 2 * size <= device.maxTextureSize();
+        const bool hasNear = 2 * size <= device.maxTextureSize();
         const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
         auto meshBasis = [&](const Caster &caster)
         {
@@ -579,7 +577,6 @@ TerrainMeshShadows::prepare(
         hasTerrainMap = hasMeshCasters && visiblePlanet && intersects(forward) &&
                         !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
 
-        if (useLod)
         {
             auto ray = [&](double x, double y)
             {
@@ -780,26 +777,22 @@ TerrainMeshShadows::prepare(
                 if (!caster.geometry || (magnification > 0.0f && !caster.casts))
                     continue;
                 const auto *mesh = caster.body;
-                float meshUnitsPerPixel = -1.0f;
-                if (useLod)
+                const float unitScale = caster.meshScale();
+                const float finest
+                    = nearFocus > 0.0f && overlaps(caster, nearLight, nearFocus) ? nearFocus :
+                      overlaps(caster, meshLight, focus)                         ? focus :
+                                                                                   1.0f;
+                float meshUnitsPerPixel = static_cast<float>(texel) / (finest * unitScale);
+                // The visible surface of a local mesh uses the same reduction.
+                if (isLocal(caster))
                 {
-                    const float unitScale = caster.meshScale();
-                    const float finest
-                        = nearFocus > 0.0f && overlaps(caster, nearLight, nearFocus) ? nearFocus :
-                          overlaps(caster, meshLight, focus)                         ? focus :
-                                                                                       1.0f;
-                    meshUnitsPerPixel = static_cast<float>(texel) / (finest * unitScale);
-                    // The visible surface of a local mesh uses the same reduction.
-                    if (isLocal(caster))
-                    {
-                        const float cameraDepth = static_cast<float>(forward.dot(caster.origin - localEye)) / unitScale;
-                        const float radius = caster.geometry->poseRadius(seconds);
-                        if (cameraDepth > -radius)
-                            meshUnitsPerPixel = std::min(
-                                meshUnitsPerPixel,
-                                cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
-                                                        cameraDepth, radius, pixelSize));
-                    }
+                    const float cameraDepth = static_cast<float>(forward.dot(caster.origin - localEye)) / unitScale;
+                    const float radius = caster.geometry->poseRadius(seconds);
+                    if (cameraDepth > -radius)
+                        meshUnitsPerPixel = std::min(
+                            meshUnitsPerPixel,
+                            cmod::meshUnitsPerPixel(static_cast<float>(caster.distance) / unitScale,
+                                                    cameraDepth, radius, pixelSize));
                 }
                 const Eigen::Matrix4f matrix
                     = localShadowTransform(target, center, caster.origin, meshBasis(caster));

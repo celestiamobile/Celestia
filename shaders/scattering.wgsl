@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Column components are Mie and Rayleigh, in model radii.
-fn heights() -> vec2f { return vec2f(p.env.mie.w, p.env.rayleigh.w); }
-
-fn columnAbove(r: f32, cosine: f32, terrain: bool) -> vec2f {
+fn columnAbove(r: f32, cosine: f32, terrain: bool) -> Column {
     let mu = clamp(cosine, -1.0, 1.0);
     let h = heights();
     let x = r * h;
-    let density = exp(min((p.env.radii.y - r) * h, vec2f(0)));
+    let density = exp(min((p.env.radii.y - r) * h, Column(0)));
     let grazing = sqrt(1.57079632679 * x);
     if terrain {
         let t = grazing * mu;
@@ -17,11 +14,11 @@ fn columnAbove(r: f32, cosine: f32, terrain: bool) -> vec2f {
     let upward = density / h * grazing / ((grazing - 1.0) * abs(mu) + 1.0);
     if mu >= 0.0 { return upward; }
     let sine = sqrt(max(1.0e-8, 1.0 - mu * mu));
-    let tangent = exp(min((p.env.radii.y - r * sine) * h, vec2f(0)));
-    return max(2.0 * tangent / h * sqrt(1.57079632679 * x * sine) - upward, vec2f(0));
+    let tangent = exp(min((p.env.radii.y - r * sine) * h, Column(0)));
+    return max(2.0 * tangent / h * sqrt(1.57079632679 * x * sine) - upward, Column(0));
 }
 
-fn column(r: f32, mu: f32, terrain: bool) -> vec2f {
+fn column(r: f32, mu: f32, terrain: bool) -> Column {
     let base = p.env.radii.y;
     if extendBelowDatum && r < base {
         let d = r * mu;
@@ -31,25 +28,20 @@ fn column(r: f32, mu: f32, terrain: bool) -> vec2f {
     return columnAbove(r, mu, terrain);
 }
 
-fn signedColumn(r: f32, mu: f32, terrain: bool) -> vec2f {
+fn signedColumn(r: f32, mu: f32, terrain: bool) -> Column {
     if mu >= 0.0 || r < p.env.radii.y { return column(r, mu, terrain); }
     let tangent = r * sqrt(max(0.0, 1.0 - mu * mu));
     return 2.0 * column(tangent, 0.0, terrain) - column(r, -mu, terrain);
 }
 
-fn viewColumn(r: f32, mu: f32) -> vec2f {
+fn viewColumn(r: f32, mu: f32) -> Column {
     if atmospheric { return signedColumn(r, mu, terrainView); }
     return column(r, mu, false);
 }
 
-fn sunColumn(r: f32, mu: f32, solid: f32) -> vec2f {
+fn sunColumn(r: f32, mu: f32, solid: f32) -> Column {
     if solid < p.env.radii.y { return signedColumn(r, mu, false); }
     return column(r, mu, false);
-}
-
-fn opticalDepth(depth: vec2f) -> vec3f {
-    if !separateHeights { return p.env.extinction.xyz * depth.x; }
-    return p.env.mieExtinction.xyz * depth.x + (p.env.extinction.xyz - p.env.mieExtinction.xyz) * depth.y;
 }
 
 fn airUV(r: f32, mu: f32) -> vec2f {
@@ -80,7 +72,7 @@ fn solar(r: f32, mu: f32) -> vec3f {
     if visible == 0.0 { return vec3f(0); }
     let top = p.env.radii.x;
     let topMu = sqrt(max(0.0, top * top - r * r * (1.0 - mu * mu))) / top;
-    let depth = max(sunColumn(r, mu, p.env.radii.z) - column(top, topMu, false), vec2f(0));
+    let depth = max(sunColumn(r, mu, p.env.radii.z) - column(top, topMu, false), Column(0));
     return visible * exp(-opticalDepth(depth));
 }
 
@@ -124,7 +116,7 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
         let invH = min(p.env.mie.w, p.env.rayleigh.w);
         let impact = max(0.0, rr - projection * projection);
         var last = column(r, abs(projection / r), terrainView);
-        var chord = vec2f(0);
+        var chord = Column(0);
         var end = dot(finish, -eye);
         if projection < 0.0 && end > 0.0 {
             chord = 2.0 * column(sqrt(impact), 0.0, terrainView);
@@ -158,7 +150,7 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
             let next = mix(sampleOrigin, end, u);
             let radius = sqrt(impact + next * next);
             let current = column(radius, abs(next / radius), terrainView);
-            let depth = select(abs(last - current), max(chord - last - current, vec2f(0)), projection < 0.0 && next > 0.0);
+            let depth = select(abs(last - current), max(chord - last - current, Column(0)), projection < 0.0 && next > 0.0);
             last = current;
             let tau = opticalDepth(depth);
             let a = (tau.g + (radius - r) * invH * mix(1.0, 1.442695, thin)) * (1.0 + dense / 3.0);
@@ -170,11 +162,12 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
             let integral = max(1.0 - 0.5 * tau, (1.0 - segment) / max(tau, vec3f(1.0e-3)));
             let weight = airVisibility(i, start - (sampleD - origin) * eye) * tr * integral;
             tr *= segment;
-            let scattering = p.env.mie.xyz * depth.x + p.env.rayleigh.xyz * depth.y;
+            let layers = vec2f(depth);
+            let scattering = p.env.mie.xyz * layers.x + p.env.rayleigh.xyz * layers.y;
             indirect += psi.rgb * mix(1.0, miePhase, psi.a) * scattering * weight;
             let direct = solar(localR, mu) * weight;
-            mie += direct * depth.x;
-            rayleigh += direct * depth.y;
+            mie += direct * layers.x;
+            rayleigh += direct * layers.y;
             r = radius;
             projection = next;
         }
@@ -182,14 +175,13 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
         let delta = (finish - start) / segments;
         let stepLength = dist / segments;
         var point = start;
-        var depth = vec2f(0);
+        var depth = Column(0);
         let grazing = sqrt(1.57079632679 * top * heights());
-        let density = select(vec2f(p.env.extinction.w), exp(min((p.env.radii.y - top) * heights(), vec2f(0))), separateHeights);
-        let boundary = density / heights() * grazing;
+        let boundary = boundaryDensity() / heights() * grazing;
         // The single-scattering integral uses the datum even when direct planetshine sees lower terrain.
         let solid = select(p.env.radii.y, p.env.radii.z, atmospheric);
         var previousSign = 0.0;
-        var previousColumn = vec2f(0);
+        var previousColumn = Column(0);
         for (var j = 0; j < i32(segments); j++) {
             let next = projection + stepLength;
             let nextSq = max(1.0e-12, rr + stepLength * (2.0 * projection + stepLength));
@@ -202,7 +194,7 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
             let last = viewColumn(radius, signView * next / radius);
             previousSign = signView;
             previousColumn = last;
-            let span = max(signView * (first - last), vec2f(0));
+            let span = max(signView * (first - last), Column(0));
             let mid = point + delta * 0.5;
             let rq = dot(mid, L);
             let sampleSq = dot(mid, mid);
@@ -210,13 +202,14 @@ fn scatterLight(i: u32, pos: vec3f, eye: vec3f, start: vec3f, finish: vec3f) -> 
             if any(visible > vec3f(0)) {
                 let localR = sqrt(sampleSq);
                 let mu = saturate(sqrt(max(rq * rq - (sampleSq - top * top), 0.0)) / top);
-                let sun = max(sunColumn(localR, rq / localR, solid) - boundary / ((grazing - 1.0) * mu + 1.0), vec2f(0));
+                let sun = max(sunColumn(localR, rq / localR, solid) - boundary / ((grazing - 1.0) * mu + 1.0), Column(0));
                 let tau = opticalDepth(span);
                 let integral = select((1.0 - exp(-tau)) / max(tau, vec3f(1.0e-18)),
                                       1.0 - tau * 0.5 + tau * tau / 6.0, tau < vec3f(1.0e-3));
                 let direct = exp(-opticalDepth(depth + sun)) * integral * visible;
-                mie += direct * span.x;
-                rayleigh += direct * span.y;
+                let layers = vec2f(span);
+                mie += direct * layers.x;
+                rayleigh += direct * layers.y;
             }
             depth += span;
             point += delta;
@@ -242,7 +235,7 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f {
         let endR = max(length(pos), 1.0e-6);
         let a = viewColumn(r, dot(start, -eye) / r);
         let b = viewColumn(endR, dot(pos, -eye) / endR);
-        return exp(-opticalDepth(max(a - b, vec2f(0))));
+        return exp(-opticalDepth(max(a - b, Column(0))));
     }
     var finish = pos;
     if (displaced || (clouds && atmospheric)) && dot(pos, pos) > p.env.radii.x * p.env.radii.x {

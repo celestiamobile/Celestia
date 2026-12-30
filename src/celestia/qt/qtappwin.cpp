@@ -634,7 +634,6 @@ CelestiaAppWindow::writeSettings()
     settings.setValue("AutoExposureMeteringRate", renderer->getAutoExposureMeteringRate());
     settings.setValue("ExposureMode", static_cast<int>(renderer->getExposureMode()));
     settings.setValue("StarExposure", renderer->getStarExposure());
-    settings.setValue("SeparateRayleighMieScaleHeights", renderer->getSeparateRayleighMieScaleHeights());
     settings.setValue("AtmosphereSegmentCount", renderer->getAtmosphereSegmentCount());
     settings.setValue("CloudSegmentCount", renderer->getCloudSegmentCount());
     settings.setValue("ToneMappingExposure", renderer->getToneMappingExposure());

@@ -34,13 +34,13 @@ struct alignas(16) GalaxyParams
 {
     static constexpr unsigned int Slot = 2;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView, projection, mvp, transform;
+    Matrix mvp, transform;
     Eigen::Vector4f viewAxis;
     float pixelWidth, pixelHeight, angularWidth, maxSpriteRadius;
     float size, brightness, calibratedSamples, cameraExposure;
 };
 
-static_assert(sizeof(GalaxyParams) == 304);
+static_assert(sizeof(GalaxyParams) == 176);
 
 class GalaxyRenderer
 {

@@ -29,17 +29,15 @@ struct alignas(16) PsfStarParams
 {
     static constexpr unsigned int Slot = 0;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView;
-    Matrix projection;
     Matrix mvp;
     float invWidth, invHeight, pointRadius, pointScale;
     float a, b, minVisRad, meterScale;
-    float glow, fisheye, padding[2]{};
+    float glow, padding[3]{};
 
     bool operator==(const PsfStarParams&) const = default;
 };
 
-static_assert(sizeof(PsfStarParams) == 240);
+static_assert(sizeof(PsfStarParams) == 112);
 
 // Vertex buffer used by StarStyle::PointSpreadFunction.
 // Vertices carry per-star peak radiance (HDR float) and a linear, green-

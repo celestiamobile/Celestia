@@ -49,7 +49,6 @@
 #include <celengine/console.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/framebuffer.h>
-#include <celengine/fisheyeprojectionmode.h>
 #include <celengine/frametree.h>
 #include <celengine/galaxy.h>
 #include <celengine/location.h>
@@ -64,7 +63,6 @@
 #include <celengine/rectangle.h>
 #include <celengine/urlmanager.h>
 #include <celengine/visibleregion.h>
-#include <celengine/warpmesh.h>
 #include <celestia/celestiastate.h>
 #include <celestia/configfile.h>
 #include <celestia/favorites.h>
@@ -2775,8 +2773,6 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         hud->updateFonts();
     }
 
-    isViewportEffectUsed = false;
-
     int nEffects = static_cast<int>(viewportEffects.size());
     if (presentationEffect == nullptr || sceneDisplayEffect == nullptr)
     {
@@ -2791,9 +2787,8 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     auto screenFbo = output.binding;
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
-    const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0 && presentationEffect->isIdentity();
-    bool needsComposition = mode == ViewOutput::Defer || !presentationEffect->isIdentity() ||
-                            (!explicitPasses && output.depthBits < 24);
+    const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0;
+    bool needsComposition = mode == ViewOutput::Defer || (!explicitPasses && output.depthBits < 24);
     auto disableMeter = [&]()
     {
         renderer->setExposureMode(ExposureMode::Legacy);
@@ -2894,7 +2889,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         const bool annotationDepth = renderer->annotationsRequireDepth();
         const bool preserveDepth = useOutputDepth || annotationDepth;
         const bool msDepth = sceneFbo->hasMultisampleDepth();
-        if (mode != ViewOutput::Defer && !annotationDepth && presentationEffect->isIdentity())
+        if (mode != ViewOutput::Defer && !annotationDepth)
             needsComposition = false;
         restoreDepth = useOutputDepth && (needsComposition || renderer->annotationsWriteDepth());
         sampleDepth = annotationDepth && (!useOutputDepth || restoreDepth) && msDepth &&
@@ -2998,7 +2993,6 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
                  presentationEffect->encode(*renderer, *present, *composition, *target) && present->end();
         }
         ok = ok && renderer->device().submit(encoder->finish());
-        isViewportEffectUsed = ok && !presentationEffect->isIdentity();
         if (!ok)
         {
             GetLogger()->error("Unable to present scene render pass.\n");
@@ -3046,10 +3040,7 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         auto inputs = presentationEffect->sourceAttachments();
         ok = composition->endPass({ .resolve = inputs, .discard = Attachment::Depth & ~inputs });
         if (mode == ViewOutput::Defer)
-        {
-            isViewportEffectUsed = ok;
             return ok;
-        }
         renderer->setRenderRegion(x, y, viewWidth, viewHeight);
         ok = ok && presentationEffect->beginPass(renderer, screenFbo) &&
              presentationEffect->render(renderer, composition, viewWidth, viewHeight);
@@ -3059,7 +3050,6 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     if (ok && restoreDepth)
         ok = sceneDisplayEffect->restoreDepth(*renderer, *sceneFbo);
     screenFbo.bind();
-    isViewportEffectUsed = ok;
     return ok;
 }
 
@@ -3360,12 +3350,6 @@ Eigen::Vector3f CelestiaCore::getPickRay(float x, float y, const celestia::View 
                           y / windowHeight,
                           pickX, pickY);
     pickX *= aspectRatio;
-    if (isViewportEffectUsed)
-    {
-        presentationEffect->distortXY(pickX, pickY);
-        for (auto effect = viewportEffects.rbegin(); effect != viewportEffects.rend(); ++effect)
-            (*effect)->distortXY(pickX, pickY);
-    }
 
     // Pick ray depends on view size, setting the size from the view
     // and then restore to the size of the window
@@ -3624,51 +3608,8 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
         }
     }
 
-    std::shared_ptr<ProjectionMode> projectionMode = nullptr;
-    if (compareIgnoringCase(config->projectionMode, "fisheye") == 0)
-    {
-        projectionMode = std::make_shared<FisheyeProjectionMode>(static_cast<float>(metrics.width),
-                                                                 static_cast<float>(metrics.height),
-                                                                 metrics.screenDpi);
-    }
-    else
-    {
-        if (!config->projectionMode.empty() && compareIgnoringCase(config->projectionMode, "perspective") != 0)
-        {
-            GetLogger()->warn("Unknown projection mode {}\n", config->projectionMode);
-        }
-        projectionMode = std::make_shared<PerspectiveProjectionMode>(static_cast<float>(metrics.width),
-                                                                     static_cast<float>(metrics.height),
-                                                                     distanceToScreen,
-                                                                     metrics.screenDpi);
-    }
-    renderer->setProjectionMode(projectionMode);
-
-    if (!config->viewportEffect.empty() && config->viewportEffect != "none")
-    {
-        std::unique_ptr<ViewportEffect> effect;
-        if (config->viewportEffect == "warpmesh")
-        {
-            if (config->paths.warpMeshFile.empty())
-            {
-                GetLogger()->warn("No warp mesh file specified for this effect\n");
-            }
-            else
-            {
-                auto mesh = WarpMesh::load(config->paths.warpMeshFile);
-                if (mesh != nullptr)
-                    effect = std::make_unique<WarpMeshViewportEffect>(std::move(mesh));
-                else
-                    GetLogger()->error("Failed to read warp mesh file {}\n", config->paths.warpMeshFile);
-            }
-        }
-        else
-        {
-            GetLogger()->warn("Unknown viewport effect {}\n", config->viewportEffect);
-        }
-        if (effect != nullptr)
-            presentationEffect = std::move(effect);
-    }
+    renderer->setProjectionMode(std::make_shared<PerspectiveProjectionMode>(
+        static_cast<float>(metrics.width), static_cast<float>(metrics.height), distanceToScreen, metrics.screenDpi));
 
     if (!config->measurementSystem.empty())
     {
@@ -3830,7 +3771,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                          "with reduced precision and clipped HDR highlights.\n");
 
     // Even an identity pass keeps annotations out of the scene framebuffer.
-    auto sceneEffect = std::make_unique<PassthroughViewportEffect>(
+    auto sceneEffect = std::make_unique<ViewportEffect>(
         useFloatScene, useSRGB, true);
     sceneDisplayEffect = sceneEffect.get();
     viewportEffects.push_back(std::move(sceneEffect));
@@ -3844,7 +3785,6 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     detailOptions.atmosphereSegmentCount = config->renderDetails.atmosphere.segmentCount;
     detailOptions.cloudSegmentCount = config->renderDetails.atmosphere.cloudSegmentCount;
     detailOptions.atmosphereExtinctionThreshold = config->renderDetails.atmosphere.extinctionThreshold;
-    detailOptions.separateRayleighMieScaleHeights = config->renderDetails.atmosphere.separateRayleighMieScaleHeights;
     detailOptions.shadowTextureSize = config->renderDetails.textures.shadowSize;
     detailOptions.eclipseTextureSize = config->renderDetails.textures.eclipseSize;
     detailOptions.orbitWindowEnd = config->renderDetails.orbitWindowEnd;
@@ -3866,9 +3806,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
         return false;
     }
 
-    if (presentationEffect == nullptr ||
-        (renderer->device().requiresExplicitPasses() && !renderer->getShaderManager().getShader(StaticShader::WarpMesh)))
-        presentationEffect = std::make_unique<PassthroughViewportEffect>();
+    presentationEffect = std::make_unique<ViewportEffect>();
 
     renderer->colors = renderer->colors.linearizeSceneColors(useSRGB);
     m_scriptMaps.initColorMaps(renderer->colors);

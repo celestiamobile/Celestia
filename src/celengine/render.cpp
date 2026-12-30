@@ -480,7 +480,6 @@ bool Renderer::init(int winWidth, int winHeight,
     cloudSegmentCount = detailOptions.cloudSegmentCount;
     atmosphereExtinctionThreshold = detailOptions.atmosphereExtinctionThreshold;
     atmosphereExtinctionFactor = -std::log(atmosphereExtinctionThreshold);
-    separateRayleighMieScaleHeights = detailOptions.separateRayleighMieScaleHeights;
 
     m_atmosphereRenderer->initGL();
 
@@ -709,7 +708,6 @@ shared_ptr<celestia::engine::ProjectionMode> Renderer::getProjectionMode() const
 void Renderer::setProjectionMode(shared_ptr<celestia::engine::ProjectionMode> _projectionMode)
 {
     projectionMode = _projectionMode;
-    projectionMode->configureShaderManager(shaderManager.get());
     markSettingsChanged();
 }
 
@@ -859,7 +857,7 @@ void Renderer::addAnnotation(vector<Annotation>& annotations,
 {
     std::array<int, 4> view{ 0, 0, viewportWidth, viewportHeight };
     Vector3f win;
-    bool success = projectionMode->project(pos, m_modelMatrix, m_projMatrix, m_MVPMatrix, view, win);
+    bool success = math::ProjectPerspective(pos, m_MVPMatrix, view, win);
     if (success)
     {
         float depth = pos.x() * m_modelMatrix(2, 0) +
@@ -2764,14 +2762,11 @@ void Renderer::prepareMeshShadows(const Observer& observer, const math::Infinite
             started = true;
         }
         RenderInfo ri;
-        if (m_projMatrix(3, 3) == 0.0f)
-        {
-            const Vector3f scale = geometry->isNormalized() ? normalizedAxes(rp) : Vector3f::Constant(rp.geometryScale);
-            const Affine3f transform = Translation3f(entry.position) * rp.orientation.conjugate();
-            const Matrix4f mv = m_modelMatrix * (transform * Scaling(scale)).matrix();
-            ri.meshUnitsPerPixel = meshLodScale(entry.distance, -mv(2, 3), scale.cwiseAbs().maxCoeff(),
-                                                geometry->poseRadius(time), pixelSize, m_shadowFBO.get());
-        }
+        const Vector3f scale = geometry->isNormalized() ? normalizedAxes(rp) : Vector3f::Constant(rp.geometryScale);
+        const Affine3f transform = Translation3f(entry.position) * rp.orientation.conjugate();
+        const Matrix4f mv = m_modelMatrix * (transform * Scaling(scale)).matrix();
+        ri.meshUnitsPerPixel = meshLodScale(entry.distance, -mv(2, 3), scale.cwiseAbs().maxCoeff(),
+                                            geometry->poseRadius(time), pixelSize, m_shadowFBO.get());
         if (!prepareMeshShadow_GLSL(geometry, ri, slot.target.get(), lights, time, this, slot.matrix))
             break;
         slot.body = &body;
@@ -2977,11 +2972,9 @@ Renderer::renderObject(const Vector3f& pos,
         float outerRadius = radius + std::max(0.0f, obj.surface->heightMaxElevation);
         if (!ri.terrain && inner < 1.0f && distance - outerRadius < outerRadius * engine::TerrainNearFraction)
         {
-            // Only perspective has a finite near-plane rectangle in eye space.
             const auto& projection = *m.projection;
             float gap = nearPlaneDistance / scaleFactors.minCoeff();
-            if (projection(3, 2) == -1.0f)
-                gap *= std::hypot(1.0f, 1.0f / projection(0, 0), 1.0f / projection(1, 1));
+            gap *= std::hypot(1.0f, 1.0f / projection(0, 0), 1.0f / projection(1, 1));
             fallback = std::clamp(eye.norm() - gap - 2.0e-6f, inner, 1.0f);
             planetMV.leftCols<3>() *= fallback;
             invMV.topRows<3>() /= fallback;
@@ -3123,9 +3116,8 @@ Renderer::renderObject(const Vector3f& pos,
                 }
             }
         }
-        // Fisheye warps vertices before rasterization, so even planar reductions can distort textures.
         // A shared terrain shadow map has already chosen the resolution of its casters.
-        if (!ri.preparedShadowMatrix && !ri.localShadowMap && ri.meshUnitsPerPixel < 0.0f && (*m.projection)(3, 3) == 0.0f)
+        if (!ri.preparedShadowMatrix && !ri.localShadowMap && ri.meshUnitsPerPixel < 0.0f)
         {
             const float scale = scaleFactors.cwiseAbs().maxCoeff();
             const float radius = geometry->poseRadius(meshTime);
@@ -3563,7 +3555,7 @@ void Renderer::testEclipse(const Vector3d& posReceiver,
                 shadowSeparation > caster.getRadius() + engine::EclipseAtmosphereHeight(*atmosphere))
             {
                 const auto extinction = mode == ModelLighting::Planet ? *atmosphere :
-                    atmosphere->modelExtinction(getSeparateRayleighMieScaleHeights(*atmosphere));
+                    atmosphere->modelExtinction();
                 eclipse.profile = m_eclipseProfiles.find(
                     *m_resourceSystem, extinction, caster.getRadius(), axialDistance, appSunRadius,
                     shadowOffset - shadowRadius, shadowOffset + shadowRadius);
@@ -4298,8 +4290,7 @@ void Renderer::renderRingSystem(const RenderListEntry& rle,
     const bool sharedFar = currentIntervalIndex > 0 && rle.farZ < -farPlaneDistance;
 
     // Adjacent draws must use the same ring mesh for complementary coverage.
-    float lodNear = (*m.projection)(3, 2) == -1.0f ? MinNearPlaneDistance : nearPlaneDistance;
-    float segmentSizeInPixels = 2.0f * rings->outerRadius / (max(lodNear, altitude) * pixelSize);
+    float segmentSizeInPixels = 2.0f * rings->outerRadius / (max(MinNearPlaneDistance, altitude) * pixelSize);
 
     const Atmosphere* atmosphere = bodyFeaturesManager->getAtmosphere(&body);
     float atmosphereRadius =
@@ -6426,7 +6417,7 @@ Renderer::getAtmosphereShellHeight(float scaleHeight) const noexcept
 float
 Renderer::getAtmosphereShellHeight(const Atmosphere& atmosphere) const noexcept
 {
-    return getAtmosphereShellHeight(atmosphere.getLegacyScaleHeight());
+    return getAtmosphereShellHeight(atmosphere.getMaxScaleHeight());
 }
 
 const gpu::DataTexture*
@@ -6453,26 +6444,8 @@ Renderer::setupScattering(ShaderProperties& props, const Atmosphere& atmosphere,
     if (usesCalibratedPlanetshine() && props.nLights == 2)
         props.texUsage |= TexUsage::PlanetshineScattering;
     props.multipleScattering = texture != nullptr;
-    props.separateRayleighMieScaleHeights = getSeparateRayleighMieScaleHeights(atmosphere);
+    props.dualScaleHeights = atmosphere.hasDistinctScaleHeights();
     return texture;
-}
-
-void
-Renderer::setSeparateRayleighMieScaleHeights(bool enabled) noexcept
-{
-    separateRayleighMieScaleHeights = enabled;
-}
-
-bool
-Renderer::getSeparateRayleighMieScaleHeights() const noexcept
-{
-    return separateRayleighMieScaleHeights;
-}
-
-bool
-Renderer::getSeparateRayleighMieScaleHeights(const Atmosphere& atmosphere) const noexcept
-{
-    return (separateRayleighMieScaleHeights || atmosphere.multipleScattering) && atmosphere.hasValidScaleHeights();
 }
 
 void Renderer::getViewport(int* x, int* y, int* w, int* h) const
@@ -6542,13 +6515,10 @@ bool Renderer::captureFrame(int x, int y, int w, int h, PixelFormat format, std:
 
 static void draw_rectangle_border(const Renderer &renderer,
                                   const celestia::Rect &rect,
-                                  FisheyeOverrideMode fishEyeOverrideMode,
                                   const Eigen::Matrix4f& p,
                                   const Eigen::Matrix4f& m)
 {
     LineRenderer lr(renderer, rect.lw, LineRenderer::PrimType::LineLoop);
-    if (fishEyeOverrideMode == FisheyeOverrideMode::Disabled)
-        lr.setHints(LineRenderer::DISABLE_FISHEYE_TRANFORMATION);
     lr.startUpdate();
     lr.addVertex(rect.x,          rect.y);
     lr.addVertex(rect.x + rect.w, rect.y);
@@ -6560,7 +6530,6 @@ static void draw_rectangle_border(const Renderer &renderer,
 
 static void draw_rectangle_solid(const Renderer &renderer,
                                  const celestia::Rect &r,
-                                 FisheyeOverrideMode fishEyeOverrideMode,
                                  const Eigen::Matrix4f& p,
                                  const Eigen::Matrix4f& m,
                                  celestia::gpu::VertexObject &vo,
@@ -6573,8 +6542,6 @@ static void draw_rectangle_solid(const Renderer &renderer,
         shadprop.texUsage |= TexUsage::VertexColors;
     if (r.tex != nullptr)
         shadprop.texUsage |= TexUsage::DiffuseTexture;
-
-    shadprop.fishEyeOverride = fishEyeOverrideMode;
 
     auto *prog = renderer.getShaderManager().getShader(shadprop);
     if (prog == nullptr)
@@ -6641,7 +6608,6 @@ static void draw_rectangle_solid(const Renderer &renderer,
 }
 
 void Renderer::drawRectangle(const celestia::Rect &r,
-                             FisheyeOverrideMode fishEyeOverrideMode,
                              const Eigen::Matrix4f& p,
                              const Eigen::Matrix4f& m) const
 {
@@ -6652,11 +6618,11 @@ void Renderer::drawRectangle(const celestia::Rect &r,
     }
     else if (r.type == celestia::Rect::Type::BorderOnly)
     {
-        draw_rectangle_border(*this, r, fishEyeOverrideMode, p, m);
+        draw_rectangle_border(*this, r, p, m);
     }
     else
     {
-        draw_rectangle_solid(*this, r, fishEyeOverrideMode, p, m, *m_rectVO, m_rectBO, m_rectInitialized);
+        draw_rectangle_solid(*this, r, p, m, *m_rectVO, m_rectBO, m_rectInitialized);
     }
 }
 
@@ -6872,7 +6838,7 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
                 // Tighten loose catalog bounds along the view axis, not radially:
                 // the sphere can straddle the eye plane even when its center is distant.
                 if (ri.renderableType == RenderListEntry::RenderableBody && !convex &&
-                    !atmosphere && ringOuterRadius == 0.0f && m_projMatrix(3, 3) == 0.0f)
+                    !atmosphere && ringOuterRadius == 0.0f)
                 {
                     auto* geometry = m_geometryManager->find(ri.body->getGeometry());
                     if (geometry && geometry->hasStaticBoundingRadius())
@@ -7553,7 +7519,7 @@ Renderer::collectModelCasters(const Observer& observer)
                 const Vector3d center = position ? *position : body->getPosition(now).offsetFromKm(observerPos);
                 if (atmosphere)
                 {
-                    const auto extinction = atmosphere->modelExtinction(getSeparateRayleighMieScaleHeights(*atmosphere));
+                    const auto extinction = atmosphere->modelExtinction();
                     if (extinction.hasValidScatteringParameters())
                     {
                         const float shell = getAtmosphereShellHeight(extinction);

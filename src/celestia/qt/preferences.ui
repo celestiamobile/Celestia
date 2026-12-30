@@ -992,16 +992,6 @@
            </property>
            <layout class="QVBoxLayout" name="verticalLayout_atmosphereRendering">
             <item>
-             <widget class="QCheckBox" name="separateRayleighMieScaleHeightsCheck">
-              <property name="text">
-               <string>Separate Rayleigh and Mie scale heights</string>
-              </property>
-              <property name="toolTip">
-               <string>Use separate Rayleigh and Mie scale heights for atmosphere definitions that provide legacy fallback values.</string>
-              </property>
-             </widget>
-            </item>
-            <item>
              <layout class="QHBoxLayout" name="horizontalLayout_atmosphereSegmentCount">
               <item>
                <widget class="QLabel" name="atmosphereSegmentCountLabel">

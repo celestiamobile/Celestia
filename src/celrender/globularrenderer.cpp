@@ -432,7 +432,7 @@ globularTextureEval(float u, float v, std::byte *pixel)
 }
 
 float
-CalculateSpriteSize(int w, int h, const Eigen::Matrix4f &pr, const Eigen::Matrix4f &mv, const Eigen::Matrix3f &viewMat, const celestia::engine::ProjectionMode *projectionMode)
+CalculateSpriteSize(int w, int h, const Eigen::Matrix4f &pr, const Eigen::Matrix4f &mv, const Eigen::Matrix3f &viewMat)
 {
     /*
      * In the original code sprite was a quad with coordinates (v0, v1, v2, v3), where
@@ -444,12 +444,12 @@ CalculateSpriteSize(int w, int h, const Eigen::Matrix4f &pr, const Eigen::Matrix
      *   v3 = viewMat * vec3(0, 0, 0)
      * Taking into account multiplication rules v2 becomes just 2 * viewMat.col(0) and v3 is just vec3(0, 0, 0).
      */
-    auto mvp = pr * mv;
+    const Eigen::Matrix4f mvp = pr * mv;
     std::array<int, 4> viewport{ 0, 0, w, h };
     Eigen::Vector3f ndc2;
-    projectionMode->project(2.0f * viewMat.col(0), mv, pr, mvp, viewport, ndc2);
+    celestia::math::ProjectPerspective<float>(2.0f * viewMat.col(0), mvp, viewport, ndc2);
     Eigen::Vector3f ndc3;
-    projectionMode->project(Eigen::Vector3f::Zero(), mv, pr, mvp, viewport, ndc3);
+    celestia::math::ProjectPerspective<float>(Eigen::Vector3f::Zero(), mvp, viewport, ndc3);
     return (ndc2.head<2>() - ndc3.head<2>()).norm();
 }
 
@@ -780,8 +780,6 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
         }
         if (manager.stride)
         {
-            params.modelView = mv;
-            params.projection = pr;
             params.mvp = pr * mv;
             params.cameraExposure = exposure;
             manager.uniform->setSubData(manager.offset, std::as_bytes(std::span{ &params, 1 }));
@@ -824,21 +822,10 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
     Eigen::Vector3f eye = m_viewerOrientation * obj.offset;
     // Preserve projected area while accounting for the different radial and
     // tangential magnifications away from the optical axis.
-    float axisRatio;
-    const bool fisheye = std::abs(pr(3, 3)) > .5f;
-    const bool visibleProfile = eye.z() < 0.f || (fisheye && eye.z() < distance && eye.z() < radius);
-    if (fisheye)
-    {
-        float theta = std::atan2(eye.head<2>().norm(), std::max(-eye.z(), 0.f));
-        axisRatio = theta > 0 ? std::sin(theta) / theta : 1.f;
-        angularPixel *= std::numbers::pi_v<float> * .5f * std::sqrt(axisRatio);
-    }
-    else
-    {
-        Eigen::Vector2f slope = eye.head<2>() / std::max(-eye.z(), radius);
-        axisRatio = std::sqrt(1.f + slope.squaredNorm());
-        angularPixel /= axisRatio * std::sqrt(axisRatio);
-    }
+    const bool visibleProfile = eye.z() < 0.f;
+    Eigen::Vector2f slope = eye.head<2>() / std::max(-eye.z(), radius);
+    const float axisRatio = std::sqrt(1.f + slope.squaredNorm());
+    angularPixel /= axisRatio * std::sqrt(axisRatio);
 
     auto screenAxes = [&](float size, float resolved)
     {
@@ -885,8 +872,7 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
             // Relax crowding gradually as the core leaves the viewport. Its
             // center crossing the camera plane must not switch the star count.
             float outside = eye.z();
-            if (!fisheye)
-                outside += std::max(std::abs(eye.x() * pr(0, 0)), std::abs(eye.y() * pr(1, 1)));
+            outside += std::max(std::abs(eye.x() * pr(0, 0)), std::abs(eye.y() * pr(1, 1)));
             float fade = std::clamp(outside / profileDistance, 0.f, 1.f);
             float budget = engine::detail::globularResolutionBudget(projectedRadius, kingRatio);
             samples = std::lerp(std::min(samples, budget), samples, fade * fade * (3.f - 2.f * fade));
@@ -956,7 +942,7 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
      */
     int w, h; // NOSONAR
     m_renderer.getViewport(nullptr, nullptr, &w, &h);
-    float size = CalculateSpriteSize(w, h, pr, mv, m_viewMat, m_renderer.getProjectionMode().get());
+    float size = CalculateSpriteSize(w, h, pr, mv, m_viewMat);
     if (calibratedLighting && obj.brightness > 0.0f)
         size = std::min(size, kMaxSpriteDiameter / obj.brightness);
 

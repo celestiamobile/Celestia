@@ -16,19 +16,11 @@ fn diskVerticalVert(y: f32, height: f32) -> f32 {
         return Vertex(vec4f(2.0, 2.0, 2.0, 1.0), vec2f(0.0), vec3f(0.0), 1.0);
     }
     var ndc: vec2f;
-    if fisheye {
-        let dir = eyePos / distR;
-        let rXY = length(dir.xy);
-        let theta = acos(clamp(-dir.z, -1.0, 1.0));
-        let plane = select(vec2f(0.0), dir.xy / max(rXY, 1.0e-6), rXY > 1.0e-6) * (theta / 1.5707963267948966);
-        ndc = plane * g.projectionScale - g.projectionOffset;
-    } else {
-        let clip = g.projectionMatrix * vec4f(eyePos, 1.0);
-        if (clip.w <= 0.0) {
-            return Vertex(vec4f(2.0, 2.0, 2.0, 1.0), vec2f(0.0), vec3f(0.0), 1.0);
-        }
-        ndc = clip.xy / clip.w;
+    let clip = g.projectionMatrix * vec4f(eyePos, 1.0);
+    if (clip.w <= 0.0) {
+        return Vertex(vec4f(2.0, 2.0, 2.0, 1.0), vec2f(0.0), vec3f(0.0), 1.0);
     }
+    ndc = clip.xy / clip.w;
     let dpi = sqrt(max(g.logicalPixelArea, 1.0));
     let rawSigma = radius / max(distR * g.pixelAngle, 1.0e-7);
     let sigmaPx = clamp(rawSigma, 0.55 * dpi, 4.5 * dpi);

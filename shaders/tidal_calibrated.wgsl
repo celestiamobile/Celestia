@@ -6,9 +6,6 @@
 }
 
 @fragment fn fs(input: Profile) -> SceneLight {
-    if fisheye && dot(input.lens, input.lens) > 1.0 {
-        discard;
-    }
     let p = input.uv * t.kingProfile.x;
     let profile = max(inverseSqrt(1.0 + dot(p, p)) - t.kingProfile.y, 0.0);
     let light = input.color.rgb * (t.kingProfile.z * profile * profile);

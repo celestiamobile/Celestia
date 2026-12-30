@@ -179,14 +179,14 @@ RingRenderer::renderRings(const RingSystem& rings,
         ringsTex = nullptr;
 
     std::optional<Eigen::Matrix3d> screen;
-    if (!inside && outer > inner && (*m.projection)(3, 2) == -1.0f &&
+    if (!inside && outer > inner &&
         farPlaneDistance > 0.0f && renderer.isRingStencilEnabled() &&
         (!pass || (pass->targetLayout().depth == gpu::RenderTarget::DepthFormat::Depth24Stencil8 &&
                    stencilReference < 255)))
         screen = detail::ringFromNdc(*m.projection, *m.modelview);
 
     // A tiny orbit near plane can round a finite perspective far plane away.
-    bool clipFarPlane = !screen && (*m.projection)(2, 2) == -1.0f && (*m.projection)(3, 2) == -1.0f;
+    bool clipFarPlane = !screen && (*m.projection)(2, 2) == -1.0f;
     // Dawn selects shadows and far clipping through uniforms, not shader variants.
     ShaderProperties shadprop = createShaderProperties(ls, ringsTex, renderShadow && !pass);
     if (screen)

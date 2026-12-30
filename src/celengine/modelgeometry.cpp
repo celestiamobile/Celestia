@@ -401,10 +401,8 @@ ModelRenderGeometry::render(RenderContext& rc, double t)
     const auto* modelView = rc.getModelView();
     if (modelView)
         m_blends.sort(modelView, animation, m_pose);
-    // Shadow contexts have no camera matrices; fisheye projection is nonlinear.
     const auto* projection = rc.getProjection();
-    const bool cull = !m_staticMeshBounds.empty() && modelView && projection &&
-                      (*projection)(3, 3) == 0.0f && rc.canCullMesh();
+    const bool cull = !m_staticMeshBounds.empty() && modelView && projection && rc.canCullMesh();
     Eigen::Matrix4f clip;
     if (cull)
         clip = *projection * *modelView;

@@ -29,7 +29,7 @@ struct alignas(16) TidalParams
 {
     static constexpr unsigned int Slot = 2;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView, projection, mvp;
+    Matrix mvp;
     Eigen::Vector4f screenAxes;
     Eigen::Vector3f diffuseLight{ Eigen::Vector3f::Zero() };
     float cameraExposure;
@@ -39,12 +39,12 @@ struct alignas(16) TidalParams
     float padding[3]{};
 };
 
-static_assert(sizeof(TidalParams) == 256);
+static_assert(sizeof(TidalParams) == 128);
 
 struct alignas(16) GlobularParams
 {
     static constexpr unsigned int Slot = 2;
-    TidalParams::Matrix modelView, projection, mvp;
+    TidalParams::Matrix mvp;
     // std140 stores each mat3 column in a vec4 slot.
     Eigen::Matrix<float, 4, 3, Eigen::DontAlign> transform;
     Eigen::Vector3f offset;
@@ -57,7 +57,7 @@ struct alignas(16) GlobularParams
     float padding[3]{};
 };
 
-static_assert(sizeof(GlobularParams) == 304);
+static_assert(sizeof(GlobularParams) == 176);
 
 class GlobularRenderer
 {

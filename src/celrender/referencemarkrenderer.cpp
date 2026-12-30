@@ -380,8 +380,8 @@ ReferenceMarkRenderer::draw(gpu::VertexObject& vertices, const Matrices& m, cons
 {
     auto& buffer = m_uniforms[m_nextUniform / PageSize];
     const auto pos = (m_nextUniform++ % PageSize) * m_stride;
-    SkyLineParams params{ *m.modelview, *m.projection, *m.projection * *m.modelview, color,
-                          widths.x(), widths.y(), widths.z(), m_renderer.getShaderManager().fisheyeEnabled() ? 1.0f : 0.0f,
+    SkyLineParams params{ *m.projection * *m.modelview, color,
+                          widths.x(), widths.y(), widths.z(), 0.0f,
                           Eigen::Vector4f::Zero() };
     buffer->setSubData(pos, std::as_bytes(std::span{ &params, 1 }));
     return m_pass->setUniformBuffer(SkyLineParams::Slot, *buffer, pos) && m_pass->draw(vertices, 1, offset);

@@ -10,11 +10,11 @@
 #include <celengine/framebuffer.h>
 #include <celengine/galaxy.h>
 #include <celengine/galaxylight.h>
-#include <celengine/projectionmode.h>
 #include <celengine/radiometry.h>
 #include <celengine/render.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/shadermanager.h>
+#include <celmath/geomutil.h>
 #include <celrender/buffer.h>
 #include <celrender/capabilities.h>
 #include <celrender/rasterstate.h>
@@ -552,13 +552,8 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     bool   irregular  = type == GalaxyType::Irr;
     double distance   = offset.cast<double>().norm();
     float  dpi        = renderer.getScaleFactor();
-    bool fisheye = std::abs(projection(3, 3)) > .5f;
     Eigen::Matrix3f eyeToWorld = renderer.getModelViewMatrix().topLeftCorner<3, 3>().transpose();
     Eigen::Vector3d eyeCenter = eyeToWorld.transpose().cast<double>() * offset.cast<double>() / radius;
-    if (fisheye && eyeCenter.z() * radius >= galaxy.getCullingRadius())
-        return true;
-    if (fisheye)
-        pixelSize *= std::numbers::pi_v<float> / 2.f;
     const auto& definition = *galaxy.getGalaxyModel();
     double displayLuminosity = *luminosity * definition.luminosityScale;
     if (!renderer.usesCalibratedLighting())
@@ -569,23 +564,19 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         double foreground = std::clamp(distance / radius - 1., 0., 1.);
         displayLuminosity = legacyBrightness * std::lerp(.004, .025, foreground) * pixelRadius * pixelRadius;
     }
-    // Largest local projection derivative: sec^2(theta) for a perspective
-    // camera, theta/sin(theta) in the tangential direction for a fisheye.
+    // Largest local projection derivative: sec^2(theta).
     float filterScale = 1.f;
     if (distance > radius)
     {
         double cosine = std::clamp(-eyeCenter.z() * radius / distance, 0., 1.);
-        double stretch = fisheye
-            ? (cosine < 1 ? std::acos(cosine) / std::sqrt(1 - cosine * cosine) : 1.)
-            : 1 / std::max(1.e-6, cosine * cosine);
-        if (!fisheye)
-            stretch = std::min(stretch, 1. + 1. / (projection(0, 0) * projection(0, 0))
-                                            + 1. / (projection(1, 1) * projection(1, 1)));
+        double stretch = 1 / std::max(1.e-6, cosine * cosine);
+        stretch = std::min(stretch, 1. + 1. / (projection(0, 0) * projection(0, 0))
+                                        + 1. / (projection(1, 1) * projection(1, 1)));
         stretch = 1 + (stretch - 1) * std::min(1., distance / radius - 1);
         pixelSize /= static_cast<float>(stretch);
         // LOD uses the longer projected axis. Filter cores and thin disks
-        // for the shorter one: sec(theta) in perspective, 1 in fisheye.
-        filterScale = static_cast<float>(fisheye ? stretch : std::sqrt(stretch));
+        // for the shorter one: sec(theta).
+        filterScale = static_cast<float>(std::sqrt(stretch));
     }
     float angularPixels = static_cast<float>(radius / (pixelSize * std::max(distance, 1.e-6 * radius)));
     float logicalRadius = angularPixels / std::max(1.0f, dpi);
@@ -602,19 +593,12 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     if (distance > 0)
         viewDirection = (-worldToGalaxy.cast<double>() * offset.cast<double>() / distance).cast<float>();
 
-    if (volumeWeight == 0 && fisheye && eyeCenter.z() >= 0)
-        return true;
     std::array<int, 4> viewport;
     renderer.getViewport(viewport);
     Eigen::Vector3f center;
     bool canUsePoint = eyeCenter.z() < 0 && distance > galaxy.getCullingRadius();
-    bool projected = (volumeWeight < 1 || fisheye || canUsePoint) && renderer.getProjectionMode()->project(
-        offset,
-        renderer.getModelViewMatrix(),
-        projection,
-        projection * renderer.getModelViewMatrix(),
-        viewport,
-        center);
+    bool projected = (volumeWeight < 1 || canUsePoint) &&
+                     math::ProjectPerspective<float>(offset, projection * renderer.getModelViewMatrix(), viewport, center);
     Eigen::Vector2f pointCenter = projected ? center.head<2>().eval() : Eigen::Vector2f::Zero();
     float pointSigma = 1.2f * std::max(1.0f, dpi);
     auto pointRect = [&](float sigma)
@@ -636,7 +620,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         Eigen::Vector3f bounds = engine::galaxyLightBounds(type).cwiseProduct(axes);
         Eigen::Vector2f lower   = Eigen::Vector2f::Constant(std::numeric_limits<float>::max());
         Eigen::Vector2f upper   = -lower;
-        bool            clipped = fisheye;
+        bool            clipped = false;
         for (int corner = 0; corner < 8 && !clipped; ++corner)
         {
             Eigen::Vector3f local(
@@ -656,23 +640,6 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
                 lower               = lower.cwiseMin(ndc);
                 upper               = upper.cwiseMax(ndc);
             }
-        }
-        // On the forward hemisphere the equidistant fisheye stretches
-        // angles by at most one unit of image radius per radian.
-        if (fisheye && projected && distance > galaxy.getCullingRadius())
-        {
-            Eigen::Vector2f ndc = (pointCenter - Eigen::Vector2f(viewport[0], viewport[1]))
-                                      .cwiseQuotient(Eigen::Vector2f(viewport[2], viewport[3])) * 2
-                                  - Eigen::Vector2f::Ones();
-            // For a cap straddling the horizon, moving its center to the
-            // rim only reduces angular distances to its visible points.
-            if (eyeCenter.z() > 0)
-                ndc = eyeCenter.head<2>().normalized().cast<float>().cwiseProduct(projection.diagonal().head<2>());
-            Eigen::Vector2f span = projection.diagonal().head<2>().cwiseAbs()
-                                   * static_cast<float>(std::asin(galaxy.getCullingRadius() / distance));
-            lower = ndc - span;
-            upper = ndc + span;
-            clipped = false;
         }
         if (clipped)
             rect = Eigen::Vector4f(-1, -1, 1, 1);
@@ -721,7 +688,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         return false;
     }
     Eigen::Vector3f pointFlux = Eigen::Vector3f::Zero();
-    if (volumeWeight < 1 && projected && (!fisheye || eyeCenter.z() < 0))
+    if (volumeWeight < 1 && projected)
     {
         if (photometry)
             pointFlux = photometry->light(viewDirection) / referenceLight;
@@ -755,7 +722,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
 
     auto& model = volume->data->light;
     Eigen::Matrix3f eyeToGalaxy = axes.cwiseInverse().asDiagonal() * worldToGalaxy * eyeToWorld;
-    bool planeOrigin = !fisheye && eyeCenter.z() < -4;
+    bool planeOrigin = eyeCenter.z() < -4;
     Eigen::Vector3f camera = Eigen::Vector3f::Zero();
     Eigen::Vector2f rayCenter = Eigen::Vector2f::Zero();
     if (planeOrigin)
@@ -818,7 +785,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
         = (renderer.device().colorBufferHalfFloat() || model.isAnalytic())
               ? (feature < 0.15f ? 2 : 1)
               : static_cast<int>(std::clamp(std::ceil(.65f / feature), 1.0f, 4.0f));
-    if (model.isSeparableDisk() && !fisheye && samplingGrid == 1 && volumeWeight == 1.f)
+    if (model.isSeparableDisk() && samplingGrid == 1 && volumeWeight == 1.f)
     {
         if (auto* disk = getGalaxyProgram(renderer, StaticShaderOptions::SingleSampleDisk))
         {
@@ -997,7 +964,7 @@ GalaxyVolumeRenderer::render(const Galaxy& galaxy, const Eigen::Vector3f& offset
     // resampling or accumulating errors in the stored image.
     // At extreme zoom float rotation roundoff can reach a visible fraction of a pixel.
     constexpr float minRotationPixel = 32 * std::numeric_limits<float>::epsilon();
-    bool canRotate = !fisheye && model.isSeparableDisk() && pixelSize > minRotationPixel;
+    bool canRotate = model.isSeparableDisk() && pixelSize > minRotationPixel;
     // Keep a complete preview while rebuilding the full field in
     // strips. A full-screen quad overwrites every pixel without a clear.
     bool staged = motionDivisor > 2 && rect == Eigen::Vector4f(-1, -1, 1, 1);

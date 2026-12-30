@@ -15,15 +15,13 @@ struct alignas(16) SkyLineParams
 {
     static constexpr unsigned int Slot = 1;
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
-    Matrix modelView;
-    Matrix projection;
     Matrix mvp;
     Eigen::Vector4f color;
-    float widthX, widthY, edge, fisheye;
+    float widthX, widthY, edge, padding;
     Eigen::Vector4f annotation;
 };
 
-static_assert(sizeof(SkyLineParams) == 240);
+static_assert(sizeof(SkyLineParams) == 112);
 
 class SkyLineRenderer : private LineRenderer
 {

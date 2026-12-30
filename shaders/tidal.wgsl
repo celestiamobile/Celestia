@@ -8,8 +8,5 @@
 
 @fragment fn fs(input: Profile) -> SceneLight {
     let alpha = input.color.a * textureSample(maskTex, maskSampler, input.uv * 0.5 + 0.5).r;
-    if fisheye && dot(input.lens, input.lens) > 1.0 {
-        discard;
-    }
     return sceneLight(vec4f(input.color.rgb * t.exposure, alpha));
 }

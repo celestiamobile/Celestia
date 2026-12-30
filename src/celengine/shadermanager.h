@@ -68,7 +68,6 @@ enum class StaticShader
     Star,
     Text,
     Tidal,
-    WarpMesh,
     ExposureSample,
     ExposureHistogram,
     ExposureReduce,
@@ -106,8 +105,6 @@ enum class StaticShaderOptions : std::uint32_t
     AlphaMask       = 0x10000,
     BaseMap         = 0x20000,
     SecondaryUV     = 0x40000,
-    ClearOpaque     = 0x80000,
-    ClearTransparent = 0x100000,
     BorderClamp     = 0x200000,
 };
 
@@ -212,13 +209,6 @@ enum class LightingEffects : std::uint16_t
     SurfacePsf                = 0x0100,
 };
 
-enum class FisheyeOverrideMode : int
-{
-    None     = 0,
-    Enabled  = 1,
-    Disabled = 2,
-};
-
 enum class ShadowMask : std::uint32_t
 {
     None       = 0,
@@ -301,8 +291,7 @@ struct ShaderProperties
     //   Bit  4,   on for cloud shadows
     ShadowMask shadowCounts{ ShadowMask::None };
 
-    FisheyeOverrideMode fishEyeOverride { FisheyeOverrideMode::None };
-    bool separateRayleighMieScaleHeights{ false };
+    bool dualScaleHeights{ false };
     bool multipleScattering{ false };
     bool applyCameraExposure{ true };
     bool animatedMesh{ false };
@@ -572,8 +561,6 @@ public:
     std::string terrainCompute(bool streamed) { return sourceProvider().terrainCompute(streamed); }
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
-    void setFisheyeEnabled(bool enabled);
-    bool fisheyeEnabled() const { return m_fisheyeEnabled; }
     float physicalLightScale() const { return m_physicalLightScale; }
     void setCameraExposure(float exposure);
     void setPhysicalLightScale(float scale);
@@ -590,7 +577,6 @@ private:
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;
 
     std::shared_ptr<CelestiaGLProgram> m_errorProgram;
-    bool m_fisheyeEnabled { false };
     float m_cameraExposure{ 1.0f };
     float m_physicalLightScale{ 1.0f };
 };
