@@ -159,6 +159,7 @@ public:
 private:
     static constexpr int MaxNodes = 2 + 4 * ((MaxLeaves - 2) / 3);
     static constexpr int MaxTransitionGroups = 32;
+    static constexpr int MaxQuartets = (MaxNodes - 2) / 4 + MaxTransitionGroups;
     static constexpr std::uint8_t MergeDelay = 8; // One full transition
     static constexpr std::uint8_t PartialLayerDelay = 5 * MergeDelay; // Split and four neighbors
     static constexpr std::uint8_t SettlingDelay = 8 * MergeDelay;
@@ -215,17 +216,20 @@ private:
         std::vector<PreviousNode> previous{};
     };
 
+    using Neighbors = std::array<std::int16_t, 4>;
     int neighbor(int current, int edge) const;
+    void linkChildren(int index, std::size_t first, const Neighbors&);
     void evaluate(const TerrainView&, int, bool retiring = false);
     bool split(const TerrainView&, int, std::size_t limit, bool balancing);
     bool finishingSplit(const Node&) const;
-    bool canRetainChildren(const TerrainView&, int index, bool hold) const;
+    bool canRetainChildren(const TerrainView&, int index, bool hold, Neighbors&) const;
     bool shouldDelayMerge(const TerrainView&, const Node&, MergeGrace) const;
     int easeMerges(const TerrainView&, MergeGrace);
     void releaseSurvey();
     bool refine(const TerrainView&, std::vector<Candidate>&, int layer, std::size_t limit);
 
     std::vector<Node> nodes;
+    std::array<Neighbors, MaxQuartets> parentNeighbors{};
     std::vector<Candidate> queue;
     std::vector<Candidate> surveyQueue;
     std::vector<Candidate> savedQueue;

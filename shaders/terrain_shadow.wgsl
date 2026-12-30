@@ -26,6 +26,10 @@ fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
     let covered = !local && hasTerrainParent() &&
         insideWindow(uv, limit * rate, p.heightParent.xyz, p.heightPages.y, 0.0);
     let resident = covered && insideWindow(uv, limit * rate, p.heightTile.xyz, p.heightPages.x, 0.0);
+    // Away from the polar fade, fixed surveys blend only detail and base.
+    let pole = min(uv.y, 1.0 - uv.y) - abs(limit * rate.y);
+    let fixedWindow = streamed && p.heightTile.z > 0.0 && !hasTerrainParent() &&
+                      p.heightSurvey.z == 0.0 && pole * p.heightTile.w > 8.0;
     // March to the horizon, then refine on both sides of the lowest unfiltered gap.
     const marchSteps = 64;
     for (var i = 0; i < marchSteps + 6; i++) {
@@ -45,9 +49,9 @@ fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
             continue;
         }
         var e: f32;
-        if local || covered {
+        if local || covered || fixedWindow {
             var fine = 1.0;
-            if covered {
+            if !local {
                 fine = windowWeight(uv, d * rate, p.heightTile.xyz, p.heightPages.x, p.heightSurvey.z, resident);
             }
             var value = 0.0;
@@ -55,7 +59,11 @@ fn traceHorizon(uv: vec2f, texel: vec2f, rate: vec2f, slope: f32, h: f32,
                 value = fine * atlasHeight(heightDetail, detailSampler, p.heightTile.z, uv, d * rate, true);
             }
             if fine < 1.0 {
-                value += (1.0 - fine) * atlasHeight(heightFallback, fallbackSampler, p.heightParent.z, uv, d * rate, true);
+                if covered {
+                    value += (1.0 - fine) * atlasHeight(heightFallback, fallbackSampler, p.heightParent.z, uv, d * rate, true);
+                } else {
+                    value += (1.0 - fine) * baseHeight(sampleUV, texel, true);
+                }
             }
             e = p.heightRange.x + p.heightRange.y * value;
         } else {

@@ -122,20 +122,29 @@ TerrainWindow::range(int depth, int u, int v) const
 int
 TerrainLOD::neighbor(int current, int edge) const
 {
-    const auto& node = nodes[current];
-    // Siblings are contiguous in row-major order.
-    if (node.level > 0 && ((edge < 2 ? node.x : node.y) & 1) != (edge & 1))
-        return current + (edge & 1 ? 1 : -1) * (edge < 2 ? 1 : 2);
+    // The two roots wrap in longitude but stop at the poles.
+    if (current < 2)
+        return edge < 2 ? 1 - current : -1;
 
-    const int rows = 1 << node.level;
-    int x = (node.x + (edge == 1) - (edge == 0) + 2 * rows) % (2 * rows);
-    int y = node.y + (edge == 3) - (edge == 2);
-    if (y < 0 || y >= rows)
-        return -1;
-    int index = x >> node.level;
-    for (int bit = node.level - 1; bit >= 0 && nodes[index].children >= 0; --bit)
-        index = nodes[index].children + ((x >> bit) & 1) + 2 * ((y >> bit) & 1);
-    return index;
+    // After the roots, each quartet is stored in row-major order.
+    const int quadrant = (current - 2) % 4;
+    const int axis = edge / 2;
+    const int opposite = quadrant ^ (1 << axis);
+    if (((quadrant >> axis) & 1) != (edge & 1))
+        return current - quadrant + opposite;
+
+    // The adjacent parent can split later, so read its current children.
+    int other = parentNeighbors[(current - 2) / 4][edge];
+    if (other < 0 || nodes[other].children < 0)
+        return other;
+    return nodes[other].children + opposite;
+}
+
+void
+TerrainLOD::linkChildren(int index, std::size_t first, const Neighbors& neighbors)
+{
+    nodes[index].children = static_cast<std::int16_t>(first);
+    parentNeighbors[(first - 2) / 4] = neighbors;
 }
 
 static bool
@@ -302,12 +311,11 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
         return canDefer;
     // Balance before committing a split. Running out of budget always leaves
     // complete parent coverage, including at the longitude wrap.
+    Neighbors neighbors;
     for (int edge = 0; edge < 4; ++edge)
     {
         int other = neighbor(index, edge);
-        if (other < 0)
-            continue;
-        if (nodes[other].level < node.level)
+        if (other >= 0 && nodes[other].level < node.level)
         {
             if (!split(view, other, limit, true))
                 return false;
@@ -317,8 +325,9 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
         }
         // Keep any balancing work, but don't expose a finer edge until
         // the equal neighbor (possibly just created above) has settled.
-        if (node.previousChildren < 0 && node.level >= view.minLevel && nodes[other].morph != 0)
+        if (other >= 0 && node.previousChildren < 0 && node.level >= view.minLevel && nodes[other].morph != 0)
             return true;
+        neighbors[edge] = static_cast<std::int16_t>(other);
     }
     // Moving odd vertices trace two additional shadow rays. Stagger large
     // bursts without cutting short transitions that have already started.
@@ -344,7 +353,7 @@ TerrainLOD::split(const TerrainView& view, int index, std::size_t limit, bool ba
                 return true; // Still closer to the parent grid; defer rather than snap to full detail.
         }
     }
-    nodes[index].children = static_cast<std::int16_t>(nodes.size());
+    linkChildren(index, nodes.size(), neighbors);
     for (int i = 0; i < 4; ++i)
     {
         nodes.push_back({node.x * 2 + i % 2, node.y * 2 + i / 2, node.level + 1});
@@ -381,7 +390,7 @@ TerrainLOD::finishingSplit(const Node& node) const
 }
 
 bool
-TerrainLOD::canRetainChildren(const TerrainView& view, int index, bool hold) const
+TerrainLOD::canRetainChildren(const TerrainView& view, int index, bool hold, Neighbors& neighbors) const
 {
     const auto& node = nodes[index];
     // A zoom cut also releases stationary intermediate grids outside the survey.
@@ -395,13 +404,14 @@ TerrainLOD::canRetainChildren(const TerrainView& view, int index, bool hold) con
     }
 
     // Only drawn edges need stitching. A culled neighbor may have lost
-    // its balancing split while the visible children still need to fade.
+    // its balancing split; it remains a leaf throughout easeMerges.
     for (int edge = 0; edge < 4; ++edge)
     {
         int other = neighbor(index, edge);
         if (other >= 0 && nodes[other].visible &&
             (nodes[other].level < node.level || (nodes[other].children < 0 && nodes[other].morph != 0)))
             return false;
+        neighbors[edge] = static_cast<std::int16_t>(other);
     }
     return true;
 }
@@ -437,10 +447,9 @@ TerrainLOD::easeMerges(const TerrainView& view, MergeGrace grace)
     const auto& survey = surveys.front();
     // Reserve slots for fades already in progress, including descendants
     // visited after their newly eligible neighbors.
-    constexpr auto maxQuartets = (MaxNodes - 2) / 4 + MaxTransitionGroups;
     // On activation, inherited splits and merges start tracing extra rays
     // together. Do not give deferred splits a second slot as merges.
-    int transitionLimit = view.shadows ? MaxTransitionGroups : maxQuartets;
+    int transitionLimit = view.shadows ? MaxTransitionGroups : MaxQuartets;
     if (view.shadows && !survey.shadows)
         transitionLimit = std::max(0, transitionLimit - startedSplits);
     int reserved = std::min<int>(transitionLimit, survey.pendingMerges);
@@ -452,7 +461,7 @@ TerrainLOD::easeMerges(const TerrainView& view, MergeGrace grace)
         std::uint16_t wait : 1;
     };
     // Each deferred parent owns a distinct quartet in the previous tree.
-    std::array<DeferredMerge, maxQuartets> waiting;
+    std::array<DeferredMerge, MaxQuartets> waiting;
     std::size_t count = 0;
     std::size_t next = 0;
     std::size_t retry = 0;
@@ -497,7 +506,8 @@ TerrainLOD::easeMerges(const TerrainView& view, MergeGrace grace)
             waiting[count++] = {static_cast<std::uint16_t>(index), wait};
             continue;
         }
-        if (!canRetainChildren(view, static_cast<int>(index), hold))
+        Neighbors neighbors;
+        if (!canRetainChildren(view, static_cast<int>(index), hold, neighbors))
             continue;
         // A balancing split can temporarily displace another split. Finish
         // refining while it waits, without reserving any selection budget.
@@ -543,7 +553,7 @@ TerrainLOD::easeMerges(const TerrainView& view, MergeGrace grace)
             nodes.resize(first);
             continue;
         }
-        nodes[index].children = static_cast<std::int16_t>(first);
+        linkChildren(static_cast<int>(index), first, neighbors);
         leaves += visibleChildren - 1;
         if (finishSplit)
             continue;

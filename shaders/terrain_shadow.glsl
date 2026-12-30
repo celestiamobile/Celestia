@@ -36,64 +36,18 @@ float traceHorizon(vec2 uv, vec2 texel, vec2 rate, float slope, float h,
     bool covered = !local && hasTerrainParent() &&
                    insideWindow(uv, limit * rate, heightParent.xyz, heightParentPages, 0.0);
     bool resident = covered && insideWindow(uv, limit * rate, heightTile.xyz, heightPages, 0.0);
-    // Jump to the six refinement taps as soon as the next step is out of range.
-    const int marchSteps = 64;
-    for (int i = 0; i < marchSteps + 6; ++i)
+    // Keep the fixed survey loop separate: an extra trace call can make
+    // the GL vertex fallback much slower. Both loops use the same taps.
+    float pole = min(uv.y, 1.0 - uv.y) - abs(limit * rate.y);
+    if (!local && heightTile.z > 0.0 && !hasTerrainParent() && heightWindowFade == 0.0 &&
+        pole * heightTile.w > 8.0)
     {
-        bool refining = i >= marchSteps;
-        if (refining)
-        {
-            int tap = i - marchSteps - 3;
-            tap += int(tap >= 0); // The crest itself was already sampled.
-            float stepSize = (best * min(stepGrowth, 0.16) + spacing) * 0.25;
-            d = best + float(tap) * stepSize;
-            if (d > limit)
-                break;
-            if (d < spacing)
-                continue;
-        }
-        vec2 sampleUV = uv + d * rate;
-        if (sampleUV.y <= 0.0 || sampleUV.y >= 1.0)
-        {
-            if (i == 0)
-                return filteredGap(0.4, 1.0, filterTexels);
-            if (!refining)
-                i = marchSteps - 1;
-            continue;
-        }
-        float e;
-        if (local)
-        {
-            e = heightRange.x + heightRange.y * shadowHeight(tile + d * tileRate);
-        }
-        else if (covered)
-        {
-            float fine = windowWeight(uv, d * rate, heightTile.xyz, heightPages, heightWindowFade, resident);
-            float value = fine > 0.0 ? fine * shadowHeight(tile + d * tileRate) : 0.0;
-            if (fine < 1.0)
-                value += (1.0 - fine) * atlasHeight(heightFallback, heightParent.z, uv, d * rate, true);
-            e = heightRange.x + heightRange.y * value;
-        }
-        else
-        {
-            e = elevation(uv, texel, d * rate, true);
-        }
-        float gap = slope + 0.5 * d + (h + bias - e) / d;
-        clearance = min(clearance, filteredGap(gap, d, filterWidth));
-        if (refining)
-            continue;
-        // Refine the actual horizon, independent of the interpolation filter.
-        if (i == 0 || gap < bestGap)
-        {
-            bestGap = gap;
-            best = d;
-        }
-        float next = min(horizon, d * (1.0 + stepGrowth) + spacing);
-        if (d >= horizon || next > limit || clearance <= -maxClearance)
-            i = clearance <= -maxClearance ? marchSteps + 6 : marchSteps - 1;
-        d = next;
+        vec2 origin = uv * scale - floor(heightTile.xy);
+#define TERRAIN_FIXED_WINDOW
+#include "terrain_march.glsl"
+#undef TERRAIN_FIXED_WINDOW
     }
-    return max(clearance, -maxClearance);
+#include "terrain_march.glsl"
 }
 
 float terrainLight(vec2 uv, vec2 texel, vec3 up, vec3 east, float c, float h, vec3 light)
