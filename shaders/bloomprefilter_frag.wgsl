@@ -86,6 +86,9 @@ fn main(@location(0) texCoord: vec2f) -> @location(0) vec4f {
         tap(texCoord, size, 7, &peak), tap(texCoord, size, 8, &peak), tap(texCoord, size, 9, &peak),
         tap(texCoord, size, 10, &peak), tap(texCoord, size, 11, &peak), tap(texCoord, size, 12, &peak),
     );
+    if all(peak == vec3u(0)) {
+        return vec4f(0, 0, 0, 1);
+    }
     var color = prefilter(samples);
     // Keep the fast path's samples out of the dynamically indexed repair loop.
     if any(peak >= vec3u(0x7f800000u)) {

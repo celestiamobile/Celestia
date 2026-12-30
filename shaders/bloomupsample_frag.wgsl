@@ -31,13 +31,8 @@ struct BloomParams {
 
 @group(0) @binding(1) var<uniform> params: BloomParams;
 
-fn sampleColor(uv: vec2f, size: vec2f) -> vec3f {
-    let color = textureSampleLevel(sourceTexture, sourceSampler, uv, 0.0).rgb;
-    if params.zeroBorder > 0.5 {
-        let edge = saturate(min(uv * size + 0.5, (1.0 - uv) * size + 0.5));
-        return color * (edge.x * edge.y);
-    }
-    return color;
+fn sampleColor(uv: vec2f) -> vec3f {
+    return textureSampleLevel(sourceTexture, sourceSampler, uv, 0.0).rgb;
 }
 
 @fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
@@ -47,14 +42,14 @@ fn sampleColor(uv: vec2f, size: vec2f) -> vec3f {
     // Match the rotated circular stencil in bloomupsample_frag.glsl.
     const a = 0.923879533f;
     const b = 0.382683432f;
-    var color = sampleColor(uv, size) * 0.5;
-    color += sampleColor(uv + vec2f( a,  b) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f( b,  a) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f(-b,  a) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f(-a,  b) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f(-a, -b) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f(-b, -a) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f( b, -a) * stepSize, size) * 0.0625;
-    color += sampleColor(uv + vec2f( a, -b) * stepSize, size) * 0.0625;
+    var color = sampleColor(uv) * 0.5;
+    color += sampleColor(uv + vec2f( a,  b) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f( b,  a) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f(-b,  a) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f(-a,  b) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f(-a, -b) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f(-b, -a) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f( b, -a) * stepSize) * 0.0625;
+    color += sampleColor(uv + vec2f( a, -b) * stepSize) * 0.0625;
     return vec4f(min(color, vec3f(65000)) * 0.5, 0.5);
 }

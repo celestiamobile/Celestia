@@ -30,105 +30,43 @@ struct BloomParams {
   zeroBorder : f32,
 }
 
-@group(0u) @binding(1u) var<uniform> v : BloomParams;
+@group(0u) @binding(1u) var<uniform> params : BloomParams;
 
-var<private> fragColor : vec4<f32>;
-
-fn main_inner(texCoord : vec2<f32>) {
-  var size : vec2<f32>;
-  var position : vec2<f32>;
-  var base : vec2<f32>;
-  var phase : vec2<f32>;
-  var pixelSpan : vec2<f32>;
-  var sigma : vec2<f32>;
-  var total : vec2<f32>;
-  var i : i32;
-  var delta : vec2<f32>;
-  var weights : array<vec2<f32>, 8u>;
-  var color : vec3<f32>;
-  var y : i32;
-  var x : i32;
-  var coord : vec2<i32>;
-  _ = sourceSampler;
-  size = vec2<f32>(vec2<i32>(textureDimensions(sourceTexture, 0i)));
-  position = ((texCoord * size) - vec2<f32>(0.5f));
-  base = floor(position);
-  phase = (position - base);
-  pixelSpan = (v.sceneSize / size);
-  let v_1 = (0.75f * max(pixelSpan.x, pixelSpan.y));
-  sigma = (vec2<f32>(v_1, v_1) / pixelSpan);
-  total = vec2<f32>();
-  i = 0i;
-  loop {
-    if ((i < 8i)) {
-      let v_2 = f32((i - 3i));
-      delta = ((vec2<f32>(v_2, v_2) - phase) / sigma);
-      let v_3 = i;
-      weights[v_3] = exp(((delta * -0.5f) * delta));
-      let v_4 = weights[i];
-      total = (total + v_4);
-      continue;
-    } else {
-      break;
-    }
-
-    continuing {
-      i = (i + 1i);
-    }
-  }
-  color = vec3<f32>();
-  y = 0i;
-  loop {
-    if ((y < 8i)) {
-      x = 0i;
-      loop {
-        if ((x < 8i)) {
-          coord = (vec2<i32>(base) + vec2<i32>((x - 3i), (y - 3i)));
-          let v_5 = (v.zeroBorder <= 0.5f);
-          var v_6 : bool;
-          if (!(v_5)) {
-            let v_7 = all((coord >= vec2<i32>()));
-            var v_8 : bool;
-            if (v_7) {
-              v_8 = all((coord < vec2<i32>(size)));
-            } else {
-              v_8 = v_7;
-            }
-            v_6 = v_8;
-          } else {
-            v_6 = v_5;
-          }
-          if (v_6) {
-            _ = sourceSampler;
-            let v_9 = (textureLoad(sourceTexture, clamp(coord, vec2<i32>(), (vec2<i32>(size) - vec2<i32>(1i))), 0i).xyz * (weights[x].x * weights[y].y));
-            color = (color + v_9);
-          }
-          continue;
-        } else {
-          break;
-        }
-
-        continuing {
-          x = (x + 1i);
-        }
-      }
-      continue;
-    } else {
-      break;
-    }
-
-    continuing {
-      y = (y + 1i);
-    }
-  }
-  let v_10 = (total.x * total.y);
-  color = (color / vec3<f32>(v_10, v_10, v_10));
-  let v_11 = (min(color, vec3<f32>(65000.0f)) * 0.5f);
-  fragColor = vec4<f32>(v_11.x, v_11.y, v_11.z, 0.5f);
+fn sampleRow(x: i32, y: i32, width: i32) -> vec3f {
+    return textureLoad(sourceTexture, vec2i(clamp(x, 0, width - 1), y), 0).rgb;
 }
 
-@fragment
-fn main(@location(0u) texCoord : vec2<f32>) -> @location(0u) vec4<f32> {
-  main_inner(texCoord);
-  return fragColor;
+@fragment fn main(@location(0) uv: vec2f) -> @location(0) vec4f {
+    _ = sourceSampler;
+    let size = vec2i(textureDimensions(sourceTexture));
+    let position = uv * vec2f(size) - 0.5;
+    let base = vec2i(floor(position));
+    let phase = fract(position);
+    let span = params.sceneSize / vec2f(size);
+    let sigma = 0.75 * max(span.x, span.y) / span;
+    var total = vec2f(0);
+    var weights: array<vec2f, 8>;
+    for (var i = 0; i < 8; i++) {
+        let delta = (f32(i - 3) - phase) / sigma;
+        let weight = exp(-0.5 * delta * delta);
+        // Border taps still contribute to normalization, but not to color.
+        total += weight;
+        let pos = base + i - 3;
+        let inside = (pos >= vec2i(0)) & (pos < size);
+        weights[i] = select(vec2f(0), weight, inside | vec2<bool>(params.zeroBorder <= 0.5));
+    }
+    var color = vec3f(0);
+    for (var j = 0; j < 8; j++) {
+        let y = clamp(base.y + j - 3, 0, size.y - 1);
+        let wy = weights[j].y;
+        color += sampleRow(base.x - 3, y, size.x) * (weights[0].x * wy);
+        color += sampleRow(base.x - 2, y, size.x) * (weights[1].x * wy);
+        color += sampleRow(base.x - 1, y, size.x) * (weights[2].x * wy);
+        color += sampleRow(base.x, y, size.x) * (weights[3].x * wy);
+        color += sampleRow(base.x + 1, y, size.x) * (weights[4].x * wy);
+        color += sampleRow(base.x + 2, y, size.x) * (weights[5].x * wy);
+        color += sampleRow(base.x + 3, y, size.x) * (weights[6].x * wy);
+        color += sampleRow(base.x + 4, y, size.x) * (weights[7].x * wy);
+    }
+    return vec4f(min(color / (total.x * total.y), vec3f(65000)) * 0.5, 0.5);
 }
