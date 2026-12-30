@@ -25,62 +25,30 @@
 
 @group(0u) @binding(2u) var sourceSampler : sampler;
 
-var<private> fragColor : vec4<f32>;
-
-fn main_inner(texCoord : vec2<f32>) {
-  var size : vec2<i32>;
-  var color : vec3<f32>;
-  var y : i32;
-  var x : i32;
-  var param : vec2<f32>;
-  var param_1 : vec2<i32>;
-  _ = sourceSampler;
-  size = vec2<i32>(textureDimensions(sourceTexture, 0i));
-  color = vec3<f32>();
-  y = -1i;
-  loop {
-    if ((y <= 1i)) {
-      x = -1i;
-      loop {
-        if ((x <= 1i)) {
-          param = (texCoord + (vec2<f32>(f32(x), f32(y)) / vec2<f32>(size)));
-          param_1 = size;
-          let v_1 = ((v(&(param), &(param_1)) * f32((select(1i, 2i, (x == 0i)) * select(1i, 2i, (y == 0i))))) / vec3<f32>(16.0f));
-          color = (color + v_1);
-          continue;
-        } else {
-          break;
-        }
-
-        continuing {
-          x = (x + 1i);
-        }
-      }
-      continue;
-    } else {
-      break;
-    }
-
-    continuing {
-      y = (y + 1i);
-    }
-  }
-  let v_2 = min(color, vec3<f32>(65000.0f));
-  fragColor = vec4<f32>(v_2.x, v_2.y, v_2.z, 1.0f);
-}
-
-fn v(uv : ptr<function, vec2<f32>>, size : ptr<function, vec2<i32>>) -> vec3<f32> {
-  var color : vec3<f32>;
-  var edge : vec2<f32>;
-  color = textureSampleLevel(sourceTexture, sourceSampler, *(uv), 0.0f).xyz;
-  edge = clamp(min(((*(uv) * vec2<f32>(*(size))) + vec2<f32>(0.5f)), (((vec2<f32>(1.0f) - *(uv)) * vec2<f32>(*(size))) + vec2<f32>(0.5f))), vec2<f32>(), vec2<f32>(1.0f));
-  let v_3 = (edge.x * edge.y);
-  color = (color * v_3);
-  return color;
+fn sampleColor(uv: vec2f, size: vec2f) -> vec3f {
+    let color = textureSampleLevel(sourceTexture, sourceSampler, uv, 0.0).rgb;
+    let edge = clamp(min(uv * size + 0.5, (1.0 - uv) * size + 0.5), vec2f(0), vec2f(1));
+    return color * (edge.x * edge.y);
 }
 
 @fragment
-fn main(@location(0u) texCoord : vec2<f32>) -> @location(0u) vec4<f32> {
-  main_inner(texCoord);
-  return fragColor;
+fn main(@location(0) texCoord: vec2f) -> @location(0) vec4f {
+    let dimensions = textureDimensions(sourceTexture, 0);
+    let size = vec2f(dimensions);
+    var color = vec3f(0);
+    // At exact 2:1 the effective weights are [1,3,3,1]/8 per axis.
+    if all(dimensions % 2u == vec2u(0)) {
+        let d = 0.75 / size;
+        let e = vec2f(d.x, -d.y);
+        color = 0.25 * (sampleColor(texCoord + d, size) + sampleColor(texCoord - d, size)
+                      + sampleColor(texCoord + e, size) + sampleColor(texCoord - e, size));
+    } else {
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                let weight = select(1, 2, x == 0) * select(1, 2, y == 0);
+                color += sampleColor(texCoord + vec2f(vec2i(x, y)) / size, size) * f32(weight) / 16.0;
+            }
+        }
+    }
+    return vec4f(min(color, vec3f(65000)), 1);
 }
