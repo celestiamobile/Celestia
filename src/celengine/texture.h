@@ -126,6 +126,7 @@ namespace celestia::engine
 std::unique_ptr<Image> LoadTextureImage(const std::filesystem::path&, const gpu::Device*,
                                         Texture::MipMapMode, DDSOptions = {});
 // Run after decoding and colorspace selection, before queuing the upload.
+inline constexpr std::size_t TextureExpansionBudget = 32u * 1024u * 1024u;
 std::size_t TextureExpansionBytes(const Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
 void PrepareTextureForUpload(Image&, Texture::MipMapMode, const gpu::Device* = nullptr);
 }

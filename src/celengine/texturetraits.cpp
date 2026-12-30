@@ -61,7 +61,7 @@ bool DecodedTexture::reserveExpansion(std::size_t bytes)
 {
     // Allow one oversized image to make progress.
     const auto previous = stagedBytes.fetch_add(bytes, std::memory_order_relaxed);
-    if (previous && previous + bytes > 32 * 1024 * 1024)
+    if (previous && previous + bytes > TextureExpansionBudget)
     {
         stagedBytes.fetch_sub(bytes, std::memory_order_relaxed);
         return false;

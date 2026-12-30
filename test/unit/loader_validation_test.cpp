@@ -230,8 +230,25 @@ TEST_CASE("Texture decode prepares upload pixels without changing material alpha
         CHECK(disabled.getMipLevelCount() == 1);
         gl::maxTextureSize = 4;
         Image tiled(PixelFormat::RGB, 8, 4, 4);
-        PrepareTextureForUpload(tiled, Texture::DefaultMipMaps);
-        CHECK(tiled.getFormat() == PixelFormat::RGB);
+        tiled.getPixelRow(3)[21] = std::byte{57};
+        DecodedTexture decoded;
+        decoded.prepare(tiled, Texture::DefaultMipMaps);
+        REQUIRE(tiled.getFormat() == PixelFormat::RGBA);
+        CHECK(tiled.getMipLevelCount() == 1);
+        CHECK_FALSE(tiled.hasSourceAlpha());
+        CHECK(tiled.getPixelRow(3)[28] == std::byte{57});
+        REQUIRE(decoded.expansion);
+        CHECK(decoded.expansion->bytes == 8 * 4 * 4);
+    }
+    SUBCASE("Tiled sources larger than the staging budget stay compact")
+    {
+        gl::maxTextureSize = 4096;
+        gl::expandLuminanceToRGBA8 = true;
+        Image tiled(PixelFormat::Luminance, 8192, 1025);
+        DecodedTexture decoded;
+        decoded.prepare(tiled, Texture::DefaultMipMaps);
+        CHECK_FALSE(decoded.expansion);
+        CHECK(tiled.getFormat() == PixelFormat::Luminance);
     }
     SUBCASE("Queued expansion releases its budget when a result is discarded")
     {

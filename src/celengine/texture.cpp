@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cmath>
-#include <future>
 #include <optional>
 #include <span>
 
@@ -138,9 +137,8 @@ mipmapsFor(const Image& image, Texture::MipMapMode mode)
 }
 
 int
-expansionLevels(const Image& img, Texture::MipMapMode mode, const gpu::Device* device)
+expansionLevels(const Image& img, Mipmaps mipmaps, const gpu::Device* device)
 {
-    const auto mipmaps = mipmapsFor(img, mode);
     const bool generate = mipmaps == Mipmaps::Generate;
     const bool expand = device ? device->needsRGBAExpansion(img.getFormat(), generate)
                                : SampledTexture::needsRGBAExpansion(img.getFormat(), generate);
@@ -149,15 +147,29 @@ expansionLevels(const Image& img, Texture::MipMapMode mode, const gpu::Device* d
     return mipmaps == Mipmaps::Supplied ? img.getMipLevelCount() : 1;
 }
 
-// Direct callers (e.g. procedural images) have no decode job. Start the
-// conversion before texture creation; queued images are already upload-ready.
-std::shared_future<Image>
-prepareDirectUpload(const gpu::Device& device, const Image& img, Texture::MipMapMode mode)
+int
+queuedExpansionLevels(const Image& img, Texture::MipMapMode mode, const gpu::Device* device)
 {
-    int levels = expansionLevels(img, mode, &device);
-    if (levels == 0)
-        return {};
-    return std::async(std::launch::async, &Image::expandedRGBA, &img, levels);
+    if (!needsTiling(img, device ? device->maxTextureSize() : SampledTexture::maxSize()))
+        return expansionLevels(img, mipmapsFor(img, mode), device);
+
+    // Tiles generate their own mipmaps. Keep very large sources compact
+    // rather than allocating the entire expanded image before splitting it.
+    if (static_cast<std::size_t>(img.getWidth()) * img.getHeight() > engine::TextureExpansionBudget / 4)
+        return 0;
+    return expansionLevels(img, mode == Texture::NoMipMaps ? Mipmaps::None : Mipmaps::Generate, device);
+}
+
+// Procedural images and compact sources retained under staging pressure
+// may still need conversion. Upload the temporary before releasing it.
+void
+uploadImage(const gpu::Device& device, SampledTexture& texture, const Image& img,
+            Mipmaps mipmaps, int face = 0)
+{
+    if (int levels = expansionLevels(img, mipmaps, &device); levels != 0)
+        texture.upload(img.expandedRGBA(levels), mipmaps, face);
+    else
+        texture.upload(img, mipmaps, face);
 }
 
 } // end unnamed namespace
@@ -165,10 +177,8 @@ prepareDirectUpload(const gpu::Device& device, const Image& img, Texture::MipMap
 std::size_t
 celestia::engine::TextureExpansionBytes(const Image& image, Texture::MipMapMode mode, const gpu::Device* device)
 {
-    if (needsTiling(image, device ? device->maxTextureSize() : SampledTexture::maxSize()))
-        return 0;
     std::size_t bytes = 0;
-    for (int mip = expansionLevels(image, mode, device) - 1; mip >= 0; --mip)
+    for (int mip = queuedExpansionLevels(image, mode, device) - 1; mip >= 0; --mip)
         bytes += 4u * std::max(1, image.getWidth() >> mip) * std::max(1, image.getHeight() >> mip);
     return bytes;
 }
@@ -176,9 +186,7 @@ celestia::engine::TextureExpansionBytes(const Image& image, Texture::MipMapMode 
 void
 celestia::engine::PrepareTextureForUpload(Image& image, Texture::MipMapMode mode, const gpu::Device* device)
 {
-    if (needsTiling(image, device ? device->maxTextureSize() : SampledTexture::maxSize()))
-        return;
-    if (int levels = expansionLevels(image, mode, device); levels != 0)
+    if (int levels = queuedExpansionLevels(image, mode, device); levels != 0)
         image = image.expandedRGBA(levels);
 }
 
@@ -391,7 +399,6 @@ ImageTexture::ImageTexture(gpu::Device& device, const Image& img,
 ImageTexture::ImageTexture(gpu::Device& device, const Image& img, gpu::Sampler sampler, MipMapMode mipMapMode) :
     Texture(img.getWidth(), img.getHeight(), img.hasSourceAlpha())
 {
-    auto expansion = prepareDirectUpload(device, img, mipMapMode);
     const auto mipmaps = mipmapsFor(img, mipMapMode);
     if (mipmaps == Mipmaps::None)
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
@@ -400,7 +407,7 @@ ImageTexture::ImageTexture(gpu::Device& device, const Image& img, gpu::Sampler s
     texture = device.createSampledTexture(SampledTexture::Type::Image2D, sampler);
     if (!texture)
         return;
-    texture->upload(expansion.valid() ? expansion.get() : img, mipmaps);
+    uploadImage(device, *texture, img, mipmaps);
     if (mipmaps == Mipmaps::Generate)
         texture->generateMipmaps();
 }
@@ -454,38 +461,25 @@ TiledTexture::TiledTexture(gpu::Device& device, const Image& img,
 
     // Create a temporary image which we'll use for the tile texels
     std::optional<Image> tile;
-    auto x = [&](int u) { return tileSpan(img.getWidth(), uSplit, u); };
-    auto y = [&](int v) { return tileSpan(img.getHeight(), vSplit, v); };
-    auto expandTile = [&](int index)
-    {
-        const auto horizontal = x(index % uSplit);
-        const auto vertical = y(index / uSplit);
-        return img.expandedTileRGBA(horizontal.start, vertical.start, horizontal.length, vertical.length);
-    };
-    std::future<Image> next;
-    if (device.needsRGBAExpansion(img.getFormat(), mipmaps == Mipmaps::Generate))
-        next = std::async(std::launch::async, expandTile, 0);
+    const bool expand = device.needsRGBAExpansion(img.getFormat(), mipmaps == Mipmaps::Generate);
 
     tiles.reserve(uSplit * vSplit);
     for (int v = 0; v < vSplit; ++v)
     {
+        const auto vertical = tileSpan(img.getHeight(), vSplit, v);
         for (int u = 0; u < uSplit; ++u)
         {
             auto& texture = tiles.emplace_back(device.createSampledTexture(SampledTexture::Type::Image2D, sampler));
             if (!texture)
                 return;
-            if (next.valid())
+            const auto horizontal = tileSpan(img.getWidth(), uSplit, u);
+            if (expand)
             {
-                // Release this tile before preparing the next during mip generation.
-                texture->upload(next.get(), mipmaps);
-                const int index = v * uSplit + u + 1;
-                if (index < uSplit * vSplit)
-                    next = std::async(std::launch::async, expandTile, index);
+                texture->upload(img.expandedTileRGBA(horizontal.start, vertical.start,
+                                                     horizontal.length, vertical.length), mipmaps);
             }
             else
             {
-                const auto horizontal = x(u);
-                const auto vertical = y(v);
                 if (!tile || tile->getWidth() != horizontal.length || tile->getHeight() != vertical.length)
                     tile.emplace(img.getFormat(), horizontal.length, vertical.length, tileMipLevelCount);
                 CopyTile(img, *tile, horizontal.start, vertical.start);
@@ -560,10 +554,7 @@ CubeMap::CubeMap(gpu::Device& device, std::span<const Image, 6> faces) :
         sampler.mipFilter = gpu::Sampler::MipFilter::None;
     texture = device.createSampledTexture(SampledTexture::Type::Cube, sampler);
     for (int i = 0; i < 6; ++i)
-    {
-        auto expansion = prepareDirectUpload(device, faces[i], DefaultMipMaps);
-        texture->upload(expansion.valid() ? expansion.get() : faces[i], mipmaps, i);
-    }
+        uploadImage(device, *texture, faces[i], mipmaps, i);
     if (mipmaps == Mipmaps::Generate)
         texture->generateMipmaps();
 }
