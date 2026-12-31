@@ -12,6 +12,7 @@
 
 #include "customrotation.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -136,11 +137,24 @@ public:
 
     Eigen::Quaterniond computeSpin(double tjd) const override
     {
-        // TODO: Use a more accurate model for sidereal time
-        double t = tjd - astro::J2000;
-        double theta = 2 * std::numbers::pi * (t * 24.0 / 23.9344694 - 259.853 / 360.0);
+        // IAU 2006 Greenwich mean sidereal time: Earth rotation uses UT1,
+        // while precession uses TT. Keep the simulation and orbital clock in TDB.
+        const double tt = astro::TDBtoTT(tjd) - astro::J2000;
+        const double deltaT = astro::estimateDeltaT(2000.0 + tt / 365.2425);
+        const double ut1 = tt - astro::secsToDays(deltaT);
+        const double era = 0.7790572732640 + std::remainder(ut1, 2.0) + 0.00273781191135448 * ut1;
 
-        return math::YRotation(-theta);
+        // Limit the nonlinear terms to the historical model's range while
+        // retaining the mean sidereal rate at distant epochs.
+        const double centuries = tt / 36525.0;
+        const double t = std::clamp(centuries, -40.0, 10.0);
+        const double precession = 0.014506 + 4612.156534 * centuries +
+            t * t * (1.3915817 + t * (-0.00000044 + t * (-0.000029956 - t * 0.0000000368)));
+
+        // Half a turn centers longitude zero on the texture. Reduce by two
+        // turns, not one, so the quaternion stays continuous for differentiation.
+        const double turns = era + precession / 1296000.0 - 0.5;
+        return math::YRotation(-2.0 * std::numbers::pi * std::remainder(turns, 2.0));
     }
 
     Eigen::Quaterniond computeEquatorOrientation(double tjd) const override

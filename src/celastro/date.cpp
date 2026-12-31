@@ -10,6 +10,7 @@
 
 #include "date.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <concepts>
@@ -604,6 +605,149 @@ double
 TDBtoTT(double tdb)
 {
     return tdb - secsToDays(TDBcorrection(tdb));
+}
+
+namespace
+{
+// January 1 TT - UT1 in seconds, starting in 1972. USNO:
+// https://maia.usno.navy.mil/ser7/{historic_deltat.data,deltat.data}
+constexpr std::array ObservedDeltaT
+{
+    42.2270, 43.3730, 44.4841, 45.4761, 46.4567, 47.5214, 48.5344, 49.5861,
+    50.5387, 51.3808, 52.1668, 52.9565, 53.7882, 54.3427, 54.8713, 55.3222,
+    55.8197, 56.3000, 56.8553, 57.5653, 58.3092, 59.1218, 59.9845, 60.7853,
+    61.6287, 62.2950, 62.9659, 63.4673, 63.8285, 64.0908, 64.2998, 64.4734,
+    64.5736, 64.6876, 64.8452, 65.1464, 65.4573, 65.7768, 66.0699, 66.3246,
+    66.6030, 66.9069, 67.2810, 67.6439, 68.1024, 68.5927, 68.9676, 69.2202,
+    69.3612, 69.3594, 69.2945, 69.2039, 69.1752, 69.1377, 69.1099,
+};
+
+// Espenak and Meeus: https://eclipse.gsfc.nasa.gov/SEcat5/deltatpoly.html
+double
+annualDeltaT(double year)
+{
+    constexpr double FirstYear = 1972.0;
+    constexpr double LastYear = FirstYear + ObservedDeltaT.size() - 1;
+    if (year >= FirstYear && year <= LastYear)
+        return ObservedDeltaT[static_cast<std::size_t>(year - FirstYear)];
+
+    double t;
+    double u;
+
+    if (year < -500.0)
+    {
+        u = (year - 1820.0) / 100.0;
+        return -20.0 + 32.0 * u * u;
+    }
+    if (year < 500.0)
+    {
+        u = year / 100.0;
+        return 10583.6
+             + u * (-1014.41
+             + u * (33.78311
+             + u * (-5.952053
+             + u * (-0.1798452
+             + u * (0.022174192
+             + u * 0.0090316521)))));
+    }
+    if (year < 1600.0)
+    {
+        u = (year - 1000.0) / 100.0;
+        return 1574.2
+             + u * (-556.01
+             + u * (71.23472
+             + u * (0.319781
+             + u * (-0.8503463
+             + u * (-0.005050998
+             + u * 0.0083572073)))));
+    }
+    if (year < 1700.0)
+    {
+        t = year - 1600.0;
+        return 120.0 - 0.9808 * t - 0.01532 * t * t + t * t * t / 7129.0;
+    }
+    if (year < 1800.0)
+    {
+        t = year - 1700.0;
+        return 8.83
+             + t * (0.1603
+             + t * (-0.0059285
+             + t * (0.00013336
+             - t / 1174000.0)));
+    }
+    if (year < 1860.0)
+    {
+        t = year - 1800.0;
+        return 13.72
+             + t * (-0.332447
+             + t * (0.0068612
+             + t * (0.0041116
+             + t * (-0.00037436
+             + t * (0.0000121272
+             + t * (-0.0000001699
+             + t * 0.000000000875))))));
+    }
+    if (year < 1900.0)
+    {
+        t = year - 1860.0;
+        return 7.62
+             + t * (0.5737
+             + t * (-0.251754
+             + t * (0.01680668
+             + t * (-0.0004473624
+             + t / 233174.0))));
+    }
+    if (year < 1920.0)
+    {
+        t = year - 1900.0;
+        return -2.79
+             + t * (1.494119
+             + t * (-0.0598939
+             + t * (0.0061966
+             - t * 0.000197)));
+    }
+    if (year < 1941.0)
+    {
+        t = year - 1920.0;
+        return 21.20
+             + t * (0.84493
+             + t * (-0.076100
+             + t * 0.0020936));
+    }
+    if (year < 1961.0)
+    {
+        t = year - 1950.0;
+        return 29.07 + 0.407 * t - t * t / 233.0 + t * t * t / 2547.0;
+    }
+    if (year < FirstYear)
+    {
+        t = year - 1975.0;
+        return 45.45 + 1.067 * t - t * t / 260.0 - t * t * t / 718.0;
+    }
+    if (year < 2050.0)
+    {
+        // Join the last observation to the long-term estimate without a step.
+        return std::lerp(ObservedDeltaT.back(), 93.0, (year - LastYear) / (2050.0 - LastYear));
+    }
+    if (year < 2150.0)
+    {
+        u = (year - 1820.0) / 100.0;
+        return -20.0 + 32.0 * u * u - 0.5628 * (2150.0 - year);
+    }
+
+    u = (year - 1820.0) / 100.0;
+    return -20.0 + 32.0 * u * u;
+}
+} // namespace
+
+double
+estimateDeltaT(double year)
+{
+    // Interpolate annual samples even across polynomial boundaries. Outside
+    // the Five Millennium Canon, hold the offset rather than extrapolating.
+    year = std::clamp(year, -1999.0, 3000.0);
+    double start = std::floor(year);
+    return std::lerp(annualDeltaT(start), annualDeltaT(start + 1.0), year - start);
 }
 
 // Convert from Coordinated Universal time to Barycentric Dynamical Time

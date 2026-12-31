@@ -5,6 +5,7 @@ set(UNIT_TEST_SOURCES
   category_test.cpp
   constellation_test.cpp
   customorbit_test.cpp
+  customrotation_test.cpp
   date_test.cpp
   depthpartition_test.cpp
   eclipse_test.cpp
