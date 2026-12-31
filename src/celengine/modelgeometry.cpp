@@ -166,13 +166,16 @@ public:
                 return true;
         return false;
     }
-    bool hasShadowCasters() const override { return m_hasShadowCasters; }
-    bool hasShadowReceivers() const override { return m_hasShadowReceivers; }
+    ShadowRoles shadowRoles(double t) override
+    {
+        poseRadius(t);
+        return m_shadowRoles;
+    }
     bool canPrepassShadow() const override
     {
         // An early depth draw must not reorder asynchronous coverage texture requests.
         return !m_model->animation && !m_model->usesTextureType(cmod::TextureSemantic::DiffuseMap) &&
-               m_hasShadowCasters && m_hasShadowReceivers;
+               m_shadowRoles.casts && m_shadowRoles.receives;
     }
     bool isNormalized() const override { return m_model->isNormalized(); }
     float boundingRadius() const override { return m_boundingRadius; }
@@ -196,7 +199,13 @@ private:
     std::unordered_map<const cmod::PrimitiveGroup*, ExpandedGroup> m_expanded;
     celestia::engine::GltfDrawOrder m_blends;
     std::vector<Eigen::Affine3d> m_pose;
-    std::vector<Eigen::AlignedBox3d> m_meshBounds;
+    struct AnimatedMesh
+    {
+        Eigen::AlignedBox3d bounds;
+        ShadowRoles roles;
+    };
+    std::vector<AnimatedMesh> m_animatedMeshes;
+    ShadowRoles m_shadowRoles;
     std::vector<Eigen::AlignedBox3f> m_staticMeshBounds;
     float m_poseRadius{};
     std::vector<int> m_winding;
@@ -205,8 +214,6 @@ private:
     unsigned int m_vboCount{ 0 };
     bool m_hasLods;
     bool m_hasStaticBoundingRadius{ false };
-    bool m_hasShadowCasters{ false };
-    bool m_hasShadowReceivers{ false };
     bool m_blendsDiffuse{ false };
     std::vector<util::TextureHandle> m_diffuseMaps;
     float m_boundingRadius{ 1.0f };
@@ -232,8 +239,6 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
     {
         const cmod::Mesh* mesh = model->getMesh(i);
         auto bounds = mesh->getBoundingBox();
-        if (model->animation)
-            m_meshBounds.push_back(bounds.cast<double>());
         m_bounds.extend(bounds);
         const cmod::VertexDescription& vertexDesc = mesh->getVertexDescription();
         // Signed point sizes can make the box exclude a vertex even when it is nonempty.
@@ -256,6 +261,9 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
             draw.indicesCount = group.indicesCount;
             return &draw;
         };
+        if (model->animation)
+            m_animatedMeshes.push_back({ bounds.cast<double>(), {} });
+        auto& roles = model->animation ? m_animatedMeshes.back().roles : m_shadowRoles;
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
         {
             const auto* group = mesh->getGroup(groupIndex);
@@ -274,11 +282,11 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
                      vertexDesc.getAttribute(cmod::VertexAttributeSemantic::PointSize).format == cmod::VertexAttributeFormat::Float1))
                     m_diffuseMaps.push_back(map);
             }
-            if (!m_hasShadowCasters || !m_hasShadowReceivers)
+            if (!roles.casts || !roles.receives)
             {
                 const auto* pbr = material && material->pbr ? &*material->pbr : nullptr;
-                m_hasShadowCasters |= !pbr || !pbr->blend;
-                m_hasShadowReceivers |= pbr ? !pbr->unlit :
+                roles.casts |= !pbr || !pbr->blend;
+                roles.receives |= pbr ? !pbr->unlit :
                     vertexDesc.getAttribute(cmod::VertexAttributeSemantic::Normal).format == cmod::VertexAttributeFormat::Float3 ||
                     vertexDesc.getAttribute(cmod::VertexAttributeSemantic::Color0).format == cmod::VertexAttributeFormat::InvalidFormat;
             }
@@ -392,17 +400,22 @@ ModelRenderGeometry::poseRadius(double t)
     if (m_poseTime != time)
     {
         animation->evaluate(t, m_pose, &m_winding);
+        m_shadowRoles = { false, false, true };
         double radius = 0.0;
-        for (std::size_t i = 0; i < m_meshBounds.size(); ++i)
+        for (std::size_t i = 0; i < m_animatedMeshes.size(); ++i)
         {
+            const auto& mesh = m_animatedMeshes[i];
             auto transform = animation->meshPose(i, m_pose);
-            // A hidden part's pivot must not expand the shadow projection.
-            Eigen::Matrix3d edges = transform.linear() * m_meshBounds[i].sizes().asDiagonal();
+            // A collapsed part neither contributes to the projection nor casts or receives shadows.
+            Eigen::Matrix3d edges = transform.linear() * mesh.bounds.sizes().asDiagonal();
             if (edges.col(0).cross(edges.col(1)).isZero(0.0) &&
                 edges.col(1).cross(edges.col(2)).isZero(0.0) &&
                 edges.col(2).cross(edges.col(0)).isZero(0.0))
                 continue;
-            auto box = m_meshBounds[i].transformed(transform);
+            m_shadowRoles.collapsed = false;
+            m_shadowRoles.casts |= mesh.roles.casts;
+            m_shadowRoles.receives |= mesh.roles.receives;
+            auto box = mesh.bounds.transformed(transform);
             radius = std::max(radius, box.min().cwiseAbs().cwiseMax(box.max().cwiseAbs()).norm());
         }
         m_poseRadius = std::max(1e-6f, static_cast<float>(radius));

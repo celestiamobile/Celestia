@@ -546,8 +546,9 @@ TerrainMeshShadows::prepare(
             if (!caster.geometry)
                 continue;
             const auto *material = renderer.displayedBodySurface(*caster.body);
-            const bool overrides = material->baseTexture != util::TextureHandle::Invalid;
-            caster.casts = overrides || caster.geometry->hasShadowCasters();
+            const auto roles = caster.geometry->shadowRoles(seconds);
+            const bool overrides = !roles.collapsed && material->baseTexture != util::TextureHandle::Invalid;
+            caster.casts = overrides || roles.casts;
             hasMeshCasters |= caster.casts;
             // Conservative camera bound: the near plane can only reduce the disc size.
             const float radius = caster.body->getRadius();
@@ -557,7 +558,7 @@ TerrainMeshShadows::prepare(
                 forward.dot(caster.origin - localEye) > -caster.body->getCullingRadius() &&
                 poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
                 !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
-                (overrides || caster.geometry->hasShadowReceivers());
+                (overrides || roles.receives);
             meshVisible |= caster.receives;
         }
         const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);

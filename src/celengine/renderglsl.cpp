@@ -589,9 +589,12 @@ void renderGeometry_GLSL(RenderGeometry* geometry,
                          Renderer* renderer, celestia::engine::MeshPass* pass)
 {
     auto* shadowBuffer = ri.meshShadowMap;
-    if (shadowBuffer && texOverride == util::TextureHandle::Invalid &&
-        (!geometry->hasShadowCasters() || !geometry->hasShadowReceivers()))
-        shadowBuffer = nullptr;
+    if (shadowBuffer)
+    {
+        const auto roles = geometry->shadowRoles(tsec);
+        if (roles.collapsed || (texOverride == util::TextureHandle::Invalid && (!roles.casts || !roles.receives)))
+            shadowBuffer = nullptr;
+    }
     Eigen::Matrix4f lightMatrix(Eigen::Matrix4f::Identity());
 
     auto prepareShadow = [&]() -> const gpu::RenderTarget*
