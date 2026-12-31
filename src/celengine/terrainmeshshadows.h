@@ -42,11 +42,12 @@ public:
 
     TerrainMeshShadows();
     ~TerrainMeshShadows();
-    void beginFrame() { nextMap = 0; ready = false; }
+    void beginFrame() { nextMap = nextTarget = 0; }
     void prepare(
         Renderer &,
         const ResourceSystem &,
         const Body &,
+        std::uint64_t modelId,
         const Observer &,
         const LightingState &,
         RenderInfo &,
@@ -68,36 +69,36 @@ private:
     struct LocalMesh
     {
         const Body *body;
+        std::uint64_t modelId;
         float unitsPerPixel;
         bool receives;
     };
-    std::vector<LocalMesh> localMeshes;
-
-    const Body                        *parent{ nullptr };
-    const Observer                    *observer{ nullptr };
-    const Surface                     *surface{ nullptr };
-    std::uint64_t                      frame{};
-    int                                mapSize{};
-    double                             time{};
-    Eigen::Vector3d                    eye{ Eigen::Vector3d::Zero() };
-    Eigen::Vector3f                    sunDirection{ Eigen::Vector3f::Zero() };
-    Eigen::Vector3d                    center{ Eigen::Vector3d::Zero() };
-    Eigen::Matrix4f                    light{ Eigen::Matrix4f::Identity() };
-    Eigen::Matrix4f                    meshLight{ Eigen::Matrix4f::Identity() };
-    // Center and magnification of the near map in the wide mesh map's texture coordinates.
-    Eigen::Vector3f                    nearShadow{ Eigen::Vector3f::Zero() };
-    Eigen::Quaterniond                 rotation{ Eigen::Quaterniond::Identity() };
-    struct Maps
+    struct Targets
     {
         std::unique_ptr<gpu::RenderTarget> combined, meshOnly;
         bool triedCombined{}, triedMeshOnly{};
     };
+    struct Maps
+    {
+        std::size_t targetIndex{};
+        const Body *parent{};
+        Eigen::Vector3f sunDirection{ Eigen::Vector3f::Zero() };
+        std::vector<LocalMesh> localMeshes;
+        Eigen::Vector3d center{ Eigen::Vector3d::Zero() };
+        Eigen::Matrix4f light{ Eigen::Matrix4f::Identity() };
+        Eigen::Matrix4f meshLight{ Eigen::Matrix4f::Identity() };
+        // Center and magnification of the near map in the wide mesh map's texture coordinates.
+        Eigen::Vector3f nearShadow{ Eigen::Vector3f::Zero() };
+        Eigen::Quaterniond rotation{ Eigen::Quaterniond::Identity() };
+        bool hasTerrainMap{};
+        bool ready{};
+    };
     std::vector<Maps> maps;
     std::size_t nextMap{};
+    std::vector<Targets> targetPool;
+    std::size_t nextTarget{};
     std::unique_ptr<MeshResources> meshResources;
     std::unique_ptr<TerrainRenderer> wideTerrain;
     std::unique_ptr<TerrainRenderer> nearTerrain;
-    bool ready{ false };
-    bool hasTerrainMap{};
 };
 } // namespace celestia::engine

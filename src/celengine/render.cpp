@@ -1555,6 +1555,7 @@ void Renderer::renderScene(const Observer& observer,
     secondaryIlluminators.clear();
     nearStars.clear();
     systemBodies.clear();
+    terrainParents.clear();
     modelCasters.clear();
     catalogEclipseCasters.clear();
     catalogEclipsePositions.clear();
@@ -1577,7 +1578,7 @@ void Renderer::renderScene(const Observer& observer,
         buildNearSystemsLists(universe, observer, xfrustum, now);
     }
 
-    addDynamicModelsToRenderList(universe, observer, now);
+    addDynamicModelsToRenderList(universe, observer, xfrustum, now);
 
     setupSecondaryLightSources(secondaryIlluminators, lightSourceList);
 
@@ -2763,13 +2764,14 @@ void Renderer::prepareTerrainShadows(const Observer& observer, const math::Infin
     {
         return entry.renderableType == RenderListEntry::RenderableBody &&
                entry.distance <= engine::TerrainMeshShadows::MaxMeshDistance &&
-               entry.discSizeInPixels > 1.0f && entry.body->isTerrainMesh() &&
+               entry.discSizeInPixels > 1.0f && entry.body->isTerrainMesh() && !entry.body->isEllipsoid() &&
                frustum.testSphere(entry.position, entry.radius) != math::FrustumAspect::Outside;
     });
-    if (mesh == renderList.end())
+    if (mesh == renderList.end() && terrainModels.empty())
         return;
 
-    Body* planet = mesh->body->getSystem()->getPrimaryBody();
+    const Body* planet = mesh == renderList.end() ? terrainModels.front().parent
+                                                 : mesh->body->getSystem()->getPrimaryBody();
     if (!planet || !planet->isEllipsoid() || !planet->hasVisibleGeometry())
         return;
     auto entry = std::ranges::find_if(renderList, [planet](const RenderListEntry& item)
@@ -2788,7 +2790,7 @@ void Renderer::prepareTerrainShadows(const Observer& observer, const math::Infin
     const double now = observer.getTime();
     LightingState lights;
     Quaterniond q;
-    setupPlanetLighting(*planet, entry->position, now, MinNearPlaneDistance,
+    setupPlanetLighting(*entry->body, entry->position, now, MinNearPlaneDistance,
                         static_cast<float>(entry->distance - planet->getRadius()),
                         rp, lights, q, std::nullopt, PlanetLighting::ShadowPrepass);
     rp.terrainCamera.emplace(*planet, q, observer.getPosition().offsetFromKm(planet->getPosition(now)));
@@ -3012,16 +3014,36 @@ Renderer::renderObject(const Vector3f& pos,
     auto viewFrustum = projectionMode->getFrustum(nearPlaneDistance / radius, frustumFarPlane / radius, observer.getZoom());
     viewFrustum.transform(invMV);
 
-    if (m_shadowFBO && showTerrainMesh() && obj.body && (obj.body->isTerrainMesh() ||
-        (obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid &&
-         obj.body->getSatellites() && obj.body->getSatellites()->mayHaveTerrainMeshes())))
+    const Body* shadowBody = nullptr;
+    if (m_shadowFBO && showTerrainMesh())
+    {
+        if (obj.dynamicModelId)
+        {
+            auto it = std::ranges::lower_bound(terrainModels, obj.dynamicModelId, {}, &TerrainModel::id);
+            if (it != terrainModels.end() && it->id == obj.dynamicModelId)
+                shadowBody = it->parent;
+        }
+        else if (obj.body && obj.body->isTerrainMesh())
+        {
+            shadowBody = obj.body;
+        }
+        else if (obj.body && obj.surface && obj.surface->heightTexture != util::TextureHandle::Invalid)
+        {
+            const auto* satellites = obj.body->getSatellites();
+            if ((satellites && satellites->mayHaveTerrainMeshes()) ||
+                std::ranges::find(terrainModels, obj.body, &TerrainModel::parent) != terrainModels.end())
+                shadowBody = obj.body;
+        }
+    }
+    if (shadowBody)
     {
         if (!m_terrainMeshShadows)
             m_terrainMeshShadows = std::make_unique<engine::TerrainMeshShadows>();
         m_terrainMeshShadows->prepare(
             *this,
             *m_resourceSystem,
-            *obj.body,
+            *shadowBody,
+            obj.dynamicModelId,
             observer,
             ls,
             ri,
@@ -4949,6 +4971,17 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
         if (collectRoots)
             systemBodies.push_back({ body, pos_v });
 
+        // A ridge outside the view can still shadow a model above the horizon.
+        constexpr double terrainReach = 2.0 * engine::TerrainMeshShadows::MaxMeshDistance;
+        if (collectTerrainParents && pos_v.squaredNorm() <= math::square(body->getCullingRadius() + terrainReach) &&
+            body->isEllipsoid() && isVisibleBody(*body))
+        {
+            const auto* surface = displayedBodySurface(*body);
+            if (surface->heightTexture != util::TextureHandle::Invalid)
+                terrainParents.push_back({ body, surface, pos_v,
+                                           body->getGeometryOrientationDouble() * body->getOrientation(now) });
+        }
+
         // dist_vn: distance along view normal from the viewer to the
         // projection of the object's center.
         double dist_vn = viewPlaneNormal.dot(pos_v);
@@ -5151,7 +5184,7 @@ void Renderer::buildRenderLists(const Vector3d& astrocentricObserverPos,
                 }
             }
 
-            if (traverseSubtree)
+            if (traverseSubtree || (collectTerrainParents && minPossibleDistance <= terrainReach))
             {
                 buildRenderLists(astrocentricObserverPos,
                                  viewFrustum,
@@ -7203,6 +7236,16 @@ Renderer::buildNearSystemsLists(const Universe &universe,
 
     universe.getNearStars(observerPos, SolarSystemMaxDistance, nearStars);
 
+    collectTerrainParents = m_shadowFBO && showTerrainMesh() &&
+        util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrain) &&
+        util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowTerrainShadows) &&
+        std::ranges::any_of(dynamicModels, [](const auto& entry)
+        {
+            const auto& model = entry.second;
+            return model.visible && model.geometry != engine::GeometryHandle::Invalid &&
+                   model.geometry != engine::GeometryHandle::Empty;
+        });
+
     // Set up direct light sources (i.e. just stars at the moment)
     // Skip if only star orbits to be shown
     if (util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects))
@@ -7579,11 +7622,49 @@ Renderer::DynamicModel::Playback::change(Control control, double seconds, double
     }
 }
 
+const Body*
+Renderer::terrainParent(const Vector3d& position, float boundingRadius) const
+{
+    const Body* parent = nullptr;
+    const double reach = engine::TerrainMeshShadows::MaxMeshDistance + boundingRadius;
+    double closest = std::numeric_limits<double>::max();
+    for (const auto& candidate : terrainParents)
+    {
+        const auto* surface = candidate.surface;
+        const Vector3d offset = position - candidate.position;
+        const double distance = offset.norm();
+        if (distance == 0.0)
+            continue;
+        // Height maps displace radially from the oriented ellipsoid.
+        const Vector3d local = candidate.rotation * offset;
+        const auto axes = candidate.body->getSemiAxes().cast<double>();
+        const Vector3d scaled = local.cwiseQuotient(axes);
+        const double radius = scaled.norm();
+        // Radial altitude can overestimate clearance on an oblate body.
+        // Its tangent plane bounds the distance from outside the ellipsoid.
+        const double clearance = radius > 1.0
+            ? (radius - 1.0) * radius / scaled.cwiseQuotient(axes).norm() - std::max(0.0f, surface->heightMaxElevation)
+            : (1.0 - radius) * axes.minCoeff() + std::min(0.0f, surface->heightMinElevation);
+        if (clearance > reach)
+            continue;
+        const double altitude = distance - distance / radius;
+        const double gap = std::max({0.0, altitude - surface->heightMaxElevation, surface->heightMinElevation - altitude});
+        if (gap < closest)
+        {
+            closest = gap;
+            parent = candidate.body;
+        }
+    }
+    return parent;
+}
+
 void
 Renderer::addDynamicModelsToRenderList(const Universe& universe,
                                        const Observer& observer,
+                                       const math::InfiniteFrustum& frustum,
                                        double now)
 {
+    terrainModels.clear();
     if (dynamicModels.empty() || m_geometryManager == nullptr)
         return;
 
@@ -7612,12 +7693,35 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
 
         float radius = std::max(model.radius, 1e-6f);
         double seconds = astro::daysToSecs(now - astro::J2000);
-        float boundingRadius = radius * std::max(geometry->poseRadius(model.playback ? model.playback->time(seconds) : seconds), 1e-6f);
+        const double meshTime = model.playback ? model.playback->time(seconds) : seconds;
+        float boundingRadius = radius * std::max(geometry->poseRadius(meshTime), 1e-6f);
         if (!std::isfinite(boundingRadius))
             continue;
         float discSizeInPixels = distance > 0.0
             ? static_cast<float>(boundingRadius / (distance * pixelSize))
             : std::numeric_limits<float>::infinity();
+        if (!terrainParents.empty() && distance <= engine::TerrainMeshShadows::MaxMeshDistance + boundingRadius)
+        {
+            const auto roles = geometry->shadowRoles(meshTime);
+            // Snapshot the pose: another instance can sample the same geometry at a different time.
+            const auto* box = geometry->shadowBounds(meshTime);
+            Vector3d center = posD;
+            float shadowRadius = boundingRadius;
+            if (box)
+            {
+                center += model.orientation.conjugate() * (box->center().cast<double>() * radius);
+                shadowRadius = 0.5f * box->diagonal().norm() * radius;
+            }
+            const bool inView = discSizeInPixels > 1.0f &&
+                frustum.testSphere(center, static_cast<double>(shadowRadius)) != math::FrustumAspect::Outside;
+            const bool receives = inView && roles.receives;
+            if ((roles.casts || receives) && center.squaredNorm() <= math::square(engine::TerrainMeshShadows::MaxMeshDistance))
+            {
+                if (const Body* parent = terrainParent(center, shadowRadius))
+                    terrainModels.push_back({ id, parent, box ? *box : Eigen::AlignedBox3f{}, shadowRadius,
+                                              meshTime, roles.casts, receives, inView });
+            }
+        }
         if (discSizeInPixels <= 1.0f)
             continue;
 
@@ -7636,6 +7740,7 @@ Renderer::addDynamicModelsToRenderList(const Universe& universe,
         addedDynamicModel = true;
     }
 
+    std::ranges::sort(terrainModels, {}, &TerrainModel::id);
     if (addedDynamicModel && lightSourceList.empty() &&
         !util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects))
     {
@@ -7913,6 +8018,7 @@ Renderer::renderDynamicModel(DynamicModelId id,
 
     RenderProperties rp;
     rp.surface = &defaultSurface;
+    rp.dynamicModelId = id;
     rp.atmosphere = nullptr;
     rp.rings = nullptr;
     rp.radius = radius;

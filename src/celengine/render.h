@@ -546,6 +546,7 @@ class Renderer
         };
 
         const Body* body{ nullptr };
+        DynamicModelId dynamicModelId{};
         const Surface* surface{ nullptr };
         const Atmosphere* atmosphere{ nullptr };
         RingSystem* rings{ nullptr };
@@ -771,6 +772,7 @@ class Renderer
 
     void addDynamicModelsToRenderList(const Universe& universe,
                                       const Observer& observer,
+                                      const celestia::math::InfiniteFrustum& frustum,
                                       double now);
 
     void collectModelCasters(const Observer&);
@@ -1047,6 +1049,28 @@ class Renderer
     std::unordered_map<const Body*, Eigen::Vector3d> catalogEclipsePositions;
     std::unordered_map<const Body*, Eigen::Quaterniond> eclipseRotations;
     std::unordered_map<DynamicModelId, DynamicModel> dynamicModels;
+    struct TerrainParent
+    {
+        const Body* body;
+        const Surface* surface;
+        Eigen::Vector3d position;
+        Eigen::Quaterniond rotation;
+    };
+    std::vector<TerrainParent> terrainParents;
+    bool collectTerrainParents{};
+    struct TerrainModel
+    {
+        DynamicModelId id;
+        const Body* parent;
+        Eigen::AlignedBox3f bounds;
+        float boundingRadius;
+        double meshTime;
+        bool casts;
+        bool receives;
+        bool visible;
+    };
+    std::vector<TerrainModel> terrainModels;
+    const Body* terrainParent(const Eigen::Vector3d& position, float boundingRadius) const;
     DynamicModelId nextDynamicModelId{ 1 };
 
     Eigen::Matrix4f m_modelMatrix;
@@ -1186,6 +1210,7 @@ class Renderer
     celestia::engine::RendererColors colors{ celestia::engine::RendererColors::defaults() };
 
     friend class celestia::render::AtmosphereRenderer;
+    friend class celestia::engine::TerrainMeshShadows;
     friend class PointStarRenderer;
     friend struct RendererDepthTest;
 };

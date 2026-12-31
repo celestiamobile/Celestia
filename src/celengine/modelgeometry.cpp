@@ -185,6 +185,12 @@ public:
     {
         return m_model->animation || m_bounds.isEmpty() ? nullptr : &m_bounds;
     }
+    const Eigen::AlignedBox3f* shadowBounds(double t, bool materialOverride) override
+    {
+        poseRadius(t);
+        const auto& bounds = materialOverride ? m_bounds : m_shadowBounds;
+        return bounds.isEmpty() ? nullptr : &bounds;
+    }
     double animationDuration() const override { return m_model->animation ? m_model->animation->duration : 0.0; }
     std::size_t gpuBytes() const override { return m_gpuBytes; }
 
@@ -218,6 +224,7 @@ private:
     std::vector<util::TextureHandle> m_diffuseMaps;
     float m_boundingRadius{ 1.0f };
     Eigen::AlignedBox3f m_bounds;
+    Eigen::AlignedBox3f m_shadowBounds;
 };
 
 ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<const cmod::Model> model) :
@@ -263,7 +270,8 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
         };
         if (model->animation)
             m_animatedMeshes.push_back({ bounds.cast<double>(), {} });
-        auto& roles = model->animation ? m_animatedMeshes.back().roles : m_shadowRoles;
+        ShadowRoles staticRoles;
+        auto& roles = model->animation ? m_animatedMeshes.back().roles : staticRoles;
         for (unsigned int groupIndex = 0; groupIndex < mesh->getGroupCount(); ++groupIndex)
         {
             const auto* group = mesh->getGroup(groupIndex);
@@ -328,6 +336,13 @@ ModelRenderGeometry::ModelRenderGeometry(gpu::Device& device, std::shared_ptr<co
                     remap(*group, static_cast<int>(indices.size()));
                 std::copy(group->indices.begin(), group->indices.end(), std::back_inserter(indices));
             }
+        }
+
+        if (!model->animation && (roles.casts || roles.receives))
+        {
+            m_shadowRoles.casts |= roles.casts;
+            m_shadowRoles.receives |= roles.receives;
+            m_shadowBounds.extend(bounds);
         }
 
         if (instances)
@@ -401,6 +416,8 @@ ModelRenderGeometry::poseRadius(double t)
     {
         animation->evaluate(t, m_pose, &m_winding);
         m_shadowRoles = { false, false, true };
+        m_bounds.setEmpty();
+        m_shadowBounds.setEmpty();
         double radius = 0.0;
         for (std::size_t i = 0; i < m_animatedMeshes.size(); ++i)
         {
@@ -416,6 +433,9 @@ ModelRenderGeometry::poseRadius(double t)
             m_shadowRoles.casts |= mesh.roles.casts;
             m_shadowRoles.receives |= mesh.roles.receives;
             auto box = mesh.bounds.transformed(transform);
+            m_bounds.extend(box.cast<float>());
+            if (mesh.roles.casts || mesh.roles.receives)
+                m_shadowBounds.extend(box.cast<float>());
             radius = std::max(radius, box.min().cwiseAbs().cwiseMax(box.max().cwiseAbs()).norm());
         }
         m_poseRadius = std::max(1e-6f, static_cast<float>(radius));

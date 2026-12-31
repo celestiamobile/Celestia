@@ -35,12 +35,14 @@
 #include <celrender/rasterstate.h>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace celestia::engine
 {
 constexpr float MaxCatalogRadius = 1.0f;
 constexpr float TerrainMargin = 1.25f;
+constexpr float MinSiteExtent = 0.01f;
 constexpr float MaxFocus = 16.0f;
 constexpr float FocusStep = 1.189207115f; // 2^(1/4)
 constexpr float MaxNearRatio = 8.0f;
@@ -157,11 +159,37 @@ terrainMeshPosition(const Eigen::Vector3d &direction, const Eigen::Vector3d &axe
 TerrainMeshShadows::TerrainMeshShadows()  = default;
 TerrainMeshShadows::~TerrainMeshShadows() = default;
 
+// A caster outside the camera can still project into the view along the light ray.
+static bool
+shadowReachesView(const math::InfiniteFrustum &frustum, const Eigen::Vector3d &position,
+                  const Eigen::Vector3d &ray, double radius)
+{
+    double first = 0.0;
+    double last = TerrainMeshShadows::MaxMeshDistance;
+    for (auto side : { math::FrustumPlane::Near, math::FrustumPlane::Left, math::FrustumPlane::Right,
+                       math::FrustumPlane::Top, math::FrustumPlane::Bottom })
+    {
+        const auto plane = frustum.plane(side).cast<double>();
+        const double gap = plane.signedDistance(position) + radius;
+        const double rate = plane.normal().dot(ray);
+        if (rate > 0.0)
+            first = std::max(first, -gap / rate);
+        else if (rate < 0.0)
+            last = std::min(last, -gap / rate);
+        else if (gap < 0.0)
+            return false;
+        if (first > last)
+            return false;
+    }
+    return true;
+}
+
 void
 TerrainMeshShadows::prepare(
     Renderer                 &renderer,
     const ResourceSystem     &resources,
-    const Body               &receiver,
+    const Body               &body,
+    std::uint64_t             modelId,
     const Observer           &view,
     const LightingState      &lights,
     RenderInfo               &info,
@@ -170,8 +198,9 @@ TerrainMeshShadows::prepare(
     int                       viewportSpan,
     const math::Frustum      &viewFrustum)
 {
-    const Body *planet
-        = receiver.isTerrainMesh() ? receiver.getSystem()->getPrimaryBody() : &receiver;
+    const auto *model = modelId ? renderer.getDynamicModel(modelId) : nullptr;
+    const Body *receiver = model ? nullptr : &body;
+    const Body *planet = body.isEllipsoid() ? &body : body.getSystem()->getPrimaryBody();
     if (!planet || planet->getGeometry() != GeometryHandle::Invalid
         || !util::is_set(renderer.getAdditionalRenderFlags(), AdditionalRenderFlags::ShowTerrain)
         || !util::is_set(
@@ -181,15 +210,15 @@ TerrainMeshShadows::prepare(
         return;
     auto *settings         = renderer.getShadowFBO(0);
     auto *displayedSurface = terrainSurface(*planet, view.getDisplayedSurface());
-    if (!settings || !settings->isValid() || !displayedSurface || !planet->getSatellites())
+    if (!settings || !settings->isValid() || !displayedSurface)
         return;
 
     const double now            = view.getTime();
     const auto   planetPosition = planet->getPosition(now);
     const auto   viewPosition   = view.getPosition().offsetFromKm(planetPosition);
-    const auto   receiverOffset = receiver.getPosition(now).offsetFromKm(planetPosition);
-    const double receiverDistance = &receiver == planet ? 0.0 : (receiverOffset - viewPosition).norm();
-    if (receiverDistance > MaxMeshDistance)
+    const auto   receiverOffset = (model ? model->position : body.getPosition(now)).offsetFromKm(planetPosition);
+    // Dynamic receivers have already passed the range check at their pose center.
+    if (receiver && receiver != planet && (receiverOffset - viewPosition).norm() > MaxMeshDistance)
         return;
     const Eigen::Vector3f direction
         = lights.lights[0].observerRelativePosition.squaredNorm() > 0.0 ?
@@ -198,9 +227,25 @@ TerrainMeshShadows::prepare(
                   .cast<float>()
                   .eval() :
               lights.lights[0].direction_eye;
-    if (parent != planet || observer != &view || frame != resources.currentFrame() || time != now
-        || eye != viewPosition || surface != displayedSurface || sunDirection != direction
-        || mapSize != settings->width())
+    // The view is fixed between beginFrame calls, but receivers can alternate between sites.
+    auto active = std::span(maps).first(nextMap);
+    auto found = std::ranges::find_if(active, [&](const Maps &entry)
+    {
+        return entry.parent == planet && entry.sunDirection == direction;
+    });
+    const bool prepareMap = found == active.end();
+    const auto index = prepareMap ? nextMap : static_cast<std::size_t>(found - active.begin());
+    if (index == maps.size())
+        maps.emplace_back();
+    auto &map = maps[index];
+    auto &localMeshes = map.localMeshes;
+    auto &rotation = map.rotation;
+    auto &center = map.center;
+    auto &light = map.light;
+    auto &meshLight = map.meshLight;
+    auto &nearShadow = map.nearShadow;
+    auto &hasTerrainMap = map.hasTerrainMap;
+    if (prepareMap)
     {
         const Eigen::Quaterniond bodyRotation = planet->getGeometryOrientationDouble() * planet->getOrientation(now);
         const Eigen::Vector3d localEye = bodyRotation * viewPosition;
@@ -210,13 +255,30 @@ TerrainMeshShadows::prepare(
             Eigen::Vector3d origin;
             double          distance;
             int             catalogIndex;
+            GeometryHandle  handle;
+            float           boundingRadius;
+            double          meshTime;
+            const Renderer::DynamicModel *model{};
+            std::uint64_t modelId{};
+            const Eigen::AlignedBox3f *modelBounds{};
+            Eigen::Vector3d pivot{ Eigen::Vector3d::Zero() };
             RenderGeometry *geometry{};
             bool            inSite{};
             bool            casts{};
             bool            receives{};
+            bool            visibleCaster{};
+            bool            materialOverride{};
+            float           finest{ 1.0f };
+
+            const Eigen::AlignedBox3f *bounds() const
+            {
+                return model ? modelBounds : geometry ? geometry->shadowBounds(meshTime, materialOverride) : nullptr;
+            }
 
             bool fixedTo(const Body *planet, double time) const
             {
+                if (model)
+                    return false;
                 const auto &phase = body->getTimeline()->findPhase(time);
                 return phase.getFrameTree()->getOwner().body() == planet
                     && dynamic_cast<const BodyFixedFrame *>(phase.orbitFrame().get())
@@ -225,18 +287,45 @@ TerrainMeshShadows::prepare(
 
             float meshScale() const
             {
+                if (model)
+                    return std::max(model->radius, 1e-6f);
                 return geometry->isNormalized() ? body->getRadius() : std::abs(body->getGeometryScale());
             }
         };
         std::vector<Caster> casters;
+        auto *models = renderer.getGeometryManager();
         const auto         *satellites = planet->getSatellites();
         const double        seconds    = astro::daysToSecs(now - astro::J2000);
         const double        eyeRadius
             = localEye.cwiseQuotient(planet->getSemiAxes().cast<double>()).norm();
         if (eyeRadius == 0.0)
             return;
+        const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
+        const float minPixels = renderer.getStarStyle() == StarStyle::ScaledDiscStars ? MaxScaledDiscStarSize : 1.0f;
+        auto frustum = renderer.getProjectionMode()->getInfiniteFrustum(0.0001f, view.getZoom());
+        const Eigen::Matrix3d toBody
+            = (bodyRotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
+        frustum.transform(toBody.cast<float>().eval());
+        const Eigen::Vector3d forward = -toBody.col(2);
+        auto catalogRoles = [&](Caster &c)
+        {
+            const auto *material = renderer.displayedBodySurface(*c.body);
+            const auto roles = c.geometry->shadowRoles(c.meshTime);
+            const bool overrides = !roles.collapsed && material->baseTexture != util::TextureHandle::Invalid;
+            c.materialOverride = overrides;
+            c.casts = overrides || roles.casts;
+            const float radius = c.body->getRadius();
+            float poseRadius = radius;
+            if (c.body->getAnimationRadius() > 0.0f)
+                poseRadius = std::max(radius, c.meshScale() * c.geometry->poseRadius(c.meshTime));
+            // The near plane can only reduce the disc size.
+            c.receives = (overrides || roles.receives) && c.body->hasVisibleGeometry() &&
+                !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
+                poseRadius >= minPixels * pixelSize * static_cast<float>(c.distance - radius) &&
+                forward.dot(c.origin - localEye) > -c.body->getCullingRadius();
+        };
         double gatherDistance = MaxMeshDistance;
-        for (int i = 0; i < satellites->getSystemSize(); ++i)
+        for (int i = 0; satellites && i < satellites->getSystemSize(); ++i)
         {
             const auto *mesh = satellites->getBody(i);
             if (!mesh->isTerrainMesh() || mesh->getGeometry() == GeometryHandle::Invalid
@@ -247,43 +336,167 @@ TerrainMeshShadows::prepare(
             double          distance = (origin - localEye).norm();
             if (distance > MaxMeshDistance)
                 continue;
-            casters.push_back({ mesh, origin, distance, i });
+            casters.push_back({ mesh, origin, distance, i, mesh->getGeometry(), mesh->getBoundingRadius(), seconds });
         }
+        const auto catalogSize = casters.size();
+        const Eigen::Vector3d toSun = (bodyRotation * direction.cast<double>()).normalized();
+        for (const auto &entry : renderer.terrainModels)
+        {
+            if (entry.parent != planet)
+                continue;
+            const auto *dynamic = renderer.getDynamicModel(entry.id);
+            if (!dynamic)
+                continue;
+            const Eigen::Vector3d pivot = bodyRotation * dynamic->position.offsetFromKm(planetPosition);
+            Eigen::Vector3d origin = pivot;
+            const auto *bounds = entry.bounds.isEmpty() ? nullptr : &entry.bounds;
+            if (bounds)
+                origin += (bodyRotation * dynamic->orientation.conjugate()) *
+                          (bounds->center().cast<double>() * std::max(dynamic->radius, 1e-6f));
+            if (!entry.visible && !shadowReachesView(frustum, origin - localEye, -toSun, entry.boundingRadius))
+                continue;
+            casters.push_back({ nullptr, origin, (origin - localEye).norm(), -1, dynamic->geometry,
+                                entry.boundingRadius, entry.meshTime, dynamic, entry.id, bounds, pivot });
+            casters.back().casts = entry.casts;
+            casters.back().receives = entry.receives;
+            casters.back().visibleCaster = entry.visible && entry.casts;
+        }
+        auto loadGeometry = [&](Caster &caster)
+        {
+            if (caster.geometry)
+                return;
+            caster.geometry = models->find(caster.handle);
+            if (!caster.model && caster.geometry)
+                catalogRoles(caster);
+        };
+        const int size = settings->width();
+        const float resolutionBudget = size / (8.0f * TerrainMargin);
+        const Eigen::Vector3d bodyAxes = planet->getSemiAxes().cast<double>();
+        const Eigen::Vector3d scaledSun = toSun.cwiseQuotient(bodyAxes).normalized();
+        auto sunRayDistance = [&](const Caster &c)
+        {
+            const Eigen::Vector3d pos = c.origin.cwiseQuotient(bodyAxes);
+            return (pos - std::min(0.0, pos.dot(scaledSun)) * scaledSun).norm();
+        };
+        const double outer = 1.0 + std::max(0.0f, displayedSurface->heightMaxElevation) / bodyAxes.minCoeff();
+        auto clearsTerrain = [&](const Caster &c)
+        {
+            return sunRayDistance(c) > outer + c.boundingRadius / bodyAxes.minCoeff();
+        };
+        auto steppedExtent = [](float radius)
+        {
+            return std::pow(FocusStep, std::ceil(std::log(radius * TerrainMargin) / std::log(FocusStep)));
+        };
+        auto meshBasis = [&](const Caster &caster) -> Eigen::Matrix3d
+        {
+            if (caster.model)
+                return (bodyRotation * caster.model->orientation.conjugate()).toRotationMatrix() * caster.meshScale();
+            const Eigen::Vector3d meshScale
+                = caster.geometry->isNormalized() ?
+                      caster.body->getSemiAxes().cast<double>().eval() :
+                      Eigen::Vector3d::Constant(caster.body->getGeometryScale()).eval();
+            const Eigen::Quaterniond meshRotation
+                = caster.body->getGeometryOrientationDouble() * caster.body->getOrientation(now);
+            return (bodyRotation * meshRotation.conjugate()).toRotationMatrix() * meshScale.asDiagonal();
+        };
+        ++nextMap;
+        map.ready = false;
+        map.hasTerrainMap = false;
+        localMeshes.clear();
+        map.parent = planet;
+        map.sunDirection = direction;
         if (casters.empty())
             return;
-
-        // A distant terrain body drawn first must not evict the local prepass.
-        ready        = false;
-        localMeshes.clear();
-        parent       = planet;
-        observer     = &view;
-        surface      = displayedSurface;
-        sunDirection = direction;
-        frame        = resources.currentFrame();
-        mapSize      = settings->width();
-        time         = now;
-        eye          = viewPosition;
         rotation     = bodyRotation;
         center       = localEye / eyeRadius;
+        auto &device = renderer.device();
+        const bool hasNear = 2 * size <= device.maxTextureSize();
 
         // Reserve coverage for pending models, but not failed decodes.
         std::sort(casters.begin(), casters.end(), [](const Caster &a, const Caster &b)
         {
             return a.distance < b.distance;
         });
-        auto *models = renderer.getGeometryManager();
+        // Fit one local group around the nearest object in view. Distance
+        // along the light ray does not separate a caster from its receiver.
+        bool hasModels = casters.size() != catalogSize;
+        if (hasModels)
+        {
+            const auto nearest = std::ranges::find_if(casters, [&](const Caster &c)
+            {
+                const Eigen::Vector3d position = c.origin - localEye;
+                return c.model || (frustum.testSphere(position, static_cast<double>(c.boundingRadius))
+                                       != math::FrustumAspect::Outside &&
+                                   !models->geometryManager()->touchIfFailed(c.handle));
+            });
+            const Eigen::Vector3d site = nearest->origin;
+            const double reach = std::max(0.5, static_cast<double>(nearest->boundingRadius));
+            auto inSite = [&](const Caster &c)
+            {
+                const Eigen::Vector3d offset = c.origin - site;
+                return offset.cross(toSun).norm() <= reach + c.boundingRadius &&
+                       std::abs(offset.dot(toSun)) <= MaxMeshDistance;
+            };
+            hasModels = std::ranges::any_of(casters, [&](const Caster &c) { return c.model && inSite(c); });
+            std::erase_if(casters, [&](const Caster &c)
+            {
+                return hasModels ? !inSite(c) : c.model != nullptr;
+            });
+            if (hasModels)
+                center = site;
+        }
         float extent = 0.0f;
+        const Eigen::Vector3f sun = toSun.cast<float>();
         const Caster *anchor = nullptr;
-        std::size_t eligible = 0;
+        std::size_t catalogCount = 0;
+        Eigen::Vector3d origin;
+        float resolvedRadius;
+        bool compactSite;
+        float fixedExtent;
+        float depth;
+        Eigen::Matrix3f lightRotation;
+        lightRotation.row(2) = sun.transpose();
+        auto fixedRotation = [&](const Eigen::Vector3d &point)
+        {
+            // Transport a fixed site tangent so crossing a Sun axis cannot roll the grid.
+            const Eigen::Vector3d up = point.normalized();
+            const Eigen::Vector3d tangent = std::abs(up.y()) < 0.99
+                                               ? up.cross(Eigen::Vector3d::UnitY()).normalized()
+                                               : up.cross(Eigen::Vector3d::UnitZ()).normalized();
+            const auto toLight = Eigen::Quaterniond::FromTwoVectors(up, sun.cast<double>());
+            lightRotation.row(0) = (toLight * tangent).cast<float>().transpose();
+            lightRotation.row(1) = sun.cross(lightRotation.row(0).transpose()).transpose();
+        };
+        auto movingRotation = [&]()
+        {
+            // Transport only this view's moving grid; split views share the depth buffers.
+            std::erase_if(movingAxes, [&](const GridAxis &entry)
+            {
+                return entry.frame != resources.firstViewFrame() && entry.frame != resources.previousViewFrame();
+            });
+            auto it = std::find_if(movingAxes.begin(), movingAxes.end(), [&](const GridAxis &entry)
+            {
+                return entry.observer == &view && entry.planet == planet;
+            });
+            if (it == movingAxes.end())
+                it = movingAxes.insert(it, GridAxis{ &view, planet, 0, Eigen::Vector3f::Zero() });
+            it->frame = resources.firstViewFrame();
+            it->axis -= sun * sun.dot(it->axis);
+            if (it->axis.squaredNorm() < 1e-6f)
+                it->axis = sun.unitOrthogonal();
+            it->axis.normalize();
+            lightRotation.row(0) = it->axis.transpose();
+            lightRotation.row(1) = sun.cross(lightRotation.row(0).transpose()).transpose();
+        };
         for (auto &caster : casters)
         {
-            if (caster.distance > gatherDistance)
+            if (hasModels || caster.distance > gatherDistance)
                 break;
-            const auto handle = caster.body->getGeometry();
-            caster.geometry = models->find(handle);
-            if (!caster.geometry && !models->geometryManager()->isLoading(handle))
+            loadGeometry(caster);
+            if (!caster.geometry && !models->geometryManager()->isLoading(caster.handle))
                 continue;
-            ++eligible;
+            // Preserve the catalog layout independently of material roles.
+            ++catalogCount;
             if ((!anchor || caster.catalogIndex < anchor->catalogIndex) && caster.fixedTo(planet, now))
                 anchor = &caster;
             gatherDistance = std::min(gatherDistance, std::max(0.5, 2.0 * caster.distance));
@@ -291,18 +504,15 @@ TerrainMeshShadows::prepare(
                 extent,
                 static_cast<float>((caster.origin - center).norm()) + caster.body->getBoundingRadius());
         }
-        if (extent == 0.0f)
-            return;
-        extent = std::max(extent, std::clamp(static_cast<float>(gatherDistance) * 0.5f, 0.5f, 2.0f));
         // Step the size so that camera motion does not continuously rescale the grid.
-        extent = std::pow(FocusStep, std::ceil(std::log(extent * TerrainMargin) / std::log(FocusStep)));
+        if (catalogCount != 0)
+            extent = std::max(extent, std::clamp(static_cast<float>(gatherDistance) * 0.5f, 0.5f, 2.0f));
+        extent = steppedExtent(std::max(extent, MinSiteExtent));
         // Include fixed neighbors outside the gather radius: they cast onto terrain
         // and must not change the grid as the observer moves between buildings.
-        Eigen::Vector3d origin = anchor ? anchor->origin : center.array().round().matrix().eval();
+        origin = anchor ? anchor->origin : center.array().round().matrix().eval();
         float siteRadius = 0.0f;
-        float resolvedRadius = 0.0f;
-        // Keep at least two four-texel filters across the smallest installation.
-        const float resolutionBudget = settings->width() / (8.0f * TerrainMargin);
+        resolvedRadius = 0.0f;
         if (anchor && casters.size() > 1)
         {
             Eigen::AlignedBox3d sites;
@@ -315,7 +525,7 @@ TerrainMeshShadows::prepare(
                 if (caster.distance > gatherDistance
                     && (caster.origin - anchor->origin).squaredNorm() > 4.0 * MaxCatalogRadius * MaxCatalogRadius)
                     continue;
-                if (!caster.geometry && models->geometryManager()->touchIfFailed(caster.body->getGeometry()))
+                if (!caster.geometry && models->geometryManager()->touchIfFailed(caster.handle))
                     continue;
                 if (!caster.fixedTo(planet, now))
                 {
@@ -347,7 +557,7 @@ TerrainMeshShadows::prepare(
                     }
                     else if (sites.exteriorDistance(caster.origin) <= 2.0 * MaxCatalogRadius
                              && caster.fixedTo(planet, now)
-                             && !models->geometryManager()->touchIfFailed(caster.body->getGeometry()))
+                             && !models->geometryManager()->touchIfFailed(caster.handle))
                     {
                         // Another anchor in this group could gather a different set.
                         radius = 2.0f * MaxCatalogRadius;
@@ -363,29 +573,15 @@ TerrainMeshShadows::prepare(
                 }
             }
         }
-        bool compactSite = false;
-        float fixedExtent = 0.0f;
-        if (eligible == 1 && anchor && anchor->geometry)
+        compactSite = false;
+        fixedExtent = 0.0f;
+        if (catalogCount == 1 && anchor && anchor->geometry)
         {
             const float radius = std::max(anchor->body->getRadius(),
                                           anchor->meshScale() * anchor->geometry->boundingRadius());
-            fixedExtent = std::max(0.01f, std::sqrt(2.0f) * radius);
+            fixedExtent = std::max(MinSiteExtent, std::sqrt(2.0f) * radius);
         }
-        Eigen::Vector3f sun = (rotation * direction.cast<double>()).cast<float>().normalized();
-        float depth = std::max(2.5f, extent);
-        Eigen::Matrix3f lightRotation;
-        lightRotation.row(2) = sun.transpose();
-        auto fixedRotation = [&](const Eigen::Vector3d &point)
-        {
-            // Transport a fixed site tangent so crossing a Sun axis cannot roll the grid.
-            const Eigen::Vector3d up = point.normalized();
-            const Eigen::Vector3d tangent = std::abs(up.y()) < 0.99
-                                               ? up.cross(Eigen::Vector3d::UnitY()).normalized()
-                                               : up.cross(Eigen::Vector3d::UnitZ()).normalized();
-            const auto toLight = Eigen::Quaterniond::FromTwoVectors(up, sun.cast<double>());
-            lightRotation.row(0) = (toLight * tangent).cast<float>().transpose();
-            lightRotation.row(1) = sun.cross(lightRotation.row(0).transpose()).transpose();
-        };
+        depth = std::max(2.5f, extent);
         if (anchor && !anchor->origin.isZero())
         {
             fixedRotation(anchor->origin);
@@ -396,7 +592,7 @@ TerrainMeshShadows::prepare(
                 const auto &previousCenter = fixedExtent > 0.0f ? anchor->origin : center;
                 const float previousExtent = fixedExtent > 0.0f ? fixedExtent : extent;
                 const float previousDepth = depth - sun.dot((center - previousCenter).cast<float>());
-                const float snapMargin = 2.0f * previousExtent / settings->width();
+                const float snapMargin = 2.0f * previousExtent / size;
                 for (const auto &caster : casters)
                 {
                     if (caster.inSite || caster.distance <= gatherDistance)
@@ -405,7 +601,7 @@ TerrainMeshShadows::prepare(
                     const Eigen::Vector3f old = lightRotation * (caster.origin - previousCenter).cast<float>();
                     if (old.head<2>().cwiseAbs().maxCoeff() > previousExtent + snapMargin + radius
                         || old.z() < -previousDepth - radius
-                        || models->geometryManager()->touchIfFailed(caster.body->getGeometry()))
+                        || models->geometryManager()->touchIfFailed(caster.handle))
                         continue;
                     siteRadius = 0.0f;
                     break;
@@ -418,8 +614,7 @@ TerrainMeshShadows::prepare(
                 {
                     if (!caster.inSite)
                         continue;
-                    if (caster.distance > gatherDistance)
-                        caster.geometry = models->find(caster.body->getGeometry());
+                    loadGeometry(caster);
                     if (!caster.geometry)
                         continue;
                     const float distance = static_cast<float>((caster.origin - origin).norm());
@@ -429,12 +624,12 @@ TerrainMeshShadows::prepare(
                     if (siteRadius > resolvedRadius)
                         break;
                 }
-                compactSite = std::max(siteRadius, 0.01f / TerrainMargin) <= resolvedRadius;
+                compactSite = std::max(siteRadius, MinSiteExtent / TerrainMargin) <= resolvedRadius;
             }
             if (compactSite)
             {
                 siteRadius = std::max(siteRadius, std::min(0.5f, resolvedRadius));
-                fixedExtent = std::max(0.01f, siteRadius * TerrainMargin);
+                fixedExtent = std::max(MinSiteExtent, siteRadius * TerrainMargin);
                 fixedRotation(origin);
             }
             else
@@ -444,28 +639,82 @@ TerrainMeshShadows::prepare(
         }
         else
         {
-            // Transport only this view's moving grid; split views share the depth buffers.
-            std::erase_if(movingAxes, [&](const GridAxis &entry)
-            {
-                return entry.frame != resources.firstViewFrame() && entry.frame != resources.previousViewFrame();
-            });
-            auto it = std::find_if(movingAxes.begin(), movingAxes.end(), [&](const GridAxis &entry)
-            {
-                return entry.observer == &view && entry.planet == planet;
-            });
-            if (it == movingAxes.end())
-                it = movingAxes.insert(it, GridAxis{ &view, planet, 0, Eigen::Vector3f::Zero() });
-            it->frame = resources.firstViewFrame();
-            it->axis -= sun * sun.dot(it->axis);
-            if (it->axis.squaredNorm() < 1e-6f)
-                it->axis = sun.unitOrthogonal();
-            it->axis.normalize();
-            lightRotation.row(0) = it->axis.transpose();
-            lightRotation.row(1) = sun.cross(lightRotation.row(0).transpose()).transpose();
+            movingRotation();
         }
+
+        if (hasModels)
+        {
+            Eigen::AlignedBox2f group;
+            for (auto &c : casters)
+            {
+                loadGeometry(c);
+                if (!c.geometry || (!c.casts && !c.receives))
+                    continue;
+                if (!c.model)
+                    c.boundingRadius = std::max(c.boundingRadius, c.meshScale() * c.geometry->boundingRadius());
+                if (const auto *bounds = c.bounds())
+                {
+                    const Eigen::Vector3d &pivot = c.model ? c.pivot : c.origin;
+                    const Eigen::Matrix3f basis = lightRotation * meshBasis(c).cast<float>();
+                    const Eigen::Vector3f middle = lightRotation * (pivot - center).cast<float>() + basis * bounds->center();
+                    const Eigen::Vector3f half = 0.5f * basis.cwiseAbs() * bounds->sizes();
+                    group.extend((middle - half).head<2>());
+                    group.extend((middle + half).head<2>());
+                }
+                else
+                {
+                    const Eigen::Vector3f offset = lightRotation * (c.origin - center).cast<float>();
+                    group.extend((offset.head<2>().array() - c.boundingRadius).matrix());
+                    group.extend((offset.head<2>().array() + c.boundingRadius).matrix());
+                }
+            }
+            if (group.isEmpty())
+                return;
+            center += lightRotation.topRows<2>().transpose().cast<double>() * group.center().cast<double>();
+            origin = center.array().round().matrix();
+            extent = steppedExtent(std::max(MinSiteExtent, 0.5f * group.sizes().maxCoeff()));
+            depth = static_cast<float>(MaxMeshDistance);
+        }
+        const Eigen::Matrix4f viewProjection
+            = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
+        auto rayDirection = [&](double x, double y)
+        {
+            const Eigen::Vector3d direction((x + viewProjection(0, 2)) / viewProjection(0, 0),
+                                            (y + viewProjection(1, 2)) / viewProjection(1, 1),
+                                            -1.0);
+            return Eigen::Vector3d(toBody * direction);
+        };
+        const std::array<Eigen::Vector3d, 4> rays{ rayDirection(-1, -1), rayDirection(1, -1),
+                                                  rayDirection(1, 1), rayDirection(-1, 1) };
+        using Corners = std::array<Eigen::Vector3d, 8>;
+        auto visibleFootprint = [&](const Caster &caster, const Eigen::Matrix4f &eyeToLight,
+                                    Corners &corners, double &reach)
+        {
+            const auto *bounds = caster.bounds();
+            Eigen::AlignedBox3f box;
+            if (bounds)
+            {
+                box = *bounds;
+            }
+            else
+            {
+                const float radius = caster.geometry->poseRadius(caster.meshTime);
+                box.min().setConstant(-radius);
+                box.max().setConstant(radius);
+            }
+            const Eigen::Matrix3d basis = meshBasis(caster);
+            for (int i = 0; i < 8; ++i)
+            {
+                const Eigen::Vector3f corner = box.corner(static_cast<Eigen::AlignedBox3f::CornerType>(i));
+                corners[i] = (caster.model ? caster.pivot : caster.origin) - localEye + basis * corner.cast<double>();
+                reach = std::max(reach, forward.dot(corners[i]));
+            }
+            Eigen::AlignedBox2f visible;
+            extendVisibleBounds(visible, corners, rays, forward, reach, eyeToLight);
+            return visible;
+        };
         float sunward = depth;
-        const Eigen::Vector3d lightCenter = lightRotation.cast<double>() * (center - origin);
-        const int size = settings->width();
+        Eigen::Vector3d lightCenter = lightRotation.cast<double>() * (center - origin);
         if (fixedExtent > 0.0f)
         {
             extent = fixedExtent;
@@ -474,6 +723,7 @@ TerrainMeshShadows::prepare(
             sunward = std::max(fixedExtent, sunward + static_cast<float>(lightCenter.z()));
             depth = std::max(fixedExtent, depth - static_cast<float>(lightCenter.z()));
         }
+        const float groundRadius = planet->getRadius() + std::max(0.0f, displayedSurface->heightMaxElevation);
         // Put a depth sample through the anchor. Move by pairs of texels
         // so the same neighbors share a comparison depth as the view moves.
         const double texel = 2.0 * extent / size;
@@ -487,18 +737,19 @@ TerrainMeshShadows::prepare(
         center += lightRotation.cast<double>().transpose() * shift;
         for (auto &caster : casters)
         {
-            if (!compactSite && caster.distance > gatherDistance)
-                caster.geometry = nullptr;
             const Eigen::Vector3f offset = lightRotation * (caster.origin - center).cast<float>();
-            const float radius = caster.body->getBoundingRadius();
+            const float radius = caster.boundingRadius;
             if (offset.head<2>().cwiseAbs().maxCoeff() > extent + radius || offset.z() < -depth - radius)
+            {
+                caster.geometry = nullptr;
                 continue;
-            if (caster.distance > gatherDistance && !(compactSite && caster.inSite))
-                caster.geometry = models->find(caster.body->getGeometry());
+            }
+            if (!hasModels && caster.distance > gatherDistance)
+                loadGeometry(caster);
             if (caster.geometry)
                 sunward = std::max(sunward, offset.z() + radius);
         }
-        if (std::none_of(casters.begin(), casters.end(), [](const Caster &c) { return c.geometry; }))
+        if (std::none_of(casters.begin(), casters.end(), [](const Caster &c) { return c.geometry && (c.casts || c.receives); }))
             return;
         if (info.terrain)
             info.terrain->requestDetail(viewFrustum);
@@ -506,25 +757,7 @@ TerrainMeshShadows::prepare(
         light                      = projection;
         light.topLeftCorner<3, 3>() *= lightRotation;
 
-        auto &device = renderer.device();
         const bool explicitPass = device.requiresExplicitPasses();
-        const Eigen::Matrix4f viewProjection
-            = renderer.getProjectionMode()->getProjectionMatrix(1.0f, 2.0f, view.getZoom());
-        // The right half of the mesh receiver map holds the near map.
-        const bool hasNear = 2 * size <= device.maxTextureSize();
-        const float pixelSize = renderer.getProjectionMode()->getPixelSize(view.getZoom());
-        auto meshBasis = [&](const Caster &caster)
-        {
-            const Eigen::Vector3d meshScale
-                = caster.geometry->isNormalized() ?
-                      caster.body->getSemiAxes().cast<double>().eval() :
-                      Eigen::Vector3d::Constant(caster.body->getGeometryScale()).eval();
-            const Eigen::Quaterniond meshRotation
-                = caster.body->getGeometryOrientationDouble() * caster.body->getOrientation(now);
-            const Eigen::Matrix3d basis
-                = (rotation * meshRotation.conjugate()).toRotationMatrix() * meshScale.asDiagonal();
-            return basis;
-        };
         auto isLocal = [&](const Caster &caster)
         {
             return caster.distance <= gatherDistance || (compactSite && caster.inSite);
@@ -536,80 +769,79 @@ TerrainMeshShadows::prepare(
         float           nearFocus   = 0.0f;
         Eigen::Vector2f nearCenter  = Eigen::Vector2f::Zero();
         bool            meshVisible = false;
-        bool hasMeshCasters = false;
-        const float minPixels = renderer.getStarStyle() == StarStyle::ScaledDiscStars ? MaxScaledDiscStarSize : 1.0f;
-        const Eigen::Matrix3d toBody
-            = (rotation * renderer.getCameraOrientation().cast<double>().conjugate()).toRotationMatrix();
-        const Eigen::Vector3d forward = -toBody.col(2);
+        bool            meshInteraction = false;
+        std::size_t casterCount = 0;
+        float casterRadius = 0.0f;
+        static const Surface defaultSurface(Color::White);
         for (auto &caster : casters)
         {
             if (!caster.geometry)
+            {
+                caster.receives = false;
                 continue;
-            const auto *material = renderer.displayedBodySurface(*caster.body);
-            const auto roles = caster.geometry->shadowRoles(seconds);
-            const bool overrides = !roles.collapsed && material->baseTexture != util::TextureHandle::Invalid;
-            caster.casts = overrides || roles.casts;
-            hasMeshCasters |= caster.casts;
-            // Conservative camera bound: the near plane can only reduce the disc size.
-            const float radius = caster.body->getRadius();
-            const float poseRadius = caster.body->getAnimationRadius() > 0.0f
-                ? std::max(radius, caster.meshScale() * caster.geometry->poseRadius(seconds)) : radius;
-            caster.receives = isLocal(caster) && caster.body->hasVisibleGeometry() &&
-                forward.dot(caster.origin - localEye) > -caster.body->getCullingRadius() &&
-                poseRadius >= minPixels * pixelSize * static_cast<float>(caster.distance - radius) &&
-                !util::is_set(material->appearanceFlags, Surface::Flags::Emissive) &&
-                (overrides || roles.receives);
-            meshVisible |= caster.receives;
+            }
+            caster.receives &= isLocal(caster);
+            if (caster.casts)
+            {
+                ++casterCount;
+                casterRadius = std::max(casterRadius, caster.boundingRadius);
+            }
         }
+        const bool hasMeshCasters = casterCount != 0;
         const bool visiblePlanet = renderer.isVisibleBody(*planet) && planet->extant(now);
         if (!visiblePlanet && !hasMeshCasters)
             return;
-        // Test the entire light volume, not individual casters: an offscreen
-        // building can still shadow visible ground.
-        const float groundRadius = planet->getRadius() + std::max(0.0f, displayedSurface->heightMaxElevation);
+        // Limit the ground test to the part of the light column inside the planet.
+        const double columnRadius = std::sqrt(2.0) * extent;
+        const double radial = std::max(0.0, center.cross(toSun).norm() - columnRadius);
+        const double halfChord = std::sqrt(std::max(0.0, groundRadius * groundRadius - radial * radial));
+        const double groundTop = std::min<double>(sunward, halfChord - center.dot(toSun));
         auto intersects = [&](const Eigen::Vector3d &normal)
         {
             const Eigen::Vector3d axis = lightRotation.cast<double>() * normal;
             const double reach = extent * (std::abs(axis.x()) + std::abs(axis.y())) +
-                                 std::max(sunward * axis.z(), -depth * axis.z());
+                                 std::max(groundTop * axis.z(), -depth * axis.z());
             return normal.dot(localEye - center) <= reach && normal.dot(localEye) <= groundRadius * normal.norm();
         };
-        hasTerrainMap = hasMeshCasters && visiblePlanet && intersects(forward) &&
+        hasTerrainMap = hasMeshCasters && visiblePlanet && radial <= groundRadius &&
+                        groundTop >= -depth && intersects(forward) &&
                         !util::is_set(displayedSurface->appearanceFlags, Surface::Flags::Emissive);
 
         {
-            auto ray = [&](double x, double y)
-            {
-                const Eigen::Vector3d direction((x + viewProjection(0, 2)) / viewProjection(0, 0),
-                                                (y + viewProjection(1, 2)) / viewProjection(1, 1),
-                                                -1.0);
-                return Eigen::Vector3d(toBody * direction);
-            };
-            const std::array<Eigen::Vector3d, 4> rays{ ray(-1, -1), ray(1, -1), ray(1, 1), ray(-1, 1) };
             for (std::size_t i = 0; hasTerrainMap && i < rays.size(); ++i)
                 hasTerrainMap = intersects(rays[(i + 1) % rays.size()].cross(rays[i]));
             const Eigen::Matrix4f eyeToLight
                 = localShadowTransform(light, center, localEye, Eigen::Matrix3d::Identity());
-            std::vector<std::array<Eigen::Vector3d, 8>> boxes;
+            std::vector<Corners> boxes;
             double farthest = 0.0;
-            for (const auto &caster : casters)
+            Eigen::AlignedBox2f visible;
+            const Eigen::AlignedBox2f coverage(-Eigen::Vector2f::Ones().eval(), Eigen::Vector2f::Ones().eval());
+            for (auto &caster : casters)
             {
                 if (!caster.receives)
                     continue;
-                const auto *bounds = caster.geometry->staticBounds();
-                const float radius = caster.geometry->poseRadius(seconds);
-                const Eigen::AlignedBox3f box
-                    = bounds ? *bounds :
-                               Eigen::AlignedBox3f(Eigen::Vector3f::Constant(-radius).eval(),
-                                                   Eigen::Vector3f::Constant(radius).eval());
-                const Eigen::Matrix3d basis = meshBasis(caster);
-                auto &corners = boxes.emplace_back();
-                for (int i = 0; i < 8; ++i)
+                const bool otherCaster = casterCount > (caster.casts ? 1u : 0u);
+                if (caster.model && !otherCaster && clearsTerrain(caster))
                 {
-                    const Eigen::Vector3f corner = box.corner(static_cast<Eigen::AlignedBox3f::CornerType>(i));
-                    corners[i] = caster.origin - localEye + basis * corner.cast<double>();
-                    farthest = std::max(farthest, forward.dot(corners[i]));
+                    caster.receives = false;
+                    continue;
                 }
+                auto &corners = boxes.emplace_back();
+                double reach = 0.0;
+                auto footprint = visibleFootprint(caster, eyeToLight, corners, reach);
+                // The shared map replaces self-shadowing for the entire draw.
+                if (caster.model && caster.casts && !coverage.contains(footprint))
+                    footprint.setEmpty();
+                footprint = footprint.intersection(coverage);
+                if (footprint.isEmpty())
+                {
+                    caster.receives = false;
+                    boxes.pop_back();
+                    continue;
+                }
+                visible.extend(footprint);
+                meshInteraction |= otherCaster;
+                farthest = std::max(farthest, reach);
             }
             auto visibleBounds = [&](double distance)
             {
@@ -617,8 +849,7 @@ TerrainMeshShadows::prepare(
                 for (const auto &corners : boxes)
                     extendVisibleBounds(bounds, corners, rays, forward, distance, eyeToLight);
                 // Points outside the full map stay lit.
-                return Eigen::AlignedBox2f(bounds.intersection(
-                    Eigen::AlignedBox2f(-Eigen::Vector2f::Ones().eval(), Eigen::Vector2f::Ones().eval())));
+                return bounds.intersection(coverage);
             };
             // Count texels from the anchor; the full map's center can move by fractions of a finer texel.
             const Eigen::Array2f anchorPoint = (light * (origin - center).cast<float>().homogeneous()).head<2>();
@@ -630,7 +861,6 @@ TerrainMeshShadows::prepare(
             };
             // Leave the same margin, and a texel for snapping, on each side.
             const float padding = 0.5f * size / std::max(size - 24.0f, 1.0f);
-            const auto  visible = visibleBounds(farthest);
             meshVisible         = !visible.isEmpty();
             if (meshVisible)
             {
@@ -676,8 +906,6 @@ TerrainMeshShadows::prepare(
                 }
             }
         }
-        if (!meshVisible && !hasTerrainMap)
-            return;
 
         auto magnified = [&](float magnification, const Eigen::Vector2f &middle)
         {
@@ -692,24 +920,75 @@ TerrainMeshShadows::prepare(
         {
             const Eigen::Vector4f middle = target * (caster.origin - center).cast<float>().homogeneous();
             return middle.head<2>().cwiseAbs().maxCoeff()
-                   <= 1.0f + magnification * caster.body->getBoundingRadius() / extent;
+                   <= 1.0f + magnification * caster.boundingRadius / extent;
         };
+        RenderInfo terrainInfo;
+        const auto axes = planet->getSemiAxes();
+        const Eigen::Vector3f terrainEye = localEye.cwiseQuotient(axes.cast<double>()).cast<float>();
+        auto prepareTerrain = [&](std::unique_ptr<TerrainRenderer> &terrain, float magnification)
+        {
+            terrainInfo.pixWidth = planet->getRadius() * magnification * size / (2.0f * extent);
+            return TerrainRenderer::prepare(terrain, *renderer.getTextureManager(), resources, view,
+                                            *displayedSurface, terrainInfo, axes, pixelSize, terrainEye,
+                                            viewportSpan, true);
+        };
+        TerrainRenderer *wideDraw = nullptr;
+
+        const auto needsTerrain = [&](const Caster &c)
+        {
+            return c.receives && (!c.model || !clearsTerrain(c));
+        };
+        if (meshVisible && visiblePlanet && std::ranges::any_of(casters, needsTerrain))
+        {
+            if (receiver == planet)
+            {
+                terrainInfo = info;
+            }
+            else
+            {
+                if (displayedSurface->baseTexture != util::TextureHandle::Invalid)
+                    terrainInfo.baseTex = renderer.getTextureManager()->find(displayedSurface->baseTexture);
+                renderer.resolveSurfaceTextures(terrainInfo, *displayedSurface, false);
+            }
+            wideDraw = prepareTerrain(wideTerrain, focus);
+        }
+        meshVisible &= wideDraw != nullptr || meshInteraction;
+        // Skip only very small ground-only shadows (under 1/8 pixel), allowing
+        // for stretching toward the limb. The map's padding is not a caster.
+        const double groundDistance = std::max(localEye.norm() - groundRadius,
+                                               (localEye - center).cross(toSun).norm() - columnRadius);
+        if (hasModels && !meshVisible && 16.0 * casterRadius * groundRadius < pixelSize * groundDistance * halfChord)
+            return;
+        if (!meshVisible && !hasTerrainMap)
+            return;
+        for (auto &caster : casters)
+        {
+            if (!caster.geometry)
+                continue;
+            if (nearFocus > 0.0f && overlaps(caster, nearLight, nearFocus))
+                caster.finest = nearFocus;
+            else if (overlaps(caster, meshLight, focus))
+                caster.finest = focus;
+        }
         nearShadow.setZero();
         if (nearFocus > 0.0f)
             nearShadow << (0.5f * focus * (nearCenter - focusCenter)).array() + 0.5f, nearFocus / focus;
 
-        // Pending draws keep their maps until the next frame.
-        if (nextMap == maps.size())
-            maps.emplace_back();
-        auto &[buffer, meshBuffer, triedCombined, triedMeshOnly] = maps[nextMap];
-        if (meshVisible && !triedCombined)
+        // Empty gathers are cached too, but only pending draws need targets.
+        if (nextTarget == targetPool.size())
+            targetPool.emplace_back();
+        map.targetIndex = nextTarget++;
+        auto &pair = targetPool[map.targetIndex];
+        auto &buffer = pair.combined;
+        auto &meshBuffer = pair.meshOnly;
+        if (meshVisible && !pair.triedCombined)
         {
-            triedCombined = true;
+            pair.triedCombined = true;
             buffer = device.createRenderTarget(size * (hasNear ? 2 : 1), size, gpu::Attachment::Depth);
         }
-        if (hasTerrainMap && !triedMeshOnly)
+        if (hasTerrainMap && !pair.triedMeshOnly)
         {
-            triedMeshOnly = true;
+            pair.triedMeshOnly = true;
             meshBuffer = device.createRenderTarget(size, size, gpu::Attachment::Depth);
         }
         if ((meshVisible && (!buffer || !buffer->isValid())) ||
@@ -780,16 +1059,15 @@ TerrainMeshShadows::prepare(
                     continue;
                 const auto *mesh = caster.body;
                 const float unitScale = caster.meshScale();
-                const float finest
-                    = nearFocus > 0.0f && overlaps(caster, nearLight, nearFocus) ? nearFocus :
-                      overlaps(caster, meshLight, focus)                         ? focus :
-                                                                                   1.0f;
-                float meshUnitsPerPixel = static_cast<float>(texel) / (finest * unitScale);
+                float meshUnitsPerPixel = static_cast<float>(texel) / (caster.finest * unitScale);
                 // The visible surface of a local mesh uses the same reduction.
                 if (isLocal(caster))
                 {
                     const float cameraDepth = static_cast<float>(forward.dot(caster.origin - localEye)) / unitScale;
-                    const float radius = caster.geometry->poseRadius(seconds);
+                    const float radius = caster.geometry->poseRadius(caster.meshTime);
+                    // A caster without a shared receiver still draws its own self-shadow.
+                    if (!caster.receives && caster.visibleCaster)
+                        meshUnitsPerPixel = std::min(meshUnitsPerPixel, 2.0f * radius / size);
                     if (cameraDepth > -radius)
                         meshUnitsPerPixel = std::min(
                             meshUnitsPerPixel,
@@ -797,7 +1075,7 @@ TerrainMeshShadows::prepare(
                                                     cameraDepth, radius, pixelSize));
                 }
                 const Eigen::Matrix4f matrix
-                    = localShadowTransform(target, center, caster.origin, meshBasis(caster));
+                    = localShadowTransform(target, center, caster.model ? caster.pivot : caster.origin, meshBasis(caster));
                 if (magnification > 0.0f)
                 {
                     if (!overlaps(caster, target, magnification))
@@ -805,11 +1083,11 @@ TerrainMeshShadows::prepare(
                 }
                 else if (isLocal(caster))
                 {
-                    localMeshes.push_back({ mesh, meshUnitsPerPixel, meshVisible && caster.receives });
+                    localMeshes.push_back({ mesh, caster.modelId, meshUnitsPerPixel, meshVisible && caster.receives });
                 }
                 if (magnification == 0.0f && meshVisible && caster.receives)
                 {
-                    if (const auto *bounds = caster.geometry->staticBounds())
+                    if (const auto *bounds = caster.bounds())
                     {
                         const auto box = bounds->transformed(Eigen::Affine3f(matrix));
                         receivers.extend(box.min().head<2>());
@@ -817,7 +1095,7 @@ TerrainMeshShadows::prepare(
                     }
                     else
                     {
-                        const float radius = caster.meshScale() * caster.geometry->poseRadius(seconds) / extent;
+                        const float radius = caster.meshScale() * caster.geometry->poseRadius(caster.meshTime) / extent;
                         receivers.extend((matrix.topRightCorner<2, 1>().array() - radius).matrix());
                         receivers.extend((matrix.topRightCorner<2, 1>().array() + radius).matrix());
                     }
@@ -836,7 +1114,7 @@ TerrainMeshShadows::prepare(
                     depthProgram->MVPMatrix = matrix;
                 }
                 Shadow_RenderContext context(&renderer, *depthProgram, matrix, draw ? &*draw : nullptr, true);
-                const auto *material = renderer.displayedBodySurface(*caster.body);
+                const auto *material = caster.model ? &defaultSurface : renderer.displayedBodySurface(*caster.body);
                 RenderInfo materialInfo;
                 materialInfo.meshUnitsPerPixel = meshUnitsPerPixel;
                 materialInfo.color         = material->color.linearize();
@@ -846,7 +1124,7 @@ TerrainMeshShadows::prepare(
                     caster.geometry,
                     materialInfo,
                     renderer.getTextureManager()->meshHandle(material->baseTexture),
-                    seconds,
+                    caster.meshTime,
                     context);
                 if (draw && draw->incomplete)
                     return false;
@@ -882,47 +1160,18 @@ TerrainMeshShadows::prepare(
             if (success && nearFocus > 0.0f)
                 success = region(size) && drawMeshes(nearLight, nearFocus);
 
-            RenderInfo terrainInfo;
-            if (&receiver == planet)
-            {
-                terrainInfo = info;
-            }
-            else if (visiblePlanet)
-            {
-                if (displayedSurface->baseTexture != util::TextureHandle::Invalid)
-                    terrainInfo.baseTex
-                        = renderer.getTextureManager()->find(displayedSurface->baseTexture);
-                renderer.resolveSurfaceTextures(terrainInfo, *displayedSurface, false);
-            }
-            const float radius   = planet->getRadius();
-            const auto  axes     = planet->getSemiAxes();
-            const Eigen::Vector3f terrainEye
-                = localEye.cwiseQuotient(axes.cast<double>()).cast<float>();
-            if (success && visiblePlanet)
+            if (success && wideDraw)
             {
                 Eigen::Matrix4f bodyToLight        = Eigen::Matrix4f::Identity();
                 bodyToLight.topLeftCorner<3, 3>()  = lightRotation * axes.asDiagonal();
                 bodyToLight.topRightCorner<3, 1>() = -lightRotation * center.cast<float>();
                 // Each map resolves different detail, so each keeps its own terrain LOD history.
-                auto drawTerrain = [&](std::unique_ptr<TerrainRenderer> &terrain,
+                auto drawTerrain = [&](TerrainRenderer                  *terrainDraw,
                                        const Eigen::Matrix4f            &target,
                                        float                             magnification,
                                        const Eigen::Vector2f            &middle,
                                        int                               left)
                 {
-                    terrainInfo.pixWidth = radius * magnification * size / (2.0f * extent);
-                    auto *terrainDraw    = TerrainRenderer::prepare(
-                        terrain,
-                        *renderer.getTextureManager(),
-                        resources,
-                        view,
-                        *displayedSurface,
-                        terrainInfo,
-                        axes,
-                        pixelSize,
-                        terrainEye,
-                        viewportSpan,
-                        true);
                     if (!terrainDraw)
                         return true;
                     const Eigen::Matrix4f model = localShadowTransform(
@@ -955,9 +1204,9 @@ TerrainMeshShadows::prepare(
                     const bool drawn = terrainDraw->renderDepth(*current, renderer, frustum, model);
                     return current->end() && drawn && device.submit(terrainEncoder->finish());
                 };
-                success = drawTerrain(wideTerrain, meshLight, focus, focusCenter, 0);
+                success = drawTerrain(wideDraw, meshLight, focus, focusCenter, 0);
                 if (success && nearFocus > 0.0f)
-                    success = drawTerrain(nearTerrain, nearLight, nearFocus, nearCenter, size);
+                    success = drawTerrain(prepareTerrain(nearTerrain, nearFocus), nearLight, nearFocus, nearCenter, size);
             }
             if (pass)
                 success = pass->end() && success;
@@ -980,28 +1229,28 @@ TerrainMeshShadows::prepare(
         }
         if (!success)
             return;
-        ++nextMap;
-        ready = true;
+        std::ranges::sort(localMeshes, {}, &LocalMesh::modelId);
+        map.ready = true;
     }
     // Uncovered receivers retain conventional mesh self-shadows.
-    if (!ready || (&receiver == planet && !hasTerrainMap))
+    if (!map.ready || (receiver == planet && !hasTerrainMap))
         return;
-    const auto drawn = std::find_if(localMeshes.begin(), localMeshes.end(),
-                                    [&](const auto &entry) { return entry.body == &receiver; });
-    if (drawn != localMeshes.end())
+    const auto drawn = model ? std::ranges::lower_bound(localMeshes, modelId, {}, &LocalMesh::modelId)
+                             : std::ranges::find(localMeshes, receiver, &LocalMesh::body);
+    if (drawn != localMeshes.end() && drawn->modelId == modelId)
     {
         info.meshUnitsPerPixel = drawn->unitsPerPixel;
         if (!drawn->receives)
             return;
     }
-    else if (&receiver != planet)
+    else if (receiver != planet)
     {
         return;
     }
 
     Eigen::Vector3d origin;
     Eigen::Matrix3d basis;
-    if (&receiver == planet)
+    if (receiver == planet)
     {
         // Terrain shaders expose camera-relative positions to avoid global float UV precision.
         origin = Eigen::Vector3d::Zero();
@@ -1015,10 +1264,11 @@ TerrainMeshShadows::prepare(
         basis  = (rotation * orientation.cast<double>().normalized().conjugate()).toRotationMatrix()
                  * scale.cast<double>().asDiagonal();
     }
-    const auto &map = maps[nextMap - 1];
-    info.localShadowMap = &receiver == planet ? map.meshOnly.get() : map.combined.get();
+    const auto &pair = targetPool[map.targetIndex];
+    info.localShadowMap = receiver == planet ? pair.meshOnly.get() : pair.combined.get();
     info.localShadowNear   = nearShadow;
-    info.localShadowDepthPerKm = 0.5f * light.row(2).head<3>().norm();
-    info.localShadowMatrix = localShadowTransform(&receiver == planet ? light : meshLight, center, origin, basis);
+    const auto &target = receiver == planet ? light : meshLight;
+    info.localShadowDepthPerKm = 0.5f * target.row(2).head<3>().norm();
+    info.localShadowMatrix = localShadowTransform(target, center, origin, basis);
 }
 } // namespace celestia::engine
