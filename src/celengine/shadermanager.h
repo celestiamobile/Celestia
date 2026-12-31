@@ -44,6 +44,7 @@ namespace celestia::engine { struct LocalShadowParams; struct SurfaceParams; }
 
 namespace celestia::gpu
 {
+class ComputePipeline;
 class Device;
 class PipelineStateCache;
 class RenderPassEncoder;
@@ -556,10 +557,11 @@ class ShaderManager
 {
 public:
     explicit ShaderManager(const Renderer&);
-    ~ShaderManager() = default;
+    ~ShaderManager();
 
     CelestiaGLProgram* getShader(const ShaderProperties&);
     std::string terrainCompute(bool streamed) { return sourceProvider().terrainCompute(streamed); }
+    const celestia::gpu::ComputePipeline* exposureCompute();
     CelestiaGLProgram* getShader(StaticShader, StaticShaderOptions = StaticShaderOptions::None);
 
     float physicalLightScale() const { return m_physicalLightScale; }
@@ -578,6 +580,8 @@ private:
     std::unordered_map<StaticShaderProperties, std::shared_ptr<CelestiaGLProgram>> m_staticShaders;
 
     std::shared_ptr<CelestiaGLProgram> m_errorProgram;
+    std::unique_ptr<celestia::gpu::ComputePipeline> m_exposureCompute;
+    bool m_exposureComputeAttempted{ false };
     float m_cameraExposure{ 1.0f };
     float m_physicalLightScale{ 1.0f };
 };

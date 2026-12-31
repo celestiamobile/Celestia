@@ -616,8 +616,8 @@ class Renderer
                                   const Observer& observer,
                                   double now);
 
-    float terrainNearPlane(const RenderListEntry&, const Surface&, const Atmosphere*,
-                           double now, float distance, float radius) const;
+    float ellipsoidNearPlane(const RenderListEntry&, const Surface*, const Atmosphere*,
+                             double now, float distance, float radius) const;
     void removeInvisibleItems(const celestia::math::InfiniteFrustum &frustum, double now);
 
     void prepareTerrainShadows(const Observer&, const celestia::math::InfiniteFrustum&);
@@ -1187,6 +1187,7 @@ class Renderer
 
     friend class celestia::render::AtmosphereRenderer;
     friend class PointStarRenderer;
+    friend struct RendererDepthTest;
 };
 
 

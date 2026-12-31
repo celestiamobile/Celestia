@@ -17,9 +17,9 @@
 #include <cassert>
 #include <cstddef>
 #include <fstream>
-#include <initializer_list>
 #include <iterator>
 #include <ostream>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -63,13 +63,18 @@ namespace
 struct StaticShaderInfo
 {
     std::string_view name;
-    std::initializer_list<gpu::TextureBinding> textures;
+    std::span<const gpu::TextureBinding> textures;
 };
+
+// MSVC can leave nested initializer_list backing arrays zero-filled.
+constexpr gpu::TextureBinding DepthTextures[]{ { "baseMap", 0 } };
+constexpr gpu::TextureBinding TextTextures[]{ { "atlasTex", 0 }, { "depthTex", 1 } };
+constexpr gpu::TextureBinding ExposureTextures[]{ { "tex", 0 } };
 
 constexpr StaticShaderInfo StaticShaders[]{
     { "comet", {} },
     { "crosshair", {} },
-    { "depth", { { "baseMap", 0 } } },
+    { "depth", DepthTextures },
     { "galaxy", {} },
     { "globular", {} },
     { "psfstarglow", {} },
@@ -78,12 +83,12 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "selpointer", {} },
     { "skyline", {} },
     { "star", {} },
-    { "text", { { "atlasTex", 0 }, { "depthTex", 1 } } },
+    { "text", TextTextures },
     { "tidal", {} },
-    { "exposuresample", { { "tex", 0 } } },
-    { "exposurehistogram", { { "tex", 0 } } },
-    { "exposurereduce", { { "tex", 0 } } },
-    { "exposuretarget", { { "tex", 0 } } },
+    { "exposuresample", ExposureTextures },
+    { "exposurehistogram", ExposureTextures },
+    { "exposurereduce", ExposureTextures },
+    { "exposuretarget", ExposureTextures },
     { "bloomdownsample", {} },
     { "bloomupsample", {} },
     { "galaxyvolume", {} },
@@ -655,6 +660,29 @@ ShaderManager::ShaderManager(const Renderer& renderer) : m_renderer(renderer)
 #else
         g_shaderLogFile = new std::ofstream("/tmp/celestia-shaders.log");
 #endif
+}
+
+ShaderManager::~ShaderManager() = default;
+
+const gpu::ComputePipeline*
+ShaderManager::exposureCompute()
+{
+    if (m_exposureComputeAttempted)
+        return m_exposureCompute.get();
+
+    m_exposureComputeAttempted = true;
+    auto& device = m_renderer.device();
+    if (!device.supportsCompute())
+        return nullptr;
+
+    constexpr gpu::ComputeBufferBinding buffers[]{
+        { ExposureParams::Slot, gpu::ComputeBufferBinding::Access::Uniform, sizeof(ExposureParams) },
+    };
+    constexpr gpu::ComputeTextureBinding textures[]{ { 0, 3 } };
+    const auto source = sourceProvider().exposureCompute();
+    if (!source.empty())
+        m_exposureCompute = device.createComputePipeline({ source, buffers, textures, 2 });
+    return m_exposureCompute.get();
 }
 
 CelestiaGLProgram*

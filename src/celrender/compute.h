@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "buffer.h"
+#include "rendertarget.h"
 #include "sampledtexture.h"
 
 namespace celestia::gpu
@@ -72,10 +73,13 @@ struct ComputeTexture
 {
     ComputeTexture(const SampledTexture& image, const SamplerState& state) : texture(&image), sampler(&state) {}
     ComputeTexture(const DataTexture& image) : data(&image) {}
+    // Sample the resolved physical-light attachment, not the display color.
+    ComputeTexture(const RenderTarget& scene, const SamplerState& state) : sampler(&state), meter(&scene) {}
 
     const SampledTexture* texture{};
     const SamplerState* sampler{};
     const DataTexture* data{};
+    const RenderTarget* meter{};
 };
 
 // Resources follow descriptor order. Counts are workgroups, not invocations.
@@ -128,12 +132,22 @@ protected:
         {
             if (input.data)
             {
-                if (input.data == dispatch.output || input.texture || input.sampler)
+                if (input.data == dispatch.output || input.texture || input.sampler || input.meter)
+                    return false;
+                continue;
+            }
+            if (!input.sampler || !input.sampler->isValid())
+                return false;
+            if (input.meter)
+            {
+                if (input.texture || !input.meter->hasMeter())
                     return false;
             }
-            else if (!input.texture || !input.sampler || !input.sampler->isValid() ||
-                     input.texture->type() != SampledTexture::Type::Image2D || !input.texture->isSampleable())
+            else if (!input.texture || input.texture->type() != SampledTexture::Type::Image2D ||
+                     !input.texture->isSampleable())
+            {
                 return false;
+            }
         }
         return true;
     }

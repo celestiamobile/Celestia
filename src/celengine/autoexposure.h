@@ -50,11 +50,14 @@ public:
     bool startReadback();
 
 private:
-    bool initialize(celestia::gpu::Device&);
+    bool initialize(Renderer&);
+    bool initializeFragmentMeter(celestia::gpu::Device&);
     bool readMeasurement();
 
     std::unique_ptr<FramebufferObject> m_samples;
     std::unique_ptr<FramebufferObject> m_histogramStrips;
+    const celestia::gpu::ComputePipeline* m_compute{};
+    std::unique_ptr<celestia::gpu::DataTexture> m_computeStrips;
     std::unique_ptr<FramebufferObject> m_histogram;
     std::unique_ptr<FramebufferObject> m_target;
     celestia::gpu::VertexObject         m_quad;

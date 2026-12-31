@@ -585,6 +585,12 @@ private:
         return code;
     }
 
+    std::string exposureCompute() override
+    {
+        return m_files.load("shaders/exposureparams.wgsl") + m_files.load("shaders/exposuresample.wgsl")
+             + m_files.load("shaders/exposure_compute.wgsl");
+    }
+
     using Options = StaticShaderOptions;
 
     Sources depth(StaticShaderProperties props)
@@ -794,6 +800,8 @@ fn checkDepth(p: vec4f) {
         if (props.isExposure())
         {
             auto fragment = m_files.load(("shaders/" + std::string(name) + "_frag.wgsl").c_str());
+            if (props.shader == StaticShader::ExposureSample)
+                fragment = m_files.load("shaders/exposuresample.wgsl") + fragment;
             if (props.shader == StaticShader::ExposureHistogram || props.shader == StaticShader::ExposureTarget)
                 fragment = m_files.load("shaders/exposureparams.wgsl") + fragment;
             return { std::move(vertex), std::move(fragment) };

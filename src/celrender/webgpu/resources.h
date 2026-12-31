@@ -242,7 +242,8 @@ struct Commands final : gpu::CommandBuffer
 };
 
 std::unique_ptr<gpu::ComputePipeline> createComputePipeline(const wgpu::Instance&, const wgpu::Device&,
-                                                            const wgpu::Limits&, const gpu::ComputePipelineDescriptor&);
+                                                            const wgpu::Limits&, const gpu::ComputePipelineDescriptor&,
+                                                            gpu::TargetOperations&);
 bool dispatchCompute(const wgpu::Device&, const wgpu::CommandEncoder&, Commands&,
                      const gpu::ComputePipeline&, const gpu::ComputeDispatch&);
 

@@ -500,7 +500,7 @@ public:
     {
         if (!supportsCompute() || !desc.valid())
             return nullptr;
-        return webgpu::createComputePipeline(m_instance, m_device, m_limits, desc);
+        return webgpu::createComputePipeline(m_instance, m_device, m_limits, desc, targets());
     }
 
     gpu::Buffer::SharedPtr createStorageBuffer(std::size_t size) override

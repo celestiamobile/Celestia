@@ -122,9 +122,12 @@ public:
                 const auto* data = dynamic_cast<const DataTexture*>(input.data);
                 if (!data || !data->filterable())
                     return false;
+                continue;
             }
-            else if (!dynamic_cast<const SampledTexture*>(input.texture) ||
-                     !dynamic_cast<const SamplerState*>(input.sampler))
+            if (!dynamic_cast<const SamplerState*>(input.sampler))
+                return false;
+            if (input.meter ? !input.meter->binding().belongsTo(targetOperations())
+                            : !dynamic_cast<const SampledTexture*>(input.texture))
                 return false;
         }
         const auto* image = dynamic_cast<const DataTexture*>(work.output);
@@ -163,6 +166,8 @@ public:
             glBindSampler(unit, input.data ? 0 : static_cast<const SamplerState*>(input.sampler)->id);
             if (input.data)
                 input.data->bind(unit);
+            else if (input.meter)
+                input.meter->bindMeter(unit);
             else
                 input.texture->bind(unit);
         }

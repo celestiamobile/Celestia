@@ -40,6 +40,7 @@ public:
     Sources load(StaticShaderProperties, std::string_view name) override;
     Sources error() const override;
     std::string terrainCompute(bool) override { return std::string(loadSource("terrain_compute.glsl")); }
+    std::string exposureCompute() override { return std::string(loadSource("exposure_compute.glsl")); }
 
 private:
     std::string_view loadSource(const std::string& name);
