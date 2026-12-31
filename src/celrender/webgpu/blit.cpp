@@ -113,6 +113,7 @@ bool TextureBlitter::blitDepth(const wgpu::Texture& source, const wgpu::Texture&
     case wgpu::TextureFormat::Depth24Plus:
     case wgpu::TextureFormat::Depth24PlusStencil8:
     case wgpu::TextureFormat::Depth32Float:
+    case wgpu::TextureFormat::Depth32FloatStencil8:
         return submit(source, destination, source.GetSampleCount() == 1 ? Mode::Depth : Mode::MultisampleDepth);
     default:
         return false;

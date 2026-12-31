@@ -20,14 +20,14 @@ fn nativePosition(point: vec3f) -> vec4f {
     if halfHeight > 0.0 && p.w > 0.0 && fract((1.0 - p.y / p.w) * halfHeight) == 0.0 {
         p.y -= p.w / (256.0 * halfHeight);
     }
-    return vec4f(p.xy, 0.5 * (p.z + p.w), p.w);
+    return vec4f(p.xy, sceneDepth(p.z, p.w), p.w);
 }
 
 fn widePosition(point: vec3f, other: vec3f, scale: f32) -> vec4f {
     let p = project(point);
     let q = project(other);
     // A collapsed strip vertex still shares triangles with its neighbors.
-    let unexpanded = vec4f(p.xy, 0.5 * (p.z + p.w), p.w);
+    let unexpanded = vec4f(p.xy, sceneDepth(p.z, p.w), p.w);
     if p.w == 0.0 || q.w == 0.0 {
         return unexpanded;
     }

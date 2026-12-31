@@ -144,7 +144,7 @@ public:
             depth.view = target->depth;
             depth.depthLoadOp = util::is_set(load, A::Depth) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;
             depth.depthStoreOp = util::is_set(desc.store.discard, A::Depth) ? wgpu::StoreOp::Discard : wgpu::StoreOp::Store;
-            depth.depthClearValue = 1.f;
+            depth.depthClearValue = m_device.reversedDepth() && target->view ? 0.f : 1.f;
             if (util::is_set(target->attachments, A::Stencil))
             {
                 depth.stencilLoadOp = util::is_set(load, A::Stencil) ? wgpu::LoadOp::Clear : wgpu::LoadOp::Load;

@@ -1831,7 +1831,9 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
     // Background annotations belong behind all scene geometry, not at the
     // midpoint of the depth buffer used by their orthographic projection.
     // This preserves opaque occlusion, but not attenuation by transparent objects.
-    setRange(1.0f, 1.0f);
+    const bool reversed = device().reversedDepth();
+    const float background = reversed ? 0.0f : 1.0f;
+    setRange(background, background);
     for (const auto& batch : backgroundAnnotationBatches)
         renderAnnotations(std::span(backgroundAnnotations.cbegin() + batch.start,
                                     backgroundAnnotations.cbegin() + batch.end),
@@ -1839,11 +1841,10 @@ void Renderer::renderAnnotations(const FramebufferObject* sceneDepth, gpu::Rende
 
     auto annotations = std::span<const Annotation>(depthSortedAnnotations);
     int nIntervals = static_cast<int>(depthPartitions.size());
-    float intervalSize = 1.0f / static_cast<float>(std::max(1, nIntervals));
     for (int interval = 0; interval < nIntervals; ++interval)
     {
-        setRange(1.0f - static_cast<float>(interval + 1) * intervalSize,
-                 1.0f - static_cast<float>(interval) * intervalSize);
+        const auto range = engine::detail::partitionDepthRange(depthPartitions, interval, reversed);
+        setRange(range[0], range[1]);
         m_annotationState.depthMask = true;
         if (!pass)
             setPipelineState(m_annotationState);
@@ -3261,7 +3262,10 @@ void Renderer::renderAtmosphere(const Atmosphere* atmosphere, // NOSONAR(cpp:S10
         // the viewer.
         const bool depthBias = distance > radius * 1.1f;
         if (!pass && depthBias)
-            gpu::setDepthBias(-1.0f, -1.0f);
+        {
+            const float bias = device().reversedDepth() ? 1.0f : -1.0f;
+            gpu::setDepthBias(bias, bias);
+        }
 
         if (lit)
         {
@@ -6058,11 +6062,14 @@ Renderer::renderAnnotations(std::span<const Annotation> annotations,
     // the depth coordinate generation of a projection.
 
     auto iter = annotations.begin();
+    const bool reversed = device().reversedDepth();
     for (; iter != annotations.end() && iter->position.z() > nearDist; ++iter)
     {
         // Compute normalized device z
-        float z = getProjectionMode()->getNormalizedDeviceZ(nearDist, farDist, iter->position.z());
-        float ndc_z = std::clamp(z, -1.0f, 1.0f);
+        // The annotation orthographic projection negates the translated Z.
+        const float ndc_z = reversed
+            ? -std::clamp(engine::detail::ReversedPerspective(nearDist, farDist).depth(iter->position.z()), 0.0f, 1.0f)
+            : std::clamp(getProjectionMode()->getNormalizedDeviceZ(nearDist, farDist, iter->position.z()), -1.0f, 1.0f);
 
         if (iter->markerRep)
         {
@@ -7052,6 +7059,10 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
                         clampNearForRatio(ri.nearZ, ri.farZ);
                     }
                 }
+                // At or below the surface, the horizon can fall inside the
+                // near-plane floor. Keep resolved geometry's interval ordered.
+                if (ri.farZ >= ri.nearZ)
+                    ri.farZ = ri.nearZ * 1.01f;
             }
 
             *notCulled = ri;
@@ -7273,7 +7284,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
     m_starPipelineOwner->depthTest = true;
 
     // Render everything that wasn't culled.
-    float intervalSize = 1.0f / static_cast<float>(max(1, nIntervals));
+    const bool reversed = device().reversedDepth();
     auto intervalEntries = engine::detail::partitionRenderList(renderList, depthPartitions, depthPartitionEntries);
     std::vector<const RenderListEntry*> deferredMeshes;
     for (int interval = 0; interval < nIntervals; interval++)
@@ -7284,10 +7295,7 @@ Renderer::renderSolarSystemObjects(const Observer &observer,
         const float nearPlaneDistance = -depthPartitions[interval].nearZ;
         const float farPlaneDistance = -depthPartitions[interval].farZ;
 
-        // Set the depth range for this interval--each interval is allocated an
-        // equal section of the depth buffer.
-        const float minDepth = 1.0f - static_cast<float>(interval + 1) * intervalSize;
-        const float maxDepth = 1.0f - static_cast<float>(interval) * intervalSize;
+        const auto [minDepth, maxDepth] = engine::detail::partitionDepthRange(depthPartitions, interval, reversed);
         if (m_starPipelineOwner->pass)
             m_starPipelineOwner->pass->setDepthRange(minDepth, maxDepth);
         else
@@ -7446,6 +7454,12 @@ Renderer::bindPipeline(const CelestiaGLProgram& program, const gpu::VertexObject
 void Renderer::buildProjectionMatrix(Eigen::Matrix4f &mat, float nearZ, float farZ, float zoom) const
 {
     mat = projectionMode->getProjectionMatrix(nearZ, farZ, zoom);
+    if (device().reversedDepth() && farZ > nearZ)
+    {
+        const engine::detail::ReversedPerspective depth(nearZ, farZ);
+        mat(2, 2) = depth.scale;
+        mat(2, 3) = depth.offset;
+    }
 }
 
 Renderer::DynamicModelId

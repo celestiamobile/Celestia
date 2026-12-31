@@ -258,6 +258,7 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
     if (auto samples = hash.getNumber<unsigned int>("SceneAntialiasingSamples"sv); samples.has_value())
         renderDetails.output.sceneAaSamples = *samples;
     applyNumber(renderDetails.output.presentAaSamples, hash, "PresentAntialiasingSamples"sv);
+    applyBoolean(renderDetails.output.reverseZ, hash, "ReverseZ"sv);
     applyNumber(renderDetails.textures.anisotropy, hash, "TextureAnisotropy"sv);
     renderDetails.textures.anisotropy = std::max(renderDetails.textures.anisotropy, 1);
     applyNumber(renderDetails.SolarSystemMaxDistance, hash, "SolarSystemMaxDistance"sv);

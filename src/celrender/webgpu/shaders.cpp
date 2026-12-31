@@ -125,7 +125,7 @@ private:
         code += "const lightCount = " + std::to_string(props.nLights) + "u;\n";
         if (uses(TexUsage::ScreenRing))
         {
-            code += "const screen = true;\n@vertex fn vs(@location(0) pos: vec3f) -> Vertex { return Vertex(vec4f(pos.xy, 0.5 * (pos.z + 1), 1), vec3f(0), 0); }\n";
+            code += "const screen = true;\n@vertex fn vs(@location(0) pos: vec3f) -> Vertex { return Vertex(vec4f(pos.xy, clamp(sceneDepth(pos.z, 1), 0, 1), 1), vec3f(0), 0); }\n";
         }
         else
         {
@@ -545,22 +545,37 @@ fn atmosphere(pos: vec3f, eye: vec3f, rgb: vec3f) -> vec3f { return rgb; }
 class ShaderSources final : public ShaderSourceProvider
 {
 public:
-    explicit ShaderSources(bool meter) : m_meter(meter) {}
+    ShaderSources(bool meter, bool reversed) : m_meter(meter), m_reversed(reversed) {}
 
 private:
     const bool m_meter;
+    const bool m_reversed;
     ShaderFiles m_files;
+
+    std::string_view depthFunctions() const
+    {
+        return m_reversed ? R"(
+fn sceneDepth(z: f32, w: f32) -> f32 { return z; }
+fn occluded(z: f32, scene: f32) -> bool { return z < scene; }
+)" : R"(
+fn sceneDepth(z: f32, w: f32) -> f32 { return 0.5 * (z + w); }
+fn occluded(z: f32, scene: f32) -> bool { return z > scene; }
+)";
+    }
 
     Sources scene(std::string code, std::string vertex = {})
     {
         if (code.empty())
             return {};
         code += m_files.load("shaders/fragment.wgsl");
+        code += depthFunctions();
         code += m_meter ? "@group(0) @binding(" + std::to_string(MeterState::Binding) +
                           ") var<uniform> physicalLightScale: f32;\n"
                         : "const physicalLightScale = 1.0;\n";
         if (vertex.empty())
             vertex = code;
+        else
+            vertex += depthFunctions();
         return { std::move(vertex), std::move(code), m_meter };
     }
 
@@ -744,12 +759,13 @@ private:
         if (props.shader == StaticShader::Text)
         {
             auto text = m_files.load("shaders/text.wgsl");
+            text += depthFunctions();
             if (util::is_set(props.options, Options::PreserveDepth))
             {
                 text += depthTexture(props.options);
                 text += R"(
 fn checkDepth(p: vec4f) {
-    if text.viewOrigin.z != 0 && p.z > textureLoad(depthTex, vec2i(p.xy - text.viewOrigin.xy), 0) {
+    if text.viewOrigin.z != 0 && occluded(p.z, textureLoad(depthTex, vec2i(p.xy - text.viewOrigin.xy), 0)) {
         discard;
     }
 })";
@@ -763,6 +779,7 @@ fn checkDepth(p: vec4f) {
         if (props.shader == StaticShader::Crosshair && util::is_set(props.options, Options::PreserveDepth))
         {
             auto cursor = depthTexture(props.options) + m_files.load("shaders/crosshair.wgsl");
+            cursor += depthFunctions();
             return { cursor, std::move(cursor) };
         }
         if (props.shader == StaticShader::SelPointer)
@@ -846,9 +863,9 @@ struct Output {
 };
 } // namespace
 
-std::unique_ptr<ShaderSourceProvider> createShaderSources(bool meter)
+std::unique_ptr<ShaderSourceProvider> createShaderSources(bool meter, bool reversed)
 {
-    return std::make_unique<ShaderSources>(meter);
+    return std::make_unique<ShaderSources>(meter, reversed);
 }
 
 } // namespace celestia::webgpu

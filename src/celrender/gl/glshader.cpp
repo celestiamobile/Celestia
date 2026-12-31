@@ -411,8 +411,9 @@ Device::createShaderProgram(const gpu::ShaderProgram::Sources& bodies, gpu::Shad
     auto version = features.preferTextureGather && gl::checkVersion(gl::GL_4_0)
         ? "#version 400\n#define HAS_TEXTURE_GATHER\n"sv : "#version 330\n"sv;
 #endif
-    auto vertex = fmt::format("{}{}{}", version, precision, bodies.vertex);
-    auto fragment = fmt::format("{}{}{}{}", version, extension, precision, bodies.fragment);
+    const auto depth = reversedDepth() ? "#define REVERSE_Z\n"sv : ""sv;
+    auto vertex = fmt::format("{}{}{}{}", version, precision, depth, bodies.vertex);
+    auto fragment = fmt::format("{}{}{}{}{}", version, extension, precision, depth, bodies.fragment);
     auto sources = bodies;
     sources.vertex = vertex;
     sources.fragment = fragment;

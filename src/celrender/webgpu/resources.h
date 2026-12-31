@@ -138,6 +138,7 @@ struct Target final : gpu::RenderTarget
 
     gpu::TargetBinding destination;
     Attachment attachments{ Attachment::Color };
+    DepthFormat depthFormat{ DepthFormat::None };
     wgpu::Texture texture;
     wgpu::TextureView view;
     wgpu::TextureView meter;

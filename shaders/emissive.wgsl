@@ -25,7 +25,7 @@ struct Vertex {
 
 fn vertex(pos: vec4f, id: u32, tint: vec4f, size: f32, uv: vec2f) -> Vertex {
     var clip = p.mvp * pos;
-    clip.z = 0.5 * (clip.z + clip.w);
+    clip.z = sceneDepth(clip.z, clip.w);
     let point = meshPoint(clip, pos, id, size, vec3f(p.pixel, p.pointScale), uv);
     return Vertex(point.clip, vec4f(tint.rgb, tint.a * point.fade), point.uv);
 }

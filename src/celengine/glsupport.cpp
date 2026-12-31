@@ -25,6 +25,7 @@ CELAPI bool ARB_compute_shader                 = false; //NOSONAR
 CELAPI bool ARB_shader_storage_buffer_object   = false; //NOSONAR
 #endif
 CELAPI bool dualSourceBlending                 = false; //NOSONAR
+CELAPI bool clipControl                        = false; //NOSONAR
 CELAPI bool colorBufferHalfFloat               = false; //NOSONAR
 CELAPI bool ARB_texture_compression_bptc      = false; //NOSONAR
 CELAPI bool EXT_texture_compression_s3tc      = false; //NOSONAR
@@ -61,6 +62,11 @@ bool check_extension(std::span<const std::string> list, const char *name) noexce
 bool init(std::span<const std::string> ignore) noexcept
 {
     version = epoxy_gl_version();
+#if !defined(GL_ES)
+    clipControl = checkVersion(GL_4_5) || check_extension(ignore, "GL_ARB_clip_control");
+#elif defined(GL_EXT_clip_control) && !defined(__EMSCRIPTEN__)
+    clipControl = check_extension(ignore, "GL_EXT_clip_control");
+#endif
 #ifdef GL_ES
 #ifdef EGL_VERSION_1_0
     texStorage2DMultisampleANGLE = nullptr;

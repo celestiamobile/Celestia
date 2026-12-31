@@ -145,7 +145,20 @@ public:
     using Attachment = gpu::Attachment;
 
     enum class ColorFormat { None, RGBA8, RGBA16F, BGRA8 };
-    enum class DepthFormat { None, Depth24, Depth24Stencil8 };
+    enum class DepthFormat { None, Depth24, Depth24Stencil8, Depth32Float, Depth32FloatStencil8 };
+
+    static DepthFormat selectDepthFormat(Attachment attachments, bool reversed)
+    {
+        if (!util::is_set(attachments, Attachment::Depth))
+            return DepthFormat::None;
+
+        // Depth-only shadow maps keep their forward projection and comparison sampler.
+        const bool stencil = util::is_set(attachments, Attachment::Stencil);
+        if (reversed && util::is_set(attachments, Attachment::Color))
+            return stencil ? DepthFormat::Depth32FloatStencil8 : DepthFormat::Depth32Float;
+        return stencil ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
+    }
+
     struct Layout
     {
         ColorFormat color;
@@ -153,6 +166,11 @@ public:
         DepthFormat depth;
         int samples;
         bool maskMeter{};
+
+        bool hasStencil() const
+        {
+            return depth == DepthFormat::Depth24Stencil8 || depth == DepthFormat::Depth32FloatStencil8;
+        }
 
         bool operator==(const Layout&) const = default;
     };

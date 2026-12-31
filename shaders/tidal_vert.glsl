@@ -9,7 +9,11 @@ out vec4 color;
 void main(void)
 {
     set_vp(vec4(0.0, 0.0, 0.0, 1.0));
+#ifdef REVERSE_Z
+    gl_Position.z = clamp(gl_Position.z, 0.0, abs(gl_Position.w));
+#else
     gl_Position.z = clamp(gl_Position.z, -abs(gl_Position.w), abs(gl_Position.w));
+#endif
     gl_Position.xy += (mat2(screenAxes.xy, screenAxes.zw) * corner) * gl_Position.w;
 #ifdef CALIBRATED_LIGHTING
     texCoord = corner;

@@ -52,7 +52,7 @@ struct Sprite {
         color = vec4f(tint, (0.1 - screenFrac) * attributes.z * galaxy.brightness);
     }
     let xy = clip.xy + (2.0 * uv - 1.0) * pixel.xy * radius * clip.w;
-    let z = clamp(0.5 * (clip.z + clip.w), 0.0, clip.w);
+    let z = clamp(sceneDepth(clip.z, clip.w), 0.0, clip.w);
     return Sprite(vec4f(xy, z, clip.w), uv, color);
 }
 

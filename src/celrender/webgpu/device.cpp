@@ -16,7 +16,7 @@
 namespace celestia::webgpu
 {
 
-std::unique_ptr<ShaderSourceProvider> createShaderSources(bool);
+std::unique_ptr<ShaderSourceProvider> createShaderSources(bool, bool);
 
 static wgpu::Future popErrorScope(const wgpu::Device& device, bool& valid)
 {
@@ -164,9 +164,6 @@ Target::Layout Target::layout() const
         format = ColorFormat::None;
     if (bgra)
         format = ColorFormat::BGRA8;
-    auto depthFormat = DepthFormat::None;
-    if (util::is_set(attachments, Attachment::Depth))
-        depthFormat = util::is_set(attachments, Attachment::Stencil) ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
     return { format, hasMeter() ? ColorFormat::RGBA16F : ColorFormat::None, depthFormat, samples() };
 }
 
@@ -195,8 +192,15 @@ wgpu::TextureFormat colorFormat(Format format)
 
 wgpu::TextureFormat depthFormat(gpu::RenderTarget::DepthFormat format)
 {
-    return format == gpu::RenderTarget::DepthFormat::Depth24Stencil8
-        ? wgpu::TextureFormat::Depth24PlusStencil8 : wgpu::TextureFormat::Depth24Plus;
+    using Depth = gpu::RenderTarget::DepthFormat;
+    switch (format)
+    {
+    case Depth::Depth24: return wgpu::TextureFormat::Depth24Plus;
+    case Depth::Depth24Stencil8: return wgpu::TextureFormat::Depth24PlusStencil8;
+    case Depth::Depth32Float: return wgpu::TextureFormat::Depth32Float;
+    case Depth::Depth32FloatStencil8: return wgpu::TextureFormat::Depth32FloatStencil8;
+    default: return wgpu::TextureFormat::Undefined;
+    }
 }
 
 class PixelReadback final : public gpu::PixelReadback
@@ -283,6 +287,11 @@ public:
     bool supportsBlockAlignedBC() const noexcept override { return m_bc; }
     unsigned int maxSamples() const noexcept override { return 4; }
     bool requiresExplicitPasses() const noexcept override { return true; }
+    void configureReverseZ(bool enable) override
+    {
+        m_reversedDepth = enable && m_device.HasFeature(wgpu::FeatureName::Depth32FloatStencil8);
+    }
+    bool reversedDepth() const noexcept override { return m_reversedDepth; }
     bool supportsCompute() const noexcept override { return m_limits.maxComputeInvocationsPerWorkgroup != 0; }
     std::size_t storageBufferOffsetAlignment() const noexcept override
     {
@@ -418,7 +427,8 @@ public:
         auto& depth = target->depthTexture;
         if (attachments != A::Color)
         {
-            desc.format = depthFormat(target->layout().depth);
+            target->depthFormat = gpu::RenderTarget::selectDepthFormat(attachments, reversedDepth());
+            desc.format = depthFormat(target->depthFormat);
             desc.usage = wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
             depth = m_device.CreateTexture(&desc);
         }
@@ -491,7 +501,7 @@ public:
 
     std::unique_ptr<ShaderSourceProvider> createShaderSourceProvider() override
     {
-        return createShaderSources(m_meter.scale != nullptr);
+        return createShaderSources(m_meter.scale != nullptr, reversedDepth());
     }
     std::unique_ptr<gpu::ShaderProgram> createShaderProgram(const gpu::ShaderProgram::Sources&,
                                                            gpu::ShaderProgram::Features) override;
@@ -614,6 +624,7 @@ private:
     wgpu::Buffer m_frameReadback;
     MeterState m_meter;
     bool m_bc;
+    bool m_reversedDepth{ false };
     std::shared_ptr<MipmapCache> m_mipmaps = std::make_shared<MipmapCache>();
 };
 
@@ -836,18 +847,21 @@ std::unique_ptr<gpu::RenderPipeline> Device::createRenderPipeline(const gpu::Pip
     wgpu::DepthStencilState depth;
     if (desc.target.depth != Depth::None)
     {
+        // Depth-only shadow maps keep their own forward projection and comparison sampler.
+        const bool reversed = reversedDepth() && desc.target.color != Format::None;
         depth.format = depthFormat(desc.target.depth);
-        depth.depthCompare = desc.state.depthTest && !desc.overwriteDepth ? wgpu::CompareFunction::LessEqual
-                                                                         : wgpu::CompareFunction::Always;
+        depth.depthCompare = wgpu::CompareFunction::Always;
+        if (desc.state.depthTest && !desc.overwriteDepth)
+            depth.depthCompare = reversed ? wgpu::CompareFunction::GreaterEqual : wgpu::CompareFunction::LessEqual;
         depth.depthWriteEnabled = desc.state.depthTest && desc.state.depthMask;
         if (desc.vertices.primitive == V::Primitive::Triangles || desc.vertices.primitive == V::Primitive::TriangleStrip)
         {
-            depth.depthBias = desc.depthBias;
-            depth.depthBiasSlopeScale = desc.target.color == Format::None ? desc.depthOnlySlopeBias : static_cast<float>(desc.depthBias);
+            depth.depthBias = reversed ? -desc.depthBias : desc.depthBias;
+            depth.depthBiasSlopeScale = desc.target.color == Format::None ? desc.depthOnlySlopeBias : static_cast<float>(depth.depthBias);
         }
         if (desc.stencil != gpu::StencilMode::Disabled)
         {
-            if (desc.target.depth != Depth::Depth24Stencil8)
+            if (!desc.target.hasStencil())
                 return nullptr;
             if (desc.stencil == gpu::StencilMode::Write)
                 depth.stencilFront.passOp = wgpu::StencilOperation::Replace;

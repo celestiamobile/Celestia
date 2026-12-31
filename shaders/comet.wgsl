@@ -15,7 +15,7 @@ struct Vertex {
 
 @vertex fn vs(@location(0) position: vec3f, @location(1) brightness: f32) -> Vertex {
     var clip = p.mvp * vec4f(position, 1);
-    clip.z = 0.5 * (clip.z + clip.w);
+    clip.z = sceneDepth(clip.z, clip.w);
     return Vertex(clip, brightness * p.colorFade.a);
 }
 

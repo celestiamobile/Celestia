@@ -26,8 +26,7 @@ struct Billboard {
               @location(14) limbFade: vec2f, @location(15) center: vec3f) -> Billboard {
     let anchor = vec4f(center, 1.0);
     var clip = psf.mvp * anchor;
-    // Convert GL's clamped anchor depth to WebGPU's [0, w] interval.
-    clip.z = clamp(0.5 * (clip.z + clip.w), 0.0, max(clip.w, 0.0));
+    clip.z = clamp(sceneDepth(clip.z, clip.w), 0.0, max(clip.w, 0.0));
     var radius = psf.pointRadius;
     var p04 = 0.0;
     var valLimb = 0.0;

@@ -30,7 +30,7 @@ fn vertex(pos: vec3f, u: f32) -> Vertex {
     let point = pos * (p.dimensions.x + p.dimensions.y * u);
     var clip = p.mvp * vec4f(point, 1);
     if p.settings.y > 0 { clip.z = 0; }
-    clip.z = 0.5 * (clip.z + clip.w);
+    clip.z = sceneDepth(clip.z, clip.w);
     return Vertex(clip, point, u);
 }
 

@@ -47,6 +47,24 @@ getForegroundNearZ(std::span<const RenderListEntry> entries,
 
 } // namespace
 
+std::array<float, 2>
+partitionDepthRange(std::span<const DepthBufferPartition> partitions, int interval, bool reversed)
+{
+    if (!reversed)
+    {
+        const float size = 1.0f / static_cast<float>(partitions.size());
+        return { 1.0f - static_cast<float>(interval + 1) * size, 1.0f - static_cast<float>(interval) * size };
+    }
+
+    // Equal slices add a large constant to distant depths, losing the precision
+    // of reversed Z. Map shared boundaries to the same reciprocal distance.
+    const auto& part = partitions[interval];
+    const auto& front = partitions.back();
+    const float closest = front.nearZ < 0.0f ? -front.nearZ : -front.farZ * 0.01f;
+    return { interval == 0 ? 0.0f : closest / -part.farZ,
+             part.index == front.index ? 1.0f : closest / -part.nearZ };
+}
+
 std::span<const DepthBufferPartition>
 buildDepthPartitions(std::span<const RenderListEntry> entries,
                      std::optional<float> nearestAnnotationZ,

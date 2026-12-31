@@ -189,6 +189,12 @@ struct RendererDepthTest
         REQUIRE(renderer.renderList.size() == 2);
         renderer.buildDepthPartitions();
         for (const auto& interval : renderer.depthPartitions)
+        {
+            CHECK(interval.nearZ > interval.farZ);
+            const auto [lo, hi] = detail::partitionDepthRange(renderer.depthPartitions, interval.index, true);
+            CHECK(lo <= hi);
+        }
+        for (const auto& interval : renderer.depthPartitions)
             if (-interval.nearZ < range && -interval.farZ > range)
                 return -interval.nearZ;
         return -1.0f;
@@ -227,6 +233,15 @@ TEST_CASE("An oblate planet does not collapse the depth range of an approaching 
     CHECK(close < 0.065f);
     CHECK(RendererDepthTest::modelNear(*earth, {0, 0, earth->getRadius() + 100.0f}, 12.0f)
           == doctest::Approx(5.88f).epsilon(0.01));
+
+    // At the surface the horizon can coincide with or fall inside the near-plane floor.
+    const auto axes = earth->getSemiAxes();
+    for (float radius : { 1.0f, 1737.0f })
+    {
+        earth->setSemiAxes(Eigen::Vector3f::Constant(radius));
+        RendererDepthTest::modelNear(*earth, { 0, 0, radius - 0.001f }, 12.0f);
+    }
+    earth->setSemiAxes(axes);
 
     auto atmosphere = std::make_unique<Atmosphere>();
     atmosphere->height = 100.0f;
@@ -2375,6 +2390,26 @@ TEST_CASE("Tone mapping configuration accepts new curves and preserves legacy mo
         celestia::engine::TexturePaths textures;
         REQUIRE(ReadCelestiaConfig(path, config, textures));
         CHECK(config.renderDetails.output.toneMapping == expected);
+    }
+}
+
+TEST_CASE("ReverseZ is opt-in and respects layered configuration")
+{
+    celestia::util::CreateLogger();
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("depth.cfg");
+    CelestiaConfig config;
+    celestia::engine::TexturePaths textures;
+    CHECK_FALSE(config.renderDetails.output.reverseZ);
+    for (const auto& [settings, expected] : std::array{
+             std::pair{ "ReverseZ true", true },
+             std::pair{ "AntialiasingSamples 4", true },
+             std::pair{ "ReverseZ false", false },
+         })
+    {
+        std::ofstream(path) << "Configuration { " << settings << " }";
+        REQUIRE(ReadCelestiaConfig(path, config, textures));
+        CHECK(config.renderDetails.output.reverseZ == expected);
     }
 }
 

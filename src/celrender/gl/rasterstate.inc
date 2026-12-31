@@ -5,12 +5,20 @@
 namespace celestia::gl
 {
 
+void Device::configureReverseZ(bool enable)
+{
+    m_reversedDepth = enable && clipControl;
+}
+
 void Device::initializeRasterState()
 {
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     // Multipass rendering needs equal-depth fragments to pass.
-    glDepthFunc(GL_LEQUAL);
+    if (clipControl)
+        gpu::setReverseDepth(m_reversedDepth);
+    else
+        glDepthFunc(GL_LEQUAL);
 }
 
 } // namespace celestia::gl
@@ -103,6 +111,18 @@ PolygonMode polygonMode()
         return PolygonMode::Point;
 #endif
     return PolygonMode::Fill;
+}
+
+void setReverseDepth(bool reversed)
+{
+#ifndef GL_ES
+    glClipControl(GL_LOWER_LEFT, reversed ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
+    glClearDepth(reversed ? 0.0 : 1.0);
+#elif defined(GL_EXT_clip_control) && !defined(__EMSCRIPTEN__)
+    glClipControlEXT(GL_LOWER_LEFT_EXT, reversed ? GL_ZERO_TO_ONE_EXT : GL_NEGATIVE_ONE_TO_ONE_EXT);
+    glClearDepthf(reversed ? 0.0f : 1.0f);
+#endif
+    glDepthFunc(reversed ? GL_GEQUAL : GL_LEQUAL);
 }
 
 void setDepthBias(float slope, float constant)

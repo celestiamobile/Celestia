@@ -372,7 +372,7 @@ void Draw(Renderer& renderer, LuaDrawResources& resources)
     if (auto *prog = FindGLProgram(device, resources, type); prog != nullptr)
     {
         prog->use();
-        prog->setMVPMatrix(fpcProjection() * fpcModelView());
+        prog->setMVPMatrix(fpcDrawProjection(device.reversedDepth()) * fpcModelView());
         prog->setPointSize(g_pointSize);
         gpu::ImmediatePass(device).draw(layout, { primitives[gPrimitive], gVertexCounter });
     }
@@ -588,6 +588,16 @@ void fpcOrtho(float l, float r, float b, float t, float n, float f) noexcept
 const Eigen::Matrix4f& fpcProjection() noexcept
 {
     return g_projectionStack[g_projectionPosition];
+}
+
+Eigen::Matrix4f fpcDrawProjection(bool zeroToOne) noexcept
+{
+    // Lua matrices always use GL clip coordinates. Dawn script geometry
+    // converts in its own shader, but text and immediate GL draws do not.
+    Eigen::Matrix4f projection = fpcProjection();
+    if (zeroToOne)
+        projection.row(2) = 0.5f * (projection.row(2) + projection.row(3));
+    return projection;
 }
 
 const Eigen::Matrix4f& fpcModelView() noexcept

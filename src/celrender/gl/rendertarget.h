@@ -16,7 +16,7 @@ gpu::TargetOperations& targetOperations();
 class RenderTarget final : public gpu::RenderTarget
 {
 public:
-    RenderTarget(GLuint width, GLuint height, Attachment, int samples, bool useFloatColor);
+    RenderTarget(GLuint width, GLuint height, Attachment, int samples, bool useFloatColor, bool reversed = false);
     ~RenderTarget() override;
 
     // Zero names the default framebuffer, not an empty binding.
@@ -48,6 +48,7 @@ public:
 
 private:
     DepthFormat m_depthFormat{ DepthFormat::None };
+    GLenum depthInternalFormat() const;
     void generateColorTexture(GLuint &texture);
     GLenum attachDepthTexture(bool stencil);
     void generateFbo(Attachment);
