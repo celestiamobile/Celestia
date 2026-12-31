@@ -31,12 +31,12 @@ struct MarkerVertex {
     if vertex.w != 0 && fract(round((1.0 - p.y) * halfSize.y * 256.0) / 256.0) == 0.5 {
         p = vec4f(p.xy - vertex.zw / (256.0 * halfSize), p.zw);
     }
-    return MarkerVertex(vec4f(p.xy, 0.5 * (p.z + p.w), p.w), marker.color);
+    return MarkerVertex(vec4f(p.xy, sceneDepth(p.z, p.w), p.w), marker.color);
 }
 
 @fragment fn fs(input: MarkerVertex) -> @location(0) vec4f {
     let p = input.position;
-    if cursor.shape.w != 0 && p.z > textureLoad(depthTex, vec2i(p.xy - cursor.viewOrigin.xy), 0) {
+    if cursor.shape.w != 0 && occluded(p.z, textureLoad(depthTex, vec2i(p.xy - cursor.viewOrigin.xy), 0)) {
         discard;
     }
     return input.color;

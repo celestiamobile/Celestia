@@ -2788,7 +2788,11 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     const bool explicitPasses = renderer->device().requiresExplicitPasses();
     bool autoExposure = renderer->getExposureMode() == ExposureMode::Auto;
     const bool useOutputDepth = sceneDepthRequired && output.depthBits > 0;
-    bool needsComposition = mode == ViewOutput::Defer || (!explicitPasses && output.depthBits < 24);
+    // GL orders annotations in the destination depth buffer. A window's
+    // depth bit count alone doesn't guarantee floating-point storage.
+    const bool composeAnnotations = !explicitPasses && (output.depthBits < 24 || renderer->device().reversedDepth());
+    // Allocate on the first depth-dependent annotation, then reuse across visibility changes.
+    bool needsComposition = mode == ViewOutput::Defer || (composeAnnotations && view->getFBO(nEffects));
     auto disableMeter = [&]()
     {
         renderer->setExposureMode(ExposureMode::Legacy);
@@ -2889,11 +2893,14 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         const bool annotationDepth = renderer->annotationsRequireDepth();
         const bool preserveDepth = useOutputDepth || annotationDepth;
         const bool msDepth = sceneFbo->hasMultisampleDepth();
-        if (mode != ViewOutput::Defer && !annotationDepth)
-            needsComposition = false;
+        if (mode != ViewOutput::Defer)
+            needsComposition = annotationDepth && composeAnnotations;
         restoreDepth = useOutputDepth && (needsComposition || renderer->annotationsWriteDepth());
         sampleDepth = annotationDepth && (!useOutputDepth || restoreDepth) && msDepth &&
                       renderer->canSampleAnnotationDepth();
+        // Background labels sampling the scene never need destination depth for ordering.
+        if (sampleDepth && !useOutputDepth && mode != ViewOutput::Defer && !renderer->annotationsWriteDepth())
+            needsComposition = false;
         sceneDisplayEffect->setPreserveDepth(preserveDepth && !sampleDepth, msDepth);
 
         // Direct multisample depth reads need the original samples, not a resolve.
@@ -2901,6 +2908,11 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
             .resolve = sceneDisplayEffect->sourceAttachments(),
             .discard = preserveDepth ? Attachment::Stencil : Attachment::Stencil | Attachment::Depth,
         });
+        if (ok && needsComposition && !view->getFBO(nEffects))
+        {
+            ok = updateFBOs();
+            sceneDisplayEffect->setMetering(meterScene);
+        }
     }
     sceneDisplayEffect->setBloomSource(nullptr);
     if (ok && meterScene)
@@ -3758,6 +3770,9 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
                                 std::optional<unsigned int> aaSamples,
                                 bool useMesaPackInvert)
 {
+    renderer->device().configureReverseZ(config->renderDetails.output.reverseZ);
+    if (config->renderDetails.output.reverseZ && !renderer->device().reversedDepth())
+        GetLogger()->warn("ReverseZ is unavailable on this device; using conventional depth.\n");
     maxSceneSamples = renderer->device().maxSamples();
     setSceneMSAASamples(aaSamples.value_or(config->renderDetails.getSceneAASamples()));
     celestia::engine::SetTextureAnisotropy(config->renderDetails.textures.anisotropy);

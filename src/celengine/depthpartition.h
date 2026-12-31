@@ -9,6 +9,7 @@
 
 #include "renderlistentry.h"
 
+#include <array>
 #include <optional>
 #include <span>
 #include <vector>
@@ -25,6 +26,22 @@ struct DepthBufferPartition
 
 namespace detail
 {
+
+struct ReversedPerspective
+{
+    float scale;
+    float offset;
+
+    ReversedPerspective(float nearDistance, float farDistance) :
+        scale(nearDistance / (farDistance - nearDistance)),
+        offset(scale * farDistance)
+    {
+    }
+
+    float depth(float distance) const { return offset / distance - scale; }
+};
+
+std::array<float, 2> partitionDepthRange(std::span<const DepthBufferPartition>, int interval, bool reversed);
 
 std::span<const DepthBufferPartition> buildDepthPartitions(
     std::span<const RenderListEntry> entries,

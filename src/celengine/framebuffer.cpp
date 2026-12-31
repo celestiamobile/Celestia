@@ -77,7 +77,7 @@ namespace celestia::gl
 std::unique_ptr<gpu::RenderTarget>
 Device::createRenderTarget(unsigned int width, unsigned int height, gpu::Attachment attachments, int samples, bool useFloatColor)
 {
-    return std::make_unique<gl::RenderTarget>(width, height, attachments, samples, useFloatColor);
+    return std::make_unique<gl::RenderTarget>(width, height, attachments, samples, useFloatColor, reversedDepth());
 }
 
 namespace
@@ -237,8 +237,9 @@ RenderTarget::endPass(const gpu::PassStore& store)
     return store.resolve == Attachment::None || resolve(store.resolve);
 }
 
-RenderTarget::RenderTarget(GLuint width, GLuint height, Attachment attachments, int samples, bool useFloatColor) :
-    gpu::RenderTarget(width, height, samples, useFloatColor)
+RenderTarget::RenderTarget(GLuint width, GLuint height, Attachment attachments, int samples, bool useFloatColor, bool reversed) :
+    gpu::RenderTarget(width, height, samples, useFloatColor),
+    m_depthFormat(selectDepthFormat(attachments, reversed))
 {
     if (attachments == Attachment::None)
         return;
@@ -307,6 +308,19 @@ RenderTarget::generateColorTexture(GLuint &texture)
 
 
 GLenum
+RenderTarget::depthInternalFormat() const
+{
+    switch (m_depthFormat)
+    {
+    case DepthFormat::Depth24: return GL_DEPTH_COMPONENT24;
+    case DepthFormat::Depth24Stencil8: return GL_DEPTH24_STENCIL8;
+    case DepthFormat::Depth32Float: return GL_DEPTH_COMPONENT32F;
+    case DepthFormat::Depth32FloatStencil8: return GL_DEPTH32F_STENCIL8;
+    default: return GL_NONE;
+    }
+}
+
+GLenum
 RenderTarget::attachDepthTexture(bool stencil)
 {
     // Create and bind the texture
@@ -328,12 +342,19 @@ RenderTarget::attachDepthTexture(bool stencil)
     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     // Set the texture dimensions
-    GLint internalFormat = stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24;
+    const GLenum internalFormat = depthInternalFormat();
     if (hasTextureStorage())
+    {
         glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, m_width, m_height);
+    }
     else
+    {
+        const bool floating = internalFormat == GL_DEPTH32F_STENCIL8 || internalFormat == GL_DEPTH_COMPONENT32F;
+        const GLenum type = floating ? (stencil ? GL_FLOAT_32_UNSIGNED_INT_24_8_REV : GL_FLOAT)
+                                     : (stencil ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT);
         glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, m_width, m_height, 0,
-                     stencil ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT, stencil ? GL_UNSIGNED_INT_24_8 : GL_UNSIGNED_INT, nullptr);
+                     stencil ? GL_DEPTH_STENCIL : GL_DEPTH_COMPONENT, type, nullptr);
+    }
 
     glBindTexture(GL_TEXTURE_2D, 0);
     glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
@@ -344,10 +365,6 @@ RenderTarget::attachDepthTexture(bool stencil)
 void
 RenderTarget::generateFbo(Attachment attachments)
 {
-    if (celestia::util::is_set(attachments, Attachment::Depth))
-        m_depthFormat = celestia::util::is_set(attachments, Attachment::Stencil)
-            ? DepthFormat::Depth24Stencil8 : DepthFormat::Depth24;
-
     bool useRenderbufferMSAA = m_samples > 1 && celestia::util::is_set(attachments, Attachment::Color);
 
     // Create the texture-based FBO (resolve target for renderbuffer MSAA,
@@ -446,9 +463,9 @@ RenderTarget::generateMSAAFbo(Attachment attachments)
             auto storage = celestia::gl::texStorage2DMultisampleANGLE;
             if (storage == nullptr)
                 storage = glTexStorage2DMultisample;
-            storage(GL_TEXTURE_2D_MULTISAMPLE, m_samples, GL_DEPTH24_STENCIL8, m_width, m_height, GL_TRUE);
+            storage(GL_TEXTURE_2D_MULTISAMPLE, m_samples, depthInternalFormat(), m_width, m_height, GL_TRUE);
 #else
-            glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, m_samples, GL_DEPTH24_STENCIL8,
+            glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, m_samples, depthInternalFormat(),
                                     m_width, m_height, GL_TRUE);
 #endif
             glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, 0);
@@ -465,7 +482,7 @@ RenderTarget::generateMSAAFbo(Attachment attachments)
         {
             glGenRenderbuffers(1, &m_depthRboId);
             glBindRenderbuffer(GL_RENDERBUFFER, m_depthRboId);
-            glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24,
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, m_samples, depthInternalFormat(),
                                              m_width, m_height);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
                                       GL_RENDERBUFFER, m_depthRboId);

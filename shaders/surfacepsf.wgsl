@@ -20,7 +20,7 @@ struct Vertex {
 @vertex fn vs(@builtin(vertex_index) index: u32) -> Vertex {
     let uv = vec2f(f32(index & 1u), f32(index >> 1u));
     let xy = disc.rect.xy + uv * disc.rect.zw;
-    return Vertex(vec4f(xy, 0.5 * (disc.depth + 1.0), 1.0), uv);
+    return Vertex(vec4f(xy, max(0.0, sceneDepth(disc.depth, 1.0)), 1.0), uv);
 }
 
 const pi = 3.14159265;

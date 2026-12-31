@@ -18,6 +18,7 @@ void setFrontFace(Winding);
 void setPolygonMode(PolygonMode);
 PolygonMode polygonMode();
 void setDepthBias(float slope, float constant);
+void setReverseDepth(bool);
 void disableDepthBias();
 void setLineWidth(float width);
 #ifdef STIPPLED_LINES

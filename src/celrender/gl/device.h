@@ -14,6 +14,8 @@ class Device : public gpu::Device
 {
 public:
     void initializeRasterState() override;
+    void configureReverseZ(bool) override;
+    bool reversedDepth() const noexcept override { return m_reversedDepth; }
     gpu::TargetOperations& targets() override;
     bool supportsWireframe() const noexcept override { return gpu::supportsWireframe(); }
     bool supportsCompute() const noexcept override;
@@ -58,6 +60,7 @@ public:
     std::unique_ptr<gpu::ShaderProgram> createRawShaderProgram(const gpu::ShaderProgram::Sources&);
 
 private:
+    bool m_reversedDepth{ false };
     bool m_passActive{ false };
     std::unique_ptr<gpu::CommandEncoder> m_immediate;
 };

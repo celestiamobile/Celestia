@@ -42,7 +42,7 @@ fn halfLight(light: vec3f, pixel: vec2f) -> vec4f {
 
 fn project(p: vec4f, mvp: mat4x4f) -> vec4f {
     var clip = mvp * p;
-    clip.z = clamp(0.5 * (clip.z + clip.w), 0.0, abs(clip.w));
+    clip.z = clamp(sceneDepth(clip.z, clip.w), 0.0, abs(clip.w));
     return clip;
 }
 

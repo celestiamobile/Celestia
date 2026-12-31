@@ -39,6 +39,7 @@ void fpcFrustum(float l, float r, float b, float t, float n, float f) noexcept;
 void fpcOrtho(float l, float r, float b, float t, float n, float f) noexcept;
 void fpcLookAt(float ix, float iy, float iz, float cx, float cy, float cz, float ux, float uy, float uz) noexcept;
 const Eigen::Matrix4f& fpcProjection() noexcept;
+Eigen::Matrix4f fpcDrawProjection(bool zeroToOne) noexcept;
 const Eigen::Matrix4f& fpcModelView() noexcept;
 
 void fpcEnable(GLenum param) noexcept;

@@ -740,6 +740,8 @@ TerrainMeshShadows::prepare(
         else
         {
             renderer.setPipelineState(state);
+            if (device.reversedDepth())
+                gpu::setReverseDepth(false);
             targets.setDepthRange(0.0f, 1.0f);
         }
         auto begin = [&](gpu::RenderTarget &target)
@@ -966,6 +968,8 @@ TerrainMeshShadows::prepare(
         else
         {
             previous.bindForDrawing();
+            if (device.reversedDepth())
+                gpu::setReverseDepth(true);
             renderer.setRenderRegion(viewport[0], viewport[1], viewport[2], viewport[3], scissor);
             if (scissor)
                 renderer.setScissor(scissorBox[0], scissorBox[1], scissorBox[2], scissorBox[3]);

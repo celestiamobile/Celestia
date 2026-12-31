@@ -80,6 +80,9 @@ Context::create(wgpu::Instance instance, const wgpu::Surface& surface, wgpu::Bac
     constexpr auto bc = wgpu::FeatureName::TextureCompressionBC;
     if (context.adapter.HasFeature(bc))
         required.push_back(bc);
+    constexpr auto floatDepth = wgpu::FeatureName::Depth32FloatStencil8;
+    if (context.adapter.HasFeature(floatDepth))
+        required.push_back(floatDepth);
     for (auto feature : features)
         if (std::find(required.begin(), required.end(), feature) == required.end())
             required.push_back(feature);

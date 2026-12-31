@@ -30,7 +30,7 @@ struct Billboard {
         let origin = ceil(lower - (0.5 + 0.5 / 256.0));
         clip = vec4f((origin * pixel + extent - 1.0) * clip.w, clip.zw);
     }
-    let position = vec4f(clip.xy + corner * extent * clip.w, 0.5 * (clip.z + clip.w), clip.w);
+    let position = vec4f(clip.xy + corner * extent * clip.w, sceneDepth(clip.z, clip.w), clip.w);
     return Billboard(position, vec2f(uv.x, 1.0 - uv.y), color);
 }
 

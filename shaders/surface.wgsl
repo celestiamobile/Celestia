@@ -104,7 +104,7 @@ fn transformUV(slot: u32, uv: vec2f) -> vec2f {
 
 fn vertex(pos: vec3f, offset: vec3f, normal: vec3f, uv: vec2f, tangent: vec3f) -> Vertex {
     var clip = p.mvp * vec4f(offset, 1);
-    clip.z = 0.5 * (clip.z + clip.w);
+    clip.z = sceneDepth(clip.z, clip.w);
     var ringUV = vec4f(0);
     for (var i = 0u; i < lightCount; i++) {
         if ringShadow(i) { ringUV[i] = ringProjection(pos, i).x; }

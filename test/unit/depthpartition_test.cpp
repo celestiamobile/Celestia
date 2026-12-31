@@ -29,6 +29,34 @@ RenderListEntry entry(RenderListEntry::RenderableType type, float nearDistance, 
 
 } // namespace
 
+TEST_CASE("Reversed depth preserves close surface separation across partition boundaries")
+{
+    using namespace celestia::engine;
+    const std::array partitions{
+        DepthBufferPartition{ 0, -7532.8f, -4.7e9f },
+        DepthBufferPartition{ 1, -0.00594f, -7532.8f },
+        DepthBufferPartition{ 2, -0.0000594f, -0.00594f },
+    };
+    float previous = 0.0f;
+    for (const auto& part : partitions)
+    {
+        const auto [lo, hi] = detail::partitionDepthRange(partitions, part.index, true);
+        CHECK(lo == previous);
+        CHECK(hi > lo);
+        const detail::ReversedPerspective projection(-part.nearZ, -part.farZ);
+        CHECK(projection.depth(-part.nearZ) == doctest::Approx(1.0f));
+        CHECK(projection.depth(-part.farZ) == doctest::Approx(0.0f));
+        previous = hi;
+    }
+    CHECK(previous == 1.0f);
+
+    const auto [lo, hi] = detail::partitionDepthRange(partitions, 1, true);
+    const detail::ReversedPerspective projection(-partitions[1].nearZ, -partitions[1].farZ);
+    auto stored = [&](float distance) { return lo + (hi - lo) * projection.depth(distance); };
+    CHECK(stored(100.0f) > stored(100.0001f));
+    CHECK(stored(100.0f) == doctest::Approx(0.0000594f / 100.0f).scale(0));
+}
+
 TEST_CASE("Rings span independent moon and planet depth intervals in compositing order")
 {
     const std::array entries{

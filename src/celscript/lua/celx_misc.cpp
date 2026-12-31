@@ -217,8 +217,10 @@ static int font_render(lua_State* l)
     const auto* font = celx.getThis<std::shared_ptr<ttf::TextureFont>>();
     TextLayout layout;
     layout.setFont(*font);
-    layout.begin(fpcProjection(), fpcModelView());
-    if (auto& core = *getAppCore(l, AllErrors); core.getRenderer()->device().requiresExplicitPasses())
+    auto& core = *getAppCore(l, AllErrors);
+    auto& device = core.getRenderer()->device();
+    layout.begin(fpcDrawProjection(device.reversedDepth()), fpcModelView());
+    if (device.requiresExplicitPasses())
         (*font)->setColor(fpcColor(core));
     layout.render(s);
     layout.end();

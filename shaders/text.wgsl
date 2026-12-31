@@ -24,7 +24,7 @@ struct Glyph {
     let glyph = text.glyphs[index];
     let p = text.mvp * vec4f(glyph.position + glyph.size * corner, 0, 1);
     let uv = glyph.texCoord + glyph.texSize * vec2f(corner.x, 1 - corner.y);
-    return Glyph(vec4f(p.xy, 0.5 * (p.z + p.w), p.w), uv, glyph.color);
+    return Glyph(vec4f(p.xy, sceneDepth(p.z, p.w), p.w), uv, glyph.color);
 }
 
 @fragment fn fs(input: Glyph) -> @location(0) vec4f {

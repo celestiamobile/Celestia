@@ -195,9 +195,14 @@ bool renderGeometryShadow_GLSL(RenderGeometry* geometry,
         gpu::setScissorEnabled(false);
 
     renderer->setPipelineState(ps);
+    const bool reversed = renderer->device().reversedDepth();
+    if (reversed)
+        gpu::setReverseDepth(false);
     // Depth clears obey the depth write mask.
     if (!shadowFbo->beginPass({ .clear = gpu::Attachment::Depth }))
     {
+        if (reversed)
+            gpu::setReverseDepth(true);
         if (scissorEnabled)
             gpu::setScissorEnabled(true);
         return false;
@@ -215,6 +220,8 @@ bool renderGeometryShadow_GLSL(RenderGeometry* geometry,
     draw(nullptr);
 
     gpu::disableDepthBias();
+    if (reversed)
+        gpu::setReverseDepth(true);
     // Re-enable the color buffer
     gpu::setColorMask({ true, true, true, true });
     gpu::setCullFace(gpu::CullFace::Back);

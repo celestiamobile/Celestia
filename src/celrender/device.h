@@ -26,6 +26,9 @@ public:
     virtual void initializeRasterState() {}
     virtual TargetOperations& targets() = 0;
     virtual bool requiresExplicitPasses() const noexcept { return false; }
+    // Set once before creating the renderer's shaders and depth targets.
+    virtual void configureReverseZ(bool) {}
+    virtual bool reversedDepth() const noexcept { return false; }
     virtual bool supportsWireframe() const noexcept { return false; }
     virtual bool supportsCompute() const noexcept { return false; }
     // Zero if shader storage buffers are unavailable.

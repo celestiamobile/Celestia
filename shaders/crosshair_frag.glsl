@@ -6,7 +6,12 @@ uniform highp sampler2DMS depthTex;
 void main(void)
 {
 #ifdef MULTISAMPLE_DEPTH
-    if (gl_FragCoord.z > texelFetch(depthTex, ivec2(gl_FragCoord.xy - viewOrigin.xy), 0).r)
+    highp float depth = texelFetch(depthTex, ivec2(gl_FragCoord.xy - viewOrigin.xy), 0).r;
+#ifdef REVERSE_Z
+    if (gl_FragCoord.z < depth)
+#else
+    if (gl_FragCoord.z > depth)
+#endif
         discard;
 #endif
     fragColor = markerColor;

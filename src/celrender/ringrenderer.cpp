@@ -181,8 +181,7 @@ RingRenderer::renderRings(const RingSystem& rings,
     std::optional<Eigen::Matrix3d> screen;
     if (!inside && outer > inner &&
         farPlaneDistance > 0.0f && renderer.isRingStencilEnabled() &&
-        (!pass || (pass->targetLayout().depth == gpu::RenderTarget::DepthFormat::Depth24Stencil8 &&
-                   stencilReference < 255)))
+        (!pass || (pass->targetLayout().hasStencil() && stencilReference < 255)))
         screen = detail::ringFromNdc(*m.projection, *m.modelview);
 
     // A tiny orbit near plane can round a finite perspective far plane away.
