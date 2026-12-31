@@ -227,7 +227,8 @@ public:
                         const std::vector<std::filesystem::path>& luaHooks = {},
                         ProgressNotifier* progressNotifier = nullptr,
                         bool meshLod = false,
-                        std::shared_ptr<celestia::gpu::Device> device = {});
+                        std::shared_ptr<celestia::gpu::Device> device = {},
+                        std::optional<bool> reverseZ = std::nullopt);
     bool initRenderer(celestia::engine::TextureResolution,
                       std::optional<unsigned int> aaSamples = std::nullopt,
                       bool useMesaPackInvert = true);

@@ -2413,6 +2413,24 @@ TEST_CASE("ReverseZ is opt-in and respects layered configuration")
     }
 }
 
+TEST_CASE("Simulation initialization can override ReverseZ in either direction")
+{
+    TemporaryDirectory directory;
+    const auto path = directory.getPath("depth.cfg");
+    for (bool configured : { false, true })
+    {
+        std::ofstream(path) << "Configuration { ReverseZ " << std::boolalpha << configured << " }";
+        {
+            CelestiaCore core;
+            REQUIRE(core.initSimulation(path));
+            CHECK(core.getConfig()->renderDetails.output.reverseZ == configured);
+        }
+        CelestiaCore core;
+        REQUIRE(core.initSimulation(path, {}, {}, nullptr, false, {}, !configured));
+        CHECK(core.getConfig()->renderDetails.output.reverseZ == !configured);
+    }
+}
+
 TEST_CASE("MSAA configuration separates scene sampling from presentation")
 {
     celestia::util::CreateLogger();

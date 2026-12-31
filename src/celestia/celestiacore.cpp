@@ -3422,7 +3422,8 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
                                   [[maybe_unused]] const vector<std::filesystem::path>& luaHooks,
                                   ProgressNotifier* progressNotifier,
                                   bool meshLod,
-                                  std::shared_ptr<gpu::Device> device)
+                                  std::shared_ptr<gpu::Device> device,
+                                  std::optional<bool> reverseZ)
 {
     if (device)
     {
@@ -3460,6 +3461,9 @@ bool CelestiaCore::initSimulation(const std::filesystem::path& configFileName,
         fatalError(_("Error reading configuration file."), false);
         return false;
     }
+
+    if (reverseZ.has_value())
+        config->renderDetails.output.reverseZ = *reverseZ;
 
     // Set the console log size; ignore any request to use less than 100 lines
     if (config->consoleLogRows > 100)
