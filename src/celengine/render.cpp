@@ -6804,12 +6804,12 @@ Renderer::setShadowMapSize(unsigned size)
 }
 
 float
-Renderer::terrainNearPlane(const RenderListEntry& ri, const Surface& terrain, const Atmosphere* atmosphere,
-                           double now, float distance, float radius) const
+Renderer::ellipsoidNearPlane(const RenderListEntry& ri, const Surface* terrain, const Atmosphere* atmosphere,
+                             double now, float distance, float radius) const
 {
     const float nearZ = distance - radius;
     const float target = radius * engine::TerrainNearFraction;
-    if (nearZ >= target)
+    if (nearZ >= target || (!terrain && ri.body->isSphere()))
         return nearZ;
 
     const Quaternionf orientation = ri.body->getGeometryOrientation() *
@@ -6955,7 +6955,11 @@ Renderer::removeInvisibleItems(const math::InfiniteFrustum &frustum, double now)
             else
             {
                 float d = center.norm();
-                float nearZ = terrain ? terrainNearPlane(ri, *terrain, atmosphere, now, d, radius) : d - radius;
+                // An observer above an oblate planet can be inside its bounding
+                // sphere. A near plane at the floor costs nearby meshes depth precision.
+                float nearZ = convex && ri.renderableType == RenderListEntry::RenderableBody
+                    ? ellipsoidNearPlane(ri, terrain, atmosphere, now, d, radius)
+                    : d - radius;
                 // Tighten loose catalog bounds along the view axis, not radially:
                 // the sphere can straddle the eye plane even when its center is distant.
                 if (ri.renderableType == RenderListEntry::RenderableBody && !convex &&

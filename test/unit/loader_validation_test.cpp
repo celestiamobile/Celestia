@@ -31,6 +31,7 @@
 #include <celengine/galaxyform.h>
 #include <celengine/glsupport.h>
 #include <celengine/location.h>
+#include <celengine/render.h>
 #include <celengine/resourcesystem.h>
 #include <celengine/selection.h>
 #include <celengine/simulation.h>
@@ -153,7 +154,90 @@ writeDDS(const std::filesystem::path& path,
 
 } // namespace
 
+struct RendererDepthTest
+{
+    static float modelNear(Body& body, const Eigen::Vector3f& eye, float range)
+    {
+        using namespace celestia::engine;
+        Renderer renderer;
+        renderer.m_resourceSystem = std::make_shared<ResourceSystem>(1);
+        renderer.m_textureManager = std::make_unique<TextureManager>(
+            std::make_shared<TexturePaths>(), TextureResolution::medres, *renderer.m_resourceSystem);
+        renderer.viewportWidth = 1920;
+        renderer.viewportHeight = 1080;
+        renderer.fov = 2.0f;
+        renderer.pixelSize = 0.000032f;
+        constexpr double now = 2451545.0;
+        renderer.m_cameraOrientation = body.getEclipticToBodyFixed(now);
+        const auto toWorld = renderer.m_cameraOrientation.conjugate().cast<float>();
+        RenderListEntry planet{};
+        planet.renderableType = RenderListEntry::RenderableBody;
+        planet.body = &body;
+        planet.position = toWorld * -eye;
+        planet.centerZ = planet.position.z();
+        planet.radius = body.getRadius();
+        planet.discSizeInPixels = 10000.0f;
+        RenderListEntry ship{};
+        ship.renderableType = RenderListEntry::RenderableModel;
+        ship.modelId = 1;
+        ship.position = toWorld * Eigen::Vector3f(0, 0, -range);
+        ship.centerZ = -range;
+        ship.radius = 0.01f;
+        ship.discSizeInPixels = 44.0f;
+        renderer.renderList = {planet, ship};
+        renderer.removeInvisibleItems(celestia::math::InfiniteFrustum(0.035f, 16.0f / 9.0f, 0.0001f), now);
+        REQUIRE(renderer.renderList.size() == 2);
+        renderer.buildDepthPartitions();
+        for (const auto& interval : renderer.depthPartitions)
+            if (-interval.nearZ < range && -interval.farZ > range)
+                return -interval.nearZ;
+        return -1.0f;
+    }
+};
+
 TEST_SUITE_BEGIN("Loader validation");
+
+TEST_CASE("An oblate planet does not collapse the depth range of an approaching model")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"("Earth" "Sol" { SemiAxes [6378.1366 6378.1366 6356.7519]
+        EllipticalOrbit { Period 1 SemiMajorAxis 1 } })";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string() << "\" ] }";
+    // CelestiaCore destroys the shared logger, so restore it after core teardown.
+    struct RestoreLogger
+    {
+        ~RestoreLogger() { celestia::util::CreateLogger(); }
+    } restoreLogger;
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto* earth = core.getSimulation()->findObjectFromPath("Sol/Earth").body();
+    REQUIRE(earth != nullptr);
+    const Eigen::Vector3f eye(-1981.6727f, 3849.4530f, 4677.7870f);
+    REQUIRE(eye.norm() < earth->getRadius());
+    const float distant = RendererDepthTest::modelNear(*earth, eye, 12.0f);
+    CHECK(distant > 0.85f);
+    CHECK(distant < 0.91f);
+    const float close = RendererDepthTest::modelNear(*earth, eye, 0.075f);
+    CHECK(close > 0.03f);
+    CHECK(close < 0.065f);
+    CHECK(RendererDepthTest::modelNear(*earth, {0, 0, earth->getRadius() + 100.0f}, 12.0f)
+          == doctest::Approx(5.88f).epsilon(0.01));
+
+    auto atmosphere = std::make_unique<Atmosphere>();
+    atmosphere->height = 100.0f;
+    GetBodyFeaturesManager()->setAtmosphere(earth, std::move(atmosphere));
+    const float insideDome = RendererDepthTest::modelNear(*earth, eye, 12.0f);
+    CHECK(insideDome > 0.0f);
+    CHECK(insideDome < 0.002f);
+    earth->setSemiAxes(Eigen::Vector3f::Constant(6378.0f));
+    CHECK(RendererDepthTest::modelNear(*earth, {0, 0, 6379.0f}, 12.0f)
+          == doctest::Approx(0.49f).epsilon(0.01));
+}
 
 TEST_CASE("Texture decode prepares upload pixels without changing material alpha")
 {

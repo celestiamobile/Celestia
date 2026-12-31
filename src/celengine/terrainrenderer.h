@@ -42,7 +42,7 @@ struct TerrainClearance
     float gap; // km
     float eyeRadius; // unit ellipsoid
 };
-TerrainClearance terrainClearance(TextureManager&, const Surface&, const Eigen::Vector3f& axes,
+TerrainClearance terrainClearance(TextureManager&, const Surface*, const Eigen::Vector3f& axes,
                                   const Eigen::Vector3f& eye, float target);
 
 class TerrainRenderer

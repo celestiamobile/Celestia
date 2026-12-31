@@ -72,7 +72,7 @@ terrainInnerRadius(const Surface& surface, const Eigen::Vector3f& scale)
 }
 
 TerrainClearance
-terrainClearance(TextureManager& manager, const Surface& surface, const Eigen::Vector3f& axes,
+terrainClearance(TextureManager& manager, const Surface* terrain, const Eigen::Vector3f& axes,
                  const Eigen::Vector3f& eye, float target)
 {
     float minAxis = axes.minCoeff();
@@ -83,6 +83,10 @@ terrainClearance(TextureManager& manager, const Surface& surface, const Eigen::V
     float distance = scaled.norm();
     float margin = axes.maxCoeff() * 2.0e-6f;
     float altitude = (distance - 1.0f) * minAxis - margin;
+    if (!terrain)
+        return {std::max(0.0f, altitude), distance};
+
+    const Surface& surface = *terrain;
     float high = std::max(0.0f, surface.heightMaxElevation);
     float gap = std::max(0.0f, altitude - high);
     if (altitude <= surface.heightMinElevation || gap >= target || surface.heightMinElevation <= -minAxis)
