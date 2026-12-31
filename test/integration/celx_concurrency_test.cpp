@@ -2583,9 +2583,35 @@ TEST_CASE("HTTP numeric callback errors cannot panic during allocation failure")
     CHECK(fixture.errors.empty());
 }
 
+TEST_CASE("Dynamic model parent lookup during hook initialization and scripted orbit callbacks")
+{
+    ScriptFixture fixture(R"(Configuration {
+        ScriptSystemAccessPolicy "allow"
+        StarCatalogs [ "hud.stc" ] SolarSystemCatalogs [ "model-parent.ssc" ]
+    })", { { "orbit.lua", R"(
+        model = assert(celestia:loadmodel("parent-probe.cmod"))
+        assert(model:getparent() == nil)
+        function modelOrbit()
+            return { boundingRadius = 1, position = function()
+                if model then model:setposition(celestia:newposition(0, 0, 0)) end
+                return 0, 0, 0
+            end }
+        end
+    )" } });
+    auto* state = celestia::ephem::GetScriptedObjectContext();
+    REQUIRE(state != nullptr);
+    REQUIRE(luaL_dostring(state, R"(
+        model:setposition(celestia:find("HUD Star"):getposition())
+        local parent = model:getparent()
+        return model:getposition():distanceto(celestia:newposition(0, 0, 0)), parent and parent:name() == "Scripted"
+    )") == 0);
+    CHECK(lua_tonumber(state, -2) == 0);
+    CHECK(lua_toboolean(state, -1));
+}
+
 TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX")
 {
-    ScriptFixture fixture;
+    ScriptFixture fixture(R"(Configuration { StarCatalogs [ "hud.stc" ] SolarSystemCatalogs [ "hud.ssc" ] })");
     const auto modelsDir = fixture.directory / "models";
     REQUIRE(std::filesystem::create_directories(modelsDir));
     const auto cmodPath = modelsDir / "ship.cmod";
@@ -2624,6 +2650,31 @@ TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX
         assert(m:getradius() == 2.5)
         assert(m:visible() == false)
 
+        celestia:settime(2451545)
+        local planet = celestia:find("HUD Star/Planet")
+        local moon = celestia:find("HUD Star/Planet/Moon")
+        local ship = celestia:find("HUD Star/Planet/Ship")
+        -- The moon's center is nearer, but the planet's surface is closer.
+        m:setposition(ship:getposition())
+        assert(m:getparent():name() == "Planet")
+        assert(m:getposition():distanceto(ship:getposition()) < 1e-6)
+        m:setposition(moon:getposition())
+        assert(m:getparent():name() == "Moon")
+        celestia:settime(2451546)
+        assert(m:getparent():name() == "Planet")
+        m:setposition(planet:getposition() + celestia:newvector(1, 0, 0))
+        assert(m:getparent() == nil)
+        m:setposition(celestia:newposition(0, 0, 5e6))
+        assert(m:getparent() == nil)
+
+        -- At 75.7 km from the center only the long axis is within 70 km of the surface.
+        celestia:settime(2451546.25)
+        local frame = celestia:find("HUD Star/Triaxial"):bodyfixedframe()
+        m:setposition(frame:from(celestia:newposition(8e-6, 0, 0)))
+        assert(m:getparent():name() == "Triaxial")
+        m:setposition(frame:from(celestia:newposition(0, 8e-6, 0)))
+        assert(m:getparent() == nil)
+
         local obs = celestia:getobserver()
         local pos = obs:getposition() + celestia:newvector(0.01, -0.02, 0.03)
         local rot = celestia:newrotation(celestia:newvector(0, 1, 0), math.pi / 2)
@@ -2648,6 +2699,7 @@ TEST_CASE("Dynamic 3D models can be loaded, transformed, and destroyed from CELX
         m:destroy()
         assert(m:visible() == false)
         assert(m:getposition() == nil and m:getorientation() == nil and m:getradius() == nil)
+        assert(m:getparent() == nil)
 
         -- Second model left for __gc on script completion (resolved relative to script directory)
         local m2 = celestia:loadmodel("ship.cmod")

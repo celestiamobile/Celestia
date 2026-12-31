@@ -77,6 +77,7 @@ public:
 
 
     SolarSystem* getNearestSolarSystem(const UniversalCoord& position) const;
+    Body* getModelParent(const UniversalCoord& position, double tdb) const;
     SolarSystem* getSolarSystem(const Star* star) const;
     SolarSystem* getSolarSystem(const Selection&) const;
 

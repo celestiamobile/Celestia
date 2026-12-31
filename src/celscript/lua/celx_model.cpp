@@ -21,11 +21,13 @@
 #include <celastro/date.h>
 #include <celengine/meshmanager.h>
 #include <celengine/simulation.h>
+#include <celengine/universe.h>
 #include <celestia/celestiacore.h>
 #include <celutil/fsutils.h>
 #include "celx.h"
 #include "celx_celestia.h"
 #include "celx_internal.h"
+#include "celx_object.h"
 #include "celx_position.h"
 #include "celx_rotation.h"
 
@@ -85,6 +87,24 @@ int model_getposition(lua_State* l)
         return position_new(l, pos);
     }
 
+    lua_pushnil(l);
+    return 1;
+}
+
+int model_getparent(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "No arguments expected for model:getparent()");
+    auto* id = static_cast<Renderer::DynamicModelId*>(celx.checkUserData(1, Celx_Model));
+    const auto* model = id ? getModel(celx, *id) : nullptr;
+    const auto* simulation = celx.appCore(AllErrors)->getSimulation();
+    if (model && simulation)
+    {
+        // Scripted orbits can move or destroy the model during the lookup.
+        const auto position = model->position;
+        if (auto* parent = simulation->getUniverse()->getModelParent(position, simulation->getTime()))
+            return object_new(l, Selection(parent));
+    }
     lua_pushnil(l);
     return 1;
 }
@@ -586,6 +606,7 @@ void CreateModelMetaTable(lua_State* l)
     celx.registerMethod("__gc", model_gc);
     celx.registerMethod("setposition", model_setposition);
     celx.registerMethod("getposition", model_getposition);
+    celx.registerMethod("getparent", model_getparent);
     celx.registerMethod("setorientation", model_setorientation);
     celx.registerMethod("getorientation", model_getorientation);
     celx.registerMethod("setradius", model_setradius);

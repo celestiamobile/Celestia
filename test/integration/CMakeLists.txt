@@ -9,8 +9,10 @@ endif()
 
 if(ENABLE_CELX)
   list(APPEND INTEGRATION_TEST_SOURCES celx_concurrency_test.cpp)
-  file(COPY "${CMAKE_SOURCE_DIR}/test/data/hud.stc" "${CMAKE_SOURCE_DIR}/test/data/hud.ssc"
-       DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+  configure_file("${CMAKE_SOURCE_DIR}/test/data/hud.stc" hud.stc COPYONLY)
+  configure_file("${CMAKE_SOURCE_DIR}/test/data/hud.ssc" hud.ssc COPYONLY)
+  configure_file("${CMAKE_SOURCE_DIR}/test/data/model-parent.ssc" model-parent.ssc COPYONLY)
+  configure_file("${CMAKE_SOURCE_DIR}/test/data/testmodel.cmod" models/parent-probe.cmod COPYONLY)
   if(ENABLE_FFMPEG)
     configure_file("${CMAKE_SOURCE_DIR}/test/data/frame.webm" video-fixture.webm COPYONLY)
   endif()

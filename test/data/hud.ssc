@@ -1,2 +1,5 @@
 "Triaxial" "HUD Star" { SemiAxes [ 7 5 3 ] FixedPosition [ 1 0 0 ] }
 "Mesh" "HUD Star" { Mesh "testmodel.cmod" SemiAxes [ 7 5 3 ] FixedPosition [ 2 0 0 ] }
+"Planet" "HUD Star" { Class "planet" Radius 1000 FixedPosition [ 3 0 0 ] }
+"Moon" "HUD Star/Planet" { Class "moon" Radius 100 FixedPosition [ 1500 0 0 ] Ending 2451546 }
+"Ship" "HUD Star/Planet" { Class "spacecraft" Radius 1 FixedPosition [ 1100 0 0 ] }

@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <utility>
 
@@ -260,12 +261,12 @@ ExactPlanetPickTraversal::operator()(Body* body,
 // TODO: This function works, but could use some cleanup:
 //   * Make it a member of the frame tree class
 //   * Combine info and func into a traversal callback class
-template<typename F>
+template<typename F, typename Info>
 bool
 traverseFrameTree(const FrameTree* frameTree,
                   double tdb,
                   F func,
-                  PlanetPickInfo& info)
+                  Info& info)
 {
     for (unsigned int i = 0; i < frameTree->childCount(); i++)
     {
@@ -1198,6 +1199,51 @@ Universe::getNearestSolarSystem(const UniversalCoord& position) const
     closestFinder.withPlanets = true;
     starCatalog->findCloseStars(closestFinder, pos, 1.0f);
     return getSolarSystem(closestFinder.closestStar);
+}
+
+// Choose by radial altitude, not gravitational influence or the observer's view.
+Body*
+Universe::getModelParent(const UniversalCoord& position, double tdb) const
+{
+    Body* parent = nullptr;
+    double closest = std::numeric_limits<double>::max();
+    auto consider = [&](Body* body, double& best)
+    {
+        constexpr double MaxAltitudeInRadii = 10.0;
+        const double radius = body->getRadius();
+        if (!body->isSecondaryIlluminator() || radius <= 0.0)
+            return true;
+
+        const double reach = std::min(best, MaxAltitudeInRadii * radius);
+        const Eigen::Vector3d offset = position.offsetFromKm(body->getPosition(tdb));
+        if (offset.squaredNorm() > math::square(radius + reach))
+            return true;
+
+        const double distance = offset.norm();
+        double surfaceRadius = radius;
+        if (body->isEllipsoid() && !body->isSphere() && distance > 0.0 && body->getSemiAxes().minCoeff() > 0.0f)
+        {
+            const auto rotation = body->getGeometryOrientationDouble() * body->getOrientation(tdb);
+            surfaceRadius = distance / (rotation * offset).cwiseQuotient(body->getSemiAxes().cast<double>()).norm();
+        }
+        const double altitude = std::max(0.0, distance - surfaceRadius);
+        if (altitude <= reach && altitude < best)
+        {
+            best = altitude;
+            parent = body;
+        }
+        return best > 0.0;
+    };
+
+    std::vector<const Star*> stars;
+    getNearStars(position, 1.0f, stars);
+    for (const auto* star : stars)
+    {
+        if (const auto* system = getSolarSystem(star);
+            system && !traverseFrameTree(system->getFrameTree(), tdb, consider, closest))
+            break;
+    }
+    return parent;
 }
 
 void
