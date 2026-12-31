@@ -609,9 +609,9 @@ TDBtoTT(double tdb)
 
 namespace
 {
-// January 1 TT - UT1 in seconds, starting in 1972. USNO:
+// January 1 TT - UT1 in seconds, observed 1972-2026 and predicted 2027-2033.
 // https://maia.usno.navy.mil/ser7/{historic_deltat.data,deltat.data}
-constexpr std::array ObservedDeltaT
+constexpr std::array DeltaTByYear
 {
     42.2270, 43.3730, 44.4841, 45.4761, 46.4567, 47.5214, 48.5344, 49.5861,
     50.5387, 51.3808, 52.1668, 52.9565, 53.7882, 54.3427, 54.8713, 55.3222,
@@ -620,6 +620,8 @@ constexpr std::array ObservedDeltaT
     64.5736, 64.6876, 64.8452, 65.1464, 65.4573, 65.7768, 66.0699, 66.3246,
     66.6030, 66.9069, 67.2810, 67.6439, 68.1024, 68.5927, 68.9676, 69.2202,
     69.3612, 69.3594, 69.2945, 69.2039, 69.1752, 69.1377, 69.1099,
+    // https://maia.usno.navy.mil/ser7/deltat.preds
+    69.14, 69.34, 69.63, 69.97, 70.32, 70.62, 70.98,
 };
 
 // Espenak and Meeus: https://eclipse.gsfc.nasa.gov/SEcat5/deltatpoly.html
@@ -627,9 +629,9 @@ double
 annualDeltaT(double year)
 {
     constexpr double FirstYear = 1972.0;
-    constexpr double LastYear = FirstYear + ObservedDeltaT.size() - 1;
+    constexpr double LastYear = FirstYear + DeltaTByYear.size() - 1;
     if (year >= FirstYear && year <= LastYear)
-        return ObservedDeltaT[static_cast<std::size_t>(year - FirstYear)];
+        return DeltaTByYear[static_cast<std::size_t>(year - FirstYear)];
 
     double t;
     double u;
@@ -726,8 +728,8 @@ annualDeltaT(double year)
     }
     if (year < 2050.0)
     {
-        // Join the last observation to the long-term estimate without a step.
-        return std::lerp(ObservedDeltaT.back(), 93.0, (year - LastYear) / (2050.0 - LastYear));
+        // Join the last prediction to the long-term estimate without a step.
+        return std::lerp(DeltaTByYear.back(), 93.0, (year - LastYear) / (2050.0 - LastYear));
     }
     if (year < 2150.0)
     {

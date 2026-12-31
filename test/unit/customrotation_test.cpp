@@ -34,6 +34,7 @@ TEST_CASE("Earth rotation follows mean sidereal time rather than the orbital clo
         Reference{ 2451545.0,         280.193942, 0.001 }, // 63.8285 s
         Reference{ 2457987.268518519, 246.644667, 0.001 }, // 68.84 s
         Reference{ 2461041.5,         100.372096, 0.001 }, // 69.1099 s
+        Reference{ 2461314.5,           9.453425, 0.001 }, // 69.2065 s
     };
     for (const auto& ref : references)
     {
@@ -49,7 +50,7 @@ TEST_CASE("Earth rotation stays continuous at changes in the Delta T model")
     auto earth = ephem::GetCustomRotationModel("earth-p03lp");
     REQUIRE(earth != nullptr);
     for (int year : { -1999, -500, 500, 1600, 1700, 1800, 1860, 1900, 1920, 1941,
-                      1961, 1972, 2026, 2050, 2150, 3000 })
+                      1961, 1972, 2026, 2033, 2050, 2150, 3000 })
     {
         CAPTURE(year);
         const double tt = astro::J2000 + (year - 2000) * 365.2425;
@@ -57,6 +58,29 @@ TEST_CASE("Earth rotation stays continuous at changes in the Delta T model")
         const auto after = earth->spin(astro::TTtoTDB(tt + astro::secsToDays(0.5)));
         const double arcsec = math::radToDeg(before.angularDistance(after)) * 3600.0;
         CHECK(arcsec == doctest::Approx(15.041).epsilon(0.0002));
+    }
+}
+
+TEST_CASE("Earth spin remains continuous across wraps and near the simulation limits")
+{
+    auto earth = ephem::GetCustomRotationModel("earth-p03lp");
+    REQUIRE(earth != nullptr);
+    CHECK(astro::estimateDeltaT(-2.0e9) == astro::estimateDeltaT(-1999.0));
+    CHECK(astro::estimateDeltaT(2.0e9) == astro::estimateDeltaT(3000.0));
+
+    // Angular velocity uses signed quaternion differences. An orientation-only
+    // comparison would miss a change from q to -q at a one-turn wrap.
+    const auto quarterDay = math::YRotation(math::degToRad(-90.2464));
+    for (double start : { -7.3e11, astro::J2000, 7.3e11 })
+    {
+        CAPTURE(start);
+        auto previous = earth->spin(start);
+        for (int i = 1; i <= 8; ++i)
+        {
+            const auto current = earth->spin(start + i * 0.25);
+            CHECK(current.dot(quarterDay * previous) > 0.999999);
+            previous = current;
+        }
     }
 }
 
