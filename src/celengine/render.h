@@ -426,6 +426,10 @@ class Renderer
     float getBloomStrength() const { return bloomStrength; }
     void setBloomRadius(float radius);
     float getBloomRadius() const { return bloomRadius; }
+    void setDiffractionSpikes(bool enabled);
+    bool getDiffractionSpikes() const { return diffractionSpikes; }
+    void setLensFlare(bool enabled);
+    bool getLensFlare() const { return lensFlare; }
     void setResolution(celestia::engine::TextureResolution resolution);
     celestia::engine::TextureResolution getResolution() const;
     void enableSelectionPointer();
@@ -931,6 +935,8 @@ class Renderer
     bool dithering{ true };
     float bloomStrength{ 0.0f };
     float bloomRadius{ 0.5f };
+    bool diffractionSpikes{ false };
+    bool lensFlare{ false };
 
     Color ambientColor;
     std::string displayedSurface;

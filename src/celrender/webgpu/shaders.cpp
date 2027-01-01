@@ -719,6 +719,11 @@ fn occluded(z: f32, scene: f32) -> bool { return z > scene; }
             props.options == Options::Billboard)
             return scene(m_files.load("shaders/psfstar_frag.wgsl"), m_files.load("shaders/psfstar_vert.wgsl"));
 
+        if (props.shader == StaticShader::BloomGlare)
+        {
+            auto glare = m_files.load("shaders/bloomglare.wgsl");
+            return { glare, std::move(glare) };
+        }
         if (props.isExposure() || props.shader == StaticShader::sRGB ||
             props.shader == StaticShader::BloomDownsample || props.shader == StaticShader::BloomUpsample)
             return postProcess(props, name);

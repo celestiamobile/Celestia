@@ -3828,6 +3828,8 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     renderer->setExposureMode(config->renderDetails.output.exposureMode);
     renderer->setBloomStrength(config->renderDetails.output.bloomStrength);
     renderer->setBloomRadius(config->renderDetails.output.bloomRadius);
+    renderer->setDiffractionSpikes(config->renderDetails.output.diffractionSpikes);
+    renderer->setLensFlare(config->renderDetails.output.lensFlare);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))
     {

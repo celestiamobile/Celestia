@@ -115,6 +115,8 @@ struct CelestiaConfig
             float toneMappingExposure{ 1.0f };
             float bloomStrength{ 0.0f };
             float bloomRadius{ 0.5f };
+            bool diffractionSpikes{ false };
+            bool lensFlare{ false };
             ToneMappingMode toneMapping{ ToneMappingMode::None };
         };
         OutputRendering output;

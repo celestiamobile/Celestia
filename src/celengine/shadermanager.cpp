@@ -91,6 +91,7 @@ constexpr StaticShaderInfo StaticShaders[]{
     { "exposuretarget", ExposureTextures },
     { "bloomdownsample", {} },
     { "bloomupsample", {} },
+    { "bloomglare", {} },
     { "galaxyvolume", {} },
     { "surfacepsf", {} },
     { "overlay", {} },
@@ -102,7 +103,8 @@ static_assert(std::size(StaticShaders) == static_cast<std::size_t>(StaticShader:
 
 constexpr bool isBloomShader(StaticShader shader)
 {
-    return shader == StaticShader::BloomDownsample || shader == StaticShader::BloomUpsample;
+    return shader == StaticShader::BloomDownsample || shader == StaticShader::BloomUpsample ||
+           shader == StaticShader::BloomGlare;
 }
 
 constexpr unsigned int ShadowBitsPerLight = 8;
@@ -368,10 +370,10 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
     }
     if (isBloomShader(shader))
     {
-        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 } };
-        sources.textureSamplers = textures;
+        static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 }, { "starburst", 3, 4 } };
+        sources.textureSamplers = std::span{ textures }.first(shader == StaticShader::BloomGlare ? 2 : 1);
     }
-    if (shader == StaticShader::BloomUpsample ||
+    if (shader == StaticShader::BloomUpsample || shader == StaticShader::BloomGlare ||
         (shader == StaticShader::BloomDownsample && util::is_set(variant.options, StaticShaderOptions::BloomPrefilter)))
     {
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {

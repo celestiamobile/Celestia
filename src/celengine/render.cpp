@@ -6475,6 +6475,20 @@ void Renderer::setBloomRadius(float radius)
 }
 
 
+void Renderer::setDiffractionSpikes(bool enabled)
+{
+    diffractionSpikes = enabled;
+    markSettingsChanged();
+}
+
+
+void Renderer::setLensFlare(bool enabled)
+{
+    lensFlare = enabled;
+    markSettingsChanged();
+}
+
+
 void Renderer::loadTextures(Body* body)
 {
     const Surface& surface = body->getSurface();

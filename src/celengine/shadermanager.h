@@ -75,6 +75,7 @@ enum class StaticShader
     ExposureTarget,
     BloomDownsample,
     BloomUpsample,
+    BloomGlare,
     GalaxyVolume,
     SurfacePsf,
     Overlay,
