@@ -83,7 +83,8 @@ bool ViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pas
         renderer.getToneMappingExposure(), m_convertToSRGB && m_bloomSource ? renderer.getBloomStrength() : 0.f,
         m_convertToSRGB ? static_cast<std::uint32_t>(renderer.getToneMappingMode()) : 0u,
         (transparent ? DisplayParams::Transparent : 0u) | (m_convertToSRGB ? 0u : DisplayParams::SkipSRGB) |
-        (depthOnly ? DisplayParams::DepthOnly : 0u),
+        (depthOnly ? DisplayParams::DepthOnly : 0u) |
+        (m_convertToSRGB && !depthOnly && !transparent && renderer.getDithering() ? DisplayParams::Dither : 0u),
     };
     if (!buffer || params != uploaded)
     {

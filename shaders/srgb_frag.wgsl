@@ -31,6 +31,12 @@ fn displayColor(uv: vec2f) -> vec4f {
     if (params.flags & 2u) == 0u {
         encoded = select(12.92 * rgb, 1.055 * pow(rgb, vec3f(1.0 / 2.4)) - 0.055, rgb >= vec3f(0.0031308));
     }
+    if (params.flags & 8u) != 0u {
+        // Static interleaved gradient noise, shared by RGB to keep grays neutral.
+        let coord = floor(uv * vec2f(textureDimensions(scene)));
+        let noise = fract(52.9829189 * fract(dot(coord, vec2f(0.06711056, 0.00583715))));
+        encoded = saturate(encoded + (noise - 0.5) / 256.0);
+    }
     let alpha = max(pixel.a, max(encoded.r, max(encoded.g, encoded.b)));
     return vec4f(encoded, select(pixel.a, alpha, (params.flags & 1u) != 0u));
 }

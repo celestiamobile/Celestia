@@ -6359,6 +6359,13 @@ ToneMappingMode Renderer::getToneMappingMode() const
 }
 
 
+void Renderer::setDithering(bool enabled)
+{
+    dithering = enabled;
+    markSettingsChanged();
+}
+
+
 bool Renderer::supportsBloom() const
 {
     return m_device ? device().colorBufferHalfFloat() : gpu::colorBufferHalfFloat();

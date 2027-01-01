@@ -505,6 +505,9 @@ StarTextures
   SceneAntialiasingSamples   4
   PresentAntialiasingSamples 1
 
+# Reduce banding in 8-bit output with a fixed noise pattern.
+  Dithering true
+
 # Experimental reversed depth for WebGPU with Depth32FloatStencil8,
 # OpenGL 4.5 or ARB_clip_control, and OpenGL ES with EXT_clip_control.
 # Takes effect at startup. Other devices retain conventional depth.

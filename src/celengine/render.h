@@ -420,6 +420,8 @@ class Renderer
     float getToneMappingExposure() const;
     void  setToneMappingMode(ToneMappingMode mode);
     ToneMappingMode getToneMappingMode() const;
+    void setDithering(bool enabled);
+    bool getDithering() const { return dithering; }
     bool supportsBloom() const;
     void setBloomStrength(float strength);
     float getBloomStrength() const { return bloomStrength; }
@@ -924,6 +926,7 @@ class Renderer
     ExposureMode exposureMode{ ExposureMode::Legacy };
     float toneMappingExposure{ 1.0f };
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };
+    bool dithering{ true };
     float bloomStrength{ 0.0f };
 
     Color ambientColor;

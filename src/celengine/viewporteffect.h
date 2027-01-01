@@ -29,6 +29,7 @@ struct DisplayParams
     static constexpr std::uint32_t Transparent = 1;
     static constexpr std::uint32_t SkipSRGB = 2;
     static constexpr std::uint32_t DepthOnly = 4;
+    static constexpr std::uint32_t Dither = 8;
     float exposure;
     float bloomStrength;
     std::uint32_t curve;

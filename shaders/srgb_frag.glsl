@@ -77,6 +77,15 @@ void main(void)
 #endif
     if ((flags & 2u) == 0u)
         color.rgb = linearToSRGB(color.rgb);
+    if ((flags & 8u) != 0u)
+    {
+        // Static interleaved gradient noise, shared by RGB to keep grays neutral.
+        vec2 sceneSize = vec2(textureSize(scene, 0));
+        vec2 pixel = floor(texCoord * sceneSize);
+        pixel.y = sceneSize.y - 1.0 - pixel.y; // Match WebGPU's top-left origin.
+        float noise = fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+        color.rgb = clamp(color.rgb + (noise - 0.5) / 256.0, 0.0, 1.0);
+    }
     if ((flags & 1u) != 0u)
     {
         // Additive light has no coverage. After display conversion, use the

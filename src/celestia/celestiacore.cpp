@@ -3825,6 +3825,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     renderer->colors = renderer->colors.linearizeSceneColors();
     m_scriptMaps.initColorMaps(renderer->colors);
     renderer->setToneMappingMode(config->renderDetails.output.toneMapping);
+    renderer->setDithering(config->renderDetails.output.dithering);
     renderer->setCameraExposure(config->renderDetails.output.cameraExposure);
     renderer->setAutoExposureCompensation(config->renderDetails.output.autoExposureCompensation);
     renderer->setAutoExposureMeteringRate(config->renderDetails.output.autoExposureMeteringRate);

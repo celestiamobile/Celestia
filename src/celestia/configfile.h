@@ -107,6 +107,7 @@ struct CelestiaConfig
             std::optional<unsigned int> sceneAaSamples;
             unsigned int presentAaSamples{ 1 };
             bool reverseZ{ false };
+            bool dithering{ true };
             ExposureMode exposureMode{ ExposureMode::Legacy };
             float cameraExposure{ 1.0f };
             float autoExposureCompensation{ 0.0f };
