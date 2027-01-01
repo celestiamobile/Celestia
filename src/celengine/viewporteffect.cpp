@@ -85,6 +85,7 @@ bool ViewportEffect::drawDisplay(Renderer& renderer, gpu::RenderPassEncoder& pas
         (transparent ? DisplayParams::Transparent : 0u) | (m_convertToSRGB ? 0u : DisplayParams::SkipSRGB) |
         (depthOnly ? DisplayParams::DepthOnly : 0u) |
         (m_convertToSRGB && !depthOnly && !transparent && renderer.getDithering() ? DisplayParams::Dither : 0u),
+        1.0f / m_sceneLightScale,
     };
     if (!buffer || params != uploaded)
     {

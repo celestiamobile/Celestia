@@ -47,13 +47,10 @@ void Simulation::renderScene(Renderer& renderer)
 }
 
 
-void Simulation::renderScene(Renderer& renderer, Observer& observer, celestia::gpu::RenderPassEncoder* pass)
+float Simulation::renderScene(Renderer& renderer, Observer& observer, celestia::gpu::RenderPassEncoder* pass,
+                              bool floatScene, float meterExposure)
 {
-    renderer.renderScene(observer,
-                         *universe,
-                         faintestVisible,
-                         selection,
-                         pass);
+    return renderer.renderScene(observer, *universe, faintestVisible, selection, pass, floatScene, meterExposure);
 }
 
 

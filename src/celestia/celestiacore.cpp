@@ -2831,7 +2831,6 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         renderer->setAutoCameraExposure(view->autoExposure->exposure());
 
     const bool meterScene = view->autoExposure != nullptr && view->autoExposure->needsMetering(*renderer);
-    const float lightScale = meterScene ? view->autoExposure->meterExposure() / renderer->getEffectiveCameraExposure() : 1.0f;
     auto* sceneFbo = view->getFBO(0);
     using gpu::Attachment;
     std::unique_ptr<gpu::CommandEncoder> encoder;
@@ -2842,7 +2841,6 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
         if (encoder)
         {
             auto load = renderer->scenePassLoad(meterScene);
-            load.physicalLightScale = lightScale;
             pass = encoder->beginRenderPass({
                 .target = *sceneFbo,
                 .load = load,
@@ -2869,17 +2867,15 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     // Keep the allocation stable, but write and resolve physical light only at the meter's cadence.
     renderer->device().targets().setMetering(explicitPasses ? autoExposure : meterScene);
     sceneDisplayEffect->setMetering(meterScene);
-    renderer->getShaderManager().setPhysicalLightScale(lightScale);
 
     renderer->setRingStencilEnabled(true);
-    renderer->setMeteringScene(meterScene);
     auto* observer = view->observer;
     if (observer == nullptr || (view->isRootView() && view == viewManager->activeView()))
         observer = &sim->getObserver();
-    sim->renderScene(*renderer, *observer, pass);
-    renderer->setMeteringScene(false);
+    const float meterExposure = meterScene ? view->autoExposure->meterExposure() : 0.0f;
+    const float sceneScale = sim->renderScene(*renderer, *observer, pass, sceneFbo->useFloatColor(), meterExposure);
+    sceneDisplayEffect->setSceneLightScale(sceneScale);
     renderer->setRingStencilEnabled(false);
-    renderer->getShaderManager().setPhysicalLightScale(1.0f);
 
     bool ok;
     bool sampleDepth = false;
@@ -2939,8 +2935,8 @@ bool CelestiaCore::drawView(View* view, const gpu::FrameTarget& output, ViewOutp
     {
         if (view->bloom == nullptr)
             view->bloom = std::make_unique<Bloom>();
-        if (encoder ? view->bloom->encode(*renderer, *encoder, *sceneFbo)
-                    : view->bloom->render(*renderer, *sceneFbo))
+        if (encoder ? view->bloom->encode(*renderer, *encoder, *sceneFbo, sceneScale)
+                    : view->bloom->render(*renderer, *sceneFbo, sceneScale))
         {
             sceneDisplayEffect->setBloomSource(view->bloom->output());
         }

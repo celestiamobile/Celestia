@@ -20,30 +20,31 @@ namespace celestia::engine
 bool initializeFullscreenQuad(gpu::Device&, gpu::VertexObject&);
 }
 
-struct alignas(16) BloomUpsampleParams
+struct alignas(16) BloomParams
 {
     static constexpr unsigned int Slot = 1;
     float width;
     float height;
     float zeroBorder;
-    float padding{};
+    float sceneScale;
 };
 
 // Per-view workspace. Consumes the resolved HDR scene without modifying it.
 class Bloom
 {
 public:
-    bool render(Renderer&, const FramebufferObject&);
-    bool encode(Renderer&, celestia::gpu::CommandEncoder&, const FramebufferObject&);
+    bool render(Renderer&, const FramebufferObject&, float sceneScale);
+    bool encode(Renderer&, celestia::gpu::CommandEncoder&, const FramebufferObject&, float sceneScale);
     static bool downsample(celestia::gpu::CommandEncoder& encoder, FramebufferObject& target,
                            const FramebufferObject& source, const celestia::gpu::RenderPipeline& pipeline,
-                           const celestia::gpu::SamplerState& sampler, celestia::gpu::VertexObject& quad)
+                           const celestia::gpu::SamplerState& sampler, celestia::gpu::VertexObject& quad,
+                           celestia::gpu::Buffer* params)
     {
         auto* pass = encoder.beginRenderPass({ target, { .discard = celestia::gpu::Attachment::Color } });
         if (!pass)
             return false;
         const bool drawn = pass->setPipeline(pipeline) && pass->setColorTexture(0, source, sampler)
-            && pass->draw(quad);
+            && (!params || pass->setUniformBuffer(BloomParams::Slot, *params)) && pass->draw(quad);
         return pass->end() && drawn;
     }
 
@@ -53,7 +54,7 @@ public:
     }
 
 private:
-    bool initialize(celestia::gpu::Device&, unsigned int width, unsigned int height);
+    bool initialize(celestia::gpu::Device&, unsigned int width, unsigned int height, float sceneScale);
 
     std::vector<std::unique_ptr<FramebufferObject>> m_levels;
     celestia::gpu::VertexObject                      m_quad;
@@ -63,4 +64,5 @@ private:
     std::size_t                                     m_borderOffset{};
     unsigned int                                    m_sceneWidth{};
     unsigned int                                    m_sceneHeight{};
+    float                                           m_sceneScale{};
 };

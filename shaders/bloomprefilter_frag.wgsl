@@ -21,8 +21,14 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-@group(0u) @binding(0u) var sourceTexture : texture_2d<f32>;
+struct BloomParams {
+    sceneSize: vec2f,
+    zeroBorder: f32,
+    sceneScale: f32,
+}
 
+@group(0u) @binding(0u) var sourceTexture : texture_2d<f32>;
+@group(0u) @binding(1u) var<uniform> params: BloomParams;
 @group(0u) @binding(2u) var sourceSampler : sampler;
 
 const offsets = array(
@@ -57,7 +63,7 @@ fn safeSample(uv: vec2f, size: vec2i) -> vec3f {
 fn averageBlock(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
     let brightness = vec4f(max(a.r, max(a.g, a.b)), max(b.r, max(b.g, b.b)),
                            max(c.r, max(c.g, c.b)), max(d.r, max(d.g, d.b)));
-    let w = 1.0 / (brightness + 1.0);
+    let w = 1.0 / (brightness + params.sceneScale);
     return (a * w.x + b * w.y + c * w.z + d * w.w) / dot(w, vec4f(1));
 }
 

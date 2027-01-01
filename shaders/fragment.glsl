@@ -25,6 +25,6 @@ void writeCalibratedLight(vec3 light, float exposure)
 }
 #endif
 #endif
-#ifdef CAMERA_EXPOSURE
+#if defined(CAMERA_EXPOSURE) || defined(SCENE_LINE)
 uniform highp float cameraExposure;
 #endif

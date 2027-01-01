@@ -384,7 +384,7 @@ AtmosphereRenderer::renderLegacy(
             return;
         engine::EmissiveParams params{ *m.modelview, *m.projection, *m.projection * *m.modelview,
                                       Eigen::Vector4f::Ones(), Eigen::Vector4f::Zero(),
-                                      Eigen::Vector2f::Zero(), 1.0f, m_renderer.getEffectiveCameraExposure() };
+                                      Eigen::Vector2f::Zero(), 1.0f, m_renderer.getSceneExposure() };
         params.emission.w() = ls.calibrated && lit ? scale : 1.0f;
         sky.uniform->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
         if (pass->setUniformBuffer(params.Slot, *sky.uniform))
@@ -471,7 +471,7 @@ AtmosphereRenderer::render(
     const Eigen::Matrix4f modelView = (*m.modelview) * math::scale(atmScale);
     if (block)
     {
-        params.init(modelView, *m.projection, m_renderer.getEffectiveCameraExposure());
+        params.init(modelView, *m.projection, m_renderer.getSceneExposure());
         params.ambient.setZero();
         params.eye << ls.eyePos_obj / atmScale, 0.0f;
     }

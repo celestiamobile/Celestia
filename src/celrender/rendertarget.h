@@ -31,7 +31,6 @@ struct PassLoad
     Attachment clear{ Attachment::None };
     Attachment discard{ Attachment::None };
     std::array<float, 4> color{};
-    float physicalLightScale{ 1.0f };
 };
 
 struct PassStore

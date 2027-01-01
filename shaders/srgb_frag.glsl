@@ -8,6 +8,7 @@ layout(std140) uniform Display
     float bloomStrength;
     highp uint curve;
     highp uint flags;
+    float inverseSceneScale;
 };
 
 #ifdef BLOOM
@@ -55,6 +56,7 @@ void main(void)
     if (bloomStrength > 0.0)
         color.rgb = mix(color.rgb, texture(bloom, texCoord).rgb, bloomStrength);
 #endif
+    color.rgb *= inverseSceneScale;
 #ifdef TONE_MAP
     {
         vec3 x = exposure * clamp(color.rgb, vec3(0.0), vec3(65504.0));

@@ -4,9 +4,14 @@ struct SkyLine {
     color: vec4f,
     width: vec2f,
     edge: f32,
+    sceneScale: f32,
     annotation: vec4f,
 }
 @group(0) @binding(1) var<uniform> line: SkyLine;
+
+fn lineLight(color: vec4f) -> SceneLight {
+    return SceneLight(vec4f(color.rgb * line.sceneScale, color.a), vec4f(0));
+}
 
 fn project(point: vec3f) -> vec4f {
     let position = vec4f(point, 1.0);

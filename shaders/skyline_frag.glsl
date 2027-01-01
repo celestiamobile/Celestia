@@ -17,5 +17,6 @@ void main(void)
     float lineHalfPx = fwidth(lineU) * 0.5;
     fragColor.a *= 1.0 - smoothstep(lineEdge - lineHalfPx, lineEdge + lineHalfPx, abs(lineU));
 #endif
+    fragColor.rgb *= sceneScale;
     meterColor = vec4(0.0);
 }

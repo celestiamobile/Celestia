@@ -35,6 +35,8 @@ public:
     virtual void setDepthRange(float nearDepth, float farDepth) = 0;
     virtual void setStencilReference(unsigned int) {}
     virtual void setWireframe(bool) {}
+    // Set before the first scene draw, once the light sources are known.
+    virtual void setPhysicalLightScale(float) {}
     virtual bool trySetLineWidth(float) { return false; }
     // The pipeline and its resources must remain alive until replaced or the pass ends.
     [[nodiscard]] virtual bool setPipeline(const RenderPipeline&) = 0;

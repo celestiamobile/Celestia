@@ -37,6 +37,9 @@ constexpr inline float GlareOpacity          = 0.65f;
 namespace celestia::engine::detail
 {
 
+bool resolveStarPosition(const Star&, const Observer&, float pixelSize, float systemLimit,
+                         float& distance, Eigen::Vector3f& relativeLy);
+
 struct LegacyPointAppearance
 {
     float discSize;

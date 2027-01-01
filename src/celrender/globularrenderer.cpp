@@ -717,7 +717,7 @@ GlobularRenderer::renderForm(const Object &obj, gpu::RenderPassEncoder& pass) co
     else
         ps.blend = Renderer::Blend::Alpha;
 
-    float exposure = m_renderer.getEffectiveCameraExposure();
+    float exposure = m_renderer.getSceneExposure();
     // Add-ons without AbsMag use legacy sprites authored for a dark sky.
     if (calibratedLighting && !hasMagnitude)
         exposure /= AutoExposure::MaximumExposure;

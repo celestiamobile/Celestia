@@ -1134,18 +1134,25 @@
                </widget>
               </item>
               <item>
+               <widget class="QSlider" name="bloomStrengthSlider">
+                <property name="orientation">
+                 <enum>Qt::Horizontal</enum>
+                </property>
+               </widget>
+              </item>
+              <item>
                <widget class="QDoubleSpinBox" name="bloomStrengthSpinBox">
                 <property name="toolTip">
-                 <string>Blends the scene with HDR glow. Zero disables bloom; try 0.20. One shows only bloom. Requires half-float color buffers. Labels are unaffected.</string>
+                 <string>Blends the scene with HDR glow. Zero disables bloom; try 0.001 for a subtle glow. One shows only bloom. Requires half-float color buffers. Labels are unaffected.</string>
                 </property>
                 <property name="decimals">
-                 <number>2</number>
+                 <number>5</number>
                 </property>
                 <property name="maximum">
                  <double>1.000000000000000</double>
                 </property>
-                <property name="singleStep">
-                 <double>0.050000000000000</double>
+                <property name="stepType">
+                 <enum>QAbstractSpinBox::AdaptiveDecimalStepType</enum>
                 </property>
                </widget>
               </item>

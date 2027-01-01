@@ -38,7 +38,7 @@ celestia::engine::initializeFullscreenQuad(gpu::Device& device, gpu::VertexObjec
 }
 
 bool
-Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sceneHeight)
+Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sceneHeight, float sceneScale)
 {
     const int levels = std::max(1, static_cast<int>(std::bit_width(std::min(sceneWidth, sceneHeight))) - 4);
     auto width       = std::max(1u, sceneWidth / 2);
@@ -79,7 +79,7 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
         if (!m_sampler)
             return false;
 
-        constexpr auto size = sizeof(BloomUpsampleParams);
+        constexpr auto size = sizeof(BloomParams);
         const auto alignment = device.uniformBufferOffsetAlignment();
         m_borderOffset = (size + alignment - 1) / alignment * alignment;
         m_params = device.createBuffer(gpu::Buffer::Type::Uniform, m_borderOffset + size, gpu::Buffer::Usage::Static);
@@ -90,27 +90,28 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
             return false;
     }
     // Adjacent scene sizes can share the same half-resolution bloom targets.
-    if (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight)
+    if (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight || sceneScale != m_sceneScale)
     {
-        BloomUpsampleParams params{ static_cast<float>(sceneWidth), static_cast<float>(sceneHeight), 0.0f };
+        BloomParams params{ static_cast<float>(sceneWidth), static_cast<float>(sceneHeight), 0.0f, sceneScale };
         m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
         params.zeroBorder = 1.0f;
         m_params->setSubData(m_borderOffset, std::as_bytes(std::span{ &params, 1 }));
         m_sceneWidth = sceneWidth;
         m_sceneHeight = sceneHeight;
+        m_sceneScale = sceneScale;
     }
     return true;
 }
 
 bool
-Bloom::render(Renderer& renderer, const FramebufferObject& scene)
+Bloom::render(Renderer& renderer, const FramebufferObject& scene, float sceneScale)
 {
     auto encoder = renderer.createCommandEncoder();
-    return encoder && encode(renderer, *encoder, scene) && renderer.device().submit(encoder->finish());
+    return encoder && encode(renderer, *encoder, scene, sceneScale) && renderer.device().submit(encoder->finish());
 }
 
 bool
-Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const FramebufferObject& scene)
+Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const FramebufferObject& scene, float sceneScale)
 {
     if (!scene.useFloatColor())
     {
@@ -133,7 +134,7 @@ Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const Framebuffe
         GetLogger()->error("Unable to load HDR bloom shaders.\n");
         return false;
     }
-    if (!initialize(renderer.device(), scene.width(), scene.height()))
+    if (!initialize(renderer.device(), scene.width(), scene.height(), sceneScale))
         return false;
 
     const auto layout = m_levels.front()->layout();
@@ -156,7 +157,7 @@ Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const Framebuffe
     {
         auto &target = *m_levels[i];
         const auto& pipeline = i == 0 ? m_prefilter : i + 3 >= m_levels.size() ? m_coarseDown : m_down;
-        if (!downsample(encoder, target, *source, *pipeline, *m_sampler, m_quad))
+        if (!downsample(encoder, target, *source, *pipeline, *m_sampler, m_quad, i == 0 ? m_params.get() : nullptr))
         {
             GetLogger()->error("Unable to encode HDR bloom downsample pass.\n");
             return false;
@@ -177,7 +178,7 @@ Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const Framebuffe
         const auto& pipeline = i + 2 >= m_levels.size() ? m_coarseUp : m_up;
         const bool zeroBorder = i + 1 == m_levels.size();
         const bool ok = program->bindPipeline(*pass, *pipeline)
-            && pass->setUniformBuffer(BloomUpsampleParams::Slot, *m_params, zeroBorder ? m_borderOffset : 0)
+            && pass->setUniformBuffer(BloomParams::Slot, *m_params, zeroBorder ? m_borderOffset : 0)
             && pass->setColorTexture(0, *m_levels[i], *m_sampler) && pass->draw(m_quad);
         if (!pass->end() || !ok)
             return false;

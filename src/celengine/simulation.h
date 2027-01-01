@@ -46,7 +46,8 @@ public:
 
     void update(double dt);
     void renderScene(Renderer&);
-    void renderScene(Renderer&, Observer&, celestia::gpu::RenderPassEncoder* = nullptr);
+    float renderScene(Renderer&, Observer&, celestia::gpu::RenderPassEncoder* = nullptr,
+                      bool floatScene = false, float meterExposure = 0.0f);
 
     Selection pickObject(const Eigen::Vector3f& pickRay, RenderFlags renderFlags, float tolerance = 0.0f,
                          bool volumeGalaxies = false, bool showTerrainMesh = true);

@@ -9,6 +9,7 @@ struct PsfStar {
     minVisRad: f32,
     meterScale: f32,
     glow: f32,
+    sceneScale: f32,
 }
 @group(0) @binding(0) var<uniform> psf: PsfStar;
 
@@ -48,7 +49,7 @@ struct Billboard {
     // GL points cover at least one pixel without changing the logical PSF radius.
     let extent = max(2.0 * radius * psf.pointScale, 1.0) * psf.viewportRcp;
     return Billboard(vec4f(clip.xy + corner * extent * clip.w, clip.zw),
-                     (uv - 0.5) * 2.0 * radius, vec4f(color.rgb, peaks.x),
+                     (uv - 0.5) * 2.0 * radius, vec4f(color.rgb * psf.sceneScale, peaks.x),
                      vec4f(radius, p04, psf.a, psf.b), vec4f(limbFade, valLimb, alphaFade),
                      select(0.0, peaks.y, psf.glow == 0.0));
 }

@@ -46,6 +46,17 @@ namespace celestia::qt
 namespace
 {
 
+// Zero is off; the remaining positions cover 0.0001 through 1.
+constexpr int BloomStepsPerDecade = 20;
+constexpr int BloomSliderMax = 1 + 4 * BloomStepsPerDecade;
+
+int bloomSliderPosition(double strength)
+{
+    if (strength <= 0.0)
+        return 0;
+    return std::max(1, BloomSliderMax + static_cast<int>(std::lround(std::log10(strength) * BloomStepsPerDecade)));
+}
+
 constexpr std::uint64_t FilterOtherLocations = ~(Location::City |
                                                  Location::Observatory |
                                                  Location::LandingSite |
@@ -254,7 +265,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
     }
     ui.toneMappingExposureSpinBox->setValue(renderer->getToneMappingExposure());
     {
+        QSignalBlocker sliderBlocker(ui.bloomStrengthSlider);
         QSignalBlocker blocker(ui.bloomStrengthSpinBox);
+        ui.bloomStrengthSlider->setMaximum(BloomSliderMax);
+        ui.bloomStrengthSlider->setValue(bloomSliderPosition(renderer->getBloomStrength()));
+        ui.bloomStrengthSlider->setEnabled(renderer->supportsBloom());
+        ui.bloomStrengthSlider->setToolTip(ui.bloomStrengthSpinBox->toolTip());
         ui.bloomStrengthSpinBox->setValue(renderer->getBloomStrength());
         ui.bloomStrengthSpinBox->setEnabled(renderer->supportsBloom());
     }
@@ -867,8 +883,17 @@ PreferencesDialog::on_toneMappingExposureSpinBox_valueChanged(double value) cons
 }
 
 void
+PreferencesDialog::on_bloomStrengthSlider_valueChanged(int value) const
+{
+    const double exponent = static_cast<double>(value - BloomSliderMax) / BloomStepsPerDecade;
+    ui.bloomStrengthSpinBox->setValue(value == 0 ? 0.0 : std::pow(10.0, exponent));
+}
+
+void
 PreferencesDialog::on_bloomStrengthSpinBox_valueChanged(double value) const
 {
+    QSignalBlocker blocker(ui.bloomStrengthSlider);
+    ui.bloomStrengthSlider->setValue(bloomSliderPosition(value));
     appCore->getRenderer()->setBloomStrength(static_cast<float>(value));
 }
 

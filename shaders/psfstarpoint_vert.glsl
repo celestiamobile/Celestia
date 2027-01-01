@@ -29,7 +29,7 @@ out float v_pointSize;
 
 void main(void)
 {
-    v_color = in_Color;
+    v_color = in_Color * options.y;
     v_peakRadiance = in_Intensity.x;
     v_meterRadiance = in_Intensity.y;
 

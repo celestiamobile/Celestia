@@ -57,6 +57,7 @@ class StarOctreeVisibleObjectsProcessor
 {
 public:
     using PlaneType = Eigen::Hyperplane<float, 3>;
+    static constexpr float MAX_STAR_ORBIT_RADIUS = 1.0f; // light years
 
     StarOctreeVisibleObjectsProcessor(StarHandler*,
                                       const StarOctree::PointType&,
@@ -94,10 +95,6 @@ public:
     }
 
 private:
-    // Maximum expected orbital radius for stars in light years. We will always
-    // render stars with orbits that are closer than MAX_STAR_ORBIT_RADIUS.
-    static constexpr float MAX_STAR_ORBIT_RADIUS = 1.0f;
-
     StarHandler* m_starHandler;
     StarOctree::PointType m_obsPosition;
     std::span<const PlaneType, 5> m_frustumPlanes;

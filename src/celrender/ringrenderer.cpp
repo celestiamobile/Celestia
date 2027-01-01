@@ -230,7 +230,7 @@ RingRenderer::renderRings(const RingSystem& rings,
         params.modelView = *m.modelview;
         params.projection = *m.projection;
         params.mvp = params.projection * params.modelView;
-        params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), renderer.getEffectiveCameraExposure();
+        params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), renderer.getSceneExposure();
         params.eye << ri.eyePos_obj, 0.0f;
         params.dimensions << inner, outer - inner, ringHalf, atmosphereRadius;
         params.farPlane.setZero();

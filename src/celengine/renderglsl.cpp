@@ -481,7 +481,7 @@ SurfaceDraw renderEllipsoid_GLSL(const RenderInfo& ri,
     auto* block = renderer->device().requiresExplicitPasses() ? &params : nullptr;
     if (block)
     {
-        params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
+        params.init(*m.modelview, *m.projection, renderer->getSceneExposure());
         params.ambient << ls.ambientColor.cwiseProduct(ri.color.toVector3()), ri.color.alpha();
         params.uncoveredColor << ri.uncoveredColor.toVector3(), 1.0f;
         params.eye << ri.eyePos_obj, ri.lunarLambert;
@@ -802,7 +802,7 @@ void renderClouds_GLSL(const RenderInfo& ri,
     auto* block = pass ? &params : nullptr;
     if (block)
     {
-        params.init(*m.modelview, *m.projection, renderer->getEffectiveCameraExposure());
+        params.init(*m.modelview, *m.projection, renderer->getSceneExposure());
         params.ambient << ri.ambientColor.toVector3(), ri.color.alpha();
         params.cloudOffset = texOffset;
     }

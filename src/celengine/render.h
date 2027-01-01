@@ -186,11 +186,8 @@ class Renderer
     bool supportsWireframe() const;
     void setRenderMode(RenderMode);
     void autoMag(float& faintestMag, float zoom);
-    void renderScene(const Observer&,
-                     const Universe&,
-                     float faintestVisible,
-                     const Selection& sel,
-                     celestia::gpu::RenderPassEncoder* pass = nullptr);
+    float renderScene(const Observer&, const Universe&, float faintestVisible, const Selection& sel,
+                      celestia::gpu::RenderPassEncoder* pass = nullptr, bool floatScene = false, float meterExposure = 0.0f);
     // Draw after scene display mapping, using retained scene depth.
     void renderAnnotations(const FramebufferObject* sceneDepth = nullptr,
                            celestia::gpu::RenderPassEncoder* pass = nullptr, int x = 0, int top = 0);
@@ -270,7 +267,6 @@ class Renderer
     // True only while the scene pass owns stencil bit 0 of this draw target.
     void setRingStencilEnabled(bool enabled);
     bool isRingStencilEnabled() const { return ringStencilEnabled; }
-    void setMeteringScene(bool enabled) { m_meteringScene = enabled; }
     bool isMeteringScene() const { return m_meteringScene; }
 
     celestia::engine::PixelFormat getPreferredCaptureFormat() const noexcept;
@@ -413,6 +409,9 @@ class Renderer
     bool  getVolumetricGalaxies() const { return celestia::util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowVolumetricGalaxies); }
     bool  usesVolumetricGalaxies() const { return getVolumetricGalaxies(); }
     float getEffectiveCameraExposure() const;
+    // Storage exposure is for scene writes only, not visibility or PSF sizing.
+    float getSceneExposure() const { return getEffectiveCameraExposure() * sceneLightScale; }
+    float getSceneLightScale() const { return sceneLightScale; }
     float getEffectiveStarExposure() const;
     void  setStarExposure(float e);
     float getStarExposure() const;
@@ -920,6 +919,7 @@ class Renderer
     float starDimClipFactor{ 10.0f };
     float starExposure{ 10.0f };
     float cameraExposure{ 1.0f };
+    float sceneLightScale{ 1.0f };
     float autoCameraExposure{ 1.0f };
     float autoExposureCompensation{ 0.0f };
     int autoExposureMeteringRate{ 15 };

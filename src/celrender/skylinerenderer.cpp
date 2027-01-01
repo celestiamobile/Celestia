@@ -108,7 +108,7 @@ bool SkyLineRenderer::begin(gpu::RenderPassEncoder& pass, const Matrices& mvp,
     const auto widths = lineWidths(m_marker);
     m_params = { *mvp.projection * *mvp.modelview,
                  Eigen::Vector4f::Zero(), widths.x(), widths.y(), widths.z(),
-                 0.0f, Eigen::Vector4f::Zero() };
+                 m_renderer.getSceneLightScale(), Eigen::Vector4f::Zero() };
     return true;
 }
 

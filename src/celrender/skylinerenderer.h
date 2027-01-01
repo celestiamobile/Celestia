@@ -17,7 +17,7 @@ struct alignas(16) SkyLineParams
     using Matrix = Eigen::Matrix<float, 4, 4, Eigen::DontAlign>;
     Matrix mvp;
     Eigen::Vector4f color;
-    float widthX, widthY, edge, padding;
+    float widthX, widthY, edge, sceneScale;
     Eigen::Vector4f annotation;
 };
 

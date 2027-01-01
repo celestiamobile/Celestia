@@ -108,6 +108,7 @@ PsfStarVertexBuffer::render()
         a, denom != 0.0f ? 1.0f / denom : 0.0f,
         astro::LOWEST_IRRADIATION_SRGB,
         shaders.physicalLightScale(), m_mode == Mode::Point ? 0.0f : 1.0f,
+        m_renderer.getSceneLightScale(),
     };
     auto configure = [&](auto add)
     {

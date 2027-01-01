@@ -25,6 +25,12 @@ uniform highp sampler2D tex;
 in vec2 texCoord;
 
 #ifdef BLOOM_PREFILTER
+layout(std140) uniform BloomParams
+{
+    vec2 sceneSize;
+    float zeroBorder;
+    float sceneScale;
+};
 const vec2 offsets[13] = vec2[13](
     vec2(-1.0,  1.0), vec2(1.0,  1.0),
     vec2(-1.0, -1.0), vec2(1.0, -1.0),
@@ -69,7 +75,7 @@ vec3 averageBlock(vec3 a, vec3 b, vec3 c, vec3 d)
 {
     vec4 brightness = vec4(max(a.r, max(a.g, a.b)), max(b.r, max(b.g, b.b)),
                            max(c.r, max(c.g, c.b)), max(d.r, max(d.g, d.b)));
-    vec4 w = 1.0 / (brightness + 1.0);
+    vec4 w = 1.0 / (brightness + sceneScale);
     return (a * w.x + b * w.y + c * w.z + d * w.w) / dot(w, vec4(1.0));
 }
 

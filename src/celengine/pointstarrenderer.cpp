@@ -170,13 +170,19 @@ celestia::engine::detail::psfPeakRadiances(float irradiance, float minimumIrradi
     return { peakScale * psfSoftClip(irradiance, minimumIrradiance), meter ? peakScale * irradiance : 0.0f };
 }
 
-// Convert a position in the universal coordinate system to astrocentric
-// coordinates, taking into account possible orbital motion of the star.
-static Vector3d astrocentricPosition(const UniversalCoord& pos,
-                                     const Star& star,
-                                     double t)
+// Replace the catalog offset only for nearby stars or resolved orbits.
+bool celestia::engine::detail::resolveStarPosition(const Star& star, const Observer& observer,
+                                                  float pixelSize, float systemLimit,
+                                                  float& distance, Vector3f& relativeLy)
 {
-    return pos.offsetFromKm(star.getPosition(t));
+    const float radius = star.getOrbitalRadius();
+    if (distance >= systemLimit && (radius <= 0.0f || radius / (distance * pixelSize) <= 1.0f))
+        return false;
+
+    const Vector3d offset = observer.getPosition().offsetFromKm(star.getPosition(observer.getTime()));
+    relativeLy = offset.cast<float>() * -astro::kilometersToLightYears(1.0f);
+    distance = relativeLy.norm();
+    return true;
 }
 
 PointStarRenderer::PointStarRenderer() :
@@ -194,8 +200,7 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
     // Calculate the difference at double precision *before* converting to float.
     // This is very important for stars that are far from the origin.
     Vector3f relPos = (starPos.cast<double>() - obsPos).cast<float>();
-    float    orbitalRadius = star.getOrbitalRadius();
-    bool     hasOrbit = orbitalRadius > 0.0f;
+    bool     hasOrbit = star.getOrbitalRadius() > 0.0f;
 
     // A very rough check to see if the star may be visible: is the star in
     // front of the viewer? If the star might be close (relPos.x^2 < 0.1) or
@@ -206,10 +211,6 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
     if (relPos.dot(viewNormal) > 0.0f || relPos.x() * relPos.x() < 0.1f || hasOrbit)
     {
         float discSizeInPixels = 0.0f;
-        float orbitSizeInPixels = 0.0f;
-
-        if (hasOrbit)
-            orbitSizeInPixels = orbitalRadius / (distance * pixelSize);
 
         // Special handling for stars less than one light year away . . .
         // We can't just go ahead and render a nearby star in the usual way
@@ -221,18 +222,9 @@ void PointStarRenderer::process(const Star& star, float distance, float irradian
         // further than a solar system size if the star is huge, the fov is
         // very small and the resolution is high.  We'll ignore this for now
         // and use the most inexpensive test possible . . .
-        if (distance < SolarSystemMaxDistance || orbitSizeInPixels > 1.0f)
+        if (celestia::engine::detail::resolveStarPosition(star, *observer, pixelSize, SolarSystemMaxDistance,
+                                                         distance, relPos))
         {
-            // Compute the position of the observer relative to the star.
-            // This is a much more accurate (and expensive) distance
-            // calculation than the previous one which used the observer's
-            // position rounded off to floats.
-            Vector3d hPos = astrocentricPosition(observer->getPosition(),
-                                                 star,
-                                                 observer->getTime());
-            relPos = hPos.cast<float>() * -astro::kilometersToLightYears(1.0f);
-            distance = relPos.norm();
-
             // Recompute irradiance, including extinction, at the precise distance.
             irradiance = star.getApparentIrradiance(distance);
 

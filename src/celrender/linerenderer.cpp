@@ -96,6 +96,7 @@ LineRenderer::setup_shader()
             return;
     }
 
+    m_prog->setCameraExposure(m_renderer.getSceneLightScale());
     m_prog->use();
 
     if (m_useTriangles)

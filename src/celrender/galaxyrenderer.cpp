@@ -194,7 +194,7 @@ GalaxyRenderer::renderSprites(gpu::RenderPassEncoder& pass)
     params.pixelHeight = m_renderer.getPointHeight();
     params.angularWidth = m_renderer.getLogicalPixelAngularWidth();
     params.maxSpriteRadius = kMaxSpriteRadius;
-    params.cameraExposure = m_renderer.getEffectiveCameraExposure();
+    params.cameraExposure = m_renderer.getSceneExposure();
     const bool transparent = m_renderer.getTransparentBackground();
     Mat4ShaderParameter transform;
     FloatShaderParameter size, brightness, calibratedSamples;

@@ -371,10 +371,11 @@ compileProgram(gpu::Device& device, const ShaderSourceProvider::Sources& stages,
         static constexpr gpu::ShaderProgram::TextureSampler textures[] = { { "tex", 0, 2 } };
         sources.textureSamplers = textures;
     }
-    if (shader == StaticShader::BloomUpsample)
+    if (shader == StaticShader::BloomUpsample ||
+        (shader == StaticShader::BloomDownsample && util::is_set(variant.options, StaticShaderOptions::BloomPrefilter)))
     {
         static constexpr gpu::ShaderProgram::UniformBlock blocks[] = {
-            { BloomUpsampleParams::Slot, "BloomParams", sizeof(BloomUpsampleParams) },
+            { BloomParams::Slot, "BloomParams", sizeof(BloomParams) },
         };
         sources.uniformBlocks = blocks;
     }

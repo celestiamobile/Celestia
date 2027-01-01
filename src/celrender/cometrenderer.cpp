@@ -342,7 +342,7 @@ CometRenderer::render(const Body &body,
     if (pass)
     {
         CometParams params{ modelView, *m.projection, *m.projection * modelView, {} };
-        params.colorFade << tailColor * m_renderer.getEffectiveCameraExposure(), fadeFactor;
+        params.colorFade << tailColor * m_renderer.getSceneExposure(), fadeFactor;
         stream.uniform->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
         stream.vertices->setSubData(0, vertices);
         stream.indices->setSubData(0, indices);

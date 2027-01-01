@@ -32,7 +32,7 @@ struct alignas(16) PsfStarParams
     Matrix mvp;
     float invWidth, invHeight, pointRadius, pointScale;
     float a, b, minVisRad, meterScale;
-    float glow, padding[3]{};
+    float glow, sceneScale, padding[2]{};
 
     bool operator==(const PsfStarParams&) const = default;
 };

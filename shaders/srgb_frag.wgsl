@@ -3,6 +3,7 @@ struct Display {
     bloomStrength: f32,
     curve: u32,
     flags: u32,
+    inverseSceneScale: f32,
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> params: Display;
@@ -19,6 +20,7 @@ fn displayColor(uv: vec2f) -> vec4f {
         let halo = textureSampleLevel(bloom, bloomSampler, uv, 0.0).rgb;
         rgb = clamp(mix(clean, halo, params.bloomStrength), vec3f(0), vec3f(65504));
     }
+    rgb = min(rgb * params.inverseSceneScale, vec3f(65504));
     let x = params.exposure * rgb;
     switch params.curve {
         case 1u: { rgb = 1.0 - exp(-x); }

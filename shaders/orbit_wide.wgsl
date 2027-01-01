@@ -11,5 +11,5 @@ struct OrbitVertex {
 }
 
 @fragment fn fs(input: OrbitVertex) -> SceneLight {
-    return SceneLight(wideColor(input.color, input.side), vec4f(0));
+    return lineLight(wideColor(input.color, input.side));
 }

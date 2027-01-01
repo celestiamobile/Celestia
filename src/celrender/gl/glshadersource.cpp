@@ -120,6 +120,7 @@ shaderDefines(const ShaderProperties& props)
     };
 
     define("CAMERA_EXPOSURE", props.applyCameraExposure && props.effects != LightingEffects::AtmosphereTransmission);
+    define("SCENE_LINE", !props.applyCameraExposure);
     define("RINGS", props.lightModel == LightingModel::RingIllumModel);
     define("ATMOSPHERE", props.lightModel == LightingModel::AtmosphereModel);
     define("GLTF", props.lightModel == LightingModel::GltfModel);

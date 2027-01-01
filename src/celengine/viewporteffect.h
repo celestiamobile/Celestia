@@ -23,7 +23,7 @@
 class Renderer;
 class CelestiaGLProgram;
 
-struct DisplayParams
+struct alignas(16) DisplayParams
 {
     static constexpr unsigned int Slot = 1;
     static constexpr std::uint32_t Transparent = 1;
@@ -34,6 +34,7 @@ struct DisplayParams
     float bloomStrength;
     std::uint32_t curve;
     std::uint32_t flags;
+    float inverseSceneScale;
 
     bool operator==(const DisplayParams&) const = default;
 };
@@ -49,6 +50,7 @@ public:
     void setPreserveDepth(bool enabled, bool multisample = false);
     bool restoreDepth(Renderer&, FramebufferObject&);
     void setMetering(bool enabled) { m_metering = enabled; }
+    void setSceneLightScale(float scale) { m_sceneLightScale = scale; }
     void setBloomSource(const FramebufferObject* source) { m_bloomSource = source; }
     FramebufferObject::Attachment sourceAttachments() const;
     bool render(Renderer*, FramebufferObject*, int width, int height);
@@ -65,6 +67,7 @@ private:
     StaticShaderOptions m_baseOptions;
     const FramebufferObject* m_bloomSource{ nullptr };
     bool m_metering{ false };
+    float m_sceneLightScale{ 1.0f };
 
     celestia::gpu::VertexObject vo;
     std::unique_ptr<celestia::gpu::SamplerState> m_sampler;

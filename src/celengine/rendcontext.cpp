@@ -189,7 +189,7 @@ RenderContext::bindUnlitGltf(const cmod::Material& m, const Eigen::Matrix4f& pro
     auto* pass = renderer->device().requiresExplicitPasses() ? meshPass : nullptr;
     if (pass)
     {
-        pass->surface.init(modelView, projection, renderer->getEffectiveCameraExposure());
+        pass->surface.init(modelView, projection, renderer->getSceneExposure());
         pass->surface.ambient.setZero();
         pass->surface.eye.setZero();
         pass->surface.emissionScale = scale;
@@ -565,7 +565,7 @@ GLSL_RenderContext::makeCurrent(const cmod::Material& m)
         meshPass->dirty = true;
         meshPass->ringShadow = nullptr;
         meshPass->scattering = scatteringTexture;
-        block->init(*modelViewMatrix, *projectionMatrix, renderer->getEffectiveCameraExposure());
+        block->init(*modelViewMatrix, *projectionMatrix, renderer->getSceneExposure());
         block->eye << lightingState.eyePos_obj, 0.0f;
         block->shininess = m.specularPower;
         block->emissionScale = emissiveScale;
@@ -1121,7 +1121,7 @@ GLSLUnlit_RenderContext::makeCurrent(const cmod::Material& m)
         params.emission << emission, calibrated ? emissiveScale : 1.0f;
         params.pixel = Eigen::Vector2f(renderer->getPointWidth(), renderer->getPointHeight()) / (2 * renderer->getScaleFactor());
         params.pointScale = usePointSize || useStaticPointSize ? scale : 1.0f;
-        params.exposure = renderer->getEffectiveCameraExposure();
+        params.exposure = renderer->getSceneExposure();
         meshPass->textureCount = nTextures;
         for (unsigned int i = 0; i < nTextures; ++i)
             meshPass->textures[i] = textures[i]->getTile(0, 0, 0).texture;

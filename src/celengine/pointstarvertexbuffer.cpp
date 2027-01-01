@@ -52,7 +52,7 @@ void PointStarVertexBuffer::render()
     const StarParams params{
         projection * model,
         1.0f / vp[2], 1.0f / vp[3], m_pointScale,
-        m_renderer.getEffectiveCameraExposure(), shaders.physicalLightScale(),
+        m_renderer.getSceneExposure(), shaders.physicalLightScale(),
     };
     auto configure = [&](auto add)
     {

@@ -5,5 +5,5 @@
 
 @fragment fn fs(@builtin(position) position: vec4f) -> SceneLight {
     checkDepth(position);
-    return SceneLight(line.color, vec4f(0));
+    return lineLight(line.color);
 }

@@ -244,6 +244,7 @@ ReferenceMarkRenderer::beginArrows(gpu::PipelineState state)
     auto* program = arrowRenderer().program();
     if (!program)
         return false;
+    program->setCameraExposure(m_renderer.getSceneLightScale());
     program->use();
     return true;
 }
@@ -381,7 +382,7 @@ ReferenceMarkRenderer::draw(gpu::VertexObject& vertices, const Matrices& m, cons
     auto& buffer = m_uniforms[m_nextUniform / PageSize];
     const auto pos = (m_nextUniform++ % PageSize) * m_stride;
     SkyLineParams params{ *m.projection * *m.modelview, color,
-                          widths.x(), widths.y(), widths.z(), 0.0f,
+                          widths.x(), widths.y(), widths.z(), m_renderer.getSceneLightScale(),
                           Eigen::Vector4f::Zero() };
     buffer->setSubData(pos, std::as_bytes(std::span{ &params, 1 }));
     return m_pass->setUniformBuffer(SkyLineParams::Slot, *buffer, pos) && m_pass->draw(vertices, 1, offset);

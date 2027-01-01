@@ -156,7 +156,7 @@ public:
         m_target = target;
         m_meterActive = pass.colorAttachmentCount == 2;
         m_writeScale = m_meterActive;
-        m_scale = desc.load.physicalLightScale;
+        m_scale = 1.0f;
         m_viewport = { 0, 0, target->width(), target->height() };
         return this;
     }
@@ -198,6 +198,7 @@ private:
 
     bool trySetLineWidth(float width) override { return width <= 1.0f; }
     void setStencilReference(unsigned int value) override { m_pass.SetStencilReference(value); }
+    void setPhysicalLightScale(float scale) override { m_scale = scale; }
 
     void setDepthRange(float nearDepth, float farDepth) override
     {

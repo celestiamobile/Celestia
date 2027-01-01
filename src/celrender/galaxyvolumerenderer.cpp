@@ -1524,7 +1524,7 @@ GalaxyVolumeRenderer::draw(CelestiaGLProgram& program, gpu::VertexObject& vertic
     bool drawn = false;
     if (pipeline && program.bindPipeline(*pass, *pipeline))
     {
-        params.cameraExposure = renderer.getEffectiveCameraExposure();
+        params.cameraExposure = renderer.getSceneExposure();
         const auto bytes = std::as_bytes(std::span{ &params, 1 });
         if (scenePass)
         {

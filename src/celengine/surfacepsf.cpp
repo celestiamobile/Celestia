@@ -156,7 +156,7 @@ void SurfacePsf::composite(Renderer& renderer, gpu::RenderPassEncoder& pass, con
     Eigen::Vector3f delta = cosView * cosView * cosView * greenScale * pointColor.toVector3() - color;
     color = (weights.filtered * color + weights.pointFlux * delta).cwiseMax(0.0f);
     float scaleFactor = lights.radianceScale * body.getGeomAlbedo()
-                        * renderer.getEffectiveCameraExposure();
+                        * renderer.getSceneExposure();
     for (unsigned int i = 0; i < std::min(lights.nLights, MaxShaderLights); ++i)
     {
         const auto& light = lights.lights[i];

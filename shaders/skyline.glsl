@@ -6,5 +6,6 @@ layout(std140) uniform SkyLine
     highp float lineWidthX;
     highp float lineWidthY;
     highp float lineEdge;
+    highp float sceneScale;
     highp vec4 annotation;
 };

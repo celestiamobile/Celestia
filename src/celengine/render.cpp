@@ -12,6 +12,7 @@
 #define DEBUG_ORBIT_CACHE            0
 
 #include <bit>
+#include <utility>
 #include <Eigen/Geometry>
 
 #include <boost/container/static_vector.hpp>
@@ -1290,6 +1291,29 @@ static Color legacyTintColor(float temp)
 }
 
 
+// Estimate the brightest sample, not the integrated flux: a large, dim disc
+// must not cost faint background objects their half-float precision.
+static float
+stellarStorageScale(float flux, float pixels, float pointScale, float pointRadius)
+{
+    using namespace celestia::engine::detail;
+    constexpr float MaxHalf = 65504.0f;
+    const float disc = discMeanRadiance(flux, pixels / pointScale)
+                     * limbDarkeningNormalization(std::ranges::max(StarLimbDarkening));
+    float peak = disc;
+    float point = 0.0f;
+    if (pointRadius > 0.0f)
+    {
+        point = psfPointFade(pixels, pointRadius, pointScale);
+        const float cone = psfPeakRadianceScale(pointRadius, flux, 1.0f);
+        peak += cone * psfStellarVisualFade(point, pixels, pointRadius, pointScale, cone);
+    }
+
+    // Introduce up to four stops smoothly as the disc replaces the point.
+    const float range = std::clamp(peak / MaxHalf, 1.0f, 16.0f);
+    return 1.0f / std::lerp(range, 1.0f, point);
+}
+
 // Set up the light sources for rendering a solar system.  The positions of
 // all nearby stars are converted from universal to viewer-centered
 // coordinates.
@@ -1481,14 +1505,11 @@ static void withCurrentPass(Renderer& renderer, gpu::RenderPassEncoder* pass, au
     }
 }
 
-void Renderer::renderScene(const Observer& observer,
-                           const Universe& universe,
-                           float faintestMagNight,
-                           const Selection& sel,
-                           gpu::RenderPassEncoder* pass)
+float Renderer::renderScene(const Observer& observer, const Universe& universe,
+                            float faintestMagNight, const Selection& sel,
+                            gpu::RenderPassEncoder* pass, bool floatScene, float meterExposure)
 {
     assert(!annotationsPending);
-    shaderManager->setCameraExposure(getEffectiveCameraExposure());
 
     // Get the observer's time
     double now = observer.getTime();
@@ -1572,12 +1593,65 @@ void Renderer::renderScene(const Observer& observer,
     }
 
     minimumPlanetIrradiance = astro::magToIrradiance(faintestMag);
-    if (util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects | RenderFlags::ShowOrbits))
+    const bool drawSystems = util::is_set(renderFlags, RenderFlags::ShowSolarSystemObjects | RenderFlags::ShowOrbits);
+    const bool hdrStars = floatScene && usesCalibratedLighting() && util::is_set(renderFlags, RenderFlags::ShowStars)
+                          && universe.getStarCatalog() != nullptr;
+    if (hdrStars)
     {
-        buildNearSystemsLists(universe, observer, xfrustum, now);
+        // Include binaries whose components can cross the catalog distance boundary.
+        constexpr float orbitMargin = engine::StarOctreeVisibleObjectsProcessor::MAX_STAR_ORBIT_RADIUS;
+        universe.getNearStars(observer.getPosition(), SolarSystemMaxDistance + orbitMargin, nearStars);
+        const Vector3d observerLy = observer.getPosition().toLy();
+        const Vector3f catalogPosition = observerLy.cast<float>();
+        for (const Star* star : nearStars)
+        {
+            float ly = (catalogPosition - star->getPosition()).norm();
+            if (!star->getVisibility() || ly > distanceLimit)
+                continue;
+
+            Vector3f relativeLy = (star->getPosition().cast<double>() - observerLy).cast<float>();
+            engine::detail::resolveStarPosition(*star, observer, pixelSize, SolarSystemMaxDistance, ly, relativeLy);
+            if (ly > SolarSystemMaxDistance)
+                continue;
+            const Vector3f position = relativeLy * astro::lightYearsToKilometers(1.0f);
+            const float radius = star->getRadius();
+            const float km = position.norm();
+            if (km == 0.0f || radius <= km * pixelSize ||
+                xfrustum.testSphere(position, radius) == math::FrustumAspect::Outside)
+                continue;
+
+            const float flux = star->getApparentIrradiance(ly) * getEffectiveCameraExposure()
+                             * starColors.lookupPsfColor(star->getTemperature()).greenScale;
+            const float pixels = radius / (km * pixelSize);
+            const float pointRadius = starStyle == StarStyle::PointSpreadFunction ? starPointRadius : 0.0f;
+            sceneLightScale = std::min(sceneLightScale, stellarStorageScale(flux, pixels, screenDpi / 96.0f, pointRadius));
+            if (sceneLightScale == 1.0f / 16.0f)
+                break;
+        }
+        // Planetary illumination and orbit lists use catalog distances only.
+        std::erase_if(nearStars, [&](const Star* star)
+        {
+            return (catalogPosition - star->getPosition()).norm() >= SolarSystemMaxDistance;
+        });
     }
+    else if (drawSystems)
+    {
+        universe.getNearStars(observer.getPosition(), SolarSystemMaxDistance, nearStars);
+    }
+    if (drawSystems)
+        buildNearSystemsLists(universe, observer, xfrustum, now);
 
     addDynamicModelsToRenderList(universe, observer, now);
+
+    shaderManager->setCameraExposure(getSceneExposure());
+    m_meteringScene = meterExposure > 0.0f;
+    if (m_meteringScene)
+    {
+        const float lightScale = meterExposure / getSceneExposure();
+        shaderManager->setPhysicalLightScale(lightScale);
+        if (pass)
+            pass->setPhysicalLightScale(lightScale);
+    }
 
     setupSecondaryLightSources(secondaryIlluminators, lightSourceList);
 
@@ -1772,6 +1846,9 @@ void Renderer::renderScene(const Observer& observer,
     m_referenceMarkRenderer->endFrame();
     m_starPipelineOwner->pass = nullptr;
     shaderManager->setCameraExposure(1.0f);
+    m_meteringScene = false;
+    shaderManager->setPhysicalLightScale(1.0f);
+    return std::exchange(sceneLightScale, 1.0f);
 }
 
 
@@ -2243,7 +2320,7 @@ static SurfaceDraw renderSphereUnlit(const RenderInfo& ri,
     if (pass)
     {
         engine::SurfaceParams params;
-        params.init(*m.modelview, *m.projection, r->getEffectiveCameraExposure());
+        params.init(*m.modelview, *m.projection, r->getSceneExposure());
         params.ambient << emission, 1.0f;
         params.uncoveredColor << ri.uncoveredColor.toVector3(), 1.0f;
         params.nightScale = ri.nightEmissiveScale;
@@ -2295,7 +2372,7 @@ static void renderCloudsUnlit(const RenderInfo& ri,
     if (pass)
     {
         engine::SurfaceParams params;
-        params.init(*m.modelview, *m.projection, r->getEffectiveCameraExposure());
+        params.init(*m.modelview, *m.projection, r->getSceneExposure());
         params.ambient.setOnes();
         params.eye.setZero();
         params.cloudOffset = cloudTexOffset;
@@ -7207,8 +7284,6 @@ Renderer::buildNearSystemsLists(const Universe &universe,
 {
     UniversalCoord observerPos = observer.getPosition();
     Eigen::Quaterniond observerOrient = getCameraOrientation();
-
-    universe.getNearStars(observerPos, SolarSystemMaxDistance, nearStars);
 
     // Set up direct light sources (i.e. just stars at the moment)
     // Skip if only star orbits to be shown

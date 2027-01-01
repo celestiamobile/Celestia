@@ -12,5 +12,5 @@ struct LineVertex {
 @fragment fn fs(input: LineVertex) -> SceneLight {
     let color = wideColor(line.color, input.side);
     checkDepth(input.position);
-    return SceneLight(color, vec4f(0));
+    return lineLight(color);
 }

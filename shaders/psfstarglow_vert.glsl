@@ -35,7 +35,7 @@ out float v_alphaFade;  // pow(v_alpha, fadeExp), interior-fade crush (per sprit
 
 void main(void)
 {
-    v_color = in_Color;
+    v_color = in_Color * options.y;
     v_alpha = in_LimbFade.y;
     float in_LimbRadius = in_LimbFade.x;
     v_peakRadiance = in_Intensity;
