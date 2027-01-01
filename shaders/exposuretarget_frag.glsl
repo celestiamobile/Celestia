@@ -62,9 +62,13 @@ void main(void)
     float peak = stats.a;
     // Meter the subject and its white point with the same center weighting.
     float subjectEV = maxEV;
+    float subjectProtection = 0.0;
     if (peak > 0.0)
     {
         float spotArea = weightedTotal * MeterSpotFraction;
+        float unitEV = log2(radiancePerNit);
+        float highlightEV = unitEV + log2(2.0e8);
+        float highlightArea = 0.0;
         float cumulativeTop = 0.0;
         float totalPerceptual = 0.0;
         float histogram[HistogramSize];
@@ -80,6 +84,7 @@ void main(void)
                     continue;
 
                 float binEV = MinimumHistogramEV + float(i) * BinWidth;
+                highlightArea += w * clamp(binEV - highlightEV + 1.0, 0.0, 1.0);
                 float nextTop = cumulativeTop + w;
                 // Outside the brightest spot, weight the subject by perceptual lightness.
                 float keep = clamp(nextTop - spotArea, 0.0, w);
@@ -116,9 +121,14 @@ void main(void)
             if (trimmedWeight > 0.0)
             {
                 float subjectLogLum = trimmedLogSum / trimmedWeight;
+                // Limit compact highlights, restoring surface detail over four
+                // doublings of apparent diameter (2 to 512 metering spots).
+                float logSpots = log2(max(1.0, highlightArea / spotArea));
+                float compact = 1.0 - smoothstep(1.0, 9.0, logSpots);
+                subjectLogLum -= compact * max(subjectLogLum - highlightEV, 0.0);
+
                 // Match visible contrast at half display white without lifting
                 // a dark scene all the way to middle gray.
-                float unitEV = log2(radiancePerNit);
                 float displayThresholdEV = thresholdEV(log2(DisplayWhite * 0.5));
                 float sceneThresholdEV = thresholdEV(subjectLogLum - unitEV);
                 float limitEV = displayThresholdEV - sceneThresholdEV
@@ -126,6 +136,11 @@ void main(void)
                 float rawSubjectEV = clamp(min(log2(middleGray) - subjectLogLum, limitEV), -39.0, maxEV);
                 float resolvedBlend = smoothstep(spotArea, 2.0 * spotArea, cumulativeTop);
                 subjectEV = mix(maxEV, rawSubjectEV, resolvedBlend);
+
+                // Protect a broadly lit scene, fading out as the highlight
+                // grows from 32 to 512 metering spots.
+                float litFraction = exp2(stats.r) / weightedTotal;
+                subjectProtection = smoothstep(0.25, 0.75, litFraction) * (1.0 - smoothstep(5.0, 9.0, logSpots));
             }
         }
         // Pool all highlights regardless of origin. At high DPI a single
@@ -152,6 +167,8 @@ void main(void)
         float maxScreenFlux = middleGray * MaxScreenFluxRatio;
         float fluxEV = log2(maxScreenFlux) - logMeanFlux;
         targetEV = smoothMin(subjectEV, fluxEV, 1.0);
+        // A compact highlight may cost a well-lit subject at most one stop.
+        targetEV += subjectProtection * max(subjectEV - 1.0 - targetEV, 0.0);
     }
     targetEV = clamp(targetEV, -39.0, maxEV);
     // Keep headroom in the measurement attachment, independently of display adaptation.

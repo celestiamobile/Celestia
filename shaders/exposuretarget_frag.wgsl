@@ -33,8 +33,12 @@ fn thresholdEV(luminanceEV: f32) -> f32 {
     let stats = textureLoad(tex, vec2i(16, 0), 0);
     let peak = stats.a;
     var subjectEV = p.maxEV;
+    var subjectProtection = 0.0;
     if peak > 0.0 {
         let spotArea = p.weightedTotal * (4.0 / (256.0 * 256.0));
+        let unitEV = log2(p.radiancePerNit);
+        let highlightEV = unitEV + log2(2.0e8);
+        var highlightArea = 0.0;
         var cumulativeTop = 0.0;
         var totalPerceptual = 0.0;
         var histogram: array<f32, 64>;
@@ -45,6 +49,7 @@ fn thresholdEV(luminanceEV: f32) -> f32 {
                 let w = bins[channel];
                 if w <= 0.0 { continue; }
                 let binEV = -24.0 + f32(i);
+                highlightArea += w * clamp(binEV - highlightEV + 1.0, 0.0, 1.0);
                 let nextTop = cumulativeTop + w;
                 let keep = clamp(nextTop - spotArea, 0.0, w);
                 histogram[i] = keep * exp2(binEV / 3.0);
@@ -71,12 +76,21 @@ fn thresholdEV(luminanceEV: f32) -> f32 {
                 cumulative += pw;
             }
             if trimmedWeight > 0.0 {
-                let subjectLogLum = trimmedLogSum / trimmedWeight;
-                let unitEV = log2(p.radiancePerNit);
+                var subjectLogLum = trimmedLogSum / trimmedWeight;
+                // Limit compact highlights, restoring surface detail over four
+                // doublings of apparent diameter (2 to 512 metering spots).
+                let logSpots = log2(max(1.0, highlightArea / spotArea));
+                let compact = 1.0 - smoothstep(1.0, 9.0, logSpots);
+                subjectLogLum -= compact * max(subjectLogLum - highlightEV, 0.0);
                 let limitEV = thresholdEV(log2(50.0)) - thresholdEV(subjectLogLum - unitEV)
                             - log2(100.0) - unitEV + p.compensationEV;
                 let raw = clamp(min(log2(p.middleGray) - subjectLogLum, limitEV), -39.0, p.maxEV);
                 subjectEV = mix(p.maxEV, raw, smoothstep(spotArea, 2.0 * spotArea, cumulativeTop));
+
+                // Protect a broadly lit scene, fading out as the highlight
+                // grows from 32 to 512 metering spots.
+                let litFraction = exp2(stats.r) / p.weightedTotal;
+                subjectProtection = smoothstep(0.25, 0.75, litFraction) * (1.0 - smoothstep(5.0, 9.0, logSpots));
             }
         }
         if stats.g > -60.0 {
@@ -93,6 +107,8 @@ fn thresholdEV(luminanceEV: f32) -> f32 {
         let fluxEV = log2(p.middleGray * (6.0 / 0.18)) - logMeanFlux;
         let h = max(1.0 - abs(subjectEV - fluxEV), 0.0);
         targetEV = min(subjectEV, fluxEV) - h * h * 0.25;
+        // A compact highlight may cost a well-lit subject at most one stop.
+        targetEV += subjectProtection * max(subjectEV - 1.0 - targetEV, 0.0);
     }
     targetEV = clamp(targetEV, -39.0, p.maxEV);
     var meterEV = p.maxEV;
