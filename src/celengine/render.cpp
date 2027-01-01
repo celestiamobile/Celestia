@@ -6466,6 +6466,15 @@ void Renderer::setBloomStrength(float strength)
 }
 
 
+void Renderer::setBloomRadius(float radius)
+{
+    if (!std::isfinite(radius))
+        return;
+    bloomRadius = std::clamp(radius, 0.0f, 1.0f);
+    markSettingsChanged();
+}
+
+
 void Renderer::loadTextures(Body* body)
 {
     const Surface& surface = body->getSurface();

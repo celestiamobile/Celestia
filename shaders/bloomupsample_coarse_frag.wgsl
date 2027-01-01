@@ -28,6 +28,8 @@
 struct BloomParams {
   sceneSize : vec2<f32>,
   zeroBorder : f32,
+  sceneScale : f32,
+  radius : f32,
 }
 
 @group(0u) @binding(1u) var<uniform> params : BloomParams;
@@ -68,5 +70,5 @@ fn sampleRow(x: i32, y: i32, width: i32) -> vec3f {
         color += sampleRow(base.x + 3, y, size.x) * (weights[6].x * wy);
         color += sampleRow(base.x + 4, y, size.x) * (weights[7].x * wy);
     }
-    return vec4f(min(color / (total.x * total.y), vec3f(65000)) * 0.5, 0.5);
+    return vec4f(min(color / (total.x * total.y), vec3f(65000)) * params.radius, params.radius);
 }

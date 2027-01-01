@@ -27,6 +27,8 @@
 struct BloomParams {
     sceneSize: vec2f,
     zeroBorder: f32,
+    sceneScale: f32,
+    radius: f32,
 }
 
 @group(0) @binding(1) var<uniform> params: BloomParams;
@@ -51,5 +53,5 @@ fn sampleColor(uv: vec2f) -> vec3f {
     color += sampleColor(uv + vec2f(-b, -a) * stepSize) * 0.0625;
     color += sampleColor(uv + vec2f( b, -a) * stepSize) * 0.0625;
     color += sampleColor(uv + vec2f( a, -b) * stepSize) * 0.0625;
-    return vec4f(min(color, vec3f(65000)) * 0.5, 0.5);
+    return vec4f(min(color, vec3f(65000)) * params.radius, params.radius);
 }

@@ -114,6 +114,7 @@ struct CelestiaConfig
             int autoExposureMeteringRate{ 15 };
             float toneMappingExposure{ 1.0f };
             float bloomStrength{ 0.0f };
+            float bloomRadius{ 0.5f };
             ToneMappingMode toneMapping{ ToneMappingMode::None };
         };
         OutputRendering output;

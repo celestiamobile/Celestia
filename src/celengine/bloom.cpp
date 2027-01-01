@@ -38,7 +38,7 @@ celestia::engine::initializeFullscreenQuad(gpu::Device& device, gpu::VertexObjec
 }
 
 bool
-Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sceneHeight, float sceneScale)
+Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sceneHeight, float sceneScale, float radius)
 {
     const int levels = std::max(1, static_cast<int>(std::bit_width(std::min(sceneWidth, sceneHeight))) - 4);
     auto width       = std::max(1u, sceneWidth / 2);
@@ -90,15 +90,16 @@ Bloom::initialize(gpu::Device& device, unsigned int sceneWidth, unsigned int sce
             return false;
     }
     // Adjacent scene sizes can share the same half-resolution bloom targets.
-    if (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight || sceneScale != m_sceneScale)
+    if (sceneWidth != m_sceneWidth || sceneHeight != m_sceneHeight || sceneScale != m_sceneScale || radius != m_radius)
     {
-        BloomParams params{ static_cast<float>(sceneWidth), static_cast<float>(sceneHeight), 0.0f, sceneScale };
+        BloomParams params{ static_cast<float>(sceneWidth), static_cast<float>(sceneHeight), 0.0f, sceneScale, radius };
         m_params->setSubData(0, std::as_bytes(std::span{ &params, 1 }));
         params.zeroBorder = 1.0f;
         m_params->setSubData(m_borderOffset, std::as_bytes(std::span{ &params, 1 }));
         m_sceneWidth = sceneWidth;
         m_sceneHeight = sceneHeight;
         m_sceneScale = sceneScale;
+        m_radius = radius;
     }
     return true;
 }
@@ -134,7 +135,7 @@ Bloom::encode(Renderer& renderer, gpu::CommandEncoder& encoder, const Framebuffe
         GetLogger()->error("Unable to load HDR bloom shaders.\n");
         return false;
     }
-    if (!initialize(renderer.device(), scene.width(), scene.height(), sceneScale))
+    if (!initialize(renderer.device(), scene.width(), scene.height(), sceneScale, renderer.getBloomRadius()))
         return false;
 
     const auto layout = m_levels.front()->layout();

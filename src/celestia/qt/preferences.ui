@@ -1159,6 +1159,40 @@
              </layout>
             </item>
             <item>
+             <layout class="QHBoxLayout" name="horizontalLayout_bloomRadius">
+              <item>
+               <widget class="QLabel" name="bloomRadiusLabel">
+                <property name="text">
+                 <string>Bloom radius:</string>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QSlider" name="bloomRadiusSlider">
+                <property name="maximum">
+                 <number>90</number>
+                </property>
+                <property name="orientation">
+                 <enum>Qt::Horizontal</enum>
+                </property>
+               </widget>
+              </item>
+              <item>
+               <widget class="QDoubleSpinBox" name="bloomRadiusSpinBox">
+                <property name="toolTip">
+                 <string>Higher values spread the glow farther from bright objects. The default is 0.50. Set bloom strength to zero to disable bloom.</string>
+                </property>
+                <property name="maximum">
+                 <double>0.900000000000000</double>
+                </property>
+                <property name="singleStep">
+                 <double>0.010000000000000</double>
+                </property>
+               </widget>
+              </item>
+             </layout>
+            </item>
+            <item>
              <spacer name="verticalSpacer_13">
               <property name="orientation">
                <enum>Qt::Vertical</enum>

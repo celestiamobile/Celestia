@@ -26,6 +26,8 @@ layout(std140) uniform BloomParams
 {
     vec2 sceneSize;
     float zeroBorder;
+    float sceneScale;
+    float radius;
 };
 in vec2 texCoord;
 
@@ -84,5 +86,6 @@ void main()
     for (int i = 0; i < 8; ++i)
         color += sampleColor(texCoord + ring[i] * stepSize, size) * 0.0625;
 #endif
-    fragColor = vec4(min(color, vec3(65000.0)) * 0.5, 0.5);
+    // Premultiplied blending leaves 1 - radius of the finer level.
+    fragColor = vec4(min(color, vec3(65000.0)) * radius, radius);
 }

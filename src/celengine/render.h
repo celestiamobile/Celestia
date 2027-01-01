@@ -424,6 +424,8 @@ class Renderer
     bool supportsBloom() const;
     void setBloomStrength(float strength);
     float getBloomStrength() const { return bloomStrength; }
+    void setBloomRadius(float radius);
+    float getBloomRadius() const { return bloomRadius; }
     void setResolution(celestia::engine::TextureResolution resolution);
     celestia::engine::TextureResolution getResolution() const;
     void enableSelectionPointer();
@@ -928,6 +930,7 @@ class Renderer
     ToneMappingMode toneMappingMode{ ToneMappingMode::None };
     bool dithering{ true };
     float bloomStrength{ 0.0f };
+    float bloomRadius{ 0.5f };
 
     Color ambientColor;
     std::string displayedSurface;

@@ -221,9 +221,14 @@ CelestiaGlWidget::initializeGL()
     toneMapMode = std::clamp(toneMapMode, 0, static_cast<int>(ToneMappingMode::Reinhard));
     appRenderer->setToneMappingMode(static_cast<ToneMappingMode>(toneMapMode));
     if (appRenderer->supportsBloom())
+    {
         appRenderer->setBloomStrength(
             static_cast<float>(settings.value("BloomStrength",
                                               appCore->getConfig()->renderDetails.output.bloomStrength).toDouble()));
+        appRenderer->setBloomRadius(
+            static_cast<float>(settings.value("BloomRadius",
+                                              appCore->getConfig()->renderDetails.output.bloomRadius).toDouble()));
+    }
 }
 
 void

@@ -640,7 +640,10 @@ CelestiaAppWindow::writeSettings()
     settings.setValue("ToneMappingMode",
                       static_cast<int>(renderer->getToneMappingMode()));
     if (renderer->supportsBloom())
+    {
         settings.setValue("BloomStrength", renderer->getBloomStrength());
+        settings.setValue("BloomRadius", renderer->getBloomRadius());
+    }
     settings.setValue("TextureResolution", static_cast<unsigned int>(renderer->getResolution()));
     settings.setValue("StarsColor", static_cast<int>(renderer->getStarColorTable()));
 

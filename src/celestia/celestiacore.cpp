@@ -3827,6 +3827,7 @@ bool CelestiaCore::initRenderer(engine::TextureResolution resolution,
     renderer->setAutoExposureMeteringRate(config->renderDetails.output.autoExposureMeteringRate);
     renderer->setExposureMode(config->renderDetails.output.exposureMode);
     renderer->setBloomStrength(config->renderDetails.output.bloomStrength);
+    renderer->setBloomRadius(config->renderDetails.output.bloomRadius);
 
     if (util::is_set(renderer->getRenderFlags(), RenderFlags::ShowAutoMag))
     {

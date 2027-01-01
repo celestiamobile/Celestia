@@ -27,6 +27,7 @@ struct alignas(16) BloomParams
     float height;
     float zeroBorder;
     float sceneScale;
+    float radius;
 };
 
 // Per-view workspace. Consumes the resolved HDR scene without modifying it.
@@ -54,7 +55,7 @@ public:
     }
 
 private:
-    bool initialize(celestia::gpu::Device&, unsigned int width, unsigned int height, float sceneScale);
+    bool initialize(celestia::gpu::Device&, unsigned int width, unsigned int height, float sceneScale, float radius);
 
     std::vector<std::unique_ptr<FramebufferObject>> m_levels;
     celestia::gpu::VertexObject                      m_quad;
@@ -65,4 +66,5 @@ private:
     unsigned int                                    m_sceneWidth{};
     unsigned int                                    m_sceneHeight{};
     float                                           m_sceneScale{};
+    float                                           m_radius{};
 };

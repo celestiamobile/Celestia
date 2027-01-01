@@ -275,6 +275,18 @@ PreferencesDialog::PreferencesDialog(QWidget* parent, CelestiaCore* core) :
         ui.bloomStrengthSpinBox->setEnabled(renderer->supportsBloom());
     }
     {
+        QSignalBlocker sliderBlocker(ui.bloomRadiusSlider);
+        QSignalBlocker blocker(ui.bloomRadiusSpinBox);
+        const double radius = renderer->getBloomRadius();
+        // Display config values above the slider range without changing them.
+        ui.bloomRadiusSpinBox->setMaximum(std::max(ui.bloomRadiusSpinBox->maximum(), radius));
+        ui.bloomRadiusSpinBox->setValue(radius);
+        ui.bloomRadiusSlider->setValue(std::lround(radius * 100));
+        ui.bloomRadiusSlider->setToolTip(ui.bloomRadiusSpinBox->toolTip());
+        ui.bloomRadiusSlider->setEnabled(renderer->supportsBloom());
+        ui.bloomRadiusSpinBox->setEnabled(renderer->supportsBloom());
+    }
+    {
         QSignalBlocker blocker(ui.exposureModeCombo);
         ui.exposureModeCombo->addItem(_("Legacy Exposure"), static_cast<int>(ExposureMode::Legacy));
         ui.exposureModeCombo->addItem(_("Manual Exposure"), static_cast<int>(ExposureMode::Manual));
@@ -895,6 +907,20 @@ PreferencesDialog::on_bloomStrengthSpinBox_valueChanged(double value) const
     QSignalBlocker blocker(ui.bloomStrengthSlider);
     ui.bloomStrengthSlider->setValue(bloomSliderPosition(value));
     appCore->getRenderer()->setBloomStrength(static_cast<float>(value));
+}
+
+void
+PreferencesDialog::on_bloomRadiusSlider_valueChanged(int value) const
+{
+    ui.bloomRadiusSpinBox->setValue(value / 100.0);
+}
+
+void
+PreferencesDialog::on_bloomRadiusSpinBox_valueChanged(double value) const
+{
+    QSignalBlocker blocker(ui.bloomRadiusSlider);
+    ui.bloomRadiusSlider->setValue(std::lround(value * 100));
+    appCore->getRenderer()->setBloomRadius(static_cast<float>(value));
 }
 
 // Texture resolution

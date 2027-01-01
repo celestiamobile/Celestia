@@ -271,6 +271,8 @@ applyRenderDetails(CelestiaConfig::RenderDetails& renderDetails, const Associati
     applyToneMappingMode(renderDetails.output.toneMapping, hash, "ToneMappingMode"sv);
     applyNumber(renderDetails.output.bloomStrength, hash, "BloomStrength"sv);
     renderDetails.output.bloomStrength = std::clamp(renderDetails.output.bloomStrength, 0.0f, 1.0f);
+    applyNumber(renderDetails.output.bloomRadius, hash, "BloomRadius"sv);
+    renderDetails.output.bloomRadius = std::clamp(renderDetails.output.bloomRadius, 0.0f, 1.0f);
     applyNumber(renderDetails.stars.pointRadius, hash, "StarPointRadius"sv);
     renderDetails.stars.pointRadius = std::clamp(renderDetails.stars.pointRadius, 1.0f, 10.0f);
     applyNumber(renderDetails.stars.optimization, hash, "StarOptimization"sv);
