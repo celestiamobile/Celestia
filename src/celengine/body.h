@@ -66,6 +66,7 @@ public:
     Body* getPrimaryBody() const { return primary; };
     int getSystemSize() const { return satellites.size(); };
     Body* getBody(int i) const { return satellites[i].get(); };
+    void appendSelectableChildren(std::vector<Body*>&) const;
     bool mayHaveTerrainMeshes() const { return terrainMeshes; }
     void markTerrainMeshes() { terrainMeshes = true; }
 
@@ -341,6 +342,8 @@ public:
     void setVisible(bool _visible);
     bool isClickable() const { return clickable; }
     void setClickable(bool _clickable);
+    bool isSelectable() const { return selectable; }
+    void setSelectable(bool enabled) { selectable = enabled; }
     bool isVisibleAsPoint() const;
     bool isSecondaryIlluminator() const;
 
@@ -408,6 +411,7 @@ private:
 
     bool visible{ true };
     bool clickable{ true };
+    bool selectable{ true };
     VisibilityPolicy orbitVisibility : 3;
 
     friend class BodyFeaturesManager;

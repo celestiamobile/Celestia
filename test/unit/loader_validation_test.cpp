@@ -26,6 +26,8 @@
 
 #include <celengine/atmosphere.h>
 #include <celengine/body.h>
+#include <celengine/dsobrowser.h>
+#include <celengine/dsodb.h>
 #include <celengine/eclipse.h>
 #include <celengine/galaxy.h>
 #include <celengine/galaxyform.h>
@@ -35,6 +37,8 @@
 #include <celengine/resourcesystem.h>
 #include <celengine/selection.h>
 #include <celengine/simulation.h>
+#include <celengine/starbrowser.h>
+#include <celengine/stardb.h>
 #include <celengine/surface.h>
 #include <celengine/texmanager.h>
 #include <celengine/terrain.h>
@@ -42,6 +46,7 @@
 #include <celengine/surfaceregions.h>
 #include <celengine/texture.h>
 #include <celengine/texturetraits.h>
+#include <celengine/universe.h>
 #include <celengine/virtualtex.h>
 #include <celimage/image.h>
 #include <celimage/imageformats.h>
@@ -50,6 +55,7 @@
 #include <celestia/celestiastate.h>
 #include <celestia/configfile.h>
 #include <celestia/progressnotifier.h>
+#include <celestia/textinput.h>
 #ifdef CELX
 #include <celephem/scriptobject.h>
 #endif
@@ -2694,6 +2700,247 @@ TEST_CASE("Layered MSAA configuration preserves explicit per-target overrides")
     REQUIRE(ReadCelestiaConfig(path, config, textures));
     CHECK(config.renderDetails.getSceneAASamples() == 2);
     CHECK(config.renderDetails.output.presentAaSamples == 1);
+}
+
+std::string
+catalogPath(const std::filesystem::path& path)
+{
+    const auto utf8 = path.generic_u8string();
+    return { utf8.begin(), utf8.end() };
+}
+
+TEST_CASE("Anonymous SSC bodies and locations are independent non-selectable additions")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 })";
+    std::ofstream(planets) << R"(
+"World" "Sol" { Radius 100 FixedPosition [ 1 0 0 ] }
+"" "Sol/World" { Selectable false Radius 1 FixedPosition [ 0 0 101 ] }
+Add SurfaceObject "" "Sol/World" { Selectable false Radius 2 LongLat [ 0 0 0 ] }
+Modify "" "Sol/World" { Selectable false Radius 3 FixedPosition [ 0 0 103 ] }
+Replace "" "Sol/World" { Selectable false Radius 4 FixedPosition [ 0 0 104 ] }
+"" "Sol/World" { Radius 5 FixedPosition [ 0 0 105 ] }
+"" "Sol/World" { Selectable true Radius 6 FixedPosition [ 0 0 106 ] }
+"Named:Alias" "Sol/World" { Radius 7 FixedPosition [ 0 0 107 ] }
+Modify "Alias" "Sol/World" { Radius 8 }
+Location "" "Sol/World" { Selectable false LongLat [ 0 0 0 ] }
+Location "" "Sol/World" { Selectable false LongLat [ 1 0 0 ] }
+Location "" "Sol/World" { LongLat [ 2 0 0 ] }
+Modify Location "" "Sol/World" { Selectable false LongLat [ 3 0 0 ] }
+Replace Location "" "Sol/World" { Selectable false LongLat [ 4 0 0 ] }
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << catalogPath(stars)
+                          << "\" ] SolarSystemCatalogs [ \"" << catalogPath(planets) << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto& sim = *core.getSimulation();
+    auto* world = sim.findObjectFromPath("Sol/World").body();
+    REQUIRE(world != nullptr);
+    const auto* children = world->getSatellites();
+    REQUIRE(children != nullptr);
+    REQUIRE(children->getSystemSize() == 3);
+    for (int i = 0; i < 2; ++i)
+    {
+        const Body* body = children->getBody(i);
+        CHECK(body->getName().empty());
+        CHECK_FALSE(body->isSelectable());
+        CHECK(body->getRadius() == i + 1);
+    }
+    CHECK(children->find("", true, true) == nullptr);
+    auto locations = GetBodyFeaturesManager()->getLocations(world);
+    REQUIRE(locations.has_value());
+    REQUIRE(locations->size() == 2);
+    for (const auto* location : *locations)
+    {
+        CHECK(location->getName(true).empty());
+        CHECK_FALSE(location->isSelectable());
+    }
+    CHECK(sim.findObjectFromPath("Sol/World/").empty());
+    CHECK(sim.findObjectFromPath("Sol/World/Named").radius() == 8);
+}
+
+TEST_CASE("Anonymous stars and DSOs require Selectable false but numbered stars can omit names")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto deepSky = directory.getPath("objects.dsc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(
+Star "" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4 Selectable false }
+Star "" { RA 1 Dec 0 Distance 2 SpectralType "G2V" AbsMag 4 }
+Modify Star "" { Selectable false }
+Replace Star "" { RA 2 Dec 0 Distance 3 SpectralType "G2V" AbsMag 4 Selectable false }
+Add Star "" { RA 4 Dec 0 Distance 5 SpectralType "G2V" AbsMag 4 Selectable false }
+Star 123 { RA 3 Dec 0 Distance 4 SpectralType "G2V" AbsMag 4 Selectable false }
+Modify Star 123 { Selectable true }
+)";
+    std::ofstream(deepSky) << R"(
+Galaxy "" { Type "Sb" Position [ 0 0 1000 ] Radius 10 AbsMag -20 Selectable false }
+Galaxy "" { Type "Sb" Position [ 0 0 2000 ] Radius 10 AbsMag -20 }
+Modify Galaxy "" { Selectable true }
+Galaxy "" { Type "Sb" Position [ 0 0 3000 ] Radius 10 AbsMag -20 Selectable false }
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << catalogPath(stars)
+                          << "\" ] DeepSkyCatalogs [ \"" << catalogPath(deepSky) << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    const auto* universe = core.getSimulation()->getUniverse();
+    const auto* catalog = universe->getStarCatalog();
+    REQUIRE(catalog->size() == 3);
+    const auto* numbered = catalog->find(123);
+    REQUIRE(numbered != nullptr);
+    for (unsigned int i = 0; i < catalog->size(); ++i)
+    {
+        auto* star = catalog->getStar(i);
+        CHECK(Selection(star).isSelectable() == (star == numbered));
+    }
+    const auto* objects = universe->getDSOCatalog();
+    REQUIRE(objects->size() == 2);
+    CHECK_FALSE(objects->getDSO(0)->isSelectable());
+    CHECK_FALSE(objects->getDSO(1)->isSelectable());
+}
+
+TEST_CASE("Selectable gates picking and selection without breaking catalog paths")
+{
+    TemporaryDirectory directory;
+    auto stars = directory.getPath("stars.stc");
+    auto planets = directory.getPath("planets.ssc");
+    auto deepSky = directory.getPath("objects.dsc");
+    auto config = directory.getPath("celestia.cfg");
+    std::ofstream(stars) << R"(
+Star "Sol" { RA 0 Dec 0 Distance 1 SpectralType "G2V" AbsMag 4.83 }
+Star "BlockedStar" { RA 90 Dec 0 Distance 5 SpectralType "Q" AbsMag 4.83 Selectable false }
+Modify Star "BlockedStar" { SpectralType "G2V" }
+)";
+    std::ofstream(planets) << R"(
+"World" "Sol" { Class "planet" Radius 10 FixedPosition [ 1 0 0 ] }
+Location "BlockedPort" "Sol/World" { LongLat [ 0 0 0 ] Selectable false }
+Location "OpenPort" "Sol/World" { LongLat [ 5 5 0 ] }
+"BlockedSite:BlockedAlias" "Sol/World" {
+    Class "surfacefeature" Radius 1 FixedPosition [ 0 0 15 ] TerrainMesh true Selectable false
+}
+Modify "BlockedSite" "Sol/World" { Clickable true }
+"Child" "Sol/World/BlockedSite" { Radius 0.1 FixedPosition [ 0 2 0 ] Clickable false }
+ReferencePoint "Anchor" "Sol" { FixedPosition [ 3 0 0 ] Visible true Clickable true }
+Modify ReferencePoint "Anchor" "Sol" { Selectable false }
+"Cloud" "Sol" { Class "diffuse" Radius 1 FixedPosition [ 4 0 0 ] Clickable true Selectable false }
+Modify "Cloud" "Sol" { Selectable true }
+)";
+    std::ofstream(deepSky) << R"(
+Galaxy "BlockedGalaxy" { Type "Sb" Position [ 0 0 1000 ] Radius 10 AbsMag -20 Selectable false }
+Galaxy "OtherGalaxy" { Type "Sb" Position [ 0 1000 0 ] Radius 10 AbsMag -20 Selectable false }
+Modify Galaxy "OtherGalaxy" { Selectable true }
+)";
+    std::ofstream(config) << "Configuration { StarCatalogs [ \"" << stars.generic_string()
+                          << "\" ] SolarSystemCatalogs [ \"" << planets.generic_string()
+                          << "\" ] DeepSkyCatalogs [ \"" << deepSky.generic_string() << "\" ] }";
+    CelestiaCore core;
+    REQUIRE(core.initSimulation(config));
+    auto& sim = *core.getSimulation();
+    sim.setTime(2451545.0);
+    sim.setObserverOrientation(Eigen::Quaternionf::Identity());
+    const auto world = sim.findObjectFromPath("Sol/World");
+    REQUIRE(world.body() != nullptr);
+    const auto anchor = sim.findObjectFromPath("Sol/Anchor");
+    REQUIRE(anchor.body() != nullptr);
+    CHECK_FALSE(anchor.isSelectable());
+    CHECK(anchor.isVisible());
+    CHECK(anchor.body()->isClickable());
+    const auto cloud = sim.findObjectFromPath("Sol/Cloud");
+    REQUIRE(cloud.body() != nullptr);
+    CHECK(cloud.isSelectable());
+    CHECK(cloud.body()->isClickable());
+    sim.setSelection(world);
+    for (auto path : { "Sol/World/BlockedAlias", "BlockedStar", "BlockedGalaxy" })
+    {
+        const auto object = sim.findObjectFromPath(path);
+        REQUIRE_FALSE(object.empty());
+        CHECK(object.isVisible());
+        CHECK_FALSE(object.isSelectable());
+        sim.setSelection(object);
+        CHECK(sim.getSelection() == world);
+    }
+
+    CHECK(sim.findObjectFromPath("BlockedStar").radius() == sim.findObjectFromPath("Sol").radius());
+    celestia::TextInput input;
+    const auto port = sim.findObjectFromPath("Sol/World/BlockedPort");
+    REQUIRE(port.location() != nullptr);
+    sim.setSelection(port);
+    CHECK(sim.getSelection() == world);
+    sim.setSelection(world);
+    for (auto prefix : { "Blocked", "Sol/World/Blocked", "BlockedGalaxy/" })
+    {
+        input.reset();
+        input.appendText(&sim, prefix, true);
+        CHECK(input.getCompletion().empty());
+        input.charEntered(&sim, "\t", true);
+        CHECK_FALSE(input.getSelectedCompletion().has_value());
+        input.charEntered(&sim, "\b", true);
+        CHECK(input.getCompletion().empty());
+    }
+    input.reset();
+    input.appendText(&sim, "OpenP", true);
+    REQUIRE(input.getCompletion().size() == 1);
+    const auto openPort = sim.findObjectFromPath("Sol/World/OpenPort");
+    REQUIRE(openPort.location() != nullptr);
+    CHECK(input.getCompletion().front().getSelection() == openPort);
+    sim.setSelection(openPort);
+    CHECK(sim.getSelection() == openPort);
+    for (auto name : { "OtherGalaxy", "Sol" })
+    {
+        input.reset();
+        input.appendText(&sim, name, true);
+        REQUIRE(input.getCompletion().size() == 1);
+        CHECK(input.getCompletion().front().getSelection() == sim.findObjectFromPath(name));
+    }
+    input.reset();
+    input.appendText(&sim, "Sol/World/BlockedSite/Ch", true);
+    REQUIRE(input.getCompletion().size() == 1);
+    input.charEntered(&sim, "\t", true);
+    const auto child = sim.findObjectFromPath("Sol/World/BlockedSite/Child");
+    REQUIRE(child.body() != nullptr);
+    CHECK(input.getSelectedCompletion() == child);
+    std::vector<Body*> children;
+    world.body()->getSatellites()->appendSelectableChildren(children);
+    REQUIRE(children.size() == 1);
+    CHECK(children.front() == child.body());
+    sim.setSelection(child);
+    CHECK(sim.getSelection() == child);
+    sim.setSelection({});
+    CHECK(sim.getSelection().empty());
+
+    const auto center = world.getPosition(sim.getTime());
+    const auto site = sim.findObjectFromPath("Sol/World/BlockedSite");
+    const Eigen::Vector3d offset = site.getPosition(sim.getTime()).offsetFromKm(center);
+    sim.setObserverPosition(center.offsetKm(2.0 * offset));
+    CHECK(sim.pickObject(-offset.normalized().cast<float>(), RenderFlags::ShowPlanets) == world);
+
+    sim.setObserverPosition(UniversalCoord::Zero());
+    std::vector<celestia::engine::StarBrowserRecord> starRows;
+    celestia::engine::StarBrowser starBrowser(sim.getUniverse());
+    starBrowser.setPosition(UniversalCoord::Zero());
+    starBrowser.populate(starRows);
+    REQUIRE(starRows.size() == 1);
+    CHECK(starRows.front().star == sim.findObjectFromPath("Sol").star());
+    std::vector<celestia::engine::DSOBrowserRecord> galaxyRows;
+    celestia::engine::DSOBrowser galaxyBrowser(sim.getUniverse());
+    galaxyBrowser.position(UniversalCoord::Zero());
+    galaxyBrowser.populate(galaxyRows);
+    REQUIRE(galaxyRows.size() == 1);
+    CHECK(galaxyRows.front().dso == sim.findObjectFromPath("OtherGalaxy").deepsky());
+
+    auto pick = [&](const char* path, RenderFlags flags)
+    {
+        const auto pos = sim.findObjectFromPath(path).getPosition(sim.getTime());
+        return sim.pickObject(pos.toLy().normalized().cast<float>(), flags, 0.001f);
+    };
+    CHECK(pick("Sol", RenderFlags::ShowStars) == sim.findObjectFromPath("Sol"));
+    CHECK(pick("BlockedStar", RenderFlags::ShowStars).empty());
+    CHECK(pick("OtherGalaxy", RenderFlags::ShowGalaxies) == sim.findObjectFromPath("OtherGalaxy"));
+    CHECK(pick("BlockedGalaxy", RenderFlags::ShowGalaxies).empty());
 }
 
 TEST_CASE("Terrain mesh visibility controls rendering and picking independently of terrain")

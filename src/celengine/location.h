@@ -124,6 +124,8 @@ public:
 
     FeatureType getFeatureType() const;
     void setFeatureType(FeatureType);
+    bool isSelectable() const { return selectable; }
+    void setSelectable(bool enabled) { selectable = enabled; }
 
  private:
     Body* parent{ nullptr };
@@ -134,5 +136,6 @@ public:
     float importance{ -1.0f };
     FeatureType featureType{ FeatureType::Other };
     bool overrideLabelColor{ false };
+    bool selectable{ true };
     Color labelColor{ 1.0f, 1.0f, 1.0f };
 };

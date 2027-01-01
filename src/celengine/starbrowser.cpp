@@ -738,6 +738,9 @@ StarBrowser::setPosition(const UniversalCoord& ucPos)
 bool
 StarBrowser::filterStar(const Star& star) const
 {
+    if (!star.isSelectable())
+        return false;
+
     // If ordering is done by brightness, filter out barycenters by default
     bool visibleOnly = util::is_set(m_filter, StarBrowser::Filter::Visible);
     if (visibleOnly && !star.getVisibility())

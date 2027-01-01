@@ -123,7 +123,7 @@ struct PlanetPickInfo
 
     bool canPick(const Body& body) const
     {
-        return body.isVisible() && body.extant(jd) && body.isClickable() &&
+        return body.isVisible() && body.extant(jd) && body.isClickable() && body.isSelectable() &&
                (showTerrainMesh || !body.isTerrainMesh());
     }
 };
@@ -320,6 +320,9 @@ StarPicker::StarPicker(const Eigen::Vector3f& _pickOrigin,
 void
 StarPicker::process(const Star& star, float /*unused*/, float /*unused*/)
 {
+    if (!star.isSelectable())
+        return;
+
     Eigen::Vector3f relativeStarPos = star.getPosition() - pickOrigin;
     Eigen::Vector3f starDir = relativeStarPos.normalized();
 
@@ -352,8 +355,8 @@ StarPicker::process(const Star& star, float /*unused*/, float /*unused*/)
     {
         sinAngle2Closest = std::max(sinAngle2, ANGULAR_RES);
         pickedStar = &star;
-        if (pickedStar->getOrbitBarycenter() != nullptr)
-            pickedStar = pickedStar->getOrbitBarycenter();
+        if (const Star* parent = star.getOrbitBarycenter(); parent != nullptr && parent->isSelectable())
+            pickedStar = parent;
     }
 }
 
@@ -398,7 +401,7 @@ CloseStarPicker::process(const Star& star,
                          float lowPrecDistance,
                          float /*unused*/)
 {
-    if (lowPrecDistance > maxDistance)
+    if (lowPrecDistance > maxDistance || !star.isSelectable())
         return;
 
     Eigen::Vector3d hPos = star.getPosition(now).offsetFromKm(pickOrigin);
@@ -475,7 +478,8 @@ DSOPicker::DSOPicker(const Eigen::Vector3d& pickOrigin,
 void
 DSOPicker::process(const std::unique_ptr<DeepSkyObject>& dso, double, float) //NOSONAR
 {
-    if (!util::is_set(renderFlags, dso->getRenderMask()) || !dso->isVisible() || !dso->isClickable())
+    if (!util::is_set(renderFlags, dso->getRenderMask()) || !dso->isVisible() ||
+        !dso->isClickable() || !dso->isSelectable())
         return;
 
     Eigen::Vector3d relativeDSOPos = dso->getPosition() - pickOrigin;
@@ -543,7 +547,8 @@ CloseDSOPicker::process(const std::unique_ptr<DeepSkyObject>& dso, //NOSONAR
                         double distance,
                         float /*unused*/)
 {
-    if (distance > maxDistance || !util::is_set(renderFlags, dso->getRenderMask()) || !dso->isVisible() || !dso->isClickable())
+    if (distance > maxDistance || !util::is_set(renderFlags, dso->getRenderMask()) ||
+        !dso->isVisible() || !dso->isClickable() || !dso->isSelectable())
         return;
 
     double  distanceToPicker       = 0.0;
@@ -575,6 +580,9 @@ getLocationsCompletion(std::vector<celestia::engine::Completion>& completion,
 
     for (const auto location : *locations)
     {
+        if (!location->isSelectable())
+            continue;
+
         const std::string& name = location->getName(false);
         if (UTF8StartsWith(name, s))
         {
@@ -1162,7 +1170,8 @@ Universe::getCompletionPath(std::vector<celestia::engine::Completion>& completio
 
     if (sel.getType() == SelectionType::DeepSky)
     {
-        completion.emplace_back(dsoCatalog->getDSOName(sel.deepsky()), sel);
+        if (sel.isSelectable())
+            completion.emplace_back(dsoCatalog->getDSOName(sel.deepsky()), sel);
         return;
     }
 

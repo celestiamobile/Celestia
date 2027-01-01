@@ -16,6 +16,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include <celengine/astroobj.h>
@@ -33,6 +34,7 @@ public:
 
     // delete all names associated with the specified catalog number
     void erase(AstroCatalog::IndexNumber);
+    void excludeFromCompletion(AstroCatalog::IndexNumber index) { excluded.insert(index); }
 
     AstroCatalog::IndexNumber getCatalogNumberByName(std::string_view, bool i18n) const;
 
@@ -47,4 +49,5 @@ private:
     NameIndex   localizedNameIndex;
 #endif
     NumberIndex numberIndex;
+    std::unordered_set<AstroCatalog::IndexNumber> excluded;
 };

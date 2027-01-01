@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,7 @@ private:
     std::map<AstroCatalog::IndexNumber, AstroCatalog::IndexNumber> barycenters;
     std::multimap<AstroCatalog::IndexNumber, UserCategoryId> categories;
     std::map<AstroCatalog::IndexNumber, std::string> infoUrls;
+    std::set<AstroCatalog::IndexNumber> nonSelectableStars;
     celestia::engine::GeometryPaths* geometryPaths;
     celestia::engine::TexturePaths* texturePaths;
     celestia::engine::UrlManager* urlManager;

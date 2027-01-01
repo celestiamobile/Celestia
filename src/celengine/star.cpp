@@ -823,6 +823,7 @@ StarDetails::clone() const
     newDetails->bolometricCorrection = bolometricCorrection;
     newDetails->knowledge = knowledge;
     newDetails->visible = visible;
+    newDetails->selectable = selectable;
     newDetails->spectralType = spectralType;
     newDetails->texture = texture;
     newDetails->geometry = geometry;
@@ -935,6 +936,16 @@ StarDetails::setVisibility(boost::intrusive_ptr<StarDetails>& details, bool b)
 {
     unshare(details);
     details->visible = b;
+}
+
+void
+StarDetails::setSelectable(boost::intrusive_ptr<StarDetails>& details, bool enabled)
+{
+    if (details->selectable == enabled)
+        return;
+
+    unshare(details);
+    details->selectable = enabled;
 }
 
 void

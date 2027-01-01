@@ -39,7 +39,7 @@ void
 Location::setName(const std::string& _name)
 {
     name = _name;
-    i18nName = D_(_name.c_str());
+    i18nName = _name.empty() ? std::string{} : D_(_name.c_str());
     if (name == i18nName)
         i18nName = {};
 }

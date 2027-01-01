@@ -119,7 +119,8 @@ Selection Simulation::getSelection() const
 
 void Simulation::setSelection(const Selection& sel)
 {
-    selection = sel;
+    if (sel.empty() || sel.isSelectable())
+        selection = sel;
 }
 
 

@@ -12,8 +12,6 @@
 
 #pragma once
 
-#include <cstdint>
-
 #include <QMenu>
 
 #include <celengine/selection.h>
@@ -22,7 +20,6 @@ class QAction;
 class QPoint;
 class QWidget;
 
-enum class BodyClassification : std::uint32_t;
 class CelestiaCore;
 class PlanetarySystem;
 
@@ -47,7 +44,6 @@ public slots:
     void slotSyncOrbitSelection();
     void slotSelectAlternateSurface();
     void slotSelectPrimary();
-    void slotSelectChildObject();
     void slotMark();
     void slotUnmark();
     void slotToggleBodyAxes();
@@ -73,7 +69,6 @@ private:
     QMenu* createMarkMenu();
     QMenu* createReferenceVectorMenu();
     QMenu* createAlternateSurfacesMenu();
-    QMenu* createObjectMenu(const PlanetarySystem* sys, BodyClassification classification);
     void addObjectMenus(const PlanetarySystem* sys);
 
     Selection selection;

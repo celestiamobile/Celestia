@@ -95,6 +95,7 @@ public:
     void setVisible(bool _visible) { visible = _visible; }
     bool isClickable() const { return clickable; }
     void setClickable(bool _clickable) { clickable = _clickable; }
+    bool isSelectable() const { return selectable; }
 
     virtual DeepSkyObjectType getObjType() const = 0;
 
@@ -119,6 +120,9 @@ protected:
                              celestia::engine::GeometryPaths&) = 0;
 
 private:
+    friend class DSODatabaseBuilder;
+    void setSelectable(bool enabled) { selectable = enabled; }
+
     Eigen::Vector3d position{ Eigen::Vector3d::Zero() };
     Eigen::Quaternionf orientation{ Eigen::Quaternionf::Identity() };
     double       luminosity{ std::numeric_limits<double>::infinity() }; // DSO_DEFAULT_ABS_MAGNITUDE
@@ -128,4 +132,5 @@ private:
 
     bool visible { true };
     bool clickable { true };
+    bool selectable { true };
 };

@@ -181,6 +181,33 @@ static int object_visible(lua_State* l)
 }
 
 
+static bool isClickable(const Selection& sel)
+{
+    if (const auto* body = sel.body())
+        return body->isClickable();
+    if (const auto* dso = sel.deepsky())
+        return dso->isClickable();
+
+    // Stars have no separate click restriction; locations are not picked.
+    return sel.star() != nullptr;
+}
+
+static int object_clickable(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "No arguments expected to function object:clickable");
+    lua_pushboolean(l, isClickable(*this_object(l)));
+    return 1;
+}
+
+static int object_selectable(lua_State* l)
+{
+    CelxLua celx(l);
+    celx.checkArgs(1, 1, "No arguments expected to function object:selectable");
+    lua_pushboolean(l, this_object(l)->isSelectable());
+    return 1;
+}
+
 // Set the object visibility flag.
 static int object_setvisible(lua_State* l)
 {
@@ -613,9 +640,16 @@ static int object_getinfo(lua_State* l)
     CelxLua celx(l);
     celx.checkArgs(1, 1, "No arguments expected to function object:getinfo");
 
-    lua_newtable(l);
-
     Selection* sel = this_object(l);
+    const int fieldCount = sel->empty() ? 4 : (sel->body() != nullptr ? 21 : 10);
+    lua_createtable(l, 0, fieldCount);
+    lua_pushboolean(l, sel->isVisible());
+    lua_setfield(l, -2, "visible");
+    lua_pushboolean(l, isClickable(*sel));
+    lua_setfield(l, -2, "clickable");
+    lua_pushboolean(l, sel->isSelectable());
+    lua_setfield(l, -2, "selectable");
+
     if (sel->star() != nullptr)
     {
         Star* star = sel->star();
@@ -1462,6 +1496,8 @@ void CreateObjectMetaTable(lua_State* l)
 
     celx.registerMethod("__tostring", object_tostring);
     celx.registerMethod("visible", object_visible);
+    celx.registerMethod("clickable", object_clickable);
+    celx.registerMethod("selectable", object_selectable);
     celx.registerMethod("setvisible", object_setvisible);
     celx.registerMethod("orbitcoloroverridden", object_orbitcoloroverridden);
     celx.registerMethod("setorbitcoloroverridden", object_setorbitcoloroverridden);

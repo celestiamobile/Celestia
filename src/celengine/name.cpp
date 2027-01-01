@@ -87,14 +87,14 @@ NameDatabase::getCompletion(std::vector<std::pair<std::string, AstroCatalog::Ind
     std::string name2 = ReplaceGreekLetter(name);
     for (const auto &[n, index] : nameIndex)
     {
-        if (UTF8StartsWith(n, name2, true))
+        if (UTF8StartsWith(n, name2, true) && !excluded.contains(index))
             completion.emplace_back(n, index);
     }
 
 #ifdef ENABLE_NLS
     for (const auto &[n, index] : localizedNameIndex)
     {
-        if (UTF8StartsWith(n, name2, true))
+        if (UTF8StartsWith(n, name2, true) && !excluded.contains(index))
             completion.emplace_back(n, index);
     }
 #endif

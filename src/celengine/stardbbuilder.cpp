@@ -742,6 +742,13 @@ StarDatabaseBuilder::load(std::istream& in, //NOSONAR
             return false;
         }
 
+        if (header.catalogNumber == AstroCatalog::InvalidIndex && header.names.empty() &&
+            (header.disposition != DataDisposition::Add || starData->getBoolean("Selectable").value_or(true)))
+        {
+            stcError(header, "anonymous star requires Add with Selectable false");
+            continue;
+        }
+
         if (header.disposition != DataDisposition::Add && header.catalogNumber == AstroCatalog::InvalidIndex)
             header.catalogNumber = starDB->namesDB->findCatalogNumberByName(header.names.front(), false);
 
@@ -801,6 +808,17 @@ StarDatabaseBuilder::finish()
     stcFileCatalogNumberIndex.clear();
     buildOctree();
     buildIndexes();
+
+    // Unsharing standard details earlier would change how later spectral type edits merge.
+    for (auto index : nonSelectableStars)
+    {
+        if (Star* star = starDB->find(index); star != nullptr)
+        {
+            StarDetails::setSelectable(star->details, false);
+            if (starDB->namesDB)
+                starDB->namesDB->excludeFromCompletion(index);
+        }
+    }
 
     // Resolve all barycenters; this can't be done before star sorting. There's
     // still a bug here: final orbital radii aren't available until after
@@ -906,6 +924,11 @@ StarDatabaseBuilder::createOrUpdateStar(const StcHeader& header,
         StarDetails::setOrbit(star->details, orbit);
 
     applyCustomDetails(header, starData, star->details, *geometryPaths, *texturePaths);
+    auto selectable = starData.getBoolean("Selectable");
+    if (selectable == false)
+        nonSelectableStars.insert(header.catalogNumber);
+    else if (selectable == true || header.disposition != DataDisposition::Modify)
+        nonSelectableStars.erase(header.catalogNumber);
     return true;
 }
 

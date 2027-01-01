@@ -54,6 +54,7 @@ public:
     Selection frameParent(double t) const;
 
     bool isVisible() const;
+    bool isSelectable() const;
 
     inline Star* star() const
     {

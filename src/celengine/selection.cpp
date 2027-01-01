@@ -165,6 +165,24 @@ Selection::frameParent(double t) const
     return getNonBodyParent(type, obj);
 }
 
+bool
+Selection::isSelectable() const
+{
+    switch (type)
+    {
+    case SelectionType::Star:
+        return star()->isSelectable();
+    case SelectionType::Body:
+        return body()->isSelectable();
+    case SelectionType::DeepSky:
+        return deepsky()->isSelectable();
+    case SelectionType::Location:
+        return location()->isSelectable();
+    default:
+        return false;
+    }
+}
+
 /*! Return true if the selection's visibility flag is set. */
 bool
 Selection::isVisible() const

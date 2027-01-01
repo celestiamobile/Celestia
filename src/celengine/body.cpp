@@ -102,6 +102,7 @@ Body::setDefaultProperties()
     classification = BodyClassification::Unknown;
     visible = true;
     clickable = true;
+    selectable = true;
     manager->unsetOrbitColor(this);
     manager->unsetCometTailColor(this);
     orbitVisibility = UseClassVisibility;
@@ -201,7 +202,7 @@ void
 Body::addAlias(const std::string& alias)
 {
     // Don't add an alias if it matches the primary name
-    if (alias != names[0])
+    if (!alias.empty() && alias != names[0])
     {
         names.push_back(alias);
         system->addAlias(this, alias);
@@ -1128,7 +1129,8 @@ PlanetarySystem::addBodyToNameIndex(Body* body)
     const std::vector<std::string>& names = body->getNames();
     for (const auto& name : names)
     {
-        objectIndex.try_emplace(name, body);
+        if (!name.empty())
+            objectIndex.try_emplace(name, body);
     }
 }
 
@@ -1156,6 +1158,9 @@ PlanetarySystem::removeBodyFromNameIndex(const Body* body)
 Body*
 PlanetarySystem::find(std::string_view _name, bool deepSearch, bool i18n) const
 {
+    if (_name.empty())
+        return nullptr;
+
     if (auto firstMatch = objectIndex.find(_name); firstMatch != objectIndex.end())
     {
         Body* matchedBody = firstMatch->second;
@@ -1191,6 +1196,18 @@ PlanetarySystem::find(std::string_view _name, bool deepSearch, bool i18n) const
 }
 
 void
+PlanetarySystem::appendSelectableChildren(std::vector<Body*>& children) const
+{
+    for (const auto& body : satellites)
+    {
+        if (body->isSelectable())
+            children.push_back(body.get());
+        else if (const auto* system = body->getSatellites(); system != nullptr)
+            system->appendSelectableChildren(children);
+    }
+}
+
+void
 PlanetarySystem::getCompletion(std::vector<celestia::engine::Completion>& completion,
                                std::string_view _name,
                                bool deepSearch) const
@@ -1198,6 +1215,9 @@ PlanetarySystem::getCompletion(std::vector<celestia::engine::Completion>& comple
     // Search through all names in this planetary system.
     for (const auto& index : objectIndex)
     {
+        if (!index.second->isSelectable())
+            continue;
+
         const std::string& alias = index.first;
 
         if (UTF8StartsWith(alias, _name))
@@ -1435,7 +1455,7 @@ BodyFeaturesManager::addLocation(Body* body, std::unique_ptr<Location>&& loc)
 Location*
 BodyFeaturesManager::findLocation(const Body* body, std::string_view name, bool i18n) const
 {
-    if (!util::is_set(body->features, BodyFeatures::Locations))
+    if (name.empty() || !util::is_set(body->features, BodyFeatures::Locations))
         return nullptr;
 
     auto bodyLocationsIt = locations.find(body);

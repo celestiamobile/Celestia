@@ -38,6 +38,7 @@ public:
 
     using NameDatabase::add;
     using NameDatabase::erase;
+    using NameDatabase::excludeFromCompletion;
 
     using NameDatabase::getFirstNameIter;
     using NameDatabase::getFinalNameIter;

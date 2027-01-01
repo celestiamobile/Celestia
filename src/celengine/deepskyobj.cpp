@@ -147,6 +147,9 @@ DeepSkyObject::load(const util::AssociativeArray* params,
     if (auto clickableValue = params->getBoolean("Clickable"); clickableValue.has_value())
         setClickable(*clickableValue);
 
+    if (auto selectableValue = params->getBoolean("Selectable"); selectableValue.has_value())
+        setSelectable(*selectableValue);
+
     if (!loadDetails(params, resPath, geometryPaths))
         return false;
 

@@ -62,7 +62,7 @@ DSOFilter::setTypeFilter(const std::function<bool(const char*)>& filter)
 bool
 DSOFilter::operator()(const DeepSkyObject& dso) const
 {
-    return dso.getObjType() == m_dsoType &&
+    return dso.isSelectable() && dso.getObjType() == m_dsoType &&
            (!m_typeFilter || m_typeFilter(dso.getType()));
 }
 

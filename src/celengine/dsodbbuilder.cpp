@@ -256,6 +256,13 @@ DSODatabaseBuilder::load(std::istream& in,
             return false;
         }
 
+        if (objName.find_first_not_of(':') == std::string::npos &&
+            (modify || objParams->getBoolean("Selectable").value_or(true)))
+        {
+            GetLogger()->error("Anonymous deep sky objects require Selectable false and cannot be modified.\n");
+            continue;
+        }
+
         if (modify)
         {
             // Catalog numbers are insertion indices until finish() builds the octree.
@@ -266,7 +273,11 @@ DSODatabaseBuilder::load(std::istream& in,
                 GetLogger()->warn("Cannot modify {} '{}': expected an existing galaxy.\n", objType, objName);
                 continue;
             }
-            static_cast<Galaxy&>(*DSOs[index]).loadRenderer(*objParams, resourcePath, true);
+            auto selectable = objParams->getBoolean("Selectable");
+            if (selectable.has_value())
+                DSOs[index]->setSelectable(*selectable);
+            if (!selectable.has_value() || objParams->getValue("GalaxyModel") || objParams->getValue("GalaxyRenderer"))
+                static_cast<Galaxy&>(*DSOs[index]).loadRenderer(*objParams, resourcePath, true);
             continue;
         }
 
@@ -301,6 +312,12 @@ DSODatabaseBuilder::load(std::istream& in,
 std::unique_ptr<DSODatabase>
 DSODatabaseBuilder::finish()
 {
+    for (const auto& dso : DSOs)
+    {
+        if (!dso->isSelectable())
+            namesDB->excludeFromCompletion(dso->getIndex());
+    }
+
     auto octreeRoot = buildOctree(std::move(DSOs));
     auto catalogNumberIndex = buildCatalogNumberIndex(*octreeRoot);
     float avgAbsMag = calcAvgAbsMag(*octreeRoot);

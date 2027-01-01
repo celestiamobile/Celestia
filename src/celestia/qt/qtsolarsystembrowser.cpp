@@ -172,14 +172,10 @@ private:
     };
 
     TreeItem* createTreeItem(Selection sel, TreeItem* parent, int childIndex);
-    void addTreeItemChildren(TreeItem* item,
-                             const PlanetarySystem* sys,
-                             std::span<Star* const> orbitingStars);
-    void addTreeItemChildrenFiltered(TreeItem* item,
-                                     const PlanetarySystem* sys,
-                                     std::span<Star* const> orbitingStars);
+    void collectChildren(Selection, std::vector<Star*>&, std::vector<Body*>&) const;
+    void addTreeItemChildren(TreeItem*, Selection);
     void addTreeItemChildrenGrouped(TreeItem* item,
-                                    const PlanetarySystem* sys,
+                                    std::span<Body* const> bodies,
                                     std::span<Star* const> orbitingStars,
                                     Selection parent);
     TreeItem* createGroupTreeItem(BodyClassification classification,
@@ -227,7 +223,11 @@ SolarSystemBrowser::SolarSystemTreeModel::buildModel(Star* star, bool _groupByCl
     rootItem = new TreeItem();
     rootItem->obj = Selection();
 
-    if (star != nullptr)
+    if (star != nullptr && !star->isSelectable())
+    {
+        addTreeItemChildren(rootItem, star);
+    }
+    else if (star != nullptr)
     {
         rootItem->nChildren = 1;
         rootItem->children = new TreeItem*[1];
@@ -254,9 +254,16 @@ SolarSystemBrowser::SolarSystemTreeModel::createTreeItem(Selection sel,
     item->parent = parent;
     item->obj = sel;
     item->childIndex = childIndex;
+    addTreeItemChildren(item, sel);
+    return item;
+}
 
-    std::span<Star* const> orbitingStars;
-
+// Keep selectable descendants accessible when their parent is omitted.
+void
+SolarSystemBrowser::SolarSystemTreeModel::collectChildren(Selection sel,
+                                                          std::vector<Star*>& stars,
+                                                          std::vector<Body*>& bodies) const
+{
     const PlanetarySystem* sys = nullptr;
     if (sel.body() != nullptr)
     {
@@ -272,67 +279,37 @@ SolarSystemBrowser::SolarSystemTreeModel::createTreeItem(Selection sel,
             sys = solarSys->getPlanets();
         }
 
-        orbitingStars = sel.star()->getOrbitingStars();
+        for (Star* star : sel.star()->getOrbitingStars())
+        {
+            if (star->isSelectable())
+                stars.push_back(star);
+            else
+                collectChildren(star, stars, bodies);
+        }
     }
 
-    if (groupByClass && sys != nullptr)
-        addTreeItemChildrenGrouped(item, sys, orbitingStars, sel);
-    else if (bodyFilter != BodyClassification::EmptyMask && sys != nullptr)
-        addTreeItemChildrenFiltered(item, sys, orbitingStars);
-    else
-        addTreeItemChildren(item, sys, orbitingStars);
-
-    return item;
-}
-
-void
-SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildren(TreeItem* item,
-                                                              const PlanetarySystem* sys,
-                                                              std::span<Star* const> orbitingStars)
-{
-    // Calculate the number of children: the number of orbiting stars plus
-    // the number of orbiting solar system bodies.
-    item->nChildren = static_cast<int>(orbitingStars.size());
     if (sys != nullptr)
-        item->nChildren += sys->getSystemSize();
-
-    if (item->nChildren != 0)
-    {
-        int childIndex = 0;
-        item->children = new TreeItem*[item->nChildren];
-
-        // Add the stars
-        for (Star* star : orbitingStars)
-        {
-            item->children[childIndex] = createTreeItem(star, item, childIndex);
-            ++childIndex;
-        }
-
-        // Add the solar system bodies
-        if (sys != nullptr)
-        {
-            for (int i = 0; i < sys->getSystemSize(); i++)
-            {
-                Selection child(sys->getBody(i));
-                item->children[childIndex] = createTreeItem(child, item, childIndex);
-                childIndex++;
-            }
-        }
-    }
+        sys->appendSelectableChildren(bodies);
 }
 
 void
-SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildrenFiltered(TreeItem* item,
-                                                                      const PlanetarySystem* sys,
-                                                                      std::span<Star* const> orbitingStars)
+SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildren(TreeItem* item, Selection sel)
 {
+    std::vector<Star*> orbitingStars;
     std::vector<Body*> bodies;
-
-    for (int i = 0; i < sys->getSystemSize(); i++)
+    collectChildren(sel, orbitingStars, bodies);
+    if (groupByClass && !bodies.empty())
     {
-        Body* body = sys->getBody(i);
-        if (util::is_set(body->getClassification(), bodyFilter))
-            bodies.push_back(body);
+        addTreeItemChildrenGrouped(item, bodies, orbitingStars, sel);
+        return;
+    }
+
+    if (bodyFilter != BodyClassification::EmptyMask)
+    {
+        std::erase_if(bodies, [this](const Body* body)
+        {
+            return !util::is_set(body->getClassification(), bodyFilter);
+        });
     }
 
     // Calculate the total number of children
@@ -367,7 +344,7 @@ SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildrenFiltered(TreeItem* 
 // large collections of such objects.
 void
 SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildrenGrouped(TreeItem* item,
-                                                                     const PlanetarySystem* sys,
+                                                                     std::span<Body* const> bodies,
                                                                      std::span<Star* const> orbitingStars,
                                                                      Selection parent)
 {
@@ -394,9 +371,8 @@ SolarSystemBrowser::SolarSystemTreeModel::addTreeItemChildrenGrouped(TreeItem* i
             groupSpacecraft = false;
     }
 
-    for (int i = 0; i < sys->getSystemSize(); i++)
+    for (Body* body : bodies)
     {
-        Body* body = sys->getBody(i);
         switch (body->getClassification())
         {
         case BodyClassification::Planet:

@@ -384,6 +384,33 @@ TEST_CASE("CELX exposes current observer speed, travel time remaining and catalo
     CHECK(fixture.value() == 42);
 }
 
+TEST_CASE("CELX exposes independent object selection, click and visibility flags")
+{
+    ScriptFixture fixture(R"(Configuration {
+        StarCatalogs [ "hud.stc" ] SolarSystemCatalogs [ "hud.ssc" ] DeepSkyCatalogs [ "hud.dsc" ]
+    })");
+    fixture.core.runScript(fixture.write("flags.celx", R"(
+        local function check(obj, selectable, clickable, visible)
+            local info = obj:getinfo()
+            assert(obj:selectable() == selectable and info.selectable == selectable)
+            assert(obj:clickable() == clickable and info.clickable == clickable)
+            assert(obj:visible() == visible and info.visible == visible)
+        end
+        check(celestia:find("HUD Star"), true, true, true)
+        check(celestia:find("HUD Galaxy"), false, false, true)
+        check(celestia:find("HUD Star/Decoration"), false, true, true)
+        local body = celestia:find("HUD Star/NoPick")
+        check(body, true, false, true)
+        body:setvisible(false)
+        check(body, true, false, false)
+        check(celestia:find("HUD Star/Planet/Site"), true, false, false)
+        check(celestia:find("Missing"), false, false, false)
+        celestia:settimescale(42)
+    )"));
+    fixture.tick();
+    CHECK(fixture.value() == 42);
+}
+
 TEST_CASE("CELX formats cockpit quantities with the selected measurement system")
 {
     ScriptFixture fixture;

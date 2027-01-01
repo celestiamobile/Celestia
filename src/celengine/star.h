@@ -76,6 +76,7 @@ public:
     float getBolometricCorrection() const;
     Star* getOrbitBarycenter() const;
     bool getVisibility() const;
+    bool isSelectable() const { return selectable; }
     const std::shared_ptr<const celestia::ephem::RotationModel>& getRotationModel() const;
     Eigen::Vector3f getEllipsoidSemiAxes() const;
     bool isBarycenter() const;
@@ -88,6 +89,7 @@ public:
     static void setOrbit(boost::intrusive_ptr<StarDetails>&, const std::shared_ptr<const celestia::ephem::Orbit>&);
     static void setOrbitBarycenter(boost::intrusive_ptr<StarDetails>&, Star*);
     static void setVisibility(boost::intrusive_ptr<StarDetails>&, bool);
+    static void setSelectable(boost::intrusive_ptr<StarDetails>&, bool);
     static void setRotationModel(boost::intrusive_ptr<StarDetails>&, const std::shared_ptr<const celestia::ephem::RotationModel>&);
     static void setEllipsoidSemiAxes(boost::intrusive_ptr<StarDetails>&, const Eigen::Vector3f&);
     static void addOrbitingStar(boost::intrusive_ptr<StarDetails>&, Star*);
@@ -135,6 +137,7 @@ private:
 
     Knowledge knowledge{ Knowledge::None };
     bool visible{ true };
+    bool selectable{ true };
     celestia::engine::StellarClass spectralType;
 
     celestia::util::TextureHandle texture{ celestia::util::TextureHandle::Invalid };
@@ -296,6 +299,7 @@ public:
     float getOrbitalRadius() const;
     Star* getOrbitBarycenter() const;
     bool getVisibility() const;
+    bool isSelectable() const { return details->isSelectable(); }
     const celestia::ephem::RotationModel* getRotationModel() const;
     Eigen::Vector3f getEllipsoidSemiAxes() const;
     bool hasCorona() const;

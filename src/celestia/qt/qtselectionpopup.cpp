@@ -18,6 +18,7 @@
 #include <cmath>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include <Eigen/Core>
 
@@ -216,7 +217,7 @@ SelectionPopup::SelectionPopup(const Selection& sel,
         if (surfacesMenu != nullptr)
             addMenu(surfacesMenu);
 
-        if (Helper::hasPrimary(selection.body()))
+        if (Helper::hasPrimary(selection.body()) && Helper::getPrimary(selection.body()).isSelectable())
         {
             QAction *action = new QAction(_("Select &Primary Body"), this);
             connect(action, SIGNAL(triggered()), this, SLOT(slotSelectPrimary()));
@@ -365,94 +366,37 @@ SelectionPopup::createAlternateSurfacesMenu()
     return surfacesMenu;
 }
 
-QMenu*
-SelectionPopup::createObjectMenu(const PlanetarySystem* sys, BodyClassification classification)
-{
-    QMenu* menu = nullptr;
-
-    if (sys != nullptr)
-    {
-        int nObjects = sys->getSystemSize();
-        for (int i = 0; i < nObjects; i++)
-        {
-            Body* body = sys->getBody(i);
-            if (util::is_set(body->getClassification(), classification))
-            {
-                if (menu == nullptr)
-                {
-                    QString title;
-                    switch (classification)
-                    {
-                    case BodyClassification::Planet:
-                        title = _("Planets");
-                        break;
-                    case BodyClassification::DwarfPlanet:
-                        title = _("Dwarf planets");
-                        break;
-                    case BodyClassification::Moon:
-                        title = _("Moons");
-                        break;
-                    case BodyClassification::MinorMoon:
-                        title = _("Minor moons");
-                        break;
-                    case BodyClassification::Asteroid:
-                        title = _("Asteroids");
-                        break;
-                    case BodyClassification::Comet:
-                        title = _("Comets");
-                        break;
-                    case BodyClassification::Spacecraft:
-                        title = C_("plural", "Spacecraft");
-                        break;
-                    default:
-                        title = _("Other objects");
-                        break;
-                    }
-                    menu = new QMenu(title, this);
-                }
-
-                QAction* act = new QAction(QString::fromStdString(body->getName(true)), menu);
-                act->setData(i);
-                connect(act, SIGNAL(triggered()), this, SLOT(slotSelectChildObject()));
-                menu->addAction(act);
-            }
-        }
-    }
-
-    return menu;
-}
-
 void
 SelectionPopup::addObjectMenus(const PlanetarySystem* sys)
 {
     setStyleSheet("QMenu { menu-scrollable: 1; }"); //popupmenu with scrollbar
-    QMenu* planetsMenu = createObjectMenu(sys, BodyClassification::Planet);
-    if (planetsMenu != nullptr)
-        addMenu(planetsMenu);
+    std::vector<Body*> children;
+    sys->appendSelectableChildren(children);
+    auto addClass = [this, &children](BodyClassification classification, const QString& title)
+    {
+        QMenu* menu = nullptr;
+        for (Body* body : children)
+        {
+            if (!util::is_set(body->getClassification(), classification))
+                continue;
+            if (menu == nullptr)
+                menu = addMenu(title);
 
-    QMenu* dwarfPlanetsMenu = createObjectMenu(sys, BodyClassification::DwarfPlanet);
-    if (dwarfPlanetsMenu != nullptr)
-        addMenu(dwarfPlanetsMenu);
+            QAction* action = menu->addAction(QString::fromStdString(body->getName(true)));
+            connect(action, &QAction::triggered, this, [this, body]
+            {
+                appCore->getSimulation()->setSelection(body);
+            });
+        }
+    };
 
-    QMenu* moonsMenu = createObjectMenu(sys, BodyClassification::Moon);
-    if (moonsMenu != nullptr)
-        addMenu(moonsMenu);
-
-    QMenu* minorMoonsMenu = createObjectMenu(sys, BodyClassification::MinorMoon);
-    if (minorMoonsMenu != nullptr)
-        addMenu(minorMoonsMenu);
-
-    QMenu* asteroidsMenu = createObjectMenu(sys, BodyClassification::Asteroid);
-    if (asteroidsMenu != nullptr)
-        addMenu(asteroidsMenu);
-
-    QMenu* cometsMenu = createObjectMenu(sys, BodyClassification::Comet);
-    if (cometsMenu != nullptr)
-        addMenu(cometsMenu);
-
-    QMenu* spacecraftMenu = createObjectMenu(sys, BodyClassification::Spacecraft);
-    if (spacecraftMenu != nullptr)
-        addMenu(spacecraftMenu);
+    addClass(BodyClassification::Planet, _("Planets"));
+    addClass(BodyClassification::DwarfPlanet, _("Dwarf planets"));
+    addClass(BodyClassification::Moon, _("Moons"));
+    addClass(BodyClassification::MinorMoon, _("Minor moons"));
+    addClass(BodyClassification::Asteroid, _("Asteroids"));
+    addClass(BodyClassification::Comet, _("Comets"));
+    addClass(BodyClassification::Spacecraft, C_("plural", "Spacecraft"));
 }
 
 void
@@ -524,35 +468,6 @@ SelectionPopup::slotSelectPrimary()
         Simulation* sim = appCore->getSimulation();
         sim->setSelection(Helper::getPrimary(selectedBody));
     }
-}
-
-void
-SelectionPopup::slotSelectChildObject()
-{
-    QAction* action = qobject_cast<QAction*>(sender());
-    if (action == nullptr)
-        return;
-
-    bool convertOK = false;
-    int childIndex = action->data().toInt(&convertOK);
-    if (!convertOK)
-        return;
-
-    Simulation* sim = appCore->getSimulation();
-    const PlanetarySystem* sys = nullptr;
-    if (selection.body() != nullptr)
-    {
-        sys = selection.body()->getSatellites();
-    }
-    else if (selection.star() != nullptr)
-    {
-        const SolarSystem* solarSys = sim->getUniverse()->getSolarSystem(selection.star());
-        if (solarSys != nullptr)
-            sys = solarSys->getPlanets();
-    }
-
-    if (sys != nullptr && childIndex >= 0 && childIndex < sys->getSystemSize())
-        sim->setSelection(Selection(sys->getBody(childIndex)));
 }
 
 void

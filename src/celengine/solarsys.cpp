@@ -109,7 +109,8 @@ namespace
   The item type is one of Body, Location, or AltSurface, defaulting to
   Body when no type is given.
 
-  The name and parent name are both mandatory.
+  Both strings are mandatory. Only an added body or location with Selectable false
+  may use an empty name.
 */
 
 void
@@ -1061,6 +1062,15 @@ SolarSystemsBuilder::parseSsc(std::istream& in, //NOSONAR
         else if (itemType == "SurfaceObject")
             bodyType = BodyType::SurfaceObject;
 
+        const auto selectable = objectData->getBoolean("Selectable");
+        if ((bodyType != BodyType::UnknownBodyType || itemType == "Location") &&
+            primaryName.empty() &&
+            (!nameList.empty() || disposition != DataDisposition::Add || selectable.value_or(true)))
+        {
+            sscError(tokenizer, "empty object name requires Add with Selectable false and no aliases");
+            continue;
+        }
+
         if (bodyType != BodyType::UnknownBodyType)
         {
             //bool orbitsPlanet = false;
@@ -1104,6 +1114,9 @@ SolarSystemsBuilder::parseSsc(std::istream& in, //NOSONAR
 
                 if (body)
                 {
+                    if (selectable.has_value())
+                        body->setSelectable(*selectable);
+
                     UserCategory::loadCategories(body, *objectData, disposition, util::PathToString(directory));
                     if (disposition == DataDisposition::Add)
                         for (const auto& name : names)
@@ -1147,6 +1160,7 @@ SolarSystemsBuilder::parseSsc(std::istream& in, //NOSONAR
                 {
                     UserCategory::loadCategories(location.get(), *objectData, disposition, util::PathToString(directory));
                     location->setName(primaryName);
+                    location->setSelectable(selectable.value_or(true));
                     GetBodyFeaturesManager()->addLocation(parent.body(), std::move(location));
                 }
                 else
@@ -1288,14 +1302,14 @@ SolarSystemsBuilder::createBody(const std::string& name, //NOSONAR
         else
             classification = radius < 1000.0 ? BodyClassification::Asteroid : BodyClassification::Planet;
     }
+    if (classification != body->getClassification())
+    {
+        if (classification == BodyClassification::Invisible)
+            body->setVisible(false);
+        if (util::is_set(classification, CLASSES_UNCLICKABLE))
+            body->setClickable(false);
+    }
     body->setClassification(classification);
-
-    if (classification == BodyClassification::Invisible)
-        body->setVisible(false);
-
-    // Set default properties for the object based on its classification
-    if (util::is_set(classification, CLASSES_UNCLICKABLE))
-        body->setClickable(false);
 
     if (const auto *infoURLValue = planetData.getString("InfoURL"); infoURLValue != nullptr)
     {
@@ -1439,9 +1453,12 @@ SolarSystemsBuilder::createReferencePoint(const std::string& name,
     }
 
     body->setSemiAxes(Eigen::Vector3f::Ones());
+    if (body->getClassification() != BodyClassification::Invisible)
+    {
+        body->setVisible(false);
+        body->setClickable(false);
+    }
     body->setClassification(BodyClassification::Invisible);
-    body->setVisible(false);
-    body->setClickable(false);
 
     if (!createTimeline(body, system, refPointData, path, disposition, BodyType::ReferencePoint))
     {
