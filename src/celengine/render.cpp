@@ -2152,8 +2152,10 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
     // Fade the cone as the mesh takes over, without changing the glow's peak.
     float pointFade = celestia::engine::detail::psfPointFade(discSizeInPixels, r, pointScale);
     float visualFade = info.surfacePointWeight.value_or(pointFade);
-    const bool stellarWings = emissive && usesCalibratedLighting() &&
-                              util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowBodyPsf);
+    const bool bodyPsf = usesCalibratedLighting() &&
+                         util::is_set(additionalRenderFlags, AdditionalRenderFlags::ShowBodyPsf);
+    const bool stellarWings = emissive && bodyPsf;
+    const bool fadeReflectiveGlow = bodyPsf && !emissive && !info.referenceEmission;
     if (stellarWings && bloomStrength > 0.0f)
         visualFade = celestia::engine::detail::psfStellarVisualFade(pointFade, discSizeInPixels, r, pointScale, peakRadCol);
     if (visualFade > 0.0f || (m_meteringScene && pointFade > 0.0f))
@@ -2161,6 +2163,10 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         Eigen::Vector2f radiance(peakRadCol * visualFade, peaks.meter * greenScale * pointFade);
         psfPointBuffer->addStar(frontPos, linearStarColor, radiance, 0.0f, 1.0f);
     }
+
+    // A reflective body's glow fades with its point core as the disc resolves.
+    if (fadeReflectiveGlow && pointFade == 0.0f)
+        return;
 
     // Gate on the irradiance-based peak so the linked term only
     // enhances an already-firing glow, never starts one (keeps
@@ -2173,52 +2179,41 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         // equals the body's angular disc.
         float a    = starOptimization / r;
         float invB = std::numbers::pi_v<float> / r - a;
-        // Exact projected limb radius; discSizeInPixels undershoots up close.
-        float limbDiscPixels = discSizeInPixels;
-        float fadeLimbDiscPixels = limbDiscPixels;
-        if (distance > radius)
-        {
-            float limbAngularRadius = radius / std::sqrt(distance * distance - radius * radius);
-            limbDiscPixels = limbAngularRadius / pixelSize;
-
-            // The distance-fade derivation assumes that a growing projected limb
-            // means the observer moved closer. Camera zoom also grows the limb, so
-            // evaluate the fade at the projection's unit zoom instead.
-            fadeLimbDiscPixels = limbAngularRadius / projectionMode->getPixelSize(1.0f);
-        }
-        float angR = limbDiscPixels / pointScale;
-        float linkedGlowPeak = std::pow(angR * (a + invB), 2.5f);
-        float fadeAngR = fadeLimbDiscPixels / pointScale;
-        float fadeLinkedGlowPeak = std::pow(fadeAngR * (a + invB), 2.5f);
-
         float glowPeak = peakRadCol;
         if (starMaxIrradiance > 0.0f)
         {
             glowPeak = (1.0f - 1.0f / (peakRadCol / starMaxIrradiance + 1.0f))
                        * starMaxIrradiance;
         }
-        // Size tracks whichever peak is larger: glowPeak in the far/overflow
-        // regime, linkedGlowPeak once the disc resolves so the sprite keeps
-        // pace with the growing disc instead of capping at starMaxIrradiance.
-        float glowPeakToUse = std::max(glowPeak, linkedGlowPeak);
-
-        // Fade alpha 1 → 0 between d_match and the body surface so the
-        // sprite vanishes smoothly as the disc takes over.  This is a
-        // continuous distance-derived value, so pass it as a float to keep
-        // the transition smooth.
-        float alpha = computePsfGlowAlpha(distance, radius, fadeLinkedGlowPeak, glowPeak);
+        float limb = 0.0f;
+        float alpha = celestia::engine::detail::psfGlowOnset(peakRadCol);
         if (stellarWings)
         {
-            // Crossfade the foreground glow to one clipped by the mesh.
-            // Moving a single sprite through the surface would pop per pixel.
-            glowPeakToUse = glowPeak;
-            if (pointFade == 0.0f && angR * a >= std::pow(glowPeak, 0.4f))
-                return;
-            alpha = 1.0f;
+            float depth = -m_modelMatrix.row(2).head<3>().dot(position);
+            alpha *= celestia::engine::detail::psfStellarGlowFade(radius, distance, depth, pixelSize);
         }
-        alpha *= celestia::engine::detail::psfGlowOnset(peakRadCol);
-        if (!emissive)
-            alpha *= celestia::engine::detail::psfReflectiveGlowOnset(glowPeak, linkedGlowPeak);
+        else
+        {
+            float limbDiscPixels = discSizeInPixels;
+            float fadeLimbDiscPixels = limbDiscPixels;
+            if (distance > radius)
+            {
+                float limbAngularRadius = radius / std::sqrt(distance * distance - radius * radius);
+                limbDiscPixels = limbAngularRadius / pixelSize;
+                fadeLimbDiscPixels = limbAngularRadius / projectionMode->getPixelSize(1.0f);
+            }
+            limb = limbDiscPixels / pointScale;
+            float linkedGlowPeak = std::pow(limb * (a + invB), 2.5f);
+            // The distance-based fade uses unit zoom so changing FOV isn't mistaken for motion.
+            float fadeAngR = fadeLimbDiscPixels / pointScale;
+            float fadeLinkedGlowPeak = std::pow(fadeAngR * (a + invB), 2.5f);
+            alpha *= computePsfGlowAlpha(distance, radius, fadeLinkedGlowPeak, glowPeak);
+            if (!emissive)
+                alpha *= celestia::engine::detail::psfReflectiveGlowOnset(glowPeak, linkedGlowPeak);
+            if (fadeReflectiveGlow)
+                alpha *= pointFade;
+            glowPeak = std::max(glowPeak, linkedGlowPeak);
+        }
         if (alpha <= 0.0f)
             return;
 
@@ -2228,24 +2223,10 @@ void Renderer::addStarAsPsfPoint(const PointObjectInfo &info,
         const float pointLimit = m_starPipelineOwner->pass ? 0.0f : static_cast<float>(gpu::maxPointSize());
         float glowPeakLargeThreshold = std::pow(pointLimit * a / (2.0f * pointScale), 2.5f);
 
-        auto addGlow = [&](const Vector3f& center, float limb, float weight)
-        {
-            if (glowPeakToUse > glowPeakLargeThreshold)
-                m_psfGlowLargeRenderer->addStar(center, linearStarColor, glowPeakToUse, limb, weight);
-            else
-                psfGlowBuffer->addStar(center, linearStarColor, glowPeakToUse, limb, weight);
-        };
-        if (stellarWings)
-        {
-            if (pointFade > 0.0f)
-                addGlow(frontPos, 0.0f, alpha * pointFade);
-            if (pointFade < 1.0f)
-                addGlow(2.0f * position - frontPos, 0.0f, alpha * (1.0f - pointFade));
-        }
+        if (glowPeak > glowPeakLargeThreshold)
+            m_psfGlowLargeRenderer->addStar(frontPos, linearStarColor, glowPeak, limb, alpha);
         else
-        {
-            addGlow(frontPos, angR, alpha);
-        }
+            psfGlowBuffer->addStar(frontPos, linearStarColor, glowPeak, limb, alpha);
     }
 }
 

@@ -178,6 +178,22 @@ TEST_CASE("PSF point fades out as the disc resolves")
     CHECK(psfPointFade(100.0f, 1.5f, 1.0f) == 0.0f);
 }
 
+TEST_CASE("Resolved stellar glow retires independently of the point core")
+{
+    using celestia::engine::detail::psfStellarGlowFade;
+    constexpr float distance = 100000.0f;
+    constexpr float pixelSize = 1.0f / distance;
+    CHECK(psfStellarGlowFade(0.5f, distance, distance, pixelSize) == 1.0f);
+    CHECK(psfStellarGlowFade(2.0f, distance, distance, pixelSize) == 1.0f);
+    CHECK(psfPointFade(5.0f, 1.5f, 1.0f) == 0.0f);
+    CHECK(psfStellarGlowFade(5.0f, distance, distance, pixelSize) == doctest::Approx(0.5f));
+    CHECK(psfStellarGlowFade(8.0f, distance, distance, pixelSize) == 0.0f);
+    CHECK(psfStellarGlowFade(5.0f, distance, 0.5f * distance, pixelSize) == 0.0f);
+    CHECK(psfStellarGlowFade(0.9f, distance, 0.316f * distance, pixelSize) == 1.0f);
+    CHECK(psfStellarGlowFade(1.5f, distance, 0.316f * distance, pixelSize) == doctest::Approx(0.5f));
+    CHECK(psfStellarGlowFade(5.0f, distance, 5.0f, pixelSize) == 0.0f);
+}
+
 TEST_CASE("PSF reflective glow fades smoothly at the limb overflow threshold")
 {
     CHECK(psfReflectiveGlowOnset(10.0f, 0.0f) == 1.0f);

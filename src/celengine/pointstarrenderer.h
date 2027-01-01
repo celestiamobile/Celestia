@@ -70,6 +70,7 @@ float psfReflectiveGlowOnset(float glowPeak, float linkedGlowPeak);
 
 // Fade the cone after the mesh resolves, using physical pixels for the disc radius.
 float psfPointFade(float discRadiusPixels, float pointRadius, float pointScale);
+float psfStellarGlowFade(float radius, float distance, float depth, float pixelSize);
 
 struct SurfacePsfWeights
 {

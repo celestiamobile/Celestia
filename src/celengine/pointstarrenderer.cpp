@@ -129,6 +129,24 @@ celestia::engine::detail::psfPointFade(float discRadiusPixels,
     return smoothStep((fadeEnd - discRadiusPixels) / (fadeEnd - 1.0f));
 }
 
+float
+celestia::engine::detail::psfStellarGlowFade(float radius, float distance, float depth, float pixelSize)
+{
+    constexpr float start = 2.0f;
+    constexpr float end = 8.0f;
+    // The mesh starts drawing at one nominal pixel, even off axis.
+    float nominalPixels = radius / (distance * pixelSize);
+    float meshHandoff = std::clamp(start - nominalPixels, 0.0f, 1.0f);
+    if (depth <= radius || meshHandoff == 1.0f)
+        return smoothStep(meshHandoff);
+    // Semi-major axis of a sphere's perspective silhouette, in physical pixels.
+    float rd = radius / depth;
+    float ratio = radius / distance;
+    float discRadiusPixels = (rd / pixelSize) * (distance / depth) *
+                             std::sqrt(1.0f - ratio * ratio) / (1.0f - rd * rd);
+    return smoothStep(std::max(meshHandoff, (end - discRadiusPixels) / (end - start)));
+}
+
 celestia::engine::detail::SurfacePsfWeights
 celestia::engine::detail::surfacePsfWeights(float projectedRadius, float meshRadius, float shadowOverlap)
 {
